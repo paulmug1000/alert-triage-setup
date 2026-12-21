@@ -48,6 +48,7 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
+import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -551,6 +552,7 @@ export async function fetchClientBankReconciliationStatus({
       unreconciledItemsTruncated: false,
       hasPulseClosingBalance: pulseSaved.hasPulseClosingBalance,
       pulseClosingTotal: pulseSaved.pulseClosingTotal,
+      pulseAccounts: Array.isArray(pulseSaved.pulseAccounts) ? pulseSaved.pulseAccounts : [],
       pulseBalanceSource: pulseSaved.pulseBalanceSource,
       pulseBalanceUpdatedAt: pulseSaved.pulseBalanceUpdatedAt,
       bankVsLedgerDiff: null,
@@ -792,7 +794,16 @@ export async function fetchClientBankReconciliationStatus({
   }
 
   // Enrich each account with per-account unreconciled counts/totals & Pulse closing comparison
-  accounts = accounts.map((acc) => {
+  // Match by authoritative Xero/QB accountId first, with legacy blank-ID name/core/single-account fallback.
+  const pulseRec = reconcileConfiguredAndSavedBankAccounts({
+    configuredAccounts: accounts.map((acc) => ({
+      name: acc.accountName,
+      accountId: acc.accountId || "",
+      accountRole: acc.accountRole || "operating",
+    })),
+    savedAccounts: pulseSaved.pulseAccounts || [],
+  });
+  accounts = accounts.map((acc, idx) => {
     const idL = String(acc.accountId || "").trim().toLowerCase();
     const nmN = normalizeStr_(acc.accountName);
     const matchingItems = allUnreconciledItems.filter((it) => {
@@ -804,7 +815,10 @@ export async function fetchClientBankReconciliationStatus({
     const accUnreconCount = matchingItems.length;
     const accUnreconAbs = round2_(matchingItems.reduce((s, it) => s + Math.abs(Number(it.amount) || 0), 0));
     const accUnreconNet = round2_(matchingItems.reduce((s, it) => s + (Number(it.signedAmount) || 0), 0));
-    const pulseBal = matchPulseAccountBalance_(acc, pulseSaved.pulseAccounts);
+    const matchedPulseRow = pulseRec.matchedByConfigIndex?.[idx] || null;
+    const pulseBal = matchedPulseRow?.hasSavedAmount && matchedPulseRow.amount !== null
+      ? round2_(Number(matchedPulseRow.amount))
+      : matchPulseAccountBalance_(acc, pulseSaved.pulseAccounts);
     const accDiff = pulseBal !== null ? round2_(pulseBal - Number(acc.closingXeroBalance || 0)) : null;
 
     return {
@@ -892,6 +906,7 @@ export async function fetchClientBankReconciliationStatus({
     unreconciledItemsTruncated,
     hasPulseClosingBalance: classification.hasPulseClosingBalance,
     pulseClosingTotal: classification.pulseClosingTotal,
+    pulseAccounts: Array.isArray(pulseSaved.pulseAccounts) ? pulseSaved.pulseAccounts : [],
     pulseBalanceSource: pulseSaved.pulseBalanceSource,
     pulseBalanceUpdatedAt: pulseSaved.pulseBalanceUpdatedAt,
     bankVsLedgerDiff: classification.bankVsLedgerDiff,

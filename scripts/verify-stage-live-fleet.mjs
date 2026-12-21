@@ -513,6 +513,68 @@ async function run() {
     recordCheck("L10", `Cash compiler equivalence, zero-sum shifts & multi-FY identities (${activeClients.length} client(s))`, bad);
   }
 
+  // L11. Master synthesizer lossless fidelity & crm_deals_raw vs CRMList alignment
+  {
+    const bad = [];
+    try {
+      const [{ auditPhase12Stage5MasterAndAutomatorsIntegrity }, mes, rms] = await Promise.all([
+        import("../services/systemHealthWatchdog.js"),
+        import("../services/masterEngineService.js"),
+        import("../services/relationalMasterService.js"),
+      ]);
+      const s5Audit = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb });
+      if (!s5Audit.ok) {
+        for (const iss of s5Audit.issues || []) {
+          const parts = [];
+          if (iss.missingTypedCreditNoteMetaCount > 0) parts.push(`missingCreditNoteMeta=${iss.missingTypedCreditNoteMetaCount}`);
+          if (iss.invalidDiscrepancyCount > 0) parts.push(`invalidDisc=${iss.invalidDiscrepancyCount}`);
+          if (iss.synthesizerDriftCount > 0) parts.push(`synthDrift=${iss.synthesizerDriftCount}`);
+          if (iss.misalignedCrmDealsCount > 0) parts.push(`crmAlignDrift=${iss.misalignedCrmDealsCount}`);
+          bad.push(`${iss.clientName}: ${parts.join(", ")}`);
+        }
+      }
+      for (const c of activeClients) {
+        try {
+          const ctx = await mes.resolveSupabaseSheetContext({ clientId: c.id, clientName: c.client_name });
+          const bundle = await rms.preloadClientRelationalMasterBundle(ctx, { tables: ["crmDeals"] });
+          if (!bundle?.crmDeals?.length) continue;
+          const crmList = await rms.reconstructRelationalMasterTabFromBundle(bundle, "CRMList", ctx);
+          const sortedDeals = [...bundle.crmDeals]
+            .filter((d) => Array.isArray(d.raw_row) && d.raw_row.some((v) => v !== "" && v !== null && v !== undefined))
+            .sort((a, b) => (a.sort_order ?? a.sheet_row_num ?? 0) - (b.sort_order ?? b.sheet_row_num ?? 0));
+          let mismatchCount = 0;
+          let sample = "";
+          for (let i = 0; i < sortedDeals.length; i++) {
+            const d = sortedDeals[i];
+            const ao = (crmList?.[3 + i] || []).slice(0, 15);
+            const aoRev = Number(ao[3]) || 0;
+            const dRev = Number(d.revenue) || 0;
+            const aoDeal = String(ao[1] ?? "").trim();
+            const dDeal = String(d.deal_name ?? "").trim();
+            const aoCode = String(ao[2] ?? "").trim();
+            const dCode = String(d.project_code ?? "").trim();
+            const aoComp = String(ao[0] ?? "").trim();
+            const dComp = String(d.company_name ?? "").trim();
+            if (Math.abs(aoRev - dRev) > 0.01 || aoDeal !== dDeal || aoCode !== dCode || aoComp !== dComp) {
+              mismatchCount++;
+              if (!sample) {
+                sample = `row=${d.sheet_row_num} stored=(${dComp}|${dCode}|${dRev}) ao=(${aoComp}|${aoCode}|${aoRev})`;
+              }
+            }
+          }
+          if (mismatchCount > 0) {
+            bad.push(`${c.client_name}: ${mismatchCount} crm_deals_raw vs CRMList mismatch(es) (${sample})`);
+          }
+        } catch (err) {
+          bad.push(`${c.client_name}: L11 CRMList parity error: ${err?.message || String(err)}`);
+        }
+      }
+    } catch (err) {
+      bad.push(`ALL: L11 fatal: ${err?.message || String(err)}`);
+    }
+    recordCheck("L11", `Master synthesizer fidelity & crm_deals_raw vs CRMList alignment (${activeClients.length} client(s))`, bad);
+  }
+
   console.table(
     checkResults.map((r) => ({
       id: r.id,

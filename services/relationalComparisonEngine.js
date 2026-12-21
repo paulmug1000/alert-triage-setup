@@ -48,6 +48,9 @@ import {
   synthesizeAccountingInvoiceRow,
   synthesizeDirectCostRow,
   synthesizeCrmDealRow,
+  buildMasterRowSourceKeyFns,
+  assignSourceRecordKeys_,
+  invalidateClientRelationalMasterCache,
 } from "./relationalMasterService.js";
 import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
 import { checkStage4SchemaStatus, isMissingStage4SchemaError } from "./stage4SchemaStatus.js";
@@ -3750,6 +3753,7 @@ export function evaluateRelationalCrmDomain({
     controls,
     crmListState: {
       abRows,
+      aoObjs,
       aoRows: aoObjs.map((o) => o.cells),
       caRows: caObjs.map((o) => o.cells),
       czRows: czObjs.map((o) => o.cells),
@@ -4690,6 +4694,7 @@ export async function computeAndPersistRelationalDiscrepancies(
 
     if (domainSet.has("crm")) {
       const seenCrmModes = new Set();
+      let syncedCrmTypedRows = false;
       for (const modeLabel of crmModes) {
         const cleanMode = gsEq(modeLabel, "Confirmed") ? "Confirmed" : "Pipeline";
         if (seenCrmModes.has(cleanMode)) continue;
@@ -4710,6 +4715,108 @@ export async function computeAndPersistRelationalDiscrepancies(
           entityInputs: loaded.entityInputs || null,
           crmOverridesByCode: loaded.crmOverridesByCode || null,
         });
+        if (
+          !syncedCrmTypedRows &&
+          source !== "in_memory" &&
+          !crmRes?.controls?.isOff &&
+          Array.isArray(crmRes?.crmListState?.aoObjs) &&
+          Array.isArray(loaded.masterBundle?.crmDeals)
+        ) {
+          syncedCrmTypedRows = true;
+          const byId = new Map(
+            loaded.masterBundle.crmDeals.filter((d) => d?.id).map((d) => [d.id, d])
+          );
+          const crmKeyFns = buildMasterRowSourceKeyFns("crm_deals_raw");
+          const strVal_ = (v) => String(v ?? "").trim();
+          const numVal_ = (v) => {
+            if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+            const s = strVal_(v).replace(/[£$€,\s]/g, "");
+            if (!s) return 0;
+            const n = Number(s);
+            return Number.isFinite(n) ? n : 0;
+          };
+          const projectedForKeys = loaded.masterBundle.crmDeals.map((d) => {
+            const ao = crmRes.crmListState.aoObjs.find((o) => o?.crmDealId === d?.id);
+            const cells = Array.isArray(ao?.cells) ? ao.cells : [];
+            return ao
+              ? {
+                  ...d,
+                  company_name: strVal_(cells[0]),
+                  deal_name: strVal_(cells[1]),
+                  project_code: strVal_(cells[2]),
+                }
+              : d;
+          });
+          const keyedRows = assignSourceRecordKeys_(
+            projectedForKeys,
+            crmKeyFns.baseKeyFn,
+            crmKeyFns.partitionFn
+          );
+          const nextKeyById = new Map(
+            keyedRows.filter((k) => k?.id).map((k) => [k.id, k.source_record_key])
+          );
+          const updates = [];
+          for (const aoObj of crmRes.crmListState.aoObjs) {
+            if (!aoObj?.crmDealId || !byId.has(aoObj.crmDealId)) continue;
+            const rec = byId.get(aoObj.crmDealId);
+            const cells = Array.isArray(aoObj.cells) ? aoObj.cells.slice(0, 15) : [];
+            const nextPatch = {
+              company_name: strVal_(cells[0]),
+              deal_name: strVal_(cells[1]),
+              project_code: strVal_(cells[2]),
+              revenue: numVal_(cells[3]),
+              direct_costs: numVal_(cells[4]),
+              start_date: strVal_(cells[5]),
+              end_date: strVal_(cells[6]),
+              likelihood: strVal_(cells[7]),
+              status: strVal_(cells[8]),
+              deal_type: strVal_(cells[9]) || "Project",
+              lead_source: strVal_(cells[10]),
+              date_added: strVal_(cells[11]),
+              date_confirmed: strVal_(cells[11]),
+              product_line: strVal_(cells[12]),
+              crm_list_row: cells,
+            };
+            const prevListRow = Array.isArray(rec.crm_list_row) ? rec.crm_list_row.slice(0, 15) : [];
+            const differs =
+              strVal_(rec.company_name) !== nextPatch.company_name ||
+              strVal_(rec.deal_name) !== nextPatch.deal_name ||
+              strVal_(rec.project_code) !== nextPatch.project_code ||
+              Math.abs((Number(rec.revenue) || 0) - nextPatch.revenue) > 0.005 ||
+              Math.abs((Number(rec.direct_costs) || 0) - nextPatch.direct_costs) > 0.005 ||
+              strVal_(rec.likelihood) !== nextPatch.likelihood ||
+              strVal_(rec.status) !== nextPatch.status ||
+              strVal_(rec.start_date) !== nextPatch.start_date ||
+              strVal_(rec.end_date) !== nextPatch.end_date ||
+              JSON.stringify(prevListRow) !== JSON.stringify(nextPatch.crm_list_row);
+            if (differs) {
+              const nextKey = nextKeyById.get(rec.id);
+              updates.push({
+                id: rec.id,
+                patch: nextPatch,
+                nextKey: nextKey && nextKey !== rec.source_record_key ? nextKey : null,
+              });
+            }
+          }
+          if (updates.length > 0) {
+            for (const u of updates) {
+              const payload = u.nextKey ? { ...u.patch, source_record_key: u.nextKey } : u.patch;
+              const { error: updErr } = await supabase
+                .from("crm_deals_raw")
+                .update(payload)
+                .eq("id", u.id)
+                .eq("client_id", ctx.clientId);
+              if (updErr && u.nextKey) {
+                await supabase
+                  .from("crm_deals_raw")
+                  .update(u.patch)
+                  .eq("id", u.id)
+                  .eq("client_id", ctx.clientId);
+              }
+            }
+            invalidateClientRelationalMasterCache(ctx.clientName);
+          }
+        }
         const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
         writeTasks.push(replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite));
         summaryStats[`crm_${cleanMode.toLowerCase()}`] = crmRes.meta.app_snapshot;

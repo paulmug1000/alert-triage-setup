@@ -12,6 +12,11 @@ import {
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
 import { resolveOperatingCashAccounts } from "../utils/cashflowHorizonAndBasisHelper.js";
+import {
+  normalizeBankAccountKey,
+  normalizeBankAccountCoreKey,
+  enrichBreakdownAccountsWithConfiguredIds,
+} from "../utils/bankAccountMatchHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, resolveAuthorizedApiTenant, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions.js";
@@ -1348,37 +1353,61 @@ export async function handleEomGetBankAccounts(req, res, sheets) {
               .toLowerCase()
               .startsWith("transfer");
 
-            const idByName = new Map();
-            const roleByName = new Map();
-            for (const b of rawDetails) {
+            const idByNorm = new Map();
+            const idByCore = new Map();
+            const roleByNorm = new Map();
+            const roleByCore = new Map();
+            const registerDetailMeta = (b) => {
               const bName = String(b?.name || "").trim();
-              const bId = String(b?.id || "").trim();
-              if (bName && bId && !idByName.has(bName.toLowerCase())) {
-                idByName.set(bName.toLowerCase(), bId);
+              const bId = String(b?.id || b?.accountId || "").trim();
+              const bRole = b?.accountRole === "savings" || b?.accountRole === "tax_reserve" ? b.accountRole : "";
+              const kNorm = normalizeBankAccountKey(bName);
+              const kCore = normalizeBankAccountCoreKey(bName);
+              if (bId) {
+                if (kNorm && !idByNorm.has(kNorm)) idByNorm.set(kNorm, bId);
+                if (kCore && !idByCore.has(kCore)) idByCore.set(kCore, bId);
               }
-              if (bName && b?.accountRole === "savings" && !roleByName.has(bName.toLowerCase())) {
-                roleByName.set(bName.toLowerCase(), "savings");
+              if (bRole) {
+                if (kNorm && !roleByNorm.has(kNorm)) roleByNorm.set(kNorm, bRole);
+                if (kCore && !roleByCore.has(kCore)) roleByCore.set(kCore, bRole);
               }
-            }
+            };
+            for (const b of rawDetails) registerDetailMeta(b);
             let details = [];
-            if (Array.isArray(row.tracked_bank_accounts) && row.tracked_bank_accounts.length > 0) {
+            if (rawDetails.length > 0) {
+              details = rawDetails
+                .map((b) => {
+                  const name = String(b?.name || "").trim();
+                  const id = String(b?.id || b?.accountId || "").trim();
+                  const role = b?.accountRole === "savings" || b?.accountRole === "tax_reserve" ? b.accountRole : "";
+                  return { name, id, ...(role ? { accountRole: role } : {}) };
+                })
+                .filter((b) => b.name);
+              const seenDetailNorms = new Set(details.map((d) => normalizeBankAccountKey(d.name)).filter(Boolean));
+              const seenDetailCores = new Set(details.map((d) => normalizeBankAccountCoreKey(d.name)).filter(Boolean));
+              for (const rawName of Array.isArray(row.tracked_bank_accounts) ? row.tracked_bank_accounts : []) {
+                const name = String(rawName || "").trim();
+                if (!name) continue;
+                const kNorm = normalizeBankAccountKey(name);
+                const kCore = normalizeBankAccountCoreKey(name);
+                if ((kNorm && seenDetailNorms.has(kNorm)) || (kCore && seenDetailCores.has(kCore))) continue;
+                if (kNorm) seenDetailNorms.add(kNorm);
+                if (kCore) seenDetailCores.add(kCore);
+                const id = idByNorm.get(kNorm) || idByCore.get(kCore) || "";
+                const role = roleByNorm.get(kNorm) || roleByCore.get(kCore) || "";
+                details.push({ name, id, ...(role ? { accountRole: role } : {}) });
+              }
+            } else if (Array.isArray(row.tracked_bank_accounts) && row.tracked_bank_accounts.length > 0) {
               details = row.tracked_bank_accounts
                 .map((n) => String(n || "").trim())
                 .filter(Boolean)
                 .map((name) => {
-                  const id = idByName.get(name.toLowerCase()) || "";
-                  const role = roleByName.get(name.toLowerCase());
+                  const kNorm = normalizeBankAccountKey(name);
+                  const kCore = normalizeBankAccountCoreKey(name);
+                  const id = idByNorm.get(kNorm) || idByCore.get(kCore) || "";
+                  const role = roleByNorm.get(kNorm) || roleByCore.get(kCore) || "";
                   return { name, id, ...(role ? { accountRole: role } : {}) };
                 });
-            } else if (rawDetails.length > 0) {
-              details = rawDetails
-                .map((b) => {
-                  const name = String(b?.name || "").trim();
-                  const id = String(b?.id || "").trim();
-                  const role = b?.accountRole === "savings" ? "savings" : "";
-                  return { name, id, ...(role ? { accountRole: role } : {}) };
-                })
-                .filter((b) => b.name);
             }
             const seenIds = new Set(details.map((d) => String(d.id || "").trim().toLowerCase()).filter(Boolean));
             const seenNames = new Set(details.map((d) => normAcc_(d.name)).filter(Boolean));
@@ -1470,6 +1499,61 @@ export async function handleEomGetCashBalanceProgress(req, res, sheets) {
   const sessionUser = getSessionUser(req);
   const canSeeClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
   try {
+    const cleanTargetYm = String(progressTargetMonthKey || "").trim();
+    const savedBreakdownsByClient = {};
+    const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (sb && /^\d{4}-\d{2}$/.test(cleanTargetYm)) {
+      const [balRes, adjRes] = await Promise.all([
+        sb
+          .from("pulse_cash_bank_balances")
+          .select("client_name, period_ym, total_balance, accounts, source, updated_at")
+          .eq("period_ym", cleanTargetYm),
+        sb
+          .from("pulse_cash_adjustments")
+          .select("client_name, period_ym, numeric_value, raw_value, updated_at")
+          .eq("sheet_row_num", 36)
+          .eq("period_ym", cleanTargetYm),
+      ]).catch(() => [{ data: [] }, { data: [] }]);
+
+      for (const row of balRes?.data || []) {
+        const cName = String(row?.client_name || "").trim();
+        if (!cName || !canSeeClient(cName)) continue;
+        const cleanAccts = sanitizeBreakdownAccounts(row.accounts);
+        savedBreakdownsByClient[cName] = {
+          monthKey: cleanTargetYm,
+          total:
+            row.total_balance !== null && row.total_balance !== undefined && Number.isFinite(Number(row.total_balance))
+              ? Number(row.total_balance)
+              : null,
+          accounts: cleanAccts,
+          source: String(row.source || "manual"),
+          updatedAt: row.updated_at || null,
+          fallbackCellNumericValue: null,
+        };
+      }
+      for (const row of adjRes?.data || []) {
+        const cName = String(row?.client_name || "").trim();
+        if (!cName || !canSeeClient(cName)) continue;
+        const rawNum =
+          row.numeric_value !== null && row.numeric_value !== undefined && row.numeric_value !== "" && Number.isFinite(Number(row.numeric_value))
+            ? Number(row.numeric_value)
+            : null;
+        if (rawNum === null) continue;
+        if (!savedBreakdownsByClient[cName]) {
+          savedBreakdownsByClient[cName] = {
+            monthKey: cleanTargetYm,
+            total: rawNum,
+            accounts: [],
+            source: "cash_adjustments",
+            updatedAt: row.updated_at || null,
+            fallbackCellNumericValue: rawNum,
+          };
+        } else if (savedBreakdownsByClient[cName].fallbackCellNumericValue === null) {
+          savedBreakdownsByClient[cName].fallbackCellNumericValue = rawNum;
+        }
+      }
+    }
+
     const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, [progressWorkMonthKey]);
     if (sbState) {
       const cashTemplateIds = new Set(
@@ -1491,7 +1575,12 @@ export async function handleEomGetCashBalanceProgress(req, res, sheets) {
         const taskId = cashTaskIdByClient[clientName];
         return monthMap[clientName]?.[taskId]?.status === "done";
       });
-      return res.status(200).json({ success: true, completedClients, hasLinkedTemplate: cashTemplateIds.size > 0 });
+      return res.status(200).json({
+        success: true,
+        completedClients,
+        hasLinkedTemplate: cashTemplateIds.size > 0,
+        savedBreakdownsByClient,
+      });
     }
 
     await ensureEomTabs_(sheets, automationCommanderSheetId);
@@ -1514,7 +1603,12 @@ export async function handleEomGetCashBalanceProgress(req, res, sheets) {
       const taskId = cashTaskIdByClient[clientName];
       return statusRows.some(r => r[0] === clientName && r[1] === taskId && r[2] === progressWorkMonthKey && r[3] === "done");
     });
-    return res.status(200).json({ success: true, completedClients, hasLinkedTemplate: cashTemplateIds.size > 0 });
+    return res.status(200).json({
+      success: true,
+      completedClients,
+      hasLinkedTemplate: cashTemplateIds.size > 0,
+      savedBreakdownsByClient,
+    });
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
@@ -1624,16 +1718,22 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     const targetRow = targetRowIdx + 1;
 
     let formula = "";
-    let breakdownToPersist = cleanBreakdown;
+    let breakdownToPersist = enrichBreakdownAccountsWithConfiguredIds(
+      cleanBreakdown,
+      configuredBanksForSave
+    );
     let breakdownTotal = 0;
-    if (cleanBreakdown.length > 0) {
-      const splitRes = resolveOperatingCashAccounts(cleanBreakdown, {
+    if (breakdownToPersist.length > 0) {
+      const splitRes = resolveOperatingCashAccounts(breakdownToPersist, {
         isTransfersMode,
         configuredBankAccounts: configuredBanksForSave,
       });
-      breakdownToPersist = splitRes.allAccounts;
+      breakdownToPersist = enrichBreakdownAccountsWithConfiguredIds(
+        splitRes.allAccounts,
+        configuredBanksForSave
+      );
       breakdownTotal = isTransfersMode ? splitRes.operatingTotal : splitRes.fullTotal;
-      formula = buildRow36FormulaFromAccounts(splitRes.allAccounts, {
+      formula = buildRow36FormulaFromAccounts(breakdownToPersist, {
         excludeTaxReserve: isTransfersMode,
       });
     } else {

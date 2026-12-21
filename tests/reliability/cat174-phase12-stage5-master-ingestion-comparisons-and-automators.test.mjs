@@ -9,12 +9,17 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
+  parseCrmDealsFromGrids,
   synthesizeAccountingInvoiceRow,
   synthesizeDirectCostRow,
   synthesizePlLineRow,
   synthesizeCrmDealRow,
   synthesizeTimeEntryRow,
 } from "../../services/relationalMasterService.js";
+import {
+  reconcileConfiguredAndSavedBankAccounts,
+  enrichBreakdownAccountsWithConfiguredIds,
+} from "../../utils/bankAccountMatchHelpers.js";
 import { hasTimeCompIncludeColumn_ } from "../../services/relationalMasterPlTimeService.js";
 import { readTypedOrGridKeyInfo } from "../../services/nativeConnectorUtils.js";
 import { extractQuarantinedNamesFromGrid } from "../../services/plQuarantineService.js";
@@ -304,5 +309,238 @@ export function runTests(test) {
     assert.ok(wdSrc.includes("phase12_stage5_master_automators_integrity"));
     const notifSrc = fs.readFileSync(path.join(ROOT, "services/dailyAlertsNotifier.js"), "utf8");
     assert.ok(notifSrc.includes("Master ingestion, comparisons & automators"));
+  });
+
+  test("Cat174.7: parseCrmDealsFromGrids avoids row-gap shift, synthesizers preserve numeric/N/A/blank rows, and Watchdog catches drift", async () => {
+    // 1. DataFromCRM with deleted Row 6 gap + compacted CRMList must match by ID, never r + 2
+    const dataFromCrmGrid = [
+      ["ID", "Name", "Description", "Client (Party)", "Status (Milestone)", "Value", "Currency", "Probability %"],
+      [20793397, "Workshop 2", "Workshop 2 desc", "Bentry Infrastructure", "New", 5000, "GBP", "10%"],
+      [], // deleted row gap
+      [20793453, "Additional work", "Proactive work", "Bentry Infrastructure", "Won", 2400, "GBP", "100%"],
+      [20985599, "Events 2027", "Planning events", "SpecterOps", "Meeting", 60000, "GBP", "30%"],
+    ];
+    const crmListGrid = [
+      [],
+      [],
+      [],
+      ["Bentry Infrastructure", "Workshop 2 desc", "20793397", 5000, 0, "46356", "46417", 0.1, "New", "Project", "", "", ""],
+      ["Bentry Infrastructure", "Proactive work", "20793453", 2400, 0, "46326", "46387", 1, "Won", "Project", "", "", ""],
+      ["SpecterOps", "Planning events", "20985599", 60000, 0, "46398", "46457", 0.3, "Meeting", "Project", "", "", ""],
+    ];
+    const parsedCrm = parseCrmDealsFromGrids({
+      clientId: "c1",
+      clientName: "The Anteroom",
+      dataFromCrmGrid,
+      crmListGrid,
+    });
+    assert.equal(parsedCrm.rows.length, 3);
+    assert.equal(parsedCrm.rows[1].external_id, "20793453");
+    assert.equal(parsedCrm.rows[1].project_code, "20793453");
+    assert.equal(parsedCrm.rows[1].revenue, 2400);
+    assert.equal(parsedCrm.rows[2].external_id, "20985599");
+    assert.equal(parsedCrm.rows[2].project_code, "20985599");
+    assert.equal(parsedCrm.rows[2].revenue, 60000);
+
+    // 2. synthesizeDirectCostRow must NOT overwrite numeric Amount Due/Paid with ACCPAY/UUID on legacy 14-col jnl_headers
+    const legacy14Headers = [
+      "Date", "Description", "Net (Excl VAT)", "VAT", "Gross (Incl VAT)", "Reference",
+      "Account Name", "Status", "Transaction ID", "Date Paid", "Currency Code",
+      "Currency Rate", "SourceType", "Source ID",
+    ];
+    const dirRaw15 = [
+      46360, "Subcontractor", 3412.5, 0, 3412.5, "5", "321 - Subcontractors", "AUTHORISED",
+      "923421a8-b0b6-4db0-a766-58c3404ae946", "", "GBP", 1, 3412.5, 0, 46375,
+    ];
+    const synthDir = synthesizeDirectCostRow(
+      {
+        txn_date: "46360",
+        description: "Subcontractor",
+        net_amount: 3412.5,
+        vat_amount: 0,
+        gross_amount: 3412.5,
+        reference: "5",
+        account_name: "321 - Subcontractors",
+        status: "AUTHORISED",
+        external_id: "923421a8-b0b6-4db0-a766-58c3404ae946",
+        paid_date: "",
+        currency_code: "GBP",
+        currency_rate: 1,
+        amount_due: 3412.5,
+        amount_paid: 0,
+        due_date: "46375",
+        source_type: "ACCPAY",
+        source_id: "e662ec48-6ed0-41ec-854c-957004458f47",
+        raw_row: dirRaw15,
+      },
+      legacy14Headers
+    );
+    assert.equal(synthDir[12], 3412.5);
+    assert.equal(synthDir[13], 0);
+    assert.equal(synthDir[14], 46375);
+
+    // 3. synthesizeTimeEntryRow preserves blank staff_config rows and "N/A" cost markers
+    const blankStaff = synthesizeTimeEntryRow({
+      entry_kind: "staff_config",
+      staff_name: "",
+      fte: 1,
+      util_target_pct: 0,
+      days_pattern: "",
+      is_included: true,
+      raw_row: ["", "", "", "", ""],
+    });
+    assert.deepEqual(blankStaff, ["", "", "", "", ""]);
+
+    const projHeaders = [
+      "Month", "Project Name", "Client", "Status", "Hours Logged", "Budget Hours",
+      "Value Logged", "Budget", "Visibility", "Cost Billable", "Cost Non-Billable",
+    ];
+    const synthProj = synthesizeTimeEntryRow(
+      {
+        entry_kind: "project_month",
+        month_date: "2026-10",
+        job_label: "Website",
+        client_label: "Acme",
+        status: "Active",
+        hours_logged: 10,
+        budget_hours: 0,
+        billable_amount: 1000,
+        budget_amount: 0,
+        visibility: "Public",
+        billable_cost: 0,
+        non_billable_cost: 0,
+        raw_row: ["2026-10", "Website", "Acme", "Active", 10, 0, 1000, 0, "Public", "N/A", "N/A"],
+      },
+      projHeaders
+    );
+    assert.equal(synthProj[9], "N/A");
+    assert.equal(synthProj[10], "N/A");
+
+    // 4. Watchdog Check #24 catches both synthesizerDriftCount and misalignedCrmDealsCount
+    const mockTables = {
+      clients: [{ id: "c1", client_name: "Drift Co", status: "Active", metadata: {} }],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      accounting_pl_lines: [
+        {
+          id: "pl-1",
+          client_id: "c1",
+          source_tab: "PLFromApp",
+          account_name: "Corrupted Name",
+          monthly_amounts: [999],
+          raw_row: ["Original Name", 100],
+        },
+      ],
+      crm_deals_raw: [
+        {
+          id: "crm-1",
+          client_id: "c1",
+          sheet_row_num: 7,
+          external_id: "20793397",
+          company_name: "Bentry Infrastructure",
+          deal_name: "Proactive work",
+          project_code: "20793453",
+          revenue: 60000,
+          likelihood: "0.3",
+          status: "New",
+          crm_list_row: ["Bentry Infrastructure", "Proactive work", "20793453", 60000],
+          raw_row: [20793397, "Workshop 2", "Workshop 2 desc", "Bentry Infrastructure", "New", 5000],
+        },
+      ],
+      time_entries_raw: [],
+      pulse_discrepancies: [],
+      pulse_jobs: [],
+      tenant_key_info: [
+        {
+          client_id: "c1",
+          connector_state: {
+            crm_raw_headers: ["ID", "Name", "Description", "Client (Party)", "Status (Milestone)", "Value"],
+          },
+        },
+      ],
+    };
+    const makeBuilder = (table) => {
+      const rows = [...(mockTables[table] || [])];
+      const q = {
+        select: () => q,
+        order: () => q,
+        range: async (from, to) => ({ data: rows.slice(from, to + 1), error: null }),
+        then: (resolve, reject) => Promise.resolve({ data: rows, error: null }).then(resolve, reject),
+      };
+      return q;
+    };
+    const wdRes = await auditPhase12Stage5MasterAndAutomatorsIntegrity({
+      supabase: { from: makeBuilder },
+    });
+    assert.equal(wdRes.ok, false);
+    assert.ok(wdRes.summary.synthesizerDriftCount >= 1);
+    assert.equal(wdRes.summary.misalignedCrmDealsCount, 1);
+
+    // 5. eomNarrativeService respects QuickBooks sign convention
+    const narrSrc = fs.readFileSync(path.join(ROOT, "services/eomNarrativeService.js"), "utf8");
+    assert.ok(narrSrc.includes("const isQbPeriod = /quickbooks/i.test("));
+    assert.ok(narrSrc.includes("(Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)"));
+  });
+
+  test("Cat174.8: bankAccountMatchHelpers prioritizes Xero accountId, prevents ID conflicts, and preserves legacy rows", () => {
+    // 1. Xero accountId wins even after complete account rename
+    const idRec = reconcileConfiguredAndSavedBankAccounts({
+      configuredAccounts: [{ id: "xero-1", name: "Renamed Primary Bank", accountRole: "operating" }],
+      savedAccounts: [{ accountId: "xero-1", name: "Old Name", amount: 1234.56 }],
+    });
+    assert.equal(idRec.matchedRows[0].hasSavedAmount, true);
+    assert.equal(idRec.matchedRows[0].amount, 1234.56);
+    assert.equal(idRec.unmatchedSavedRows.length, 0);
+
+    // 2. Conflicting non-empty accountIds NEVER match even when names are identical
+    const conflictRec = reconcileConfiguredAndSavedBankAccounts({
+      configuredAccounts: [{ id: "xero-a", name: "Current Account", accountRole: "operating" }],
+      savedAccounts: [{ accountId: "xero-b", name: "Current Account", amount: 500 }],
+    });
+    assert.equal(conflictRec.matchedRows[0].hasSavedAmount, false);
+    assert.equal(conflictRec.unmatchedSavedRows.length, 1);
+    assert.equal(conflictRec.unmatchedSavedRows[0].amount, 500);
+
+    // 3. Eleven 2026-11 legacy blank-ID scenario
+    const elevenCfg = [
+      { id: "623235a6-d735-4693-b10d-026df419a1f1", name: "Tide Business Bank Account (Primary)", accountRole: "operating" },
+      { id: "c4b18784-a3e9-4019-a240-bff2740993eb", name: "Revolut Business", accountRole: "operating" },
+      { id: "83c51ebb-e5b0-4e05-a71a-29a20f6de311", name: "Virgin Money Business Savings", accountRole: "operating" },
+      { id: "0a978649-cc87-4fab-8071-592f9bcdb715", name: "Capital on Tap Account", accountRole: "tax_reserve" },
+    ];
+    const elevenSaved = [
+      { name: "Tide Business Account (Primary)", accountId: "", amount: 26782.63 },
+      { name: "Revolut Business", accountId: "", amount: 51023.55 },
+      { name: "High interest savings for cash overflow (not yet set up!)", accountId: "", amount: 30000 },
+    ];
+    const elevenRec = reconcileConfiguredAndSavedBankAccounts({
+      configuredAccounts: elevenCfg,
+      savedAccounts: elevenSaved,
+    });
+    assert.equal(elevenRec.matchedRows[0].amount, 26782.63);
+    assert.equal(elevenRec.matchedRows[1].amount, 51023.55);
+    assert.equal(elevenRec.matchedRows[2].hasSavedAmount, false);
+    assert.equal(elevenRec.matchedRows[3].hasSavedAmount, false);
+    assert.equal(elevenRec.unmatchedSavedRows.length, 1);
+    assert.equal(elevenRec.unmatchedSavedRows[0].amount, 30000);
+
+    // 4. Single operating account legacy blank-ID fallback ("Main", "Balance", "HSBC")
+    const singleRec = reconcileConfiguredAndSavedBankAccounts({
+      configuredAccounts: [
+        { id: "acc-1", name: "Starling Bank", accountRole: "operating" },
+        { id: "acc-tax", name: "Tax Pot", accountRole: "tax_reserve" },
+      ],
+      savedAccounts: [{ name: "Main", accountId: "", amount: 20117.57 }],
+    });
+    assert.equal(singleRec.matchedRows[0].amount, 20117.57);
+    assert.equal(singleRec.matchedRows[1].hasSavedAmount, false);
+    assert.equal(singleRec.unmatchedSavedRows.length, 0);
+
+    // 5. enrichBreakdownAccountsWithConfiguredIds stamps Xero accountId and accountRole
+    const enriched = enrichBreakdownAccountsWithConfiguredIds(elevenSaved, elevenCfg);
+    assert.equal(enriched[0].accountId, "623235a6-d735-4693-b10d-026df419a1f1");
+    assert.equal(enriched[0].accountRole, "operating");
+    assert.equal(enriched[1].accountId, "c4b18784-a3e9-4019-a240-bff2740993eb");
+    assert.equal(enriched[2].accountId, "");
   });
 }

@@ -1017,10 +1017,13 @@ export async function fetchOverheadTransactionContext_(sheets, {
         if (supabase && sbCtx?.clientId) {
           const periodRes = await supabase
             .from("bank_recon_periods")
-            .select("id, month_key, is_complete")
+            .select("id, month_key, is_complete, platform_tag, accounting_platform")
             .eq("client_id", sbCtx.clientId)
             .eq("month_key", yyMm)
             .maybeSingle();
+          const isQbPeriod = /quickbooks/i.test(
+            String(periodRes?.data?.platform_tag || periodRes?.data?.accounting_platform || "")
+          );
           const reconItems = [];
           const PAGE = 1000;
           for (let from = 0; ; from += PAGE) {
@@ -1059,7 +1062,9 @@ export async function fetchOverheadTransactionContext_(sheets, {
             const merge_ = (typedVal, rawVal, isDateCol = false) =>
               pickTypedOverRawValue({ typedVal, rawVal, hasRaw: rawVal !== "" && rawVal !== undefined && rawVal !== null, isDateCol });
             if (it.item_type === "unreconciled" && r0 >= 3) {
-              const signedAmt = (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
+              const signedAmt = isQbPeriod
+                ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+                : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
               const vals = [
                 raw[0] ?? "",
                 raw[1] ?? "",

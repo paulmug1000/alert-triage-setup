@@ -6,6 +6,7 @@ import Skeleton from "./Skeleton";
 import { useEoM } from "../hooks/useEoM";
 import { useTools } from "../hooks/useTools";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
@@ -225,6 +226,9 @@ export default function ToolsView({
   const [eomCashBatchSaving, setEomCashBatchSaving] = useState(false);
   const [eomCashAccountsReady, setEomCashAccountsReady] = useState(false);
   const [eomCashClientFetching, setEomCashClientFetching] = useState({});
+  const [eomSavedBreakdownsByMonth, setEomSavedBreakdownsByMonth] = useState({});
+  const [eomCashLegacyAccountMeta, setEomCashLegacyAccountMeta] = useState({});
+  const eomCashEntryDirtyRef = useRef(false);
   const eomCashInFlightRef = useRef(new Set());
   const eomCashMonthRef = useRef(eomCashMonthKey);
 
@@ -546,7 +550,17 @@ export default function ToolsView({
       body: JSON.stringify({ action: "eom_get_cash_balance_progress", monthKey: eomCashMonthKey })
     })
       .then(r => r.json())
-      .then(d => { if (d.success) setEomCashCompletedClients(d.completedClients || []); })
+      .then(d => {
+        if (d.success) {
+          setEomCashCompletedClients(d.completedClients || []);
+          if (d.savedBreakdownsByClient && typeof d.savedBreakdownsByClient === "object") {
+            setEomSavedBreakdownsByMonth((prev) => ({
+              ...prev,
+              [eomCashMonthKey]: d.savedBreakdownsByClient,
+            }));
+          }
+        }
+      })
       .catch(e => console.error("eom_get_cash_balance_progress error:", e))
       .finally(() => setEomCashProgressLoading(false));
   }, [eomCashMonthKey, eomCashPendingClient, eomSubView, setEomCashCompletedClients, setEomCashProgressLoading]);
@@ -677,27 +691,79 @@ export default function ToolsView({
     fetchLiveBankAccounts({ showLoading: true });
   };
 
-  const setupEntryForClient = useCallback((clientName) => {
-    setEomCashEntryClient(clientName);
-    const accounts = (eomBankAccountsByClient && eomBankAccountsByClient[clientName]) || [];
+  const buildInitialEomCashEntryAmounts = useCallback((clientName, monthKey) => {
+    const rawDetails = (eomBankAccountDetailsByClient && eomBankAccountDetailsByClient[clientName]) || [];
+    const accountNames = (eomBankAccountsByClient && eomBankAccountsByClient[clientName]) || [];
     const fetched = eomCashAutofetchResults?.[clientName] || null;
     const fetchedAccounts = Array.isArray(fetched?.accounts) ? fetched.accounts.filter((a) => a.included) : [];
-    const blank = {};
-    if (accounts.length > 0) {
-      accounts.forEach((a) => {
-        blank[a] = "";
+    const configuredDetails =
+      rawDetails.length > 0
+        ? rawDetails
+        : accountNames.length > 0
+          ? accountNames.map((n) => ({ name: n, id: "" }))
+          : fetchedAccounts.map((fa) => ({ name: fa.accountName || "Balance", id: fa.accountId || "" }));
+
+    const savedEntry = eomSavedBreakdownsByMonth?.[monthKey]?.[clientName] || null;
+    const savedAccounts =
+      Array.isArray(savedEntry?.accounts) && savedEntry.accounts.length > 0
+        ? savedEntry.accounts
+        : Array.isArray(fetched?.pulseAccounts) && fetched.pulseAccounts.length > 0
+          ? fetched.pulseAccounts
+          : [];
+    const fallbackNum =
+      savedEntry?.fallbackCellNumericValue !== null && savedEntry?.fallbackCellNumericValue !== undefined
+        ? savedEntry.fallbackCellNumericValue
+        : fetched?.hasPulseClosingBalance && fetched?.pulseClosingTotal !== null && fetched?.pulseClosingTotal !== undefined
+          ? fetched.pulseClosingTotal
+          : null;
+
+    const initial = {};
+    const legacyMeta = {};
+    if (configuredDetails.length > 0) {
+      const rec = reconcileConfiguredAndSavedBankAccounts({
+        configuredAccounts: configuredDetails,
+        savedAccounts,
+        singleCellFallbackAmount: fallbackNum,
       });
-    } else if (fetchedAccounts.length > 0) {
-      fetchedAccounts.forEach((fa) => {
-        blank[fa.accountName || "Balance"] = "";
+      rec.matchedRows.forEach((row) => {
+        initial[row.name] =
+          row.hasSavedAmount && row.amount !== null && row.amount !== undefined
+            ? String(row.amount)
+            : "";
+      });
+      rec.unmatchedSavedRows.forEach((legacyRow) => {
+        initial[legacyRow.name] = String(legacyRow.amount ?? "");
+        legacyMeta[legacyRow.name] = {
+          accountId: legacyRow.accountId || "",
+          accountRole: legacyRow.accountRole || "operating",
+          isLegacyUnmatched: true,
+        };
+      });
+    } else if (savedAccounts.length > 0) {
+      savedAccounts.forEach((sa) => {
+        const nm = String(sa?.name || "Balance").trim() || "Balance";
+        initial[nm] = sa?.amount !== null && sa?.amount !== undefined ? String(sa.amount) : "";
+        legacyMeta[nm] = {
+          accountId: sa?.accountId || "",
+          accountRole: sa?.accountRole || "operating",
+          isLegacyUnmatched: true,
+        };
       });
     } else {
-      blank["Balance"] = "";
+      initial["Balance"] = fallbackNum !== null && fallbackNum !== undefined ? String(fallbackNum) : "";
     }
-    setEomCashEntryAmounts(blank);
+    return { initial, legacyMeta };
+  }, [eomBankAccountDetailsByClient, eomBankAccountsByClient, eomCashAutofetchResults, eomSavedBreakdownsByMonth]);
+
+  const setupEntryForClient = useCallback((clientName) => {
+    setEomCashEntryClient(clientName);
+    eomCashEntryDirtyRef.current = false;
+    const { initial, legacyMeta } = buildInitialEomCashEntryAmounts(clientName, eomCashMonthKey);
+    setEomCashEntryAmounts(initial);
+    setEomCashLegacyAccountMeta(legacyMeta);
     setEomCashSaveStatus("idle");
     setEomCashSaveError("");
-  }, [eomBankAccountsByClient, eomCashAutofetchResults, setEomCashEntryAmounts, setEomCashEntryClient, setEomCashSaveError, setEomCashSaveStatus]);
+  }, [buildInitialEomCashEntryAmounts, eomCashMonthKey, setEomCashEntryAmounts, setEomCashEntryClient, setEomCashSaveError, setEomCashSaveStatus]);
 
   const fetchSingleClientCashBalance = useCallback(async (clientName, monthKey, { force = false } = {}) => {
     if (!clientName || !monthKey || isReadOnly) return;
@@ -951,6 +1017,20 @@ export default function ToolsView({
           break;
         }
         setEomCashCompletedClients((prev) => Array.from(new Set([...(prev || []), client.clientName])));
+        setEomSavedBreakdownsByMonth((prev) => ({
+          ...prev,
+          [eomCashMonthKey]: {
+            ...(prev[eomCashMonthKey] || {}),
+            [client.clientName]: {
+              monthKey: eomCashMonthKey,
+              total: bankBreakdown.reduce((s, b) => s + (Number(b.amount) || 0), 0),
+              accounts: bankBreakdown,
+              source: "eom_cash_balance",
+              updatedAt: new Date().toISOString(),
+              fallbackCellNumericValue: null,
+            },
+          },
+        }));
         const completedTaskId = d.completedTaskId;
         setEomStatusOverrides((prev) => {
           const matchingTasks = (eomAllTasks || []).filter(
@@ -1030,12 +1110,25 @@ export default function ToolsView({
   useEffect(() => {
     if (eomSubView !== "cash") return;
     if (eomCashSubView !== "single" && eomCashSubView !== "flow") return;
-    if (!eomCashEntryClient) return;
+    if (!eomCashEntryClient || eomCashEntryDirtyRef.current) return;
+    const savedEntry = eomSavedBreakdownsByMonth?.[eomCashMonthKey]?.[eomCashEntryClient] || null;
+    const fetched = eomCashAutofetchResults?.[eomCashEntryClient] || null;
+    const hasSavedAccounts = Array.isArray(savedEntry?.accounts) && savedEntry.accounts.length > 0;
+    const hasPulseAccounts = Array.isArray(fetched?.pulseAccounts) && fetched.pulseAccounts.length > 0;
+    const hasFallbackVal =
+      (savedEntry?.fallbackCellNumericValue !== null && savedEntry?.fallbackCellNumericValue !== undefined) ||
+      Boolean(fetched?.hasPulseClosingBalance && fetched?.pulseClosingTotal !== null && fetched?.pulseClosingTotal !== undefined);
+    const hasAnyEntered = Object.values(eomCashEntryAmounts || {}).some((v) => String(v ?? "").trim() !== "");
+    if (!hasAnyEntered && (hasSavedAccounts || hasPulseAccounts || hasFallbackVal)) {
+      const { initial, legacyMeta } = buildInitialEomCashEntryAmounts(eomCashEntryClient, eomCashMonthKey);
+      setEomCashEntryAmounts(initial);
+      setEomCashLegacyAccountMeta(legacyMeta);
+      return;
+    }
     const configured = (eomBankAccountsByClient && eomBankAccountsByClient[eomCashEntryClient]) || [];
     if (configured.length > 0) return;
     const keys = Object.keys(eomCashEntryAmounts || {});
     if (!(keys.length === 1 && keys[0] === "Balance" && eomCashEntryAmounts.Balance === "")) return;
-    const fetched = eomCashAutofetchResults?.[eomCashEntryClient];
     const included = Array.isArray(fetched?.accounts) ? fetched.accounts.filter((a) => a.included) : [];
     if (included.length === 0) return;
     const nextBlank = {};
@@ -1044,11 +1137,14 @@ export default function ToolsView({
     });
     setEomCashEntryAmounts(nextBlank);
   }, [
+    buildInitialEomCashEntryAmounts,
     eomBankAccountsByClient,
     eomCashAutofetchResults,
     eomCashEntryAmounts,
     eomCashEntryClient,
+    eomCashMonthKey,
     eomCashSubView,
+    eomSavedBreakdownsByMonth,
     eomSubView,
     setEomCashEntryAmounts,
   ]);
@@ -1065,14 +1161,21 @@ export default function ToolsView({
     if (!client) return;
     const amounts = Object.values(eomCashEntryAmounts);
     const detailsForClient = (eomBankAccountDetailsByClient && eomBankAccountDetailsByClient[eomCashEntryClient]) || [];
+    const fetchedForSave = eomCashAutofetchResults?.[eomCashEntryClient] || null;
+    const fetchedAccountsForSave = Array.isArray(fetchedForSave?.accounts) ? fetchedForSave.accounts : [];
     const bankBreakdown = Object.entries(eomCashEntryAmounts).map(([name, val]) => {
       const detailMatch = detailsForClient.find(
         (d) => String(d?.name || "").trim().toLowerCase() === String(name || "").trim().toLowerCase()
       );
+      const legacyInfo = eomCashLegacyAccountMeta?.[name] || null;
+      const fetchedMatch = matchFetchedAccount(name, detailsForClient, fetchedAccountsForSave);
+      const resolvedAccountId =
+        String(detailMatch?.id || detailMatch?.accountId || legacyInfo?.accountId || fetchedMatch?.accountId || "").trim();
+      const resolvedRole = detailMatch?.accountRole || legacyInfo?.accountRole || "";
       return {
         name,
-        ...(detailMatch?.id ? { accountId: detailMatch.id } : {}),
-        ...(detailMatch?.accountRole ? { accountRole: detailMatch.accountRole } : {}),
+        ...(resolvedAccountId ? { accountId: resolvedAccountId } : {}),
+        ...(resolvedRole ? { accountRole: resolvedRole } : {}),
         amount: val === "" || val === null || val === undefined ? 0 : parseFloat(val) || 0,
       };
     });
@@ -1091,7 +1194,22 @@ export default function ToolsView({
       .then(r => r.json())
       .then(d => {
         if (!d.success) { setEomCashSaveStatus("error"); setEomCashSaveError(d.error || "Failed to save"); return; }
-        setEomCashCompletedClients(prev => [...(prev || []), savedClientName]);
+        eomCashEntryDirtyRef.current = false;
+        setEomCashCompletedClients(prev => Array.from(new Set([...(prev || []), savedClientName])));
+        setEomSavedBreakdownsByMonth((prev) => ({
+          ...prev,
+          [savedMonthKey]: {
+            ...(prev[savedMonthKey] || {}),
+            [savedClientName]: {
+              monthKey: savedMonthKey,
+              total: bankBreakdown.reduce((s, b) => s + (Number(b.amount) || 0), 0),
+              accounts: bankBreakdown,
+              source: "eom_cash_balance",
+              updatedAt: new Date().toISOString(),
+              fallbackCellNumericValue: null,
+            },
+          },
+        }));
 
         // Optimistically mark the task as done for this client in eomStatusOverrides
         const completedTaskId = d.completedTaskId;
@@ -4387,6 +4505,7 @@ export default function ToolsView({
         const verifiedMatchedCount = Object.values(matchedByAccount).filter((info) => info.isVerifiedReconciled).length;
         const unverifiedMatchedCount = matchedCount - verifiedMatchedCount;
         const handleApplyAllFromAccounting = () => {
+          eomCashEntryDirtyRef.current = true;
           setEomCashEntryAmounts((prev) => {
             const next = { ...prev };
             Object.entries(matchedByAccount).forEach(([accName, info]) => {
@@ -4543,6 +4662,7 @@ export default function ToolsView({
 
               {accounts.map(accountName => {
                 const matchedInfo = matchedByAccount[accountName] || null;
+                const isLegacyUnmatched = Boolean(eomCashLegacyAccountMeta?.[accountName]?.isLegacyUnmatched);
                 const currentRaw = eomCashEntryAmounts[accountName];
                 const currentNum = parseFloat(currentRaw);
                 const hasEnteredNum = String(currentRaw ?? "").trim() !== "" && Number.isFinite(currentNum);
@@ -4584,6 +4704,50 @@ export default function ToolsView({
                             Tax reserve
                           </span>
                         )}
+                        {isLegacyUnmatched && (
+                          <>
+                            <span
+                              style={{
+                                padding: "1px 7px",
+                                borderRadius: "999px",
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                                background: "#f1f5f9",
+                                color: "#475569",
+                                border: "1px solid #cbd5e1",
+                              }}
+                            >
+                              Previously saved
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                eomCashEntryDirtyRef.current = true;
+                                setEomCashEntryAmounts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[accountName];
+                                  return next;
+                                });
+                                setEomCashLegacyAccountMeta((prev) => {
+                                  const next = { ...prev };
+                                  delete next[accountName];
+                                  return next;
+                                });
+                              }}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                padding: "0 4px",
+                                color: "#b91c1c",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </>
+                        )}
                         {matchedInfo && toolLabel && (
                           <span
                             style={{
@@ -4611,7 +4775,10 @@ export default function ToolsView({
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                           <button
                             type="button"
-                            onClick={() => setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.primaryVal) }))}
+                            onClick={() => {
+                              eomCashEntryDirtyRef.current = true;
+                              setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.primaryVal) }));
+                            }}
                             style={{
                               padding: "2px 9px",
                               borderRadius: "999px",
@@ -4638,7 +4805,10 @@ export default function ToolsView({
                           {matchedInfo.hasDiffLedger && (
                             <button
                               type="button"
-                              onClick={() => setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.ledgerVal) }))}
+                              onClick={() => {
+                                eomCashEntryDirtyRef.current = true;
+                                setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.ledgerVal) }));
+                              }}
                               style={{
                                 padding: "2px 8px",
                                 borderRadius: "999px",
@@ -4659,7 +4829,10 @@ export default function ToolsView({
                       ) : null)}
                     </div>
                     <input type="number" step="0.01" value={eomCashEntryAmounts[accountName]}
-                      onChange={e => setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: e.target.value }))}
+                      onChange={e => {
+                        eomCashEntryDirtyRef.current = true;
+                        setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: e.target.value }));
+                      }}
                       placeholder="0.00"
                       style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
                     {enteredVsLedgerDiff !== null && toolLabel && (

@@ -45,6 +45,14 @@ import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_ } from "./apiErrorTelemetryService.js";
 import { verifyClientCashflowInvariants } from "./cashflowInvariantsService.js";
 import { SYSTEM_VERSION } from "../config/version.js";
+import {
+  synthesizeAccountingInvoiceRow,
+  synthesizeDirectCostRow,
+  synthesizePlLineRow,
+  synthesizeCrmDealRow,
+  synthesizeTimeEntryRow,
+} from "./relationalMasterService.js";
+import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -2301,7 +2309,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   const sb = sbOverride || getSupabaseAdmin();
   if (!sbOverride) await ensureRedisConnected().catch(() => { });
 
-  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, api500State] = await Promise.all([
+  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, crmAutoLogRes, api500State] = await Promise.all([
     redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
     redisClient?.isOpen ? redisClient.get(PMA_TRIAGE_REFRESH_STATUS_KEY).catch(() => null) : Promise.resolve(null),
     sb
@@ -2340,6 +2348,17 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
         .gte("executed_at", new Date(now - 2 * 3600 * 1000).toISOString())
         .order("executed_at", { ascending: false })
         .limit(200)
+      : Promise.resolve({ data: [] }),
+    sb
+      ? Promise.resolve(
+          sb
+            .from("pulse_automation_logs")
+            .select("client_name, logged_at, category, summary, details")
+            .eq("category", "CRM")
+            .gte("logged_at", new Date(now - 12 * 3600 * 1000).toISOString())
+            .order("logged_at", { ascending: false })
+            .limit(200)
+        ).catch(() => ({ data: [] }))
       : Promise.resolve({ data: [] }),
     readApi500TelemetryState().catch(() => ({ events: [], ackedAtMs: 0 })),
   ]);
@@ -3420,10 +3439,47 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
           if (Number(p.invalidDiscrepancyCount) > 0) {
             parts.push(`invalidDisc=${p.invalidDiscrepancyCount}`);
           }
+          if (Number(p.synthesizerDriftCount) > 0) {
+            parts.push(`synthDrift=${p.synthesizerDriftCount}`);
+          }
+          if (Number(p.misalignedCrmDealsCount) > 0) {
+            parts.push(`crmAlignDrift=${p.misalignedCrmDealsCount}`);
+          }
           return `${p.clientName}: ${parts.join(", ")}`;
         })
         .join("; "),
     });
+  }
+
+  // 24b. Unchanged-pull CRM mutation loop guard (detects row-shift conveyor-belt loops)
+  if (globalControls.automationsEnabled && Array.isArray(crmAutoLogRes?.data) && crmAutoLogRes.data.length > 0) {
+    const loopCountsByClient = new Map();
+    for (const logRow of crmAutoLogRes.data) {
+      const cName = String(logRow?.client_name || "").trim();
+      const cKey = cName.toLowerCase();
+      if (!cKey || isTestWatchdogClient_(cName) || !liveClientNames.has(cKey)) continue;
+      const details = String(logRow?.details || "");
+      if (!/No new or updated opportunities/i.test(details)) continue;
+      const createdConf = /Created New Confirmed Job:/i.test(details);
+      const updatedPipeCount = (details.match(/Updated Pipeline:/gi) || []).length;
+      if (createdConf || updatedPipeCount >= 3) {
+        loopCountsByClient.set(cName, (loopCountsByClient.get(cName) || 0) + 1);
+      }
+    }
+    const loopingClients = [...loopCountsByClient.entries()].filter(([, cnt]) => cnt >= 2);
+    if (loopingClients.length > 0) {
+      issues.push({
+        id: "crm_unchanged_pull_mutation_loop",
+        severity: "critical",
+        immediateEmail: true,
+        needsEmail: true,
+        title: `Repeated CRM mutations on unchanged pulls (${loopingClients.length} client(s))`,
+        detail: loopingClients
+          .slice(0, 5)
+          .map(([cName, cnt]) => `${cName} (${cnt} runs in 12h)`)
+          .join("; "),
+      });
+    }
   }
 
   // 25. Phase 12 Stage 6 bank recon & cashflow recon integrity
@@ -4031,6 +4087,8 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
         typedCreditNoteMetaCount: 0,
         missingTypedCreditNoteMetaCount: 0,
         invalidDiscrepancyCount: 0,
+        synthesizerDriftCount: 0,
+        misalignedCrmDealsCount: 0,
         timeCompStaffCount: 0,
         overflowTimeCompClientsCount: 0,
         overflowJobsCompClientsCount: 0,
@@ -4056,10 +4114,25 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
     return out;
   };
 
-  const [clRes, invRows, timeRows, discRows, jobRows, tkiRes] = await Promise.all([
+  const [clRes, invRows, dirRows, plRows, crmRows, timeRows, discRows, jobRows, tkiRes] = await Promise.all([
     sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
-    fetchAll_("accounting_invoices", "id, client_id, credit_note_meta, raw_row"),
-    fetchAll_("time_entries_raw", "id, client_id, entry_kind, sheet_row_num, staff_name"),
+    fetchAll_(
+      "accounting_invoices",
+      "id, client_id, record_kind, external_id, invoice_number, contact_name, description, reference, issue_date, due_date, fully_paid_date, sent_to_contact, status, invoice_type, sub_total, tax_total, total, amount_paid, amount_due, currency_code, currency_rate, recharged_amount, draft_amount, line_items, credit_note_meta, raw_row"
+    ),
+    fetchAll_(
+      "accounting_direct_costs",
+      "id, client_id, external_id, txn_date, due_date, paid_date, supplier_name, description, account_name, net_amount, vat_amount, gross_amount, amount_due, amount_paid, status, reference, currency_code, currency_rate, source_type, source_id, raw_row"
+    ),
+    fetchAll_("accounting_pl_lines", "id, client_id, source_tab, account_name, monthly_amounts, raw_row"),
+    fetchAll_(
+      "crm_deals_raw",
+      "id, client_id, sheet_row_num, external_id, company_name, deal_name, project_code, revenue, likelihood, status, crm_list_row, raw_row"
+    ),
+    fetchAll_(
+      "time_entries_raw",
+      "id, client_id, entry_kind, sheet_row_num, month_date, staff_name, client_label, job_label, total_hours, hours_logged, billable_amount, billable_cost, non_billable_cost, budget_hours, budget_amount, status, visibility, fte, util_target_pct, days_pattern, is_included, monthly_overrides, raw_row"
+    ),
     fetchAll_("pulse_discrepancies", "id, client_id, domain, side, row_index"),
     fetchAll_("pulse_jobs", "id, client_id, tab_type"),
     sb.from("tenant_key_info").select("client_id, connector_state"),
@@ -4067,6 +4140,79 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
   if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
   const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
   const activeById = new Map(activeClients.map((c) => [c.id, c]));
+  const connStateByClient = new Map();
+  for (const t of tkiRes?.data || []) {
+    if (t?.client_id && t?.connector_state && typeof t.connector_state === "object") {
+      connStateByClient.set(t.client_id, t.connector_state);
+    }
+  }
+
+  const canonicalizeJson_ = (v) => {
+    if (Array.isArray(v)) return v.map(canonicalizeJson_);
+    if (v && typeof v === "object") {
+      const sorted = {};
+      for (const k of Object.keys(v).sort()) sorted[k] = canonicalizeJson_(v[k]);
+      return sorted;
+    }
+    return v;
+  };
+  const isCellEquiv_ = (rawVal, synthVal) => {
+    if ((rawVal === null || rawVal === undefined || rawVal === "") && (synthVal === null || synthVal === undefined || synthVal === "")) {
+      return true;
+    }
+    if (typeof rawVal === "boolean" || typeof synthVal === "boolean") {
+      return String(rawVal).trim().toLowerCase() === String(synthVal).trim().toLowerCase();
+    }
+    const rs = String(rawVal ?? "").trim();
+    const ss = String(synthVal ?? "").trim();
+    if (rs === ss) return true;
+    if ((rs.startsWith("{") && ss.startsWith("{")) || (rs.startsWith("[") && ss.startsWith("["))) {
+      try {
+        return JSON.stringify(canonicalizeJson_(JSON.parse(rs))) === JSON.stringify(canonicalizeJson_(JSON.parse(ss)));
+      } catch {
+        // fall through
+      }
+    }
+    const rClean = rs.replace(/[£$€,\s]/g, "");
+    const sClean = ss.replace(/[£$€,\s]/g, "");
+    if (/^[-+]?\d+(?:\.\d+)?%?$/.test(rClean) && /^[-+]?\d+(?:\.\d+)?%?$/.test(sClean)) {
+      const rn = rClean.endsWith("%") ? Number(rClean.slice(0, -1)) / 100 : Number(rClean);
+      const sn = sClean.endsWith("%") ? Number(sClean.slice(0, -1)) / 100 : Number(sClean);
+      if (Number.isFinite(rn) && Number.isFinite(sn) && Math.abs(rn - sn) <= 1e-4) return true;
+    }
+    const rSer = toSerialOrNull(rawVal);
+    const sSer = toSerialOrNull(synthVal);
+    if (rSer !== null && sSer !== null && Math.floor(rSer) === Math.floor(sSer)) return true;
+    return false;
+  };
+  const hasRowSynthDrift_ = (rawRow, synthRow, { isNamedStaffConfig = false, overridesObj = null } = {}) => {
+    const maxLen = Math.max(rawRow.length, synthRow.length);
+    for (let c = 0; c < maxLen; c++) {
+      if (isNamedStaffConfig && c === 4 && (rawRow[4] === undefined || rawRow[4] === null || rawRow[4] === "") && synthRow[4] === true) {
+        continue;
+      }
+      if (overridesObj && Object.prototype.hasOwnProperty.call(overridesObj, String(c))) {
+        continue;
+      }
+      if (!isCellEquiv_(rawRow[c], synthRow[c])) return true;
+    }
+    return false;
+  };
+  const normHdr_ = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const findHdrCol_ = (hdrs, cands) => {
+    if (!Array.isArray(hdrs)) return -1;
+    const normList = hdrs.map(normHdr_);
+    for (const c of cands) {
+      const idx = normList.indexOf(c);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+  const isUuidOrInt_ = (s) => /^\d+$/.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+  const isNonUniqueId_ = (s) => {
+    const u = String(s || "").trim().toUpperCase();
+    return !u || u === "UPDATE" || u === "IGNORE" || u === "<IGNORE>";
+  };
 
   const issuesByClient = new Map();
   const ensureIssueRec_ = (clientId) => {
@@ -4078,6 +4224,8 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
         clientName: cl.client_name,
         missingTypedCreditNoteMetaCount: 0,
         invalidDiscrepancyCount: 0,
+        synthesizerDriftCount: 0,
+        misalignedCrmDealsCount: 0,
       });
     }
     return issuesByClient.get(clientId);
@@ -4085,8 +4233,19 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
 
   let typedCreditNoteMetaCount = 0;
   let missingTypedCreditNoteMetaCount = 0;
+  let synthesizerDriftCount = 0;
+  let misalignedCrmDealsCount = 0;
   for (const inv of invRows) {
     if (!inv?.client_id || !activeById.has(inv.client_id)) continue;
+    if (Array.isArray(inv.raw_row) && inv.raw_row.length > 0) {
+      const cs = connStateByClient.get(inv.client_id) || {};
+      const hdrs = (inv.record_kind || "invoice") === "revenue_line" ? (cs.rev_headers || []) : (cs.inv_headers || []);
+      if (hasRowSynthDrift_(inv.raw_row, synthesizeAccountingInvoiceRow(inv, hdrs))) {
+        synthesizerDriftCount++;
+        const rec = ensureIssueRec_(inv.client_id);
+        if (rec) rec.synthesizerDriftCount++;
+      }
+    }
     const hasTyped =
       inv.credit_note_meta && typeof inv.credit_note_meta === "object" && Object.keys(inv.credit_note_meta).length > 0;
     if (hasTyped) {
@@ -4108,10 +4267,108 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
     }
   }
 
+  for (const dir of dirRows) {
+    if (!dir?.client_id || !activeById.has(dir.client_id)) continue;
+    if (Array.isArray(dir.raw_row) && dir.raw_row.length > 0) {
+      const cs = connStateByClient.get(dir.client_id) || {};
+      if (hasRowSynthDrift_(dir.raw_row, synthesizeDirectCostRow(dir, cs.jnl_headers || []))) {
+        synthesizerDriftCount++;
+        const rec = ensureIssueRec_(dir.client_id);
+        if (rec) rec.synthesizerDriftCount++;
+      }
+    }
+  }
+
+  for (const pl of plRows) {
+    if (!pl?.client_id || !activeById.has(pl.client_id)) continue;
+    if (Array.isArray(pl.raw_row) && pl.raw_row.length > 0) {
+      if (hasRowSynthDrift_(pl.raw_row, synthesizePlLineRow(pl))) {
+        synthesizerDriftCount++;
+        const rec = ensureIssueRec_(pl.client_id);
+        if (rec) rec.synthesizerDriftCount++;
+      }
+    }
+  }
+
+  for (const crm of crmRows) {
+    if (!crm?.client_id || !activeById.has(crm.client_id)) continue;
+    const cs = connStateByClient.get(crm.client_id) || {};
+    const crmHdrs = Array.isArray(cs.crm_raw_headers) ? cs.crm_raw_headers : [];
+    const hasRaw = Array.isArray(crm.raw_row) && crm.raw_row.some((v) => v !== "" && v !== null && v !== undefined);
+    if (hasRaw && hasRowSynthDrift_(crm.raw_row, synthesizeCrmDealRow(crm, crmHdrs))) {
+      synthesizerDriftCount++;
+      const rec = ensureIssueRec_(crm.client_id);
+      if (rec) rec.synthesizerDriftCount++;
+    }
+    const lr = Array.isArray(crm.crm_list_row) ? crm.crm_list_row : [];
+    const hasLr = lr.some((v) => v !== "" && v !== null && v !== undefined);
+    if (hasRaw && hasLr) {
+      let misaligned = false;
+      const dDeal = String(crm.deal_name ?? "").trim();
+      const dCode = String(crm.project_code ?? "").trim();
+      const lrDeal = String(lr[1] ?? "").trim();
+      const lrCode = String(lr[2] ?? "").trim();
+      const lrRev = Number(String(lr[3] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+      const dRev = Number(crm.revenue) || 0;
+      if ((dDeal !== lrDeal) || (dCode !== lrCode) || Math.abs(dRev - lrRev) > 0.01) {
+        misaligned = true;
+      }
+      const extId = String(crm.external_id ?? "").trim();
+      const lrExt = String(lr[13] ?? "").trim();
+      if (!misaligned && !isNonUniqueId_(extId) && !isNonUniqueId_(lrExt) && extId !== lrExt) {
+        misaligned = true;
+      }
+      const cId = findHdrCol_(crmHdrs, ["id", "opportunityid", "taskid", "dealid", "externalid"]);
+      if (!misaligned && cId >= 0) {
+        const rawId = String(crm.raw_row[cId] ?? "").trim();
+        if (
+          !isNonUniqueId_(rawId) &&
+          !isNonUniqueId_(lrCode) &&
+          isUuidOrInt_(rawId) &&
+          isUuidOrInt_(lrCode) &&
+          rawId.toLowerCase() !== lrCode.toLowerCase()
+        ) {
+          misaligned = true;
+        }
+      } else if (!misaligned && cId < 0) {
+        const cComp = findHdrCol_(crmHdrs, ["client", "company", "companyname", "clientname"]);
+        const cDeal = findHdrCol_(crmHdrs, ["job", "dealname", "name", "title", "projectname"]);
+        if (cComp >= 0 && cDeal >= 0) {
+          const rComp = String(crm.raw_row[cComp] ?? "").trim().toLowerCase();
+          const rDeal = String(crm.raw_row[cDeal] ?? "").trim().toLowerCase();
+          const lrComp = String(lr[0] ?? "").trim().toLowerCase();
+          if ((rComp && lrComp && rComp !== lrComp) || (rDeal && lrDeal && rDeal !== lrDeal.toLowerCase())) {
+            misaligned = true;
+          }
+        }
+      }
+      if (misaligned) {
+        misalignedCrmDealsCount++;
+        const rec = ensureIssueRec_(crm.client_id);
+        if (rec) rec.misalignedCrmDealsCount++;
+      }
+    }
+  }
+
   let timeCompStaffCount = 0;
   const staffCountByClient = new Map();
   for (const tr of timeRows) {
     if (!tr?.client_id || !activeById.has(tr.client_id)) continue;
+    if (Array.isArray(tr.raw_row) && tr.raw_row.length > 0) {
+      const cs = connStateByClient.get(tr.client_id) || {};
+      const hdrs = tr.entry_kind === "project_month" ? (cs.time_projects_headers || []) : (cs.time_data_headers || []);
+      const isNamedCfg = tr.entry_kind === "staff_config" && String(tr.staff_name || tr.raw_row[0] || "").trim() !== "";
+      if (
+        hasRowSynthDrift_(tr.raw_row, synthesizeTimeEntryRow(tr, hdrs), {
+          isNamedStaffConfig: isNamedCfg,
+          overridesObj: tr.entry_kind === "staff_config" ? tr.monthly_overrides : null,
+        })
+      ) {
+        synthesizerDriftCount++;
+        const rec = ensureIssueRec_(tr.client_id);
+        if (rec) rec.synthesizerDriftCount++;
+      }
+    }
     if (tr.entry_kind !== "staff_config") continue;
     if (!String(tr.staff_name || "").trim()) continue;
     timeCompStaffCount++;
@@ -4169,7 +4426,11 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
   }
 
   const issues = [...issuesByClient.values()].filter(
-    (r) => r.missingTypedCreditNoteMetaCount > 0 || r.invalidDiscrepancyCount > 0
+    (r) =>
+      r.missingTypedCreditNoteMetaCount > 0 ||
+      r.invalidDiscrepancyCount > 0 ||
+      r.synthesizerDriftCount > 0 ||
+      r.misalignedCrmDealsCount > 0
   );
   const results = activeClients.map((c) => {
     const rec = issuesByClient.get(c.id);
@@ -4186,6 +4447,20 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
         tab: "pulse_discrepancies",
         cell: "domain/side",
         field: `invalid_enum (${rec.invalidDiscrepancyCount})`,
+      });
+    }
+    if (rec?.synthesizerDriftCount > 0) {
+      diffs.push({
+        tab: "master_synthesizers",
+        cell: "raw_row",
+        field: `synth_drift (${rec.synthesizerDriftCount})`,
+      });
+    }
+    if (rec?.misalignedCrmDealsCount > 0) {
+      diffs.push({
+        tab: "crm_deals_raw",
+        cell: "crm_list_row",
+        field: `row_align_drift (${rec.misalignedCrmDealsCount})`,
       });
     }
     return {
@@ -4206,6 +4481,8 @@ export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase 
       typedCreditNoteMetaCount,
       missingTypedCreditNoteMetaCount,
       invalidDiscrepancyCount,
+      synthesizerDriftCount,
+      misalignedCrmDealsCount,
       timeCompStaffCount,
       overflowTimeCompClientsCount,
       overflowJobsCompClientsCount: overflowJobClients.size,

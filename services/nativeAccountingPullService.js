@@ -3642,6 +3642,9 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
       await relinkAccountingForeignKeysForClient_(supabase, ctx.clientId, { domains: ["dir"] }).catch((fkErr) => {
         console.warn(`[nativeAccountingPull] Direct cost FK relink warning (${ctx.clientName}):`, fkErr?.message);
       });
+      await saveConnectorConfigPatch(ctx, {
+        jnl_headers: nextGrid[0] || parsedDir.headers || [],
+      });
     }
 
     await stampMasterCompTimestamp(ctx, "DirComp", "K2", nowDate);

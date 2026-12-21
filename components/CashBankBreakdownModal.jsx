@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper";
+import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers";
 
 function normalizeName(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -49,47 +50,28 @@ export default function CashBankBreakdownModal({
     const configured = Array.isArray(configuredBankAccounts) ? configuredBankAccounts : [];
     const labelsInferred = Boolean(initialBreakdown?.labelsInferred);
 
-    const usedExistingIdx = new Set();
+    const reconciled = reconcileConfiguredAndSavedBankAccounts({
+      configuredAccounts: configured,
+      savedAccounts: existingAccounts,
+      singleCellFallbackAmount: currentCellNumericValue,
+    });
+
     const nextRows = [];
 
-    // 1. Seed configured cash bank accounts first, matching any saved amounts
-    configured.forEach((cfg, idx) => {
-      const cfgId = String(cfg.accountId || "").trim().toLowerCase();
-      const cfgNorm = normalizeName(cfg.name);
-      let matchIdx = -1;
-      existingAccounts.forEach((ea, eIdx) => {
-        if (usedExistingIdx.has(eIdx)) return;
-        const eaId = String(ea.accountId || "").trim().toLowerCase();
-        const eaNorm = normalizeName(ea.name);
-        if ((cfgId && eaId && cfgId === eaId) || (cfgNorm && eaNorm && cfgNorm === eaNorm)) {
-          matchIdx = eIdx;
-        }
-      });
-
-      let amountStr = "";
-      if (matchIdx !== -1) {
-        usedExistingIdx.add(matchIdx);
-        amountStr = String(existingAccounts[matchIdx].amount ?? "");
-      } else if (existingAccounts.length === 0 && configured.length === 1 && currentCellNumericValue !== null && currentCellNumericValue !== undefined) {
-        amountStr = String(currentCellNumericValue);
-      }
-
+    // 1. Seed configured cash bank accounts first, matching by Xero/QB accountId then exact/legacy rules
+    reconciled.matchedRows.forEach((row, idx) => {
       nextRows.push({
-        key: `cfg_${idx}_${cfg.name}`,
-        name: cfg.name,
-        accountId: cfg.accountId || "",
-        accountRole:
-          (matchIdx !== -1 && existingAccounts[matchIdx]?.accountRole) ||
-          cfg.accountRole ||
-          "operating",
-        amount: amountStr,
+        key: `cfg_${idx}_${row.name}`,
+        name: row.name,
+        accountId: row.accountId || "",
+        accountRole: row.accountRole || "operating",
+        amount: row.hasSavedAmount && row.amount !== null && row.amount !== undefined ? String(row.amount) : "",
         isCustom: false,
       });
     });
 
-    // 2. Append any saved/parsed accounts that were not in configuredBankAccounts
-    existingAccounts.forEach((ea, eIdx) => {
-      if (usedExistingIdx.has(eIdx)) return;
+    // 2. Append any saved/parsed accounts that were not matched to configuredBankAccounts
+    reconciled.unmatchedSavedRows.forEach((ea, eIdx) => {
       nextRows.push({
         key: `extra_${eIdx}_${ea.name}`,
         name: ea.name || `Account ${nextRows.length + 1}`,

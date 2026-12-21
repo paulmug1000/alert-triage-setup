@@ -354,7 +354,11 @@ export function synthesizeAccountingInvoiceRow(rec, headers = []) {
         isDateCol: Boolean(opts.isDateCol),
         suppressZeroWithoutRaw: opts.suppressZeroWithoutRaw !== false,
       });
-      if (opts.preserveRawWhenTypedDefault && val === opts.defaultVal && out[col] !== undefined && out[col] !== null && out[col] !== "") {
+      if (
+        opts.preserveRawWhenTypedDefault &&
+        val === opts.defaultVal &&
+        (out[col] === "" || (out[col] !== undefined && out[col] !== null))
+      ) {
         return;
       }
       cells.set(col, merged);
@@ -437,7 +441,11 @@ export function synthesizeDirectCostRow(rec, headers = []) {
     if (hasRaw) {
       if (val === undefined || val === null || val === "") return;
       if (col >= out.length) return;
-      if (opts.preserveRawWhenTypedDefault && val === opts.defaultVal && out[col] !== undefined && out[col] !== null && out[col] !== "") {
+      if (
+        opts.preserveRawWhenTypedDefault &&
+        val === opts.defaultVal &&
+        (out[col] === "" || (out[col] !== undefined && out[col] !== null))
+      ) {
         return;
       }
       cells.set(
@@ -466,11 +474,28 @@ export function synthesizeDirectCostRow(rec, headers = []) {
   put(findCol(["datepaid", "paiddate"], 9), rec.paid_date, { isDateCol: true });
   put(findCol(["currencycode", "currency"], 10), rec.currency_code, { fallback: "GBP", preserveRawWhenTypedDefault: true, defaultVal: "GBP" });
   put(findCol(["currencyrate", "rate"], 11), rec.currency_rate, { fallback: 1, preserveRawWhenTypedDefault: true, defaultVal: 1 });
+  const is15ColDuePaidLayout = hasRaw && out.length >= 15;
   put(findCol(["amountdue"], 12), rec.amount_due, { fallback: 0 });
   put(findCol(["amountpaid"], 13), rec.amount_paid, { fallback: 0 });
   put(findCol(["duedate"], 14), rec.due_date, { isDateCol: true });
-  put(findCol(["sourcetype"], -1), rec.source_type);
-  put(findCol(["sourceid"], -1), rec.source_id);
+  const cSrcTypeOut = findCol(["sourcetype"], -1);
+  const cSrcIdOut = findCol(["sourceid"], -1);
+  const canOverlayMetaCol = (col, typedVal) => {
+    if (col < 0) return false;
+    if (!hasRaw) return true;
+    if (is15ColDuePaidLayout && (col === 12 || col === 13)) return false;
+    const rawCell = out[col];
+    const typedStr = String(typedVal ?? "").trim();
+    const typedIsNonNumeric = typedStr !== "" && Number.isNaN(Number(typedStr.replace(/[£$€,\s]/g, "")));
+    if (typeof rawCell === "number" && Number.isFinite(rawCell) && typedIsNonNumeric) return false;
+    return true;
+  };
+  if (canOverlayMetaCol(cSrcTypeOut, rec.source_type)) {
+    put(cSrcTypeOut, rec.source_type);
+  }
+  if (canOverlayMetaCol(cSrcIdOut, rec.source_id)) {
+    put(cSrcIdOut, rec.source_id);
+  }
 
   let maxCol = Math.max(out.length, hdrs.length);
   for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
@@ -547,29 +572,35 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
 
   if (rec.entry_kind === "staff_config") {
     const out = hasRaw ? [...rec.raw_row] : [];
-    const base = [
-      rec.staff_name ?? "",
-      rec.fte ?? 1,
-      rec.util_target_pct ?? 0,
-      rec.days_pattern ?? "",
-      rec.is_included !== false,
-    ];
-    for (let c = 0; c < 5; c++) {
-      while (out.length <= c) out.push("");
-      if (!hasRaw) {
-        out[c] = base[c];
-      } else if (c === 4) {
-        if (typeof rec.is_included === "boolean") {
-          out[4] = rec.is_included;
-        } else if (String(out[0] ?? "").trim() !== "" && (out[4] === undefined || out[4] === null || out[4] === "")) {
-          out[4] = rec.is_included !== false;
+    const isBlankStaffSlot =
+      hasRaw &&
+      String(rec.staff_name ?? "").trim() === "" &&
+      String(out[0] ?? "").trim() === "";
+    if (!isBlankStaffSlot) {
+      const base = [
+        rec.staff_name ?? "",
+        rec.fte ?? 1,
+        rec.util_target_pct ?? 0,
+        rec.days_pattern ?? "",
+        rec.is_included !== false,
+      ];
+      for (let c = 0; c < 5; c++) {
+        while (out.length <= c) out.push("");
+        if (!hasRaw) {
+          out[c] = base[c];
+        } else if (c === 4) {
+          if (typeof rec.is_included === "boolean") {
+            out[4] = rec.is_included;
+          } else if (String(out[0] ?? "").trim() !== "" && (out[4] === undefined || out[4] === null || out[4] === "")) {
+            out[4] = rec.is_included !== false;
+          }
+        } else {
+          out[c] = pickTypedOverRawValue({
+            typedVal: base[c],
+            rawVal: out[c],
+            suppressZeroWithoutRaw: c === 2,
+          });
         }
-      } else {
-        out[c] = pickTypedOverRawValue({
-          typedVal: base[c],
-          rawVal: out[c],
-          suppressZeroWithoutRaw: c === 2,
-        });
       }
     }
     const ov = rec.monthly_overrides && typeof rec.monthly_overrides === "object" ? rec.monthly_overrides : null;
@@ -600,11 +631,22 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
     if (col < 0) return;
     if (hasRaw) {
       if (col >= out.length && (val === undefined || val === null || val === "")) return;
+      const rawCell = out[col];
+      if (
+        opts.preserveNonNumericStringWhenZero &&
+        Number(val) === 0 &&
+        typeof rawCell === "string" &&
+        rawCell.trim() !== "" &&
+        Number.isNaN(Number(rawCell.trim().replace(/[£$€,\s]/g, "")))
+      ) {
+        cells.set(col, rawCell);
+        return;
+      }
       cells.set(
         col,
         pickTypedOverRawValue({
           typedVal: val,
-          rawVal: out[col],
+          rawVal: rawCell,
           isDateCol: Boolean(opts.isDateCol),
           suppressZeroWithoutRaw: true,
         })
@@ -619,20 +661,20 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
     put(findCol(["projectname", "job"], 1), rec.job_label ?? "");
     put(findCol(["client"], 2), rec.client_label ?? "");
     put(findCol(["status"], 3), rec.status ?? "");
-    put(findCol(["hourslogged"], 4), rec.hours_logged ?? 0);
-    put(findCol(["budgethours"], 5), rec.budget_hours ?? 0);
-    put(findCol(["valuelogged"], 6), rec.billable_amount ?? 0);
-    put(findCol(["budget"], 7), rec.budget_amount ?? 0);
+    put(findCol(["hourslogged"], 4), rec.hours_logged ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["budgethours"], 5), rec.budget_hours ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["valuelogged"], 6), rec.billable_amount ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["budget"], 7), rec.budget_amount ?? 0, { preserveNonNumericStringWhenZero: true });
     put(findCol(["visibility"], 8), rec.visibility ?? "");
-    put(findCol(["costbillable"], 9), rec.billable_cost ?? 0);
-    put(findCol(["costnonbillable"], 10), rec.non_billable_cost ?? 0);
+    put(findCol(["costbillable"], 9), rec.billable_cost ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["costnonbillable"], 10), rec.non_billable_cost ?? 0, { preserveNonNumericStringWhenZero: true });
   } else {
     put(findCol(["month", "monthdate"], 0), rec.month_date ?? "", { isDateCol: true });
     put(findCol(["employeename", "staffname", "name"], 1), rec.staff_name ?? "");
-    put(findCol(["totalhours"], 2), rec.total_hours ?? 0);
-    put(findCol(["billablehours"], 3), rec.hours_logged ?? 0);
-    put(findCol(["costbillable"], 4), rec.billable_cost ?? 0);
-    put(findCol(["costnonbillable"], 5), rec.non_billable_cost ?? 0);
+    put(findCol(["totalhours"], 2), rec.total_hours ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["billablehours"], 3), rec.hours_logged ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["costbillable"], 4), rec.billable_cost ?? 0, { preserveNonNumericStringWhenZero: true });
+    put(findCol(["costnonbillable"], 5), rec.non_billable_cost ?? 0, { preserveNonNumericStringWhenZero: true });
   }
 
   let maxCol = Math.max(out.length, hdrs.length);
@@ -1159,10 +1201,82 @@ export function parseCrmDealsFromGrids({
   const rawHeaders = Array.isArray(dataFromCrmGrid[0])
     ? trimTrailingEmptyCells_(dataFromCrmGrid[0])
     : [];
+  const cExtId = findColByHeader_(rawHeaders, ["id", "dealid", "opportunityid", "taskid", "externalid", "recordid"], -1);
+  const cProjCode = findColByHeader_(rawHeaders, ["projectcode", "customid", "dealcode", "jobcode", "code"], -1);
+  const cDeal = findColByHeader_(rawHeaders, ["name", "dealname", "title", "taskname", "leadname", "jobname", "job"], -1);
+  const cComp = findColByHeader_(rawHeaders, ["clientparty", "company", "companyname", "client", "clientname", "organization", "accountname"], -1);
+  const cRev = findColByHeader_(rawHeaders, ["value", "revenue", "amount", "dealvalue", "expectedvalue"], -1);
+  const cCost = findColByHeader_(rawHeaders, ["directcosts", "externalcosts", "costs"], -1);
+  const cStart = findColByHeader_(rawHeaders, ["startdate", "eststartdate", "expectedstartdate"], -1);
+  const cEnd = findColByHeader_(rawHeaders, ["enddate", "estenddate", "expectedclose", "duedate", "expectedenddate"], -1);
+  const cLike = findColByHeader_(rawHeaders, ["probability", "likelihood", "confidence"], -1);
+  const cStatus = findColByHeader_(rawHeaders, ["statusmilestone", "status", "stage", "dealstage"], -1);
+  const cType = findColByHeader_(rawHeaders, ["projectretainer", "projecttype", "dealtype", "type"], -1);
+
+  const isNonUniqueToken_ = (s) => {
+    const u = String(s ?? "").trim().toUpperCase();
+    return !u || u === "UPDATE" || u === "IGNORE" || u === "<IGNORE>";
+  };
+
+  // Index CRMList rows (r0 >= 3) by identity instead of positional `r + 2`,
+  // which shifts rows whenever DataFromCRM contains empty gap rows.
+  const listByExtId = new Map();
+  const listByProjCode = new Map();
+  const listByCompDeal = new Map();
+  const nonEmptyListRows = [];
+  if (Array.isArray(crmListGrid)) {
+    for (let li = 3; li < crmListGrid.length; li++) {
+      const lr = Array.isArray(crmListGrid[li]) ? crmListGrid[li].slice(0, 15) : [];
+      if (isRowEmpty_(lr)) continue;
+      nonEmptyListRows.push(lr);
+      const lExt = str_(lr[13]);
+      if (!isNonUniqueToken_(lExt) && !listByExtId.has(lExt)) {
+        listByExtId.set(lExt, lr);
+      }
+      const lCodeU = str_(lr[2]).toUpperCase();
+      if (!isNonUniqueToken_(lCodeU) && !listByProjCode.has(lCodeU)) {
+        listByProjCode.set(lCodeU, lr);
+      }
+      const lComp = normKey_(lr[0]);
+      const lDeal = normKey_(lr[1]);
+      if (lComp || lDeal) {
+        const cdKey = `${lComp}|${lDeal}`;
+        if (!listByCompDeal.has(cdKey)) listByCompDeal.set(cdKey, lr);
+      }
+    }
+  }
+
+  const nonEmptyRawIndices = [];
+  for (let r = 1; r < dataFromCrmGrid.length; r++) {
+    const raw = Array.isArray(dataFromCrmGrid[r]) ? trimTrailingEmptyCells_(dataFromCrmGrid[r]) : [];
+    if (!isRowEmpty_(raw)) nonEmptyRawIndices.push(r);
+  }
+  const canUseEqualCountOrdinalFallback =
+    nonEmptyRawIndices.length > 0 && nonEmptyRawIndices.length === nonEmptyListRows.length;
+
+  const hasIdConflict_ = (lr, rawExt, rawCodeU) => {
+    if (!Array.isArray(lr)) return false;
+    const lExt = str_(lr[13]);
+    const lCodeU = str_(lr[2]).toUpperCase();
+    if (!isNonUniqueToken_(rawExt) && !isNonUniqueToken_(lExt) && lExt !== rawExt) return true;
+    if (!isNonUniqueToken_(rawCodeU) && !isNonUniqueToken_(lCodeU) && lCodeU !== rawCodeU) return true;
+    if (
+      !isNonUniqueToken_(rawExt) &&
+      !isNonUniqueToken_(lCodeU) &&
+      /^\d+$/.test(rawExt) &&
+      /^\d+$/.test(lCodeU) &&
+      rawExt !== lCodeU
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const nowIso = new Date().toISOString();
   const rows = [];
 
-  for (let r = 1; r < dataFromCrmGrid.length; r++) {
+  for (let ordIdx = 0; ordIdx < nonEmptyRawIndices.length; ordIdx++) {
+    const r = nonEmptyRawIndices[ordIdx];
     const raw = Array.isArray(dataFromCrmGrid[r]) ? trimTrailingEmptyCells_(dataFromCrmGrid[r]) : [];
     if (isRowEmpty_(raw)) continue;
 
@@ -1172,27 +1286,56 @@ export function parseCrmDealsFromGrids({
       if (raw[c] !== undefined && raw[c] !== "") rawObj[h] = raw[c];
     }
 
-    const listIdx = r + 2; // CRMList rows start at r0=3 (row 4) for DataFromCRM row r0=1 (row 2)
-    const listRow = Array.isArray(crmListGrid[listIdx])
-      ? crmListGrid[listIdx].slice(0, 15)
-      : [];
+    const rawExt = cExtId >= 0 ? str_(raw[cExtId]) : str_(raw[0]);
+    const rawCode = cProjCode >= 0 ? str_(raw[cProjCode]) : "";
+    const rawCodeU = rawCode.toUpperCase();
+    const rawComp = cComp >= 0 ? str_(raw[cComp]) : "";
+    const rawDeal = cDeal >= 0 ? str_(raw[cDeal]) : "";
 
-    const companyName = str_(listRow[0] ?? raw[3] ?? raw[1]);
-    const dealName = str_(listRow[1] ?? raw[1] ?? raw[2]);
-    const projectCode = str_(listRow[2] ?? raw[0]);
-    const revenue = num_(listRow[3] ?? raw[5]);
-    const directCosts = num_(listRow[4]);
-    const startDate = str_(listRow[5]);
-    const endDate = str_(listRow[6]);
-    const likelihood = str_(listRow[7]);
-    const status = str_(listRow[8] ?? raw[4]);
-    const dealType = str_(listRow[9]) || "Project";
+    let listRow = [];
+    if (!isNonUniqueToken_(rawExt) && listByExtId.has(rawExt)) {
+      listRow = listByExtId.get(rawExt);
+    } else if (!isNonUniqueToken_(rawExt) && listByProjCode.has(rawExt.toUpperCase())) {
+      listRow = listByProjCode.get(rawExt.toUpperCase());
+    } else if (!isNonUniqueToken_(rawCodeU) && listByProjCode.has(rawCodeU)) {
+      listRow = listByProjCode.get(rawCodeU);
+    } else if (rawComp || rawDeal) {
+      const cand = listByCompDeal.get(`${normKey_(rawComp)}|${normKey_(rawDeal)}`);
+      if (cand && !hasIdConflict_(cand, rawExt, rawCodeU)) {
+        listRow = cand;
+      }
+    }
+    if (listRow.length === 0 && canUseEqualCountOrdinalFallback) {
+      const ordCand = nonEmptyListRows[ordIdx];
+      if (ordCand && !hasIdConflict_(ordCand, rawExt, rawCodeU)) {
+        listRow = ordCand;
+      }
+    }
+
+    const rawRevVal = cRev >= 0 ? raw[cRev] : raw[5];
+    const rawCostVal = cCost >= 0 ? raw[cCost] : undefined;
+    const rawStartVal = cStart >= 0 ? raw[cStart] : undefined;
+    const rawEndVal = cEnd >= 0 ? raw[cEnd] : undefined;
+    const rawLikeVal = cLike >= 0 ? raw[cLike] : undefined;
+    const rawStatusVal = cStatus >= 0 ? raw[cStatus] : raw[4];
+    const rawTypeVal = cType >= 0 ? raw[cType] : undefined;
+
+    const companyName = str_(listRow[0] ?? (cComp >= 0 ? rawComp : (raw[3] ?? raw[1])));
+    const dealName = str_(listRow[1] ?? (cDeal >= 0 ? rawDeal : (raw[1] ?? raw[2])));
+    const projectCode = str_(listRow[2] ?? (rawCode || raw[0]));
+    const revenue = num_(listRow[3] ?? rawRevVal);
+    const directCosts = num_(listRow[4] ?? rawCostVal);
+    const startDate = str_(listRow[5] ?? rawStartVal);
+    const endDate = str_(listRow[6] ?? rawEndVal);
+    const likelihood = str_(listRow[7] ?? rawLikeVal);
+    const status = str_(listRow[8] ?? rawStatusVal);
+    const dealType = str_(listRow[9] ?? rawTypeVal) || "Project";
     const leadSource = str_(listRow[10]);
     const dateAdded = str_(listRow[11]);
     const productLine = str_(listRow[12]);
 
     const extId =
-      str_(raw[0]) || projectCode || `crm_row_${r + 1}`;
+      rawExt || projectCode || `crm_row_${r + 1}`;
 
     rows.push({
       client_id: clientId,

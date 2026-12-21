@@ -3143,6 +3143,7 @@ export default function PortalPage({
                   thousandsSeparator={thousandsSeparator}
                   user={user}
                   isReadOnly={isReadOnly}
+                  isSeniorRestricted={isSeniorRestricted}
                   externalReloadTick={taxesReloadTick}
                 />
               )}

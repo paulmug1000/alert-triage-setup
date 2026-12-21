@@ -28,6 +28,7 @@ import { loadTenantKeyInfo, upsertTenantKeyInfo, invalidateTenantKeyInfoCache } 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { invalidateClientMetricSeriesCache } from "./metricSeriesService.js";
 import { normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
+import { computeTaxesKpiSummary } from "../utils/taxesKpiHelper.js";
 import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "./taxBillsService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { resolveOperatingCashAccounts, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
@@ -434,7 +435,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Array.isArray(p.corpTax.sections) &&
         p.corpTax.unifiedByFy &&
         typeof p.corpTax.unifiedByFy === "object" &&
-        Array.isArray(p.fyConfigs)
+        Array.isArray(p.fyConfigs) &&
+        Boolean(p.kpiSummary)
       ),
     fetchFreshFn: async () => {
       const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
@@ -874,6 +876,32 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         fyStartYm: fc.fyStartYm || unifiedByFy[fc.id]?.fyStartYm || "",
       }));
 
+      const rawDirectCostsMode = String(tkiForPot?.direct_costs_mode || "Contractors").trim();
+      const isPassThroughMode = rawDirectCostsMode.toLowerCase().startsWith("pass");
+      const directCostsMode = isPassThroughMode ? "Pass-through" : rawDirectCostsMode || "Contractors";
+      const taxBillsPayload = taxBillsData
+        ? {
+            schemaReady: Boolean(taxBillsData.schemaReady),
+            taxBillsTableReady: Boolean(taxBillsData.taxBillsTableReady),
+            vatBills: taxBillsData.vatBills || [],
+            corpTaxBills: taxBillsData.corpTaxBills || [],
+            horizonMonths: taxBillsData.horizonMonths || [],
+          }
+        : { schemaReady: false, taxBillsTableReady: false, vatBills: [], corpTaxBills: [], horizonMonths: [] };
+      const kpiSummary = computeTaxesKpiSummary({
+        fyConfigs: enrichedFyConfigs,
+        defaultFyIndex,
+        sections,
+        corpTax: {
+          sections: corpTaxSections,
+          config: corpTaxConfig,
+          unifiedByFy,
+        },
+        taxBills: taxBillsPayload,
+        vatScheme,
+        isTransfersMode: isTransfersModeFlag,
+      });
+
       return {
         success: true,
         clientName: clientName || "Client",
@@ -881,9 +909,12 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatScheme,
         otherScheme,
         vatQuarters,
+        directCostsMode,
+        isPassThroughMode,
         taxPaymentMethod: taxBillsData?.taxPaymentMethod || tkiForPot?.tax_payment_method || "Standard",
         isTransfersMode: isTransfersModeFlag,
         taxPotSummary,
+        kpiSummary,
         currencySymbol,
         thousandsSeparator,
         fyConfigs: enrichedFyConfigs,
@@ -895,15 +926,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
           config: corpTaxConfig,
           unifiedByFy,
         },
-        taxBills: taxBillsData
-          ? {
-              schemaReady: Boolean(taxBillsData.schemaReady),
-              taxBillsTableReady: Boolean(taxBillsData.taxBillsTableReady),
-              vatBills: taxBillsData.vatBills || [],
-              corpTaxBills: taxBillsData.corpTaxBills || [],
-              horizonMonths: taxBillsData.horizonMonths || [],
-            }
-          : { schemaReady: false, taxBillsTableReady: false, vatBills: [], corpTaxBills: [], horizonMonths: [] },
+        taxBills: taxBillsPayload,
         lastUpdated: new Date().toISOString(),
       };
     },

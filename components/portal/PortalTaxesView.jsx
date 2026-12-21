@@ -8,6 +8,8 @@ export default function PortalTaxesView({
   thousandsSeparator = ",",
   user = null,
   isReadOnly = false,
+  isSeniorRestricted = false,
+  showKpis = true,
   syncUrl = true,
   externalReloadTick = 0,
 }) {
@@ -20,6 +22,8 @@ export default function PortalTaxesView({
       portalThousandsSeparator={thousandsSeparator}
       portalUser={user}
       portalIsReadOnly={isReadOnly}
+      portalIsSeniorRestricted={isSeniorRestricted}
+      showKpis={showKpis}
       syncUrl={syncUrl}
       externalReloadTick={externalReloadTick}
     />

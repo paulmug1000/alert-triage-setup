@@ -319,6 +319,7 @@ test("Cat96.9: Top Pulse KPI grids (.portal-kpi-grid and .cashflow-kpi-strip) ar
     ["components/portal/PortalNBToFindView.jsx", 1],
     ["components/portal/LeadSourceAnalysisView.jsx", 1],
     ["components/portal/PipelineTrendsSection.jsx", 1],
+    ["components/VATView.jsx", 1],
   ];
 
   for (const [rel, expectedCount] of expectedCounts) {

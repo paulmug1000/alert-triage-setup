@@ -9,10 +9,18 @@ import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper"
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
 import InitialTaxPaymentsModal from "./setup/InitialTaxPaymentsModal";
+import PerformanceKpiCard from "./portal/PerformanceKpiCard";
+import DeepDivePopover from "./portal/DeepDivePopover";
 import {
+  buildCorpTaxDeepDiveData,
   formatRateBasisLabel,
   resolveFyCorpTaxSetting,
 } from "../utils/corpTaxCalcHelper";
+import {
+  buildTaxesKpiCards,
+  formatPulseTaxRowLabel,
+  formatPulseVatSectionTitle,
+} from "../utils/taxesKpiHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   readPortalSearchParams,
@@ -62,7 +70,8 @@ function isCompleteTaxesPayload_(data) {
     data.corpTax &&
     Array.isArray(data.corpTax.sections) &&
     data.corpTax.unifiedByFy &&
-    Array.isArray(data.fyConfigs)
+    Array.isArray(data.fyConfigs) &&
+    Boolean(data.kpiSummary)
   );
 }
 
@@ -80,14 +89,23 @@ export default function VATView({
   portalThousandsSeparator = "",
   portalUser = null,
   portalIsReadOnly = false,
+  portalIsSeniorRestricted = false,
+  showKpis: showKpisProp,
   syncUrl = false,
   externalReloadTick = 0,
 }) {
   const auth = useAuth();
   const user = portalUser || auth?.user || null;
   const isPortal = surface === "portal";
+  const showKpis = showKpisProp !== undefined ? Boolean(showKpisProp) : isPortal;
   const isReadOnly = Boolean(portalIsReadOnly || user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const isSeniorRestricted = Boolean(
+    portalIsSeniorRestricted ||
+    user?.isSenior ||
+    user?.role === "Senior (Restricted)" ||
+    String(user?.role || "").toLowerCase().includes("senior")
+  );
   const canEditCorpTax = Boolean(
     !isReadOnly &&
     (isSysAdmin || user?.role === "ClientManager")
@@ -166,6 +184,7 @@ export default function VATView({
   const [ctAssocDraft, setCtAssocDraft] = useState("0");
   const [savingCtConfig, setSavingCtConfig] = useState(false);
   const [ctConfigFeedback, setCtConfigFeedback] = useState(null);
+  const [activePopover, setActivePopover] = useState(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
   const prevReloadTickRef = useRef(externalReloadTick);
@@ -178,8 +197,13 @@ export default function VATView({
     setShowAllVatBillFys(false);
     setShowOtherVatScheme(false);
     setCtConfigFeedback(null);
+    setActivePopover(null);
     setFyUrlHydratedKey("");
   }, [effectiveClient?.clientId, effectiveClient?.clientName]);
+
+  useEffect(() => {
+    setActivePopover(null);
+  }, [selectedFyIdx]);
 
   // Sync client selection from managedClient or initialClient (PMA mode only)
   useEffect(() => {
@@ -419,6 +443,49 @@ export default function VATView({
     const totalOnly = allSecs.filter((sec) => sec?.key === "total");
     return totalOnly.length > 0 ? totalOnly : allSecs.slice(-1);
   }, [vatData?.sections, canManageTaxes]);
+
+  const currentFyUnified = useMemo(() => {
+    if (!currentFy?.id) return null;
+    return (
+      vatData?.corpTax?.unifiedByFy?.[currentFy.id] ||
+      vatData?.corpTax?.unifiedByFy?.[currentFy?.fyStartYm] ||
+      null
+    );
+  }, [vatData?.corpTax?.unifiedByFy, currentFy?.id, currentFy?.fyStartYm]);
+
+  const currentFyMonthStatuses = useMemo(
+    () => (Array.isArray(currentFyUnified?.monthStatuses) ? currentFyUnified.monthStatuses : []),
+    [currentFyUnified?.monthStatuses]
+  );
+
+  const isPassThroughMode = Boolean(vatData?.isPassThroughMode);
+
+  const kpiCards = useMemo(
+    () => (showKpis && vatData ? buildTaxesKpiCards({ vatData, currencySymbol, thousandsSeparator }) : []),
+    [showKpis, vatData, currencySymbol, thousandsSeparator]
+  );
+
+  const handleOpenCorpTaxPopover = useCallback((e, { bop, monthIndex, periodLabel, taxKind }) => {
+    if (!bop) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ddData = buildCorpTaxDeepDiveData({
+      bop,
+      monthIndex,
+      periodLabel,
+      taxKind,
+      isRestricted: isSeniorRestricted,
+    });
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: false,
+    });
+  }, [isSeniorRestricted]);
 
   const handleDownloadCsv = useCallback(() => {
     if (!vatData || !currentFy) return;
@@ -689,10 +756,10 @@ export default function VATView({
         style={{
           marginTop: "16px",
           background: "#ffffff",
-          borderRadius: "8px",
-          border: "1px solid #cbd5e1",
+          borderRadius: "10px",
+          border: "1px solid #e2e8f0",
           overflow: "hidden",
-          boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
         }}
       >
         <div
@@ -1053,13 +1120,117 @@ export default function VATView({
 
   const renderTableColGroup = () => (
     <colgroup>
-      <col style={{ width: "18.5%" }} />
+      <col className="taxes-sticky-col" style={{ width: "20%" }} />
       {currentFy.monthCols.map((m, mIdx) => (
-        <col key={m.colIdx ?? `col_${mIdx}`} style={{ width: "6.1%" }} />
+        <col key={m.colIdx ?? `col_${mIdx}`} style={{ width: "6%" }} />
       ))}
-      <col style={{ width: "8.3%" }} />
+      <col style={{ width: "8%" }} />
     </colgroup>
   );
+
+  const renderMatrixHeader = () => {
+    const hasStatuses = currentFyMonthStatuses.length > 0;
+    return (
+      <thead>
+        <tr style={{ background: "#0047AB" }}>
+          <th
+            className="taxes-sticky-col"
+            aria-label="Line item"
+            style={{
+              padding: "9px 12px",
+              textAlign: "left",
+              fontWeight: 700,
+              color: "#ffffff",
+              position: "sticky",
+              left: 0,
+              zIndex: 3,
+              background: "#0047AB",
+              borderRight: "1px solid rgba(255,255,255,0.16)",
+              whiteSpace: "normal",
+              lineHeight: 1.3,
+            }}
+          />
+          {currentFy.monthCols.map((m, mIdx) => (
+            <th
+              key={m.colIdx ?? `${m.label}_${mIdx}`}
+              style={{
+                padding: "9px 4px",
+                fontWeight: 700,
+                color: "#ffffff",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {m.label}
+            </th>
+          ))}
+          <th
+            style={{
+              padding: "9px 10px",
+              fontWeight: 800,
+              color: "#ffffff",
+              background: "#003d94",
+              whiteSpace: "nowrap",
+              borderLeft: "1px solid rgba(255,255,255,0.22)",
+            }}
+          >
+            {currentFy.totalHeaderLabel || `${currentFy.label} total`}
+          </th>
+        </tr>
+        {hasStatuses && (
+          <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
+            <th
+              className="taxes-sticky-col"
+              aria-label="Status"
+              style={{
+                padding: "4px 12px",
+                textAlign: "left",
+                fontSize: "10.5px",
+                fontWeight: 600,
+                color: "#64748b",
+                position: "sticky",
+                left: 0,
+                zIndex: 2,
+                background: "#ffffff",
+                borderRight: "1px solid #e2e8f0",
+              }}
+            />
+            {currentFy.monthCols.map((m, mIdx) => {
+              const isAct = String(currentFyMonthStatuses[mIdx] || "").trim().toLowerCase() === "actual";
+              return (
+                <th
+                  key={`st_${m.colIdx ?? mIdx}`}
+                  style={{
+                    padding: "4px 4px",
+                    fontSize: "10.5px",
+                    fontWeight: isAct ? 600 : 400,
+                    fontStyle: isAct ? "normal" : "italic",
+                    color: isAct ? "#0047AB" : "#64748b",
+                    background: isAct ? "#f4f7fa" : "#ffffff",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {isAct ? "Actual" : "Forecast"}
+                </th>
+              );
+            })}
+            <th
+              style={{
+                padding: "4px 10px",
+                fontSize: "10.5px",
+                fontWeight: 600,
+                color: "#64748b",
+                background: "rgba(0, 71, 171, 0.04)",
+                borderLeft: "1px solid #e2e8f0",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Total
+            </th>
+          </tr>
+        )}
+      </thead>
+    );
+  };
 
   const renderVatTable = (section, keyPrefix = "primary") => {
     const returnTotals = section.vatReturnTotalsByFy?.[currentFy.id] || {
@@ -1067,33 +1238,37 @@ export default function VATView({
       isFullyAlignedFy: false,
       fyReturnSum: null,
     };
+    const sectionTitle = formatPulseVatSectionTitle(section, {
+      canManageTaxes,
+      isAlternativeScheme: keyPrefix === "other",
+    });
 
     return (
       <div
         key={`${keyPrefix}_${section.key}`}
         style={{
           background: "#ffffff",
-          borderRadius: "8px",
-          border: "1px solid #cbd5e1",
-          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+          borderRadius: "10px",
+          border: "1px solid #e2e8f0",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
           overflow: "hidden",
-          marginBottom: "20px",
+          marginBottom: "18px",
         }}
       >
         {/* Card section header */}
         <div
           style={{
-            padding: "11px 16px",
-            background: "#f8fafc",
-            borderBottom: "1px solid #cbd5e1",
+            padding: "10px 16px",
+            background: "#ffffff",
+            borderBottom: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             gap: "12px",
           }}
         >
-          <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-            {section.title}
+          <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+            {sectionTitle}
           </h3>
         </div>
 
@@ -1106,71 +1281,28 @@ export default function VATView({
             style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
           >
             {renderTableColGroup()}
-            <thead>
-              <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
-                <th
-                  style={{
-                    padding: "8px 10px",
-                    textAlign: "left",
-                    fontWeight: 700,
-                    color: "#475569",
-                    position: "sticky",
-                    left: 0,
-                    zIndex: 2,
-                    background: "#f1f5f9",
-                    borderRight: "1px solid #e2e8f0",
-                    whiteSpace: "normal",
-                    lineHeight: 1.3,
-                  }}
-                >
-                  Line item
-                </th>
-                {currentFy.monthCols.map((m, mIdx) => (
-                  <th
-                    key={m.colIdx ?? `${m.label}_${mIdx}`}
-                    style={{
-                      padding: "8px 4px",
-                      fontWeight: 700,
-                      color: "#475569",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {m.label}
-                  </th>
-                ))}
-                <th
-                  style={{
-                    padding: "8px 8px",
-                    fontWeight: 800,
-                    color: "#0047AB",
-                    background: "#eff6ff",
-                    whiteSpace: "nowrap",
-                    borderLeft: "1px solid #cbd5e1",
-                  }}
-                >
-                  {currentFy.totalHeaderLabel || `${currentFy.label} total`}
-                </th>
-              </tr>
-            </thead>
+            {renderMatrixHeader()}
 
             <tbody>
               {section.rows.map((row, rIdx) => {
                 const fyRow = row.fyData?.[currentFy.id] || { months: [], total: 0, isError: false };
                 const isTotal = Boolean(row.isTotalRow);
                 const rowBg = isTotal ? "#f8fafc" : "#ffffff";
+                const displayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
 
                 return (
                   <tr
                     key={`${row.label}_${row.sheetRow || rIdx}`}
                     style={{
                       background: rowBg,
-                      borderTop: isTotal ? "1.5px solid #94a3b8" : "none",
+                      borderTop: isTotal ? "1.5px solid #cbd5e1" : "none",
                       borderBottom: isTotal ? "1.5px solid #cbd5e1" : "1px solid #f1f5f9",
                     }}
                   >
                     <td
+                      className="taxes-sticky-col"
                       style={{
-                        padding: "8px 10px",
+                        padding: "8px 12px",
                         textAlign: "left",
                         fontWeight: isTotal ? 700 : 500,
                         color: isTotal ? "#0f172a" : "#334155",
@@ -1183,12 +1315,13 @@ export default function VATView({
                         lineHeight: 1.3,
                       }}
                     >
-                      <span>{row.label}</span>
+                      <span>{displayLabel}</span>
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
                       const isZero = !m.isError && Math.abs(m.value) < 0.005;
                       const isNeg = !m.isError && m.value < -0.005;
+                      const isAct = String(currentFyMonthStatuses[mIdx] || "").trim().toLowerCase() === "actual";
                       return (
                         <td
                           key={m.colIdx ?? mIdx}
@@ -1198,6 +1331,7 @@ export default function VATView({
                             padding: "8px 4px",
                             fontSize: "11px",
                             fontWeight: isTotal ? 700 : 500,
+                            background: isTotal ? undefined : (isAct ? "#f4f7fa" : undefined),
                             color: m.isError
                               ? "#b91c1c"
                               : isNeg
@@ -1218,16 +1352,16 @@ export default function VATView({
                       data-sum-key={!fyRow.isError ? `vat_tot:${section.key}:${currentFy.id}:${row.sheetRow || rIdx}` : undefined}
                       data-sum-value={!fyRow.isError ? fyRow.total : undefined}
                       style={{
-                        padding: "8px 8px",
+                        padding: "8px 10px",
                         fontSize: "11.5px",
                         fontWeight: isTotal ? 800 : 700,
-                        background: isTotal ? "#dbeafe" : "#f8fafc",
+                        background: isTotal ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",
                         color: fyRow.isError
                           ? "#b91c1c"
                           : fyRow.total < -0.005
                             ? "#dc2626"
                             : "#0047AB",
-                        borderLeft: "1px solid #cbd5e1",
+                        borderLeft: "1px solid #e2e8f0",
                         fontVariantNumeric: "tabular-nums",
                         whiteSpace: "nowrap",
                       }}
@@ -1241,20 +1375,21 @@ export default function VATView({
               {/* VAT return totals row directly under VAT owed to HMRC */}
               <tr
                 style={{
-                  background: "#eff6ff",
-                  borderTop: "1px solid #bfdbfe",
+                  background: "#f0f6ff",
+                  borderTop: "1.5px solid #bfdbfe",
                 }}
               >
                 <td
+                  className="taxes-sticky-col"
                   style={{
-                    padding: "8px 10px",
+                    padding: "9px 12px",
                     textAlign: "left",
                     fontWeight: 700,
                     color: "#0047AB",
                     position: "sticky",
                     left: 0,
                     zIndex: 1,
-                    background: "#eff6ff",
+                    background: "#f0f6ff",
                     borderRight: "1px solid #bfdbfe",
                     whiteSpace: "normal",
                     lineHeight: 1.3,
@@ -1290,11 +1425,11 @@ export default function VATView({
                       data-sum-key={`vat_ret:${section.key}:${currentFy.id}:${grp.key}`}
                       data-sum-value={grp.total}
                       style={{
-                        padding: "8px 4px",
+                        padding: "9px 4px",
                         textAlign: "center",
-                        borderLeft: "1px solid #bfdbfe",
-                        borderRight: "1px solid #bfdbfe",
-                        background: "#f0f7ff",
+                        borderLeft: "1px solid #dbeafe",
+                        borderRight: "1px solid #dbeafe",
+                        background: "#f0f6ff",
                         verticalAlign: "middle",
                       }}
                     >
@@ -1316,9 +1451,9 @@ export default function VATView({
                       </div>
                       <div
                         style={{
-                          fontSize: "12px",
+                          fontSize: "12.5px",
                           fontWeight: 800,
-                          color: isNeg ? "#dc2626" : isZero ? "#64748b" : "#0047AB",
+                          color: isNeg ? "#15803d" : isZero ? "#64748b" : "#0047AB",
                           fontVariantNumeric: "tabular-nums",
                           whiteSpace: "nowrap",
                         }}
@@ -1360,14 +1495,14 @@ export default function VATView({
                       : "VAT quarters span financial year boundaries"
                   }
                   style={{
-                    padding: "8px 8px",
-                    fontSize: "11.5px",
+                    padding: "9px 10px",
+                    fontSize: "12px",
                     fontWeight: 800,
                     color:
                       returnTotals.fyReturnSum !== null && returnTotals.fyReturnSum < -0.005
-                        ? "#dc2626"
+                        ? "#15803d"
                         : "#0047AB",
-                    background: "#dbeafe",
+                    background: "rgba(0, 71, 171, 0.08)",
                     borderLeft: "1px solid #bfdbfe",
                     fontVariantNumeric: "tabular-nums",
                     whiteSpace: "nowrap",
@@ -1511,18 +1646,18 @@ export default function VATView({
         key={`unified_ct_${fyId}`}
         style={{
           background: "#ffffff",
-          borderRadius: "8px",
-          border: "1px solid #cbd5e1",
-          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+          borderRadius: "10px",
+          border: "1px solid #e2e8f0",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
           overflow: "hidden",
-          marginBottom: "20px",
+          marginBottom: "18px",
         }}
       >
         <div
           style={{
-            padding: "11px 16px",
-            background: "#f8fafc",
-            borderBottom: "1px solid #cbd5e1",
+            padding: "10px 16px",
+            background: "#ffffff",
+            borderBottom: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
@@ -1531,7 +1666,7 @@ export default function VATView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
               Corporation tax liability ({currentFy.label})
             </h3>
             <span
@@ -1694,46 +1829,13 @@ export default function VATView({
             style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
           >
             {renderTableColGroup()}
-            <thead>
-              <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
-                <th
-                  style={{
-                    padding: "8px 10px",
-                    textAlign: "left",
-                    fontWeight: 700,
-                    color: "#475569",
-                    position: "sticky",
-                    left: 0,
-                    zIndex: 2,
-                    background: "#f1f5f9",
-                    borderRight: "1px solid #e2e8f0",
-                  }}
-                >
-                  Line item
-                </th>
-                {currentFy.monthCols.map((m, mIdx) => (
-                  <th key={m.colIdx ?? `${m.label}_${mIdx}`} style={{ padding: "8px 4px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
-                    {m.label}
-                  </th>
-                ))}
-                <th
-                  style={{
-                    padding: "8px 8px",
-                    fontWeight: 800,
-                    color: "#0047AB",
-                    background: "#eff6ff",
-                    whiteSpace: "nowrap",
-                    borderLeft: "1px solid #cbd5e1",
-                  }}
-                >
-                  {currentFy.totalHeaderLabel || `${currentFy.label} total`}
-                </th>
-              </tr>
-            </thead>
+            {renderMatrixHeader()}
             <tbody>
               {rowsList.map((row) => {
                 const isPercent = row.isPercent;
                 const isHighlight = row.isHighlight;
+                const isDeepDiveRow = row.key === "ct_modelled" || row.key === "ct_actual";
+                const taxKind = row.key === "ct_actual" ? "actual" : "modelled";
                 const rowBg = isHighlight ? "#f8fafc" : "#ffffff";
                 return (
                   <tr
@@ -1745,8 +1847,9 @@ export default function VATView({
                     }}
                   >
                     <td
+                      className="taxes-sticky-col"
                       style={{
-                        padding: "8px 10px",
+                        padding: "8px 12px",
                         textAlign: "left",
                         fontWeight: isHighlight ? 700 : 500,
                         fontStyle: isPercent ? "italic" : "normal",
@@ -1765,6 +1868,7 @@ export default function VATView({
                       const thresh = isPercent ? 0.0005 : 0.005;
                       const isZero = Math.abs(val) < thresh;
                       const isNeg = val < -thresh;
+                      const isAct = String(currentFyMonthStatuses[mIdx] || "").trim().toLowerCase() === "actual";
                       return (
                         <td
                           key={m.colIdx ?? mIdx}
@@ -1772,14 +1876,38 @@ export default function VATView({
                           data-sum-value={isPercent ? val * 100 : val}
                           data-sum-unit={isPercent ? "percent" : undefined}
                           data-sum-decimals={isPercent ? "1" : undefined}
+                          role={isDeepDiveRow ? "button" : undefined}
+                          tabIndex={isDeepDiveRow ? 0 : undefined}
+                          title={isDeepDiveRow ? "Click to inspect corporation tax breakdown" : undefined}
+                          onClick={
+                            isDeepDiveRow
+                              ? (e) => handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: mIdx, periodLabel: m.label, taxKind })
+                              : undefined
+                          }
+                          onKeyDown={
+                            isDeepDiveRow
+                              ? (e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: mIdx, periodLabel: m.label, taxKind });
+                                  }
+                                }
+                              : undefined
+                          }
                           style={{
                             padding: "8px 4px",
                             fontSize: "11px",
                             fontWeight: isHighlight ? 700 : 500,
                             fontStyle: isPercent ? "italic" : "normal",
-                            color: isNeg ? "#dc2626" : isZero ? "#94a3b8" : isPercent ? "#475569" : "#0f172a",
+                            background: isHighlight ? undefined : (isAct ? "#f4f7fa" : undefined),
+                            color: isNeg ? "#dc2626" : isZero ? "#94a3b8" : isPercent ? "#475569" : isDeepDiveRow ? "#0047AB" : "#0f172a",
                             fontVariantNumeric: "tabular-nums",
                             whiteSpace: "nowrap",
+                            cursor: isDeepDiveRow ? "pointer" : "default",
+                            textDecoration: isDeepDiveRow && !isZero ? "underline" : "none",
+                            textDecorationStyle: isDeepDiveRow ? "dotted" : undefined,
+                            textDecorationColor: isDeepDiveRow ? "rgba(0, 71, 171, 0.35)" : undefined,
+                            textUnderlineOffset: isDeepDiveRow ? "2px" : undefined,
                           }}
                         >
                           {isPercent ? formatPercent(val) : formatMoney(val)}
@@ -1791,16 +1919,39 @@ export default function VATView({
                       data-sum-value={isPercent ? (Number(row.total) || 0) * 100 : Number(row.total) || 0}
                       data-sum-unit={isPercent ? "percent" : undefined}
                       data-sum-decimals={isPercent ? "1" : undefined}
+                      role={isDeepDiveRow ? "button" : undefined}
+                      tabIndex={isDeepDiveRow ? 0 : undefined}
+                      title={isDeepDiveRow ? "Click to inspect full year corporation tax breakdown" : undefined}
+                      onClick={
+                        isDeepDiveRow
+                          ? (e) => handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: -1, periodLabel: currentFy.totalHeaderLabel || currentFy.label, taxKind })
+                          : undefined
+                      }
+                      onKeyDown={
+                        isDeepDiveRow
+                          ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: -1, periodLabel: currentFy.totalHeaderLabel || currentFy.label, taxKind });
+                              }
+                            }
+                          : undefined
+                      }
                       style={{
-                        padding: "8px 8px",
+                        padding: "8px 10px",
                         fontSize: "11.5px",
                         fontWeight: isHighlight ? 800 : 700,
                         fontStyle: isPercent ? "italic" : "normal",
-                        background: isHighlight ? "#dbeafe" : "#f8fafc",
+                        background: isHighlight ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",
                         color: Number(row.total) < (isPercent ? -0.0005 : -0.005) ? "#dc2626" : isPercent ? "#334155" : "#0047AB",
-                        borderLeft: "1px solid #cbd5e1",
+                        borderLeft: "1px solid #e2e8f0",
                         fontVariantNumeric: "tabular-nums",
                         whiteSpace: "nowrap",
+                        cursor: isDeepDiveRow ? "pointer" : "default",
+                        textDecoration: isDeepDiveRow ? "underline" : "none",
+                        textDecorationStyle: isDeepDiveRow ? "dotted" : undefined,
+                        textDecorationColor: isDeepDiveRow ? "rgba(0, 71, 171, 0.4)" : undefined,
+                        textUnderlineOffset: isDeepDiveRow ? "2px" : undefined,
                       }}
                     >
                       {isPercent ? formatPercent(row.total) : formatMoney(row.total)}
@@ -1836,19 +1987,19 @@ export default function VATView({
         key={`corp_tax_${section.key}`}
         style={{
           background: "#ffffff",
-          borderRadius: "8px",
-          border: "1px solid #cbd5e1",
-          boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+          borderRadius: "10px",
+          border: "1px solid #e2e8f0",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
           overflow: "hidden",
-          marginBottom: "20px",
+          marginBottom: "18px",
         }}
       >
         {/* Card header with per-FY rate editor */}
         <div
           style={{
-            padding: "11px 16px",
-            background: "#f8fafc",
-            borderBottom: "1px solid #cbd5e1",
+            padding: "10px 16px",
+            background: "#ffffff",
+            borderBottom: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
@@ -1857,7 +2008,7 @@ export default function VATView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
               {customTitle || section.title}
             </h3>
           </div>
@@ -2002,52 +2153,7 @@ export default function VATView({
             style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
           >
             {renderTableColGroup()}
-            <thead>
-              <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
-                <th
-                  style={{
-                    padding: "8px 10px",
-                    textAlign: "left",
-                    fontWeight: 700,
-                    color: "#475569",
-                    position: "sticky",
-                    left: 0,
-                    zIndex: 2,
-                    background: "#f1f5f9",
-                    borderRight: "1px solid #e2e8f0",
-                    whiteSpace: "normal",
-                    lineHeight: 1.3,
-                  }}
-                >
-                  Line item
-                </th>
-                {currentFy.monthCols.map((m, mIdx) => (
-                  <th
-                    key={m.colIdx ?? `${m.label}_${mIdx}`}
-                    style={{
-                      padding: "8px 4px",
-                      fontWeight: 700,
-                      color: "#475569",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {m.label}
-                  </th>
-                ))}
-                <th
-                  style={{
-                    padding: "8px 8px",
-                    fontWeight: 800,
-                    color: "#0047AB",
-                    background: "#eff6ff",
-                    whiteSpace: "nowrap",
-                    borderLeft: "1px solid #cbd5e1",
-                  }}
-                >
-                  {currentFy.totalHeaderLabel || `${currentFy.label} total`}
-                </th>
-              </tr>
-            </thead>
+            {renderMatrixHeader()}
 
             <tbody>
               {section.rows.map((row, rIdx) => {
@@ -2057,6 +2163,7 @@ export default function VATView({
                 const isFyTotalOnly = Boolean(row.fyTotalOnly);
                 const isFirstFyTotalOnly = isFyTotalOnly && !section.rows[rIdx - 1]?.fyTotalOnly;
                 const rowBg = isHighlight ? "#f8fafc" : isFyTotalOnly ? "#f8fafc" : "#ffffff";
+                const displayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
 
                 return (
                   <tr
@@ -2064,7 +2171,7 @@ export default function VATView({
                     style={{
                       background: rowBg,
                       borderTop: isFirstFyTotalOnly
-                        ? "1.5px solid #94a3b8"
+                        ? "1.5px solid #cbd5e1"
                         : isHighlight
                           ? "1px solid #cbd5e1"
                           : "none",
@@ -2074,8 +2181,9 @@ export default function VATView({
                     }}
                   >
                     <td
+                      className="taxes-sticky-col"
                       style={{
-                        padding: "8px 10px",
+                        padding: "8px 12px",
                         textAlign: "left",
                         fontWeight: isHighlight || row.isDifferenceRow ? 700 : 500,
                         fontStyle: isPercent ? "italic" : "normal",
@@ -2093,10 +2201,11 @@ export default function VATView({
                         lineHeight: 1.3,
                       }}
                     >
-                      <span>{row.label}</span>
+                      <span>{displayLabel}</span>
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
+                      const isAct = String(currentFyMonthStatuses[mIdx] || "").trim().toLowerCase() === "actual";
                       if (isFyTotalOnly || m.isBlank) {
                         return (
                           <td
@@ -2127,6 +2236,7 @@ export default function VATView({
                             fontSize: "11px",
                             fontWeight: isHighlight ? 700 : 500,
                             fontStyle: isPercent ? "italic" : "normal",
+                            background: isHighlight || isFyTotalOnly ? undefined : (isAct ? "#f4f7fa" : undefined),
                             color: m.isError
                               ? "#b91c1c"
                               : isNeg
@@ -2155,11 +2265,11 @@ export default function VATView({
                       data-sum-unit={!fyRow.isError && isPercent ? "percent" : undefined}
                       data-sum-decimals={!fyRow.isError && isPercent ? "1" : undefined}
                       style={{
-                        padding: "8px 8px",
+                        padding: "8px 10px",
                         fontSize: "11.5px",
                         fontWeight: isHighlight || row.isDifferenceRow ? 800 : 700,
                         fontStyle: isPercent ? "italic" : "normal",
-                        background: isHighlight || isFyTotalOnly ? "#dbeafe" : "#f8fafc",
+                        background: isHighlight || isFyTotalOnly ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",
                         color: fyRow.isError
                           ? "#b91c1c"
                           : fyRow.total < (isPercent ? -0.0005 : -0.005)
@@ -2167,7 +2277,7 @@ export default function VATView({
                             : isPercent
                               ? "#334155"
                               : "#0047AB",
-                        borderLeft: "1px solid #cbd5e1",
+                        borderLeft: "1px solid #e2e8f0",
                         fontVariantNumeric: "tabular-nums",
                         whiteSpace: "nowrap",
                       }}
@@ -2409,7 +2519,7 @@ export default function VATView({
       {/* ── MAIN TAXES CONTENT ── */}
       {effectiveClient && vatData && currentFy && (
         <>
-          {/* ── FINANCIAL YEAR SUBBAR ── */}
+          {/* ── FINANCIAL YEAR & SETTINGS SUBBAR ── */}
           {fyConfigs.length > 0 && (
             <div
               className="portal-subbar-row"
@@ -2418,8 +2528,8 @@ export default function VATView({
                 alignItems: "center",
                 justifyContent: "space-between",
                 flexWrap: "wrap",
-                gap: "10px 12px",
-                marginBottom: isPortal ? "4px" : "16px",
+                gap: "10px 14px",
+                marginBottom: isPortal ? "2px" : "16px",
                 width: "100%",
               }}
             >
@@ -2500,69 +2610,85 @@ export default function VATView({
                   </span>
                 )}
               </div>
+
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                {vatData.vatScheme && (
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      padding: "3px 10px",
+                      borderRadius: "999px",
+                      background: vatData.vatScheme === "Cash" ? "#f0fdf4" : "#eff6ff",
+                      color: vatData.vatScheme === "Cash" ? "#166534" : "#0047AB",
+                      border: `1px solid ${vatData.vatScheme === "Cash" ? "#bbf7d0" : "#bfdbfe"}`,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {vatData.vatScheme} VAT
+                  </span>
+                )}
+                {vatData.vatQuarters && (
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      padding: "3px 10px",
+                      borderRadius: "999px",
+                      background: "#f8fafc",
+                      color: "#334155",
+                      border: "1px solid #e2e8f0",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Quarters: {vatData.vatQuarters}
+                  </span>
+                )}
+                {vatData.isTransfersMode && (
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 700,
+                      padding: "3px 10px",
+                      borderRadius: "999px",
+                      background: "#fef3c7",
+                      color: "#92400e",
+                      border: "1px solid #fde68a",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Transfers mode
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ── 4 PULSE KPI CARDS ── */}
+          {showKpis && kpiCards.length > 0 && (
+            <div className="taxes-kpi-section" style={{ marginBottom: isPortal ? "4px" : "20px" }}>
+              <div
+                className="portal-kpi-grid"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                  gap: "12px",
+                  width: "100%",
+                }}
+              >
+                {kpiCards.map((card) => (
+                  <PerformanceKpiCard key={card.key} card={card} />
+                ))}
+              </div>
             </div>
           )}
 
           {/* ── 1. VAT SECTION ── */}
-          <div style={{ marginBottom: "32px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", flexWrap: "wrap" }}>
-              <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+          <div style={{ marginBottom: "28px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
+              <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
                 VAT
               </h2>
-              {vatData.vatScheme && (
-                <span
-                  style={{
-                    fontSize: "12px",
-                    background: vatData.vatScheme === "Cash" ? "#f0fdf4" : "#eff6ff",
-                    color: vatData.vatScheme === "Cash" ? "#166534" : "#1d4ed8",
-                    padding: "2px 9px",
-                    borderRadius: "12px",
-                    fontWeight: 700,
-                    border: `1px solid ${vatData.vatScheme === "Cash" ? "#bbf7d0" : "#bfdbfe"}`,
-                  }}
-                >
-                  {vatData.vatScheme}
-                </span>
-              )}
-            </div>
-
-            {/* Settings summary strip + alternative scheme toggle */}
-            <div
-              style={{
-                background: "#ffffff",
-                border: "1px solid #cbd5e1",
-                borderRadius: "8px",
-                padding: "11px 18px",
-                marginBottom: "18px",
-                boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "12px 24px",
-                fontSize: "13px",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px 24px" }}>
-                <div>
-                  <span style={{ color: "#64748b", fontWeight: 500 }}>VAT payment scheme: </span>
-                  <span style={{ color: "#0f172a", fontWeight: 700 }}>{vatData.vatScheme}</span>
-                </div>
-
-                <div>
-                  <span style={{ color: "#64748b", fontWeight: 500 }}>VAT quarters: </span>
-                  <span style={{ color: "#0f172a", fontWeight: 700 }}>{vatData.vatQuarters}</span>
-                </div>
-
-                {fyDateRangeLabel && (
-                  <div>
-                    <span style={{ color: "#64748b", fontWeight: 500 }}>Financial year: </span>
-                    <span style={{ color: "#0047AB", fontWeight: 700 }}>
-                      {currentFy.label} ({fyDateRangeLabel})
-                    </span>
-                  </div>
-                )}
-              </div>
 
               {canManageTaxes && vatData.otherScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
                 <label
@@ -2588,6 +2714,10 @@ export default function VATView({
               )}
             </div>
 
+            <div className="portal-table-scroll-hint">
+              Scroll sideways to view all months →
+            </div>
+
             {/* Active scheme VAT tables */}
             {visibleVatSections.map((section) => renderVatTable(section, "primary"))}
 
@@ -2598,7 +2728,7 @@ export default function VATView({
             {canManageTaxes && showOtherVatScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
               <div style={{ marginTop: "24px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "12px" }}>
-                  <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#334155" }}>
+                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#334155" }}>
                     VAT calculations — {vatData.otherScheme} scheme
                   </h3>
                   <span
@@ -2622,18 +2752,15 @@ export default function VATView({
 
           {/* ── 2. CORPORATION TAX SECTION ── */}
           {vatData.corpTax && (
-            <div style={{ marginTop: "8px", paddingTop: "24px", borderTop: "1px solid #e2e8f0" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
-                <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
-                  <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
-                    Corporation tax
-                  </h2>
-                  {fyDateRangeLabel && (
-                    <span style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB" }}>
-                      {currentFy.label} ({fyDateRangeLabel})
-                    </span>
-                  )}
-                </div>
+            <div style={{ marginTop: "4px", paddingTop: "22px", borderTop: "1px solid #e2e8f0" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
+                  Corporation tax
+                </h2>
+              </div>
+
+              <div className="portal-table-scroll-hint">
+                Scroll sideways to view all months →
               </div>
 
               {renderUnifiedCorpTaxCard()}
@@ -2672,10 +2799,10 @@ export default function VATView({
             const statusText = status === "shortfall" ? "#b91c1c" : status === "awaiting" ? "#475569" : "#166534";
 
             return (
-              <div style={{ marginTop: "24px", paddingTop: "24px", borderTop: "1px solid #e2e8f0" }}>
+              <div style={{ marginTop: "24px", paddingTop: "22px", borderTop: "1px solid #e2e8f0" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                    <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+                    <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
                       Tax savings account summary &amp; analysis
                     </h2>
                     <span
@@ -2767,7 +2894,7 @@ export default function VATView({
                 {/* Two-column detail breakdown */}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "14px" }}>
                   {/* Left: Tax reserve accounts */}
-                  <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.06)" }}>
                     <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                       Tax reserve accounts
                     </div>
@@ -2778,37 +2905,83 @@ export default function VATView({
                           : "No tax reserve accounts are configured yet."}
                       </div>
                     ) : (
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-                        <thead>
-                          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
-                            <th style={{ padding: "7px 14px", textAlign: "left", fontWeight: 700 }}>Account</th>
-                            <th style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700 }}>Closing balance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
+                      <>
+                        <div className="portal-desktop-table">
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                                <th style={{ padding: "7px 14px", textAlign: "left", fontWeight: 700 }}>Account</th>
+                                <th style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700 }}>Closing balance</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {accounts.map((acc, idx) => (
+                                <tr key={`${acc.id || acc.name}_${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "8px 14px", fontWeight: 600, color: "#0f172a" }}>
+                                    {acc.name}
+                                  </td>
+                                  <td style={{ padding: "8px 14px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: acc.hasSavedBalance ? "#0f172a" : "#94a3b8", fontWeight: acc.hasSavedBalance ? 600 : 400 }}>
+                                    {acc.hasSavedBalance && acc.balance !== null ? formatMoney(acc.balance) : "Not yet recorded"}
+                                  </td>
+                                </tr>
+                              ))}
+                              <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                                <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Total set aside</td>
+                                <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0f172a" : "#94a3b8" }}>
+                                  {hasSavedBal ? formatMoney(taxReserveCash) : "—"}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="portal-mobile-card-list" style={{ padding: "10px 12px", flexDirection: "column", gap: "8px" }}>
                           {accounts.map((acc, idx) => (
-                            <tr key={`${acc.id || acc.name}_${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                              <td style={{ padding: "8px 14px", fontWeight: 600, color: "#0f172a" }}>
-                                {acc.name}
-                              </td>
-                              <td style={{ padding: "8px 14px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: acc.hasSavedBalance ? "#0f172a" : "#94a3b8", fontWeight: acc.hasSavedBalance ? 600 : 400 }}>
+                            <div
+                              key={`m_acc_${acc.id || acc.name}_${idx}`}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "10px",
+                                padding: "8px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #e2e8f0",
+                                background: "#ffffff",
+                                fontSize: "12.5px",
+                              }}
+                            >
+                              <span style={{ fontWeight: 600, color: "#0f172a" }}>{acc.name}</span>
+                              <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, color: acc.hasSavedBalance ? "#0f172a" : "#94a3b8" }}>
                                 {acc.hasSavedBalance && acc.balance !== null ? formatMoney(acc.balance) : "Not yet recorded"}
-                              </td>
-                            </tr>
+                              </span>
+                            </div>
                           ))}
-                          <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
-                            <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Total set aside</td>
-                            <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0f172a" : "#94a3b8" }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "10px",
+                              padding: "8px 10px",
+                              borderRadius: "8px",
+                              background: "#f8fafc",
+                              border: "1px solid #cbd5e1",
+                              fontSize: "12.5px",
+                              fontWeight: 700,
+                            }}
+                          >
+                            <span style={{ color: "#0f172a" }}>Total set aside</span>
+                            <span style={{ fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0047AB" : "#94a3b8" }}>
                               {hasSavedBal ? formatMoney(taxReserveCash) : "—"}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
+                            </span>
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
 
                   {/* Right: Accrued unpaid tax breakdown */}
-                  <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
+                  <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.06)" }}>
                     <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                       Accrued unpaid tax breakdown
                     </div>
@@ -2817,21 +2990,77 @@ export default function VATView({
                         {`No unpaid VAT or Corporation tax accrued${pot?.asOfLabel ? ` as of ${pot.asOfLabel}` : ""}.`}
                       </div>
                     ) : (
-                      <div style={{ overflowX: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-                          <thead>
-                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
-                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Tax</th>
-                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Period</th>
-                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Due</th>
-                              <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Basis</th>
-                              <th style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700 }}>Amount needed</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {accruedItems.map((it) => (
-                              <tr key={`${it.taxType}_${it.periodKey}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                <td style={{ padding: "7px 10px", whiteSpace: "nowrap" }}>
+                      <>
+                        <div className="portal-desktop-table" style={{ overflowX: "auto" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                                <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Tax</th>
+                                <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Period</th>
+                                <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Due</th>
+                                <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Basis</th>
+                                <th style={{ padding: "7px 12px", textAlign: "right", fontWeight: 700 }}>Amount needed</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {accruedItems.map((it) => (
+                                <tr key={`${it.taxType}_${it.periodKey}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "7px 10px", whiteSpace: "nowrap" }}>
+                                    <span
+                                      style={{
+                                        fontSize: "10.5px",
+                                        fontWeight: 700,
+                                        padding: "2px 6px",
+                                        borderRadius: "4px",
+                                        background: it.taxType === "vat" ? "#eff6ff" : "#fef3c7",
+                                        color: it.taxType === "vat" ? "#1d4ed8" : "#92400e",
+                                      }}
+                                    >
+                                      {it.taxType === "vat" ? "VAT" : "Corp tax"}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: "7px 10px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
+                                    {it.periodLabel}
+                                  </td>
+                                  <td style={{ padding: "7px 10px", color: "#334155", whiteSpace: "nowrap" }}>
+                                    {it.dueLabel || "—"}
+                                  </td>
+                                  <td style={{ padding: "7px 10px", color: "#64748b" }}>
+                                    {it.basisLabel}
+                                  </td>
+                                  <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: "#0f172a", whiteSpace: "nowrap" }}>
+                                    {formatMoney(it.accruedAmount)}
+                                  </td>
+                                </tr>
+                              ))}
+                              <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                                <td colSpan={4} style={{ padding: "8px 10px", fontWeight: 700, color: "#0f172a" }}>
+                                  Total accrued unpaid tax
+                                </td>
+                                <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#0047AB", whiteSpace: "nowrap" }}>
+                                  {formatMoney(accruedTotal)}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="portal-mobile-card-list" style={{ padding: "10px 12px", flexDirection: "column", gap: "8px" }}>
+                          {accruedItems.map((it) => (
+                            <div
+                              key={`m_item_${it.taxType}_${it.periodKey}`}
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "4px",
+                                padding: "9px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #e2e8f0",
+                                background: "#ffffff",
+                                fontSize: "12px",
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                   <span
                                     style={{
                                       fontSize: "10.5px",
@@ -2844,32 +3073,38 @@ export default function VATView({
                                   >
                                     {it.taxType === "vat" ? "VAT" : "Corp tax"}
                                   </span>
-                                </td>
-                                <td style={{ padding: "7px 10px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
-                                  {it.periodLabel}
-                                </td>
-                                <td style={{ padding: "7px 10px", color: "#334155", whiteSpace: "nowrap" }}>
-                                  {it.dueLabel || "—"}
-                                </td>
-                                <td style={{ padding: "7px 10px", color: "#64748b" }}>
-                                  {it.basisLabel}
-                                </td>
-                                <td style={{ padding: "7px 12px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: "#0f172a", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontWeight: 600, color: "#0f172a" }}>{it.periodLabel}</span>
+                                </div>
+                                <span style={{ fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                                   {formatMoney(it.accruedAmount)}
-                                </td>
-                              </tr>
-                            ))}
-                            <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
-                              <td colSpan={4} style={{ padding: "8px 10px", fontWeight: 700, color: "#0f172a" }}>
-                                Total accrued unpaid tax
-                              </td>
-                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#0047AB", whiteSpace: "nowrap" }}>
-                                {formatMoney(accruedTotal)}
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
+                                </span>
+                              </div>
+                              <div style={{ fontSize: "11px", color: "#64748b" }}>
+                                {it.dueLabel ? `Due ${it.dueLabel}` : "Due —"}{it.basisLabel ? ` · ${it.basisLabel}` : ""}
+                              </div>
+                            </div>
+                          ))}
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "10px",
+                              padding: "8px 10px",
+                              borderRadius: "8px",
+                              background: "#f8fafc",
+                              border: "1px solid #cbd5e1",
+                              fontSize: "12.5px",
+                              fontWeight: 700,
+                            }}
+                          >
+                            <span style={{ color: "#0f172a" }}>Total accrued unpaid tax</span>
+                            <span style={{ color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                              {formatMoney(accruedTotal)}
+                            </span>
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -2878,6 +3113,21 @@ export default function VATView({
           })()}
         </>
       )}
+
+      <DeepDivePopover
+        isOpen={Boolean(activePopover?.isOpen)}
+        targetRect={activePopover?.targetRect}
+        title={activePopover?.title}
+        period={activePopover?.period}
+        total={activePopover?.total}
+        items={activePopover?.items || []}
+        sections={activePopover?.sections || null}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        isLoading={Boolean(activePopover?.isLoading)}
+        disableJobLinks
+        onClose={() => setActivePopover(null)}
+      />
 
       <FormulaOverrideConfirmModal
         isOpen={Boolean(formulaOverridePrompt)}
@@ -2920,6 +3170,50 @@ export default function VATView({
           />
         </>
       )}
+
+      <style jsx>{`
+        .portal-table-scroll-hint {
+          display: none;
+        }
+        .portal-mobile-card-list {
+          display: none;
+        }
+        @media (max-width: 1024px) {
+          .portal-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          }
+        }
+        @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
+          .taxes-kpi-section {
+            display: none !important;
+          }
+        }
+        @media (max-width: 768px) {
+          .portal-table-scroll-hint {
+            display: block;
+            font-size: 11.5px;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: 6px;
+          }
+          .portal-desktop-table {
+            display: none !important;
+          }
+          .portal-mobile-card-list {
+            display: flex !important;
+          }
+          .taxes-sticky-col {
+            width: 132px !important;
+            max-width: 132px !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .portal-title-row h2 {
+            font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

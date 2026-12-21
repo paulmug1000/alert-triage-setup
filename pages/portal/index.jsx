@@ -2217,6 +2217,31 @@ export default function PortalPage({
     [fetchKeyData]
   );
 
+  const handleOpenAttachedJobModal = useCallback(
+    (jobQuery, attJob) => {
+      if (attJob && typeof attJob === "object") {
+        const rawCode = String(attJob.projectCode || "").trim();
+        const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+        openJobModal({
+          retainerSeriesId: attJob.retainerSeriesId || null,
+          jobUuid: attJob.jobUuid || null,
+          jobId: attJob.jobUuid || attJob.jobId || null,
+          projectCode: cleanCode,
+          customerName: attJob.client || "",
+          client: attJob.client || "",
+          jobName: attJob.displayJobName || attJob.jobName || "",
+          rawJobName: attJob.jobName || "",
+          stage: attJob.type || "Confirmed",
+          type: attJob.type || "Confirmed",
+          rowNumber: attJob.rowNumber || null,
+        });
+        return;
+      }
+      navigateToJobsScreen({ jobName: jobQuery || "" });
+    },
+    [openJobModal, navigateToJobsScreen]
+  );
+
   useEffect(() => {
     if (oauthEvent?.status === "success" && selectedClient?.clientName) {
       refreshSetupStatus();
@@ -3093,23 +3118,8 @@ export default function PortalPage({
                   isLoading={loadingInvoices}
                   error={invoicesError}
                   onRefresh={handleRefreshInvoices}
-                  onNavigateToJob={(jobQuery) => {
-                    if (typeof window !== "undefined") {
-                      try {
-                        const baseUrl = buildPortalViewSwitchUrl(
-                          window.location.pathname,
-                          window.location.search,
-                          "jobs",
-                          { stripViewParams: true }
-                        );
-                        const u = new URL(baseUrl, window.location.origin);
-                        u.searchParams.set("completed", "1");
-                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
-                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
-                      } catch { }
-                    }
-                    setActiveView("jobs");
-                  }}
+                  onNavigateToJob={handleOpenAttachedJobModal}
+                  viewInJobsLabel="Open job →"
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
                   user={portalUser}
@@ -3137,23 +3147,8 @@ export default function PortalPage({
                   error={directCostsError}
                   onRefresh={handleRefreshDirectCosts}
                   onRefreshKeyData={handleRefreshKeyData}
-                  onNavigateToJob={(jobQuery) => {
-                    if (typeof window !== "undefined") {
-                      try {
-                        const baseUrl = buildPortalViewSwitchUrl(
-                          window.location.pathname,
-                          window.location.search,
-                          "jobs",
-                          { stripViewParams: true }
-                        );
-                        const u = new URL(baseUrl, window.location.origin);
-                        u.searchParams.set("completed", "1");
-                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
-                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
-                      } catch { }
-                    }
-                    setActiveView("jobs");
-                  }}
+                  onNavigateToJob={handleOpenAttachedJobModal}
+                  viewInJobsLabel="Open job →"
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
                   user={portalUser}
@@ -3176,23 +3171,7 @@ export default function PortalPage({
                   loadingDirectCosts={loadingDirectCosts}
                   directCostsError={directCostsError}
                   onRefreshDirectCosts={handleRefreshDirectCosts}
-                  onNavigateToJob={(jobQuery) => {
-                    if (typeof window !== "undefined") {
-                      try {
-                        const baseUrl = buildPortalViewSwitchUrl(
-                          window.location.pathname,
-                          window.location.search,
-                          "jobs",
-                          { stripViewParams: true }
-                        );
-                        const u = new URL(baseUrl, window.location.origin);
-                        u.searchParams.set("completed", "1");
-                        if (jobQuery) u.searchParams.set("q", String(jobQuery));
-                        window.history.pushState({ view: "jobs" }, "", `${u.pathname}${u.search}`);
-                      } catch { }
-                    }
-                    setActiveView("jobs");
-                  }}
+                  onNavigateToJob={handleOpenAttachedJobModal}
                   isPassThroughMode={isPassThroughMode}
                   isReadOnly={isReadOnly}
                   user={portalUser}
@@ -3463,6 +3442,8 @@ export default function PortalPage({
             onRefresh={() => {
               handleRefreshKeyData();
               setCommissionsReloadTick((t) => t + 1);
+              if (dataStateRef.current?.invoicesData) handleRefreshInvoices();
+              if (dataStateRef.current?.directCostsData) handleRefreshDirectCosts();
             }}
             onAfterCrmSync={handleAfterCrmSync}
             onNavigateToInvoice={(invRef) => {

@@ -3,6 +3,7 @@ import UnassignedItemsModal from "./UnassignedItemsModal";
 import PortalInvoiceDetailModal from "../portal/PortalInvoiceDetailModal";
 import PortalDirectCostDetailModal from "../portal/PortalDirectCostDetailModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
+import PmaJobModalHost from "../jobs/PmaJobModalHost";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
 import { useAuth } from "../../hooks/useAuth";
@@ -47,6 +48,7 @@ export default function AlertUnassignedModalHost({
   const [loading, setLoading] = useState(!payload);
   const [detailRef, setDetailRef] = useState(null);
   const [newJobModalInv, setNewJobModalInv] = useState(null);
+  const [openJobTarget, setOpenJobTarget] = useState(null);
   const seqRef = useRef(0);
 
   // Pause background preloader while this modal is open to avoid cursor flicker / CPU spikes
@@ -137,6 +139,28 @@ export default function AlertUnassignedModalHost({
     await fetchModalData({ bypass: true });
   }, [clientId, invalidateCachedClientData, fetchModalData]);
 
+  const handleOpenAttachedJob = useCallback(
+    (attJob) => {
+      if (!attJob) return;
+      const rawCode = String(attJob.projectCode || "").trim();
+      const cleanCode = ["-", "n/a", "none"].includes(rawCode.toLowerCase()) ? "" : rawCode;
+      setDetailRef(null);
+      setOpenJobTarget({
+        clientId,
+        clientName,
+        client: attJob.client || "",
+        endClientName: attJob.client || "",
+        jobName: attJob.jobName || attJob.displayJobName || "",
+        projectCode: cleanCode,
+        jobUuid: attJob.jobUuid || null,
+        retainerSeriesId: attJob.retainerSeriesId || null,
+        rowNum: attJob.rowNumber || null,
+        tabName: String(attJob.type || "").toLowerCase().includes("pipe") ? "Pipeline" : "Confirmed",
+      });
+    },
+    [clientId, clientName]
+  );
+
   const currencySymbol = payload?.currencySymbol || client?.currencySymbol || "£";
   const thousandsSeparator = payload?.thousandsSeparator || client?.thousandsSeparator || ",";
   const selectedDetailItem = detailRef?.id ? allItemsById.get(detailRef.id) || unassignedItems.find((x) => x.id === detailRef.id) || null : null;
@@ -182,6 +206,8 @@ export default function AlertUnassignedModalHost({
           isSysAdmin={isSysAdmin}
           onClose={() => setDetailRef(null)}
           onSelectInvoice={(sib) => setDetailRef({ id: sib.id })}
+          viewInJobsLabel="Open job →"
+          onViewInJobs={handleOpenAttachedJob}
           onMutated={handleMutated}
         />
       )}
@@ -206,6 +232,8 @@ export default function AlertUnassignedModalHost({
           isSysAdmin={isSysAdmin}
           onClose={() => setDetailRef(null)}
           onSelectItem={(sib) => setDetailRef({ id: sib.id })}
+          viewInJobsLabel="Open job →"
+          onViewInJobs={handleOpenAttachedJob}
           onMutated={handleMutated}
         />
       )}
@@ -240,6 +268,21 @@ export default function AlertUnassignedModalHost({
             setNewJobModalInv(null);
             await handleMutated();
           }}
+        />
+      )}
+
+      {openJobTarget && (
+        <PmaJobModalHost
+          isOpen={true}
+          target={openJobTarget}
+          isAdmin={isSysAdmin}
+          modalZIndex={10070}
+          onClose={(didMutate) => {
+            setOpenJobTarget(null);
+            if (didMutate) handleMutated();
+          }}
+          onJobSaved={handleMutated}
+          onJobDeleted={handleMutated}
         />
       )}
     </PulseNotesProvider>

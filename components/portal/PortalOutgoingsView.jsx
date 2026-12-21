@@ -7361,7 +7361,7 @@ export default function PortalOutgoingsView({
                   user={user}
                   syncUrl={surface === "portal"}
                   useViewportTop={surface === "pma"}
-                  viewInJobsLabel={surface === "pma" ? "Open job" : "View in jobs →"}
+                  viewInJobsLabel="Open job →"
                   showKpis={showKpis}
                 />
               )
@@ -7998,7 +7998,7 @@ export default function PortalOutgoingsView({
           isSysAdmin={isSysAdmin}
           onClose={() => setTrayDetailItemId(null)}
           onSelectItem={(sib) => setTrayDetailItemId(sib.id)}
-          viewInJobsLabel={surface === "pma" ? "Open job" : "View in jobs →"}
+          viewInJobsLabel="Open job →"
           onViewInJobs={
             onNavigateToJob
               ? (attJob) => {

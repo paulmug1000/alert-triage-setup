@@ -401,6 +401,7 @@ export default function InvoicesView({
                     jobName: attJob.jobName || attJob.displayJobName,
                     projectCode: cleanCode,
                     jobUuid: attJob.jobUuid || null,
+                    retainerSeriesId: attJob.retainerSeriesId || null,
                     rowNum: attJob.rowNumber || null,
                     tabName: attJob.type === "Pipeline" ? "Pipeline" : "Confirmed",
                     clientId: invoicesClient?.clientId,

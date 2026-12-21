@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import Spinner from "../Spinner";
@@ -144,8 +144,13 @@ export default function PortalInvoiceDetailModal({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+  const [expandInnerListForOuterScroll, setExpandInnerListForOuterScroll] = useState(false);
   const editDaysBaselineRef = useRef("");
   const editSlotBaselineRef = useRef("");
+  const modalBodyRef = useRef(null);
+  const userScrolledJobListRef = useRef(false);
+  const jobInvoicesScrollRefs = useRef(new Map());
+  const activeInvoiceRowRefs = useRef(new Map());
   const { stat: customerPayStat } = useCustomerPaymentStatsHint({
     enabled: Boolean(isOpen && (clientId || clientName)),
     clientId: clientId || "",
@@ -167,6 +172,8 @@ export default function PortalInvoiceDetailModal({
     setIsEditingSlot(false);
     setEditingPeriodRevJobId(null);
     setPeriodRevInput("");
+    setExpandInnerListForOuterScroll(false);
+    userScrolledJobListRef.current = false;
     setActionError("");
     setActionSuccess("");
   }, []);
@@ -175,6 +182,57 @@ export default function PortalInvoiceDetailModal({
     if (!isOpen) return;
     resetTransientStates();
   }, [isOpen, invoice?.id, resetTransientStates]);
+
+  const canFlexFitDesktop = Boolean(
+    !mobileViewport &&
+    !expandInnerListForOuterScroll &&
+    invoice?.attachedJobs?.length === 1 &&
+    !pickerMode &&
+    !isEditingDaysToPay &&
+    !isEditingSlot &&
+    !editingPeriodRevJobId &&
+    !removeConfirmJob
+  );
+
+  useLayoutEffect(() => {
+    if (!isOpen || !invoice?.id) return undefined;
+    const alignActiveInvoice = () => {
+      for (const [jobId, containerEl] of jobInvoicesScrollRefs.current.entries()) {
+        const activeRowEl = activeInvoiceRowRefs.current.get(jobId);
+        if (!containerEl || !activeRowEl) continue;
+        if (containerEl.scrollHeight <= containerEl.clientHeight + 1) continue;
+        const theadEl = containerEl.querySelector("thead");
+        const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 0;
+        const delta = activeRowEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top;
+        containerEl.scrollTop = Math.max(0, Math.round(containerEl.scrollTop + delta - theadHeight - 8));
+      }
+      if (
+        canFlexFitDesktop &&
+        modalBodyRef.current &&
+        modalBodyRef.current.scrollHeight > modalBodyRef.current.clientHeight + 4
+      ) {
+        setExpandInnerListForOuterScroll(true);
+      }
+    };
+    alignActiveInvoice();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => {
+      if (!userScrolledJobListRef.current) {
+        alignActiveInvoice();
+      } else if (
+        canFlexFitDesktop &&
+        modalBodyRef.current &&
+        modalBodyRef.current.scrollHeight > modalBodyRef.current.clientHeight + 4
+      ) {
+        setExpandInnerListForOuterScroll(true);
+      }
+    });
+    if (modalBodyRef.current) ro.observe(modalBodyRef.current);
+    for (const containerEl of jobInvoicesScrollRefs.current.values()) {
+      if (containerEl) ro.observe(containerEl);
+    }
+    return () => ro.disconnect();
+  }, [isOpen, invoice?.id, canFlexFitDesktop]);
 
   const isDaysDirty = Boolean(
     isEditingDaysToPay && String(editDays ?? "") !== editDaysBaselineRef.current
@@ -1032,7 +1090,7 @@ export default function PortalInvoiceDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(96vw, 860px)",
           maxWidth: mobileViewport ? "100%" : "860px",
-          maxHeight: mobileViewport ? "100%" : "min(92dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(95dvh, calc(100vh - 20px))",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1047,7 +1105,7 @@ export default function PortalInvoiceDetailModal({
             justifyContent: "space-between",
             alignItems: "flex-start",
             gap: "12px",
-            padding: mobileViewport ? "12px 16px" : "12px 20px",
+            padding: mobileViewport ? "12px 16px" : "10px 18px",
             borderBottom: "1px solid #e2e8f0",
             background: "#f8fafc",
             flexShrink: 0,
@@ -1211,14 +1269,15 @@ export default function PortalInvoiceDetailModal({
 
         {/* Body */}
         <div
+          ref={modalBodyRef}
           style={{
-            flex: 1,
+            flex: "0 1 auto",
             minHeight: 0,
             overflowY: "auto",
-            padding: mobileViewport ? "12px 16px" : "12px 20px",
+            padding: mobileViewport ? "12px 16px" : "10px 18px",
             display: "flex",
             flexDirection: "column",
-            gap: "10px",
+            gap: "8px",
           }}
         >
           {actionError && (
@@ -1260,6 +1319,7 @@ export default function PortalInvoiceDetailModal({
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
               gap: "8px",
+              flexShrink: 0,
             }}
           >
             {[
@@ -1325,7 +1385,7 @@ export default function PortalInvoiceDetailModal({
 
           {/* Part-paid progress bar */}
           {invoice.status === "Part-paid" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
                 <span>Payment progress ({invoice.percentPaid.toFixed(1)}% received)</span>
                 <span>
@@ -1355,6 +1415,7 @@ export default function PortalInvoiceDetailModal({
               background: "#ffffff",
               border: "1px solid #e2e8f0",
               borderRadius: "8px",
+              flexShrink: 0,
             }}
           >
             <div>
@@ -2007,8 +2068,16 @@ export default function PortalInvoiceDetailModal({
 
           {/* Attached Jobs & Other Invoices on Each Job */}
           {invoice.attachedJobs && invoice.attachedJobs.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                minHeight: canFlexFitDesktop ? 0 : "auto",
+              }}
+            >
+              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", flexShrink: 0 }}>
                 {invoice.attachedJobs.length > 1
                   ? `Attached jobs (${invoice.attachedJobs.length})`
                   : "Attached job"}
@@ -2075,6 +2144,10 @@ export default function PortalInvoiceDetailModal({
                       borderRadius: "10px",
                       background: "#ffffff",
                       overflow: "hidden",
+                      display: "flex",
+                      flexDirection: "column",
+                      flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                      minHeight: canFlexFitDesktop ? 0 : "auto",
                     }}
                   >
                     {/* Job Summary Header */}
@@ -2448,8 +2521,17 @@ export default function PortalInvoiceDetailModal({
                     )}
 
                     {/* Job Financial Progress */}
-                    <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                        minHeight: canFlexFitDesktop ? 0 : "auto",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px", flexShrink: 0 }}>
                         <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", alignItems: "center", color: "#475569" }}>
                           <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                             <span>
@@ -2460,8 +2542,9 @@ export default function PortalInvoiceDetailModal({
                             </span>
                             {attJob.isFixedRetainer && prs?.isPeriodOverridden && (
                               <span
+                                title={`Custom retainer fee for ${prs.periodLabel} — differs from the retainer's default fee of ${fmtCurrency(prs.basePeriodRevenue, currencySymbol, thousandsSeparator)}${(prs.rowInterval || 1) > 1 ? "" : "/mo"}`}
                                 style={{
-                                  padding: "1px 6px",
+                                  padding: "1px 7px",
                                   borderRadius: "10px",
                                   fontSize: "10px",
                                   fontWeight: 700,
@@ -2470,7 +2553,7 @@ export default function PortalInvoiceDetailModal({
                                   border: "1px solid #fde68a",
                                 }}
                               >
-                                Overridden
+                                {`Custom (default ${fmtCurrency(prs.basePeriodRevenue, currencySymbol, thousandsSeparator)}${(prs.rowInterval || 1) > 1 ? "" : "/mo"})`}
                               </span>
                             )}
                           </span>
@@ -2501,7 +2584,7 @@ export default function PortalInvoiceDetailModal({
                           </strong>
                         </div>
                       </div>
-                      <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", flexShrink: 0 }}>
                         <div
                           style={{
                             width: `${invoicedPct}%`,
@@ -2514,7 +2597,7 @@ export default function PortalInvoiceDetailModal({
                       {(td || (canAdjustFixedPeriodFee && !isReadOnly)) && (
                         <div
                           style={{
-                            padding: "7px 10px",
+                            padding: "6px 10px",
                             borderRadius: "6px",
                             background: "#f8fafc",
                             border: "1px solid #e2e8f0",
@@ -2522,6 +2605,7 @@ export default function PortalInvoiceDetailModal({
                             flexDirection: "column",
                             gap: "8px",
                             fontSize: "11.5px",
+                            flexShrink: 0,
                           }}
                         >
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
@@ -2619,19 +2703,61 @@ export default function PortalInvoiceDetailModal({
 
                       {/* Sibling Invoices on This Job */}
                       {siblingInvoices.length > 0 && (
-                        <div style={{ marginTop: "4px" }}>
-                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                        <div
+                          style={{
+                            marginTop: "2px",
+                            display: "flex",
+                            flexDirection: "column",
+                            flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                            minHeight: canFlexFitDesktop ? 0 : "auto",
+                          }}
+                        >
+                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "5px", flexShrink: 0 }}>
                             Invoices on this job ({siblingInvoices.length})
                           </div>
-                          <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto", overflowY: "hidden", WebkitOverflowScrolling: "touch", background: "#ffffff" }}>
+                          <div
+                            ref={(el) => {
+                              if (el) jobInvoicesScrollRefs.current.set(attJob.jobId, el);
+                              else jobInvoicesScrollRefs.current.delete(attJob.jobId);
+                            }}
+                            onWheel={() => {
+                              userScrolledJobListRef.current = true;
+                            }}
+                            onTouchMove={() => {
+                              userScrolledJobListRef.current = true;
+                            }}
+                            style={{
+                              border: "1px solid #e2e8f0",
+                              borderRadius: "6px",
+                              flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                              minHeight: canFlexFitDesktop && siblingInvoices.length > 2 ? "110px" : "auto",
+                              maxHeight:
+                                expandInnerListForOuterScroll && !mobileViewport
+                                  ? "none"
+                                  : canFlexFitDesktop
+                                    ? "360px"
+                                    : mobileViewport
+                                      ? "240px"
+                                      : "none",
+                              overflowX: "auto",
+                              overflowY:
+                                expandInnerListForOuterScroll && !mobileViewport
+                                  ? "visible"
+                                  : canFlexFitDesktop || mobileViewport
+                                    ? "auto"
+                                    : "visible",
+                              WebkitOverflowScrolling: "touch",
+                              background: "#ffffff",
+                            }}
+                          >
                             <table style={{ width: "100%", minWidth: "500px", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
                               <thead>
-                                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "24%" }}>Invoice no.</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "20%" }}>Status</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "22%" }}>Send date</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "20%", whiteSpace: "nowrap" }}>Amount (excl. VAT)</th>
-                                  <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "14%" }} aria-label="Action" />
+                                <tr style={{ color: "#64748b", fontSize: "11px" }}>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "24%" }}>Invoice no.</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "20%" }}>Status</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "22%" }}>Send date</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "20%", whiteSpace: "nowrap" }}>Amount (excl. VAT)</th>
+                                  <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "right", fontWeight: 600, width: "14%" }} aria-label="Action" />
                                 </tr>
                               </thead>
                               <tbody>
@@ -2642,6 +2768,14 @@ export default function PortalInvoiceDetailModal({
                                   return (
                                     <tr
                                       key={sib.id}
+                                      ref={
+                                        isCurrent
+                                          ? (el) => {
+                                              if (el) activeInvoiceRowRefs.current.set(attJob.jobId, el);
+                                              else activeInvoiceRowRefs.current.delete(attJob.jobId);
+                                            }
+                                          : undefined
+                                      }
                                       onClick={() => {
                                         if (!isCurrent) onSelectInvoice?.(sib);
                                       }}
@@ -2806,7 +2940,7 @@ export default function PortalInvoiceDetailModal({
                   {detailError}
                 </div>
               ) : lineItems.length > 0 ? (
-                <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
                   <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
@@ -2910,7 +3044,7 @@ export default function PortalInvoiceDetailModal({
           style={{
             display: "flex",
             justifyContent: "flex-end",
-            padding: mobileViewport ? "12px 16px" : "14px 24px",
+            padding: mobileViewport ? "10px 16px" : "8px 18px",
             borderTop: "1px solid #e2e8f0",
             background: "#f8fafc",
             flexShrink: 0,

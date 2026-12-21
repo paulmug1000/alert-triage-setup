@@ -2667,6 +2667,11 @@ export function JobAssignmentWorkspace({
           zIndex={10060}
           onClose={() => setItemDetailCtx(null)}
           onSelectInvoice={(sib) => setItemDetailCtx({ kind: "invoice", item: sib })}
+          viewInJobsLabel="Open job →"
+          onViewInJobs={(attJob) => {
+            setItemDetailCtx(null);
+            openJobDetailHost(attJob);
+          }}
           onMutated={async () => {
             await onMutated?.();
           }}
@@ -2689,6 +2694,11 @@ export function JobAssignmentWorkspace({
           zIndex={10060}
           onClose={() => setItemDetailCtx(null)}
           onSelectItem={(sib) => setItemDetailCtx({ kind: "directCost", item: sib })}
+          viewInJobsLabel="Open job →"
+          onViewInJobs={(attJob) => {
+            setItemDetailCtx(null);
+            openJobDetailHost(attJob);
+          }}
           onMutated={async () => {
             await onMutated?.();
           }}

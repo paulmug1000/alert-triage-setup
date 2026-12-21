@@ -506,7 +506,7 @@ export function InvoiceDetailsContent({
 
         {lineItems.length > 0 ? (
           <>
-            <div style={{ maxHeight: "280px", overflowY: "auto" }}>
+            <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
                 <thead>
                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>

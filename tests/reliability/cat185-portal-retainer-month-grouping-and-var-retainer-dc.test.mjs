@@ -465,3 +465,43 @@ test("Cat185.4: PortalDirectCostDetailModal, PortalInvoiceDetailModal, and Expen
   assert.ok(expDetailsSrc.includes("Transaction date"));
   assert.ok(expDetailsSrc.includes("Transaction subtotal (excl. VAT)"));
 });
+
+test("Cat185.5: Desktop single-scroller flex-fit, Custom (default ...) pill, and direct Open job modal wiring across all detail modals", () => {
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.032, `SYSTEM_VERSION should be >= 3.032, got ${SYSTEM_VERSION}`);
+
+  const expDetailsSrc = readRel("components/ExpenseDetailsModal.jsx");
+  const invDetailsSrc = readRel("components/InvoiceDetailsModal.jsx");
+  const dcModalSrc = readRel("components/portal/PortalDirectCostDetailModal.jsx");
+  const invModalSrc = readRel("components/portal/PortalInvoiceDetailModal.jsx");
+  const portalIdxSrc = readRel("pages/portal/index.jsx");
+  const optASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  const alertHostSrc = readRel("components/inbox/AlertUnassignedModalHost.jsx");
+  const outgoingsSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+
+  // No nested maxHeight vertical scrollers on Line-by-line breakdown
+  assert.equal(expDetailsSrc.includes('maxHeight: "260px"'), false, "ExpenseDetailsModal must not nest a 260px vertical scroller on line items");
+  assert.equal(invDetailsSrc.includes('maxHeight: "280px"'), false, "InvoiceDetailsModal must not nest a 280px vertical scroller on line items");
+  assert.equal(invModalSrc.includes('maxHeight: "260px"'), false, "PortalInvoiceDetailModal must not nest a 260px vertical scroller on line items");
+
+  // Desktop single-scroller flex-fit + one-way outer-scroll safety latch + Custom (default ...) pill
+  for (const [label, src] of [
+    ["PortalDirectCostDetailModal", dcModalSrc],
+    ["PortalInvoiceDetailModal", invModalSrc],
+  ]) {
+    assert.ok(src.includes("canFlexFitDesktop"), `${label} must implement canFlexFitDesktop`);
+    assert.ok(src.includes("expandInnerListForOuterScroll"), `${label} must implement expandInnerListForOuterScroll safety latch`);
+    assert.ok(src.includes("Custom (default "), `${label} must render self-explanatory Custom (default ...) pill`);
+    assert.equal(src.includes(">\n                              Overridden\n"), false, `${label} must not render cryptic bare Overridden pill`);
+    assert.equal(src.includes("scrollIntoView"), false, `${label} must use direct scrollTop rather than scrollIntoView`);
+  }
+
+  // Direct Open job modal popup wiring across Portal & PMA hosts
+  const handlerCount = (portalIdxSrc.match(/onNavigateToJob=\{handleOpenAttachedJobModal\}/g) || []).length;
+  assert.equal(handlerCount, 3, "PortalInvoicesView, PortalDirectCostsView, and PortalOutgoingsView must all use handleOpenAttachedJobModal");
+  assert.ok(portalIdxSrc.includes("if (dataStateRef.current?.invoicesData) handleRefreshInvoices();"), "PortalJobsModalHost onRefresh must refresh invoicesData");
+  assert.ok(portalIdxSrc.includes("if (dataStateRef.current?.directCostsData) handleRefreshDirectCosts();"), "PortalJobsModalHost onRefresh must refresh directCostsData");
+  assert.ok(portalIdxSrc.includes("onViewInJobs={navigateToJobsScreen}"), "PortalJobsModalHost header link must still jump to Jobs screen");
+  assert.ok(outgoingsSrc.includes('viewInJobsLabel="Open job →"'), "PortalOutgoingsView must label button Open job →");
+  assert.equal((optASrc.match(/openJobDetailHost\(attJob\)/g) || []).length, 2, "OptionAJobAssignModal must wire onViewInJobs on both detail modals");
+  assert.ok(alertHostSrc.includes("<PmaJobModalHost") && (alertHostSrc.match(/onViewInJobs=\{handleOpenAttachedJob\}/g) || []).length === 2, "AlertUnassignedModalHost must open PmaJobModalHost from both detail modals");
+});

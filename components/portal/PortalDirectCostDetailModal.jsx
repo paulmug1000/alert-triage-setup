@@ -177,8 +177,11 @@ export default function PortalDirectCostDetailModal({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+  const [expandInnerListForOuterScroll, setExpandInnerListForOuterScroll] = useState(false);
   const editDaysBaselineRef = useRef("");
   const editSlotBaselineRef = useRef("");
+  const modalBodyRef = useRef(null);
+  const userScrolledJobListRef = useRef(false);
   const jobCostsScrollRefs = useRef(new Map());
   const activeMonthHeaderRefs = useRef(new Map());
 
@@ -200,6 +203,8 @@ export default function PortalDirectCostDetailModal({
     setIsEditingSlot(false);
     setEditingPeriodBudgetJobId(null);
     setPeriodBudgetInput("");
+    setExpandInnerListForOuterScroll(false);
+    userScrolledJobListRef.current = false;
     setActionError("");
     setActionSuccess("");
   }, []);
@@ -209,17 +214,58 @@ export default function PortalDirectCostDetailModal({
     resetTransientStates();
   }, [isOpen, item?.id, resetTransientStates]);
 
+  const canFlexFitDesktop = Boolean(
+    !mobileViewport &&
+    !expandInnerListForOuterScroll &&
+    item?.attachedJobs?.length === 1 &&
+    !pickerMode &&
+    !showContractorPicker &&
+    !isEditingDaysToPay &&
+    !isEditingSlot &&
+    !editingPeriodBudgetJobId &&
+    !removeConfirmJob &&
+    !deleteConfirmJob
+  );
+
   useLayoutEffect(() => {
-    if (!isOpen || !item?.id) return;
-    for (const [jobId, containerEl] of jobCostsScrollRefs.current.entries()) {
-      const monthHeaderEl = activeMonthHeaderRefs.current.get(jobId);
-      if (!containerEl || !monthHeaderEl) continue;
-      const theadEl = containerEl.querySelector("thead");
-      const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 0;
-      const delta = monthHeaderEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top;
-      containerEl.scrollTop = Math.max(0, Math.round(containerEl.scrollTop + delta - theadHeight));
+    if (!isOpen || !item?.id) return undefined;
+    const alignActiveMonth = () => {
+      for (const [jobId, containerEl] of jobCostsScrollRefs.current.entries()) {
+        const monthHeaderEl = activeMonthHeaderRefs.current.get(jobId);
+        if (!containerEl || !monthHeaderEl) continue;
+        if (containerEl.scrollHeight <= containerEl.clientHeight + 1) continue;
+        const theadEl = containerEl.querySelector("thead");
+        const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 0;
+        const delta = monthHeaderEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top;
+        containerEl.scrollTop = Math.max(0, Math.round(containerEl.scrollTop + delta - theadHeight));
+      }
+      if (
+        canFlexFitDesktop &&
+        modalBodyRef.current &&
+        modalBodyRef.current.scrollHeight > modalBodyRef.current.clientHeight + 4
+      ) {
+        setExpandInnerListForOuterScroll(true);
+      }
+    };
+    alignActiveMonth();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => {
+      if (!userScrolledJobListRef.current) {
+        alignActiveMonth();
+      } else if (
+        canFlexFitDesktop &&
+        modalBodyRef.current &&
+        modalBodyRef.current.scrollHeight > modalBodyRef.current.clientHeight + 4
+      ) {
+        setExpandInnerListForOuterScroll(true);
+      }
+    });
+    if (modalBodyRef.current) ro.observe(modalBodyRef.current);
+    for (const containerEl of jobCostsScrollRefs.current.values()) {
+      if (containerEl) ro.observe(containerEl);
     }
-  }, [isOpen, item?.id]);
+    return () => ro.disconnect();
+  }, [isOpen, item?.id, canFlexFitDesktop]);
 
   const selectableMonthlyContractors = useMemo(
     () => (monthlyContractors || []).filter((c) => !isContractorCategoryHeader(c)),
@@ -1176,7 +1222,7 @@ export default function PortalDirectCostDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "min(96vw, 1160px)" : "min(96vw, 860px)",
           maxWidth: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "1160px" : "860px",
-          maxHeight: mobileViewport ? "100%" : "min(92dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(95dvh, calc(100vh - 20px))",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1191,7 +1237,7 @@ export default function PortalDirectCostDetailModal({
             justifyContent: "space-between",
             alignItems: "flex-start",
             gap: "12px",
-            padding: mobileViewport ? "12px 16px" : "12px 20px",
+            padding: mobileViewport ? "12px 16px" : "10px 18px",
             borderBottom: "1px solid #e2e8f0",
             background: "#f8fafc",
             flexShrink: 0,
@@ -1360,14 +1406,15 @@ export default function PortalDirectCostDetailModal({
 
         {/* Body */}
         <div
+          ref={modalBodyRef}
           style={{
-            flex: 1,
+            flex: "0 1 auto",
             minHeight: 0,
             overflowY: "auto",
-            padding: mobileViewport ? "12px 16px" : "12px 20px",
+            padding: mobileViewport ? "12px 16px" : "10px 18px",
             display: "flex",
             flexDirection: "column",
-            gap: "10px",
+            gap: "8px",
           }}
         >
           {actionError && (
@@ -1409,6 +1456,7 @@ export default function PortalDirectCostDetailModal({
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
               gap: "8px",
+              flexShrink: 0,
             }}
           >
             {[
@@ -1475,7 +1523,7 @@ export default function PortalDirectCostDetailModal({
 
           {/* Part-paid progress bar */}
           {item.status === "Part-paid" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
                 <span>Payment progress ({item.percentPaid.toFixed(1)}% paid)</span>
                 <span>
@@ -1505,6 +1553,7 @@ export default function PortalDirectCostDetailModal({
               background: "#ffffff",
               border: "1px solid #e2e8f0",
               borderRadius: "8px",
+              flexShrink: 0,
             }}
           >
             <div>
@@ -2415,8 +2464,16 @@ export default function PortalDirectCostDetailModal({
 
           {/* Attached Jobs & Other Direct Costs on Each Job */}
           {item.attachedJobs && item.attachedJobs.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                minHeight: canFlexFitDesktop ? 0 : "auto",
+              }}
+            >
+              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", flexShrink: 0 }}>
                 {item.attachedJobs.length > 1
                   ? `Attached jobs (${item.attachedJobs.length})`
                   : "Attached job"}
@@ -2475,12 +2532,16 @@ export default function PortalDirectCostDetailModal({
                       borderRadius: "10px",
                       background: "#ffffff",
                       overflow: "hidden",
+                      display: "flex",
+                      flexDirection: "column",
+                      flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                      minHeight: canFlexFitDesktop ? 0 : "auto",
                     }}
                   >
                     {/* Job Summary Header */}
                     <div
                       style={{
-                        padding: "12px 14px",
+                        padding: "10px 12px",
                         background: "#f8fafc",
                         borderBottom: "1px solid #e2e8f0",
                         display: "flex",
@@ -2488,6 +2549,7 @@ export default function PortalDirectCostDetailModal({
                         alignItems: "flex-start",
                         flexWrap: "wrap",
                         gap: "10px",
+                        flexShrink: 0,
                       }}
                     >
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -3161,8 +3223,17 @@ export default function PortalDirectCostDetailModal({
                     )}
 
                     {/* Job Direct Cost Budget Progress & Sibling Costs */}
-                    <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                        minHeight: canFlexFitDesktop ? 0 : "auto",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px", flexShrink: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
                           <span>
                             {primaryBudgetLabel}:{" "}
@@ -3172,8 +3243,9 @@ export default function PortalDirectCostDetailModal({
                           </span>
                           {(attJob.isFixedRetainer || attJob.isVariableRetainer) && ps?.isPeriodOverridden && (
                             <span
+                              title={`Custom direct costs budget for ${ps.periodLabel} — differs from the retainer's default budget of ${fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}${(ps.rowInterval || 1) > 1 ? "" : "/mo"}`}
                               style={{
-                                padding: "1px 6px",
+                                padding: "1px 7px",
                                 borderRadius: "10px",
                                 fontSize: "10px",
                                 fontWeight: 700,
@@ -3182,7 +3254,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #fde68a",
                               }}
                             >
-                              Overridden
+                              {`Custom (default ${fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}${(ps.rowInterval || 1) > 1 ? "" : "/mo"})`}
                             </span>
                           )}
                         </div>
@@ -3198,7 +3270,7 @@ export default function PortalDirectCostDetailModal({
                           </strong>
                         </div>
                       </div>
-                      <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", flexShrink: 0 }}>
                         <div
                           style={{
                             width: `${primaryPct}%`,
@@ -3211,7 +3283,7 @@ export default function PortalDirectCostDetailModal({
                       {(td || (ps && !isReadOnly)) && (
                         <div
                           style={{
-                            padding: "7px 10px",
+                            padding: "6px 10px",
                             borderRadius: "6px",
                             background: "#f8fafc",
                             border: "1px solid #e2e8f0",
@@ -3221,6 +3293,7 @@ export default function PortalDirectCostDetailModal({
                             flexWrap: "wrap",
                             gap: "8px",
                             fontSize: "11.5px",
+                            flexShrink: 0,
                           }}
                         >
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
@@ -3299,8 +3372,16 @@ export default function PortalDirectCostDetailModal({
                       )}
 
                       {siblingItems.length > 0 && (
-                        <div style={{ marginTop: "4px" }}>
-                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                        <div
+                          style={{
+                            marginTop: "2px",
+                            display: "flex",
+                            flexDirection: "column",
+                            flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                            minHeight: canFlexFitDesktop ? 0 : "auto",
+                          }}
+                        >
+                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "5px", flexShrink: 0 }}>
                             Direct costs on this job ({siblingItems.length})
                           </div>
                           <div
@@ -3308,12 +3389,32 @@ export default function PortalDirectCostDetailModal({
                               if (el) jobCostsScrollRefs.current.set(attJob.jobId, el);
                               else jobCostsScrollRefs.current.delete(attJob.jobId);
                             }}
+                            onWheel={() => {
+                              userScrolledJobListRef.current = true;
+                            }}
+                            onTouchMove={() => {
+                              userScrolledJobListRef.current = true;
+                            }}
                             style={{
                               border: "1px solid #e2e8f0",
                               borderRadius: "6px",
-                              maxHeight: "260px",
+                              flex: canFlexFitDesktop ? "0 1 auto" : "0 0 auto",
+                              minHeight: canFlexFitDesktop && siblingItems.length > 2 ? "110px" : "auto",
+                              maxHeight:
+                                expandInnerListForOuterScroll && !mobileViewport
+                                  ? "none"
+                                  : canFlexFitDesktop
+                                    ? "360px"
+                                    : mobileViewport
+                                      ? "240px"
+                                      : "none",
                               overflowX: "auto",
-                              overflowY: "auto",
+                              overflowY:
+                                expandInnerListForOuterScroll && !mobileViewport
+                                  ? "visible"
+                                  : canFlexFitDesktop || mobileViewport
+                                    ? "auto"
+                                    : "visible",
                               WebkitOverflowScrolling: "touch",
                               background: "#ffffff",
                             }}
@@ -3535,7 +3636,7 @@ export default function PortalDirectCostDetailModal({
         {/* Footer */}
         <div
           style={{
-            padding: mobileViewport ? "12px 16px" : "12px 24px",
+            padding: mobileViewport ? "10px 16px" : "8px 18px",
             borderTop: "1px solid #e2e8f0",
             background: "#f8fafc",
             display: "flex",

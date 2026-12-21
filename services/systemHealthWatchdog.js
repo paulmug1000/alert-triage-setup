@@ -289,34 +289,38 @@ function matchesCircuitBreakerSubsystemExecLog_(subsystem, functionName) {
   const isAutomator = /^runAgencyAutomator\b/i.test(fn);
   const seqMatch = isAutomator ? fn.match(/\(([^)]*)\)/) : null;
   const seqText = seqMatch ? seqMatch[1] : "";
+  const isAllAutomator = isAutomator && (!seqMatch || /\bAll\b/i.test(seqText));
 
   switch (sub) {
     case "accounting_invoices":
-      return /^PullInvoicesBasedOn$/i.test(fn) || (isAutomator && /\bInvoice\b/i.test(seqText));
+      return /^PullInvoicesBasedOn$/i.test(fn) || (isAutomator && (isAllAutomator || /\bInvoice\b/i.test(seqText)));
     case "accounting_direct_costs":
-      return /^syncAccountingDataToSheet$/i.test(fn) || (isAutomator && /\bExpense\b/i.test(seqText));
+      return /^syncAccountingDataToSheet$/i.test(fn) || (isAutomator && (isAllAutomator || /\bExpense\b/i.test(seqText)));
     case "accounting_pl":
       return (
         /^(?:PullPLBasedOn|syncExpenseTransactionBreakdownToClientSheet_)$/i.test(fn) ||
         /syncExpenseBreakdown/i.test(fn) ||
-        (isAutomator && /\bExpense\b/i.test(seqText))
+        (isAutomator && (isAllAutomator || /\bExpense\b/i.test(seqText)))
       );
     case "crm_pull":
-      return /^PullCRMBasedOn$/i.test(fn) || (isAutomator && /\bCRM\b/i.test(seqText));
+      return /^PullCRMBasedOn$/i.test(fn) || (isAutomator && (isAllAutomator || /\bCRM\b/i.test(seqText)));
     case "invoice_inputs":
       return (
-        (isAutomator && /\bInvoice\b/i.test(seqText)) ||
+        (isAutomator && (isAllAutomator || /\bInvoice\b/i.test(seqText))) ||
         /^(?:RetainerInvoiceFix|PushInvDetailsToConfirmed|runManualInvoiceGapScan|processPartPaidInvoices|updateStaleUnsentInvoices|updateOverdueInvoicesInConfirmed)$/i.test(
           fn
         )
       );
     case "outgoings_push":
-      return /^pushOutgoings(?:WithPLAdds)?ToClientSheet(?:\s*\+\s*syncExpenseBreakdown)?$/i.test(fn);
+      return (
+        /^pushOutgoings(?:WithPLAdds)?ToClientSheet(?:\s*\+\s*syncExpenseBreakdown)?$/i.test(fn) ||
+        (isAutomator && (isAllAutomator || /\bExpense\b/i.test(seqText)))
+      );
     case "outgoings_breakdown":
       return (
         /^syncExpenseTransactionBreakdownToClientSheet_$/i.test(fn) ||
         /syncExpenseBreakdown/i.test(fn) ||
-        (isAutomator && /\bExpense\b/i.test(seqText))
+        (isAutomator && (isAllAutomator || /\bExpense\b/i.test(seqText)))
       );
     default:
       return false;
@@ -455,10 +459,11 @@ const HEAL_TIMEOUT_SUBSYSTEM_MAP = {
   invoice: "accounting_invoices",
   crm: "crm_pull",
   expense: "accounting_direct_costs",
+  outgoings: "outgoings_push",
 };
 
 /**
- * Extracts the timed-out sequence key (`"invoice"`, `"crm"`, or `"expense"`)
+ * Extracts the timed-out sequence key (`"invoice"`, `"crm"`, `"expense"`, or `"outgoings"`)
  * from a `healStaleAutomatorLocks_` summary string.
  */
 export function extractHealTimeoutSeq_(summary) {
@@ -466,6 +471,7 @@ export function extractHealTimeoutSeq_(summary) {
   if (/\bInvoice\s+Sequence\s+Timeout\b/i.test(s)) return "invoice";
   if (/\bCRM\s+Sequence\s+Timeout\b/i.test(s)) return "crm";
   if (/\bExpenses?\s+Sequence\s+Timeout\b/i.test(s)) return "expense";
+  if (/\bOutgoings?\s+Sequence\s+Timeout\b/i.test(s)) return "outgoings";
   return "";
 }
 
@@ -496,9 +502,13 @@ export function extractExecLogSubsystems_(functionName, summary = "") {
     const seqMatch = fn.match(/\(([^)]*)\)/);
     const seqText = seqMatch ? seqMatch[1] : "";
     const listed = [];
-    if (/\bInvoice\b/i.test(seqText)) listed.push("accounting_invoices");
-    if (/\bCRM\b/i.test(seqText)) listed.push("crm_pull");
-    if (/\bExpense\b/i.test(seqText)) listed.push("accounting_direct_costs");
+    if (!seqMatch || /\bAll\b/i.test(seqText)) {
+      listed.push("accounting_invoices", "crm_pull", "accounting_direct_costs");
+    } else {
+      if (/\bInvoice\b/i.test(seqText)) listed.push("accounting_invoices");
+      if (/\bCRM\b/i.test(seqText)) listed.push("crm_pull");
+      if (/\bExpense\b/i.test(seqText)) listed.push("accounting_direct_costs");
+    }
 
     const rawSummary = String(summary || "");
     const failingFromSections = [];
@@ -623,6 +633,64 @@ export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = nul
   }
 
   return failures;
+}
+
+/**
+ * Filters Check #24b CRM automation logs (`pulse_automation_logs`, category="CRM")
+ * for repeated conveyor-belt mutations on unchanged CRM pulls.
+ * Automatically clears a client as soon as a strictly newer CRM automator run
+ * completes cleanly without suspicious bulk/promotion mutations.
+ */
+export function filterActiveCrmUnchangedPullMutationLoops_({
+  crmAutoLogs = [],
+  liveClientNames = null,
+} = {}) {
+  const sorted = (Array.isArray(crmAutoLogs) ? crmAutoLogs : [])
+    .map((row, idx) => ({
+      row,
+      idx,
+      tsMs: parseTimestampMs_(row?.logged_at || row?.created_at),
+    }))
+    .sort((a, b) => (b.tsMs - a.tsMs) || (a.idx - b.idx));
+
+  const resolvedClients = new Set();
+  const loopCountsByClient = new Map();
+  const canonicalNameByKey = new Map();
+
+  for (const { row: logRow } of sorted) {
+    const cName = String(logRow?.client_name || "").trim();
+    const cKey = cName.toLowerCase();
+    if (!cKey || isTestWatchdogClient_(cName)) continue;
+    if (liveClientNames instanceof Set && !liveClientNames.has(cKey)) continue;
+    if (resolvedClients.has(cKey)) continue;
+
+    const summary = String(logRow?.summary || "");
+    const details = String(logRow?.details || "");
+    if (/^Error\b/i.test(summary.trim()) || /(?:^|\n)\s*Error:/i.test(details)) {
+      continue;
+    }
+
+    const isUnchangedPull = /No new or updated opportunities/i.test(details);
+    const promotedOrCreatedConf = /(?:Created New Confirmed Job|Copied Pipeline Project to Confirmed):/i.test(details);
+    const updatedPipeCount = (details.match(/(?:Updated Pipeline|\[Pipeline\] Updated):/gi) || []).length;
+    const isSuspiciousLoopMutation = promotedOrCreatedConf || updatedPipeCount >= 3;
+
+    if (!isSuspiciousLoopMutation) {
+      resolvedClients.add(cKey);
+      continue;
+    }
+
+    if (isUnchangedPull) {
+      loopCountsByClient.set(cKey, (loopCountsByClient.get(cKey) || 0) + 1);
+      if (!canonicalNameByKey.has(cKey)) {
+        canonicalNameByKey.set(cKey, cName);
+      }
+    }
+  }
+
+  return [...loopCountsByClient.entries()]
+    .filter(([, cnt]) => cnt >= 2)
+    .map(([cKey, cnt]) => [canonicalNameByKey.get(cKey) || cKey, cnt]);
 }
 
 /**
@@ -2454,6 +2522,14 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
     alertSweepsResumedMs >= sweepLastRunMs &&
     now - alertSweepsResumedMs <= 15 * 60 * 1000;
 
+  const refreshUpdatedMs = parseTimestampMs_(refreshStatus?.updatedAt);
+  const latestCleanFullSweepMs = Math.max(
+    parseTimestampMs_(sweepTelemetry?.lastFullSuccessAt),
+    sweepErrorsCount === 0 ? precomputedMs : 0
+  );
+  const refreshSupersededByCleanSweep =
+    refreshUpdatedMs > 0 && latestCleanFullSweepMs > refreshUpdatedMs;
+
   if (globalControls.alertSweepsEnabled && !inFlagSweepResumeGrace) {
     if (sweepErrorsCount > 0) {
       const sampleDetails = (sweepTelemetry?.lastRunErrorDetails || [])
@@ -2481,7 +2557,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
         title: "Alert sweep finished only a partial client list",
         detail: `Latest sweep checked ${sweepTelemetry.lastRunClientsChecked} of ${sweepTelemetry.lastRunExpectedClients} live clients.`,
       });
-    } else if (refreshStatus?.status === "error") {
+    } else if (!refreshSupersededByCleanSweep && refreshStatus?.status === "error") {
       issues.push({
         id: "flag_sweep_health",
         severity: "critical",
@@ -2490,8 +2566,8 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
         title: "Background alert refresh reported an error",
         detail: String(refreshStatus.error || "Alert refresh failed before completing."),
       });
-    } else if (refreshStatus?.status === "running" && (now - parseTimestampMs_(refreshStatus.updatedAt)) > 180000) {
-      const stalledMins = Math.max(3, Math.round((now - parseTimestampMs_(refreshStatus.updatedAt)) / 60000));
+    } else if (!refreshSupersededByCleanSweep && refreshStatus?.status === "running" && (now - refreshUpdatedMs) > 180000) {
+      const stalledMins = Math.max(3, Math.round((now - refreshUpdatedMs) / 60000));
       const lastStage = [refreshStatus.step, refreshStatus.progress].filter(Boolean).join(" — ");
       issues.push({
         id: "flag_sweep_health",
@@ -3453,20 +3529,10 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
 
   // 24b. Unchanged-pull CRM mutation loop guard (detects row-shift conveyor-belt loops)
   if (globalControls.automationsEnabled && Array.isArray(crmAutoLogRes?.data) && crmAutoLogRes.data.length > 0) {
-    const loopCountsByClient = new Map();
-    for (const logRow of crmAutoLogRes.data) {
-      const cName = String(logRow?.client_name || "").trim();
-      const cKey = cName.toLowerCase();
-      if (!cKey || isTestWatchdogClient_(cName) || !liveClientNames.has(cKey)) continue;
-      const details = String(logRow?.details || "");
-      if (!/No new or updated opportunities/i.test(details)) continue;
-      const createdConf = /Created New Confirmed Job:/i.test(details);
-      const updatedPipeCount = (details.match(/Updated Pipeline:/gi) || []).length;
-      if (createdConf || updatedPipeCount >= 3) {
-        loopCountsByClient.set(cName, (loopCountsByClient.get(cName) || 0) + 1);
-      }
-    }
-    const loopingClients = [...loopCountsByClient.entries()].filter(([, cnt]) => cnt >= 2);
+    const loopingClients = filterActiveCrmUnchangedPullMutationLoops_({
+      crmAutoLogs: crmAutoLogRes.data,
+      liveClientNames,
+    });
     if (loopingClients.length > 0) {
       issues.push({
         id: "crm_unchanged_pull_mutation_loop",

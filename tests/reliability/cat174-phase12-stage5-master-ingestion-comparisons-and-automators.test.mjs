@@ -25,7 +25,18 @@ import { readTypedOrGridKeyInfo } from "../../services/nativeConnectorUtils.js";
 import { extractQuarantinedNamesFromGrid } from "../../services/plQuarantineService.js";
 import { buildOutgoingsMatricesFromRepo_ } from "../../services/automators/pureOutgoingsAutomatorService.js";
 import { extractUncappedQuarantinedPlCategories_ } from "../../services/proactiveEntityChecks.js";
-import { auditPhase12Stage5MasterAndAutomatorsIntegrity } from "../../services/systemHealthWatchdog.js";
+import {
+  auditPhase12Stage5MasterAndAutomatorsIntegrity,
+  filterActiveCrmUnchangedPullMutationLoops_,
+  filterActiveCircuitBreakerTrips_,
+  filterActiveSyncFailures_,
+  extractHealTimeoutSeq_,
+  getSystemHealthSummary,
+  invalidateSystemHealthCache,
+} from "../../services/systemHealthWatchdog.js";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+import { makeSyntheticUuid, makeClientRowRecord } from "./fixtures/format-v2-snapshots.mjs";
+import { redisClient } from "../../services/redisClient.js";
 
 const ROOT = process.cwd();
 
@@ -542,5 +553,248 @@ export function runTests(test) {
     assert.equal(enriched[0].accountRole, "operating");
     assert.equal(enriched[1].accountId, "c4b18784-a3e9-4019-a240-bff2740993eb");
     assert.equal(enriched[2].accountId, "");
+  });
+
+  test("Cat174.9: Watchdog Check #24b, #3, #11, and #2 auto-recover immediately on clean subsequent runs", async () => {
+    const liveSet = new Set(["alpha co", "beta co", "gamma co"]);
+    const baseLoopLogs = [
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T08:20:31.729Z",
+        summary: "CRM Updated",
+        details: [
+          "[CRM Download]",
+          "• No new or updated opportunities.",
+          "Updated Pipeline: Row 7, A - rev: 60000 -> 5000",
+          "Updated Pipeline: Row 9, B - rev: 24000 -> 2500",
+          "[Pipeline] Updated: Row 4, C - rev: 5000 -> 2400",
+        ].join("\n"),
+      },
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T06:20:20.366Z",
+        summary: "CRM Updated",
+        details: [
+          "[CRM Download]",
+          "• No new or updated opportunities.",
+          "Updated Pipeline: Row 7, A - rev: 2500 -> 60000",
+          "Updated Pipeline: Row 9, B - rev: 5000 -> 24000",
+          "[Pipeline] Updated: Row 4, C - rev: 60000 -> 5000",
+        ].join("\n"),
+      },
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T04:20:23.028Z",
+        summary: "CRM Updated",
+        details: [
+          "[CRM Download]",
+          "• No new or updated opportunities.",
+          "Copied Pipeline Project to Confirmed: Code Tech [20793475]",
+        ].join("\n"),
+      },
+    ];
+
+    // 1. Active loop detected (including [Pipeline] Updated: and Copied Pipeline Project to Confirmed:)
+    const activeLoops = filterActiveCrmUnchangedPullMutationLoops_({
+      crmAutoLogs: baseLoopLogs,
+      liveClientNames: liveSet,
+    });
+    assert.deepEqual(activeLoops, [["Alpha Co", 3]]);
+
+    // 2. Intervening error run or changed-pull bulk mutation must NOT clear an active loop;
+    //    legitimate changed-pull bulk imports (Beta Co) must NOT false-positive.
+    const withInterveningNoise = [
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T09:10:00.000Z",
+        summary: "Error: CRM Preflight Check",
+        details: "Error: CRM Preflight Check - temporary timeout",
+      },
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T08:55:00.000Z",
+        summary: "CRM Updated",
+        details: [
+          "[CRM Download]",
+          "• Updated 4 opportunities.",
+          "Updated Pipeline: Row 1, X",
+          "Updated Pipeline: Row 2, Y",
+          "Updated Pipeline: Row 3, Z",
+        ].join("\n"),
+      },
+      {
+        client_name: "Beta Co",
+        logged_at: "2026-12-21T08:30:00.000Z",
+        summary: "CRM Updated",
+        details: "[CRM Download]\n• Updated 5 opportunities.\nCreated New Confirmed Job: Big Deal",
+      },
+      {
+        client_name: "Beta Co",
+        logged_at: "2026-12-21T06:30:00.000Z",
+        summary: "CRM Updated",
+        details: "[CRM Download]\n• Updated 4 opportunities.\nCreated New Confirmed Job: Another Deal",
+      },
+      ...baseLoopLogs,
+    ];
+    assert.deepEqual(
+      filterActiveCrmUnchangedPullMutationLoops_({
+        crmAutoLogs: withInterveningNoise,
+        liveClientNames: liveSet,
+      }),
+      [["Alpha Co", 3]]
+    );
+
+    // 3. Subsequent clean CRM run immediately clears Alpha Co even inside the 12h lookback window
+    const withCleanRecovery = [
+      {
+        client_name: "Alpha Co",
+        logged_at: "2026-12-21T10:20:00.000Z",
+        summary: "CRM Checked",
+        details: "[CRM Download]\n• No new or updated opportunities.\nNo updates found in Pipeline or Confirmed.",
+      },
+      ...baseLoopLogs,
+    ];
+    assert.deepEqual(
+      filterActiveCrmUnchangedPullMutationLoops_({
+        crmAutoLogs: withCleanRecovery,
+        liveClientNames: liveSet,
+      }),
+      []
+    );
+
+    // 4. Sibling recovery: outgoings_push circuit breaker & Outgoings Sequence Timeout recover on Expense/All automator run
+    assert.equal(extractHealTimeoutSeq_("Error: Outgoings Sequence Timeout"), "outgoings");
+    const nowMs = Date.parse("2026-12-21T10:30:00.000Z");
+    const tripAt = "2026-12-21T08:00:00.000Z";
+    const recoverExpenseAt = "2026-12-21T09:00:00.000Z";
+    const recoverBareAt = "2026-12-21T09:15:00.000Z";
+    assert.equal(
+      filterActiveCircuitBreakerTrips_({
+        now: nowMs,
+        liveClientNames: liveSet,
+        recentTrips: [
+          { at: tripAt, clientName: "Alpha Co", subsystem: "outgoings_push", reason: "push aborted" },
+          { at: tripAt, clientName: "Beta Co", subsystem: "outgoings_push", reason: "push aborted" },
+        ],
+        execLogs: [
+          {
+            client_name: "Alpha Co",
+            function_name: "runAgencyAutomator (Expense)",
+            status: "Completed",
+            summary: "EXPENSES: OK",
+            executed_at: recoverExpenseAt,
+          },
+          {
+            client_name: "Beta Co",
+            function_name: "runAgencyAutomator",
+            status: "Completed",
+            summary: "Completed",
+            executed_at: recoverBareAt,
+          },
+        ],
+      }).length,
+      0
+    );
+
+    assert.deepEqual(
+      filterActiveSyncFailures_({
+        liveClientNames: liveSet,
+        execLogs: [
+          {
+            client_name: "Alpha Co",
+            function_name: "healStaleAutomatorLocks_",
+            status: "Failed",
+            summary: "Error: Outgoings Sequence Timeout",
+            executed_at: tripAt,
+          },
+          {
+            client_name: "Alpha Co",
+            function_name: "runAgencyAutomator (Expense)",
+            status: "Completed",
+            summary: "EXPENSES: OK",
+            executed_at: recoverExpenseAt,
+          },
+        ],
+      }),
+      []
+    );
+
+    // 5. End-to-end getSystemHealthSummary: Check #2 ignores superseded triage_refresh_status error
+    //    AND Check #24b is cleared by clean 10:20 CRM run.
+    const clientId = makeSyntheticUuid(17491);
+    const oldErrIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const freshCleanIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+    resetOfflineHarness({
+      supabaseOptions: { strictSchema: true },
+      supabaseSeed: {
+        clients: [
+          makeClientRowRecord({
+            clientId,
+            clientName: "Alpha Co",
+            clientSheetId: "sb-client-alpha1749",
+            masterSheetId: "sb-master-alpha1749",
+            modes: { sheet_bridge_mode: "off" },
+          }),
+        ],
+        client_setup_state: [{ client_name: "Alpha Co", setup_status: "live" }],
+        pulse_automation_logs: [
+          {
+            id: makeSyntheticUuid(17492),
+            client_id: clientId,
+            client_name: "Alpha Co",
+            category: "CRM",
+            logged_at: freshCleanIso,
+            summary: "CRM Checked",
+            details: "[CRM Download]\n• No new or updated opportunities.\nNo updates found in Pipeline or Confirmed.",
+          },
+          {
+            id: makeSyntheticUuid(17493),
+            client_id: clientId,
+            client_name: "Alpha Co",
+            category: "CRM",
+            logged_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+            summary: "CRM Updated",
+            details: "[CRM Download]\n• No new or updated opportunities.\nCopied Pipeline Project to Confirmed: Old Deal",
+          },
+          {
+            id: makeSyntheticUuid(17494),
+            client_id: clientId,
+            client_name: "Alpha Co",
+            category: "CRM",
+            logged_at: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
+            summary: "CRM Updated",
+            details: "[CRM Download]\n• No new or updated opportunities.\nCopied Pipeline Project to Confirmed: Old Deal 2",
+          },
+        ],
+        system_config: [
+          { key: "supabase_cron_clock", value: { lastWebhookReceivedAt: freshCleanIso } },
+          { key: "parity_monitor_telemetry", value: { lastCompletedAt: freshCleanIso, lastStatus: "success" } },
+          { key: "system_integrity_telemetry", value: { checkedAt: freshCleanIso, telemetryErrors: [] } },
+          {
+            key: "system_watchdog_sweep_telemetry",
+            value: {
+              lastRunAt: freshCleanIso,
+              lastFullSuccessAt: freshCleanIso,
+              lastRunErrorsCount: 0,
+              lastRunCompletedFull: true,
+              lastRunClientsChecked: 1,
+              lastRunExpectedClients: 1,
+            },
+          },
+          { key: "system_watchdog_state", value: { activeIncidents: {}, transientCounts: {} } },
+        ],
+      },
+    });
+    if (redisClient?.isOpen) {
+      await redisClient.set("triage_precomputed", JSON.stringify({ computedAt: freshCleanIso }));
+      await redisClient.set(
+        "pulse:triage_refresh_status",
+        JSON.stringify({ status: "error", error: "Transient stale error", updatedAt: oldErrIso })
+      );
+    }
+    invalidateSystemHealthCache();
+    const summary = await getSystemHealthSummary({ bypassCache: true });
+    assert.equal(summary.issues.find((i) => i.id === "flag_sweep_health"), undefined);
+    assert.equal(summary.issues.find((i) => i.id === "crm_unchanged_pull_mutation_loop"), undefined);
   });
 }

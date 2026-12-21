@@ -1162,6 +1162,20 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/commissionsScheduleEngine.js",
   "services/commissionsService.js",
   "pages/api/pma/commissions.js",
+  "services/portalInvoicesService.js",
+  "services/portalDirectCostsService.js",
+  "services/portalScenariosService.js",
+  "services/ignoredAccountingItemsService.js",
+  "services/outgoingFyVisibilityService.js",
+  "services/contractorCategoriesService.js",
+  "services/customerPaymentStatsService.js",
+  "services/pulseLogger.js",
+  "services/relationalAlertsIdentityService.js",
+  "services/relationalAlertsService.js",
+  "services/proactiveEntityChecks.js",
+  "services/weeklyCashflowEngine.js",
+  "services/employeeBonusesService.js",
+  "services/yeJournalTreatmentsService.js",
 ];
 
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =
@@ -1196,6 +1210,53 @@ export function scanStage7dCoreSheetsFirewall(appRoot, { fileCache = null, dirCa
           message: `Stage 7D pure core file "${relPath}" must not import sheetsClient or googleapis.`,
         });
       }
+    }
+  }
+  return violations;
+}
+
+export const PHASE12_STAGE8_PORTAL_LAZY_SHEETS_ROUTES = [
+  "pages/api/portal/commissions.js",
+  "pages/api/portal/customer-payment-stats.js",
+  "pages/api/portal/direct-costs.js",
+  "pages/api/portal/ignored-items.js",
+  "pages/api/portal/invoices.js",
+  "pages/api/portal/log-access.js",
+  "pages/api/portal/outgoing-fy-visibility.js",
+  "pages/api/portal/scenarios.js",
+];
+
+const PHASE12_FORBIDDEN_RECONSTRUCTOR_RE =
+  /\b(?:reconstructRelationalTabFromBundle|reconstructRelationalReconTabFromBundle|projectRelationalTabForBridge|projectRelationalTabsForBridge)\b|spreadsheets\.values\./;
+
+export function scanPhase12Stage8PortalFirewall(appRoot, { fileCache = null } = {}) {
+  const violations = [];
+  for (const relPath of PHASE12_STAGE8_PORTAL_LAZY_SHEETS_ROUTES) {
+    const absPath = path.join(appRoot, ...relPath.split("/"));
+    if (!fs.existsSync(absPath)) continue;
+    const { codeOnly } = getCachedCodeOnly(absPath, fileCache);
+    const lines = codeOnly.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(PHASE12_FORBIDDEN_RECONSTRUCTOR_RE);
+      if (m) {
+        violations.push({
+          rule: "PHASE12_PORTAL_EAGER_SHEETS_OR_2D_RECONSTRUCTOR",
+          file: relPath,
+          line: i + 1,
+          message: `Phase 12 Stage 8 pure-relational portal route "${relPath}" must not call "${m[0]}".`,
+        });
+      }
+    }
+
+    if (/\bgetSheetsClient\s*\(/.test(codeOnly) && !/\bisSupabaseControlPlaneActive\b/.test(codeOnly)) {
+      const callIdx = codeOnly.search(/\bgetSheetsClient\s*\(/);
+      violations.push({
+        rule: "PHASE12_PORTAL_EAGER_SHEETS_OR_2D_RECONSTRUCTOR",
+        file: relPath,
+        line: getLineNumber(codeOnly, callIdx),
+        message: `Phase 12 Stage 8 pure-relational portal route "${relPath}" calls getSheetsClient() without an isSupabaseControlPlaneActive() guard.`,
+      });
     }
   }
   return violations;
@@ -1334,6 +1395,7 @@ export function runStaticStageGuards() {
   violations.push(...scanStage7bPortalBoundaries(appRoot, { fileCache, dirCache }));
   violations.push(...scanStage7cPmaBoundaries(appRoot, { fileCache, dirCache }));
   violations.push(...scanStage7dCoreSheetsFirewall(appRoot, { fileCache, dirCache }));
+  violations.push(...scanPhase12Stage8PortalFirewall(appRoot, { fileCache }));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot, { fileCache, dirCache }));
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));

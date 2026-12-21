@@ -26,7 +26,7 @@ import {
   parseVariableRetainerTag,
   computeInclusiveRetainerMonths,
 } from "../utils/helpers.js";
-import { colIndexToLetter } from "./sheetsClient.js";
+import { colIndexToLetter } from "./sheetUtils.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";

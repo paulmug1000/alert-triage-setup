@@ -1,5 +1,6 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -31,13 +32,22 @@ export default async function handler(req, res) {
   }
 
   try {
-    const sheets = await getSheetsClient();
-    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    let sheets = null;
+    let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId,
       clientSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+      sheets = await getSheetsClient();
+      auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId,
+        clientSheetId,
+        clientName,
+        sheets,
+      });
+    }
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,

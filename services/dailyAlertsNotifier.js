@@ -62,6 +62,7 @@ import {
   auditPhase12Stage5MasterAndAutomatorsIntegrity,
   auditPhase12Stage6ReconIntegrity,
   auditPhase12Stage7EomAndSetupIntegrity,
+  auditPhase12Stage8FirewallAndBridgeHealth,
 } from "./systemHealthWatchdog.js";
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
@@ -1802,6 +1803,7 @@ export async function runParityMonitorWorkerSuite({
     stage5MasterAutoRep,
     stage6ReconRep,
     stage7EomSetupRep,
+    stage8BridgeFirewallRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1960,6 +1962,12 @@ export async function runParityMonitorWorkerSuite({
       const r = await auditPhase12Stage7EomAndSetupIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
+    runSuiteSafe_("Phase 12 bridge & firewall health", suiteFailures, async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return { results: [] };
+      const r = await auditPhase12Stage8FirewallAndBridgeHealth({ supabase: sb });
+      return { results: Array.isArray(r?.results) ? r.results : [] };
+    }),
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -2019,6 +2027,7 @@ export async function runParityMonitorWorkerSuite({
       stage5MasterAutoRep,
       stage6ReconRep,
       stage7EomSetupRep,
+      stage8BridgeFirewallRep,
       phase7aDiscRep,
     },
   };
@@ -2366,6 +2375,7 @@ async function runFullActiveClientsParityCheck_({
     stage5MasterAutoRep = { results: [] },
     stage6ReconRep = { results: [] },
     stage7EomSetupRep = { results: [] },
+    stage8BridgeFirewallRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2408,6 +2418,7 @@ async function runFullActiveClientsParityCheck_({
   const stage5MasterAutoMap = indexSuiteResultsByClient_(stage5MasterAutoRep);
   const stage6ReconMap = indexSuiteResultsByClient_(stage6ReconRep);
   const stage7EomSetupMap = indexSuiteResultsByClient_(stage7EomSetupRep);
+  const stage8BridgeFirewallMap = indexSuiteResultsByClient_(stage8BridgeFirewallRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2627,6 +2638,7 @@ async function runFullActiveClientsParityCheck_({
     const s5Ma = stage5MasterAutoMap.get(name) || null;
     const s6Rc = stage6ReconMap.get(name) || null;
     const s7Eo = stage7EomSetupMap.get(name) || null;
+    const s8Bf = stage8BridgeFirewallMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2652,6 +2664,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Master ingestion, comparisons & automators", rec: s5Ma, isRead: false },
       { label: "Bank recon & cashflow recon integrity", rec: s6Rc, isRead: false },
       { label: "EoM reporting & setup integrity", rec: s7Eo, isRead: false },
+      { label: "Phase 12 bridge & firewall health", rec: s8Bf, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 

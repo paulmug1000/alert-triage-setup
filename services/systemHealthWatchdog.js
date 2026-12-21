@@ -44,6 +44,7 @@ import {
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_ } from "./apiErrorTelemetryService.js";
 import { verifyClientCashflowInvariants } from "./cashflowInvariantsService.js";
+import { SYSTEM_VERSION } from "../config/version.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -2167,6 +2168,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  // Phase 12 Stage 8: Live Google Sheet Bridge & firewall health rollup
+  let phase12Stage8Issues = [];
+  let stage8BridgeFirewallSummary = null;
+  try {
+    const s8Audit = await auditPhase12Stage8FirewallAndBridgeHealth({ supabase: client });
+    phase12Stage8Issues = Array.isArray(s8Audit?.issues) ? s8Audit.issues : [];
+    stage8BridgeFirewallSummary = s8Audit?.summary || null;
+  } catch (p12s8Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage8_bridge_and_firewall_health",
+      error: String(p12s8Err?.message || p12s8Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2194,6 +2210,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     stage6ReconSummary,
     phase12Stage7Issues,
     stage7EomSetupSummary,
+    phase12Stage8Issues,
+    stage8BridgeFirewallSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3469,6 +3487,39 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
 
+  // 27. Phase 12 Stage 8 relational firewall & live Sheet Bridge health
+  const p12s8Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage8Issues)
+      ? integrityTelemetry.phase12Stage8Issues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s8Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage8_bridge_and_firewall_health",
+      severity: "warning",
+      immediateEmail: false,
+      needsEmail: true,
+      title: "Phase 12 relational firewall or live Sheet Bridge health warning",
+      detail: p12s8Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.nonTransientBridgeErrorCount) > 0) {
+            parts.push(`bridgeError=${String(p.lastError || "").slice(0, 100)}`);
+          }
+          if (Number(p.staleLiveBridgeCount) > 0) {
+            parts.push(
+              p.staleHours != null
+                ? `staleBridge=${p.staleHours}h`
+                : "staleBridge=missingLastSuccessAt"
+            );
+          }
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -3482,6 +3533,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     stage5MasterAutomatorsSummary: integrityTelemetry?.stage5MasterAutomatorsSummary || null,
     stage6ReconSummary: integrityTelemetry?.stage6ReconSummary || null,
     stage7EomSetupSummary: integrityTelemetry?.stage7EomSetupSummary || null,
+    stage8BridgeFirewallSummary: integrityTelemetry?.stage8BridgeFirewallSummary || null,
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
@@ -4512,6 +4564,130 @@ export async function auditPhase12Stage7EomAndSetupIntegrity({ supabase = null }
       overflowLeadSourceClientsCount,
       overflowBankAccountClientsCount,
       mismatchedBankAccountDetailsCount,
+    },
+  };
+}
+
+/**
+ * Phase 12 Stage 8: Read-only audit of Rule 17 permanent live Google Sheet Bridge
+ * health and unified system version telemetry across active tenants.
+ */
+export async function auditPhase12Stage8FirewallAndBridgeHealth({
+  supabase = null,
+  nowMs = Date.now(),
+} = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: true,
+      issues: [],
+      results: [],
+      summary: {
+        checkedClientsCount: 0,
+        liveBridgedClientsCount: 0,
+        pureSupabaseClientsCount: 0,
+        nonTransientBridgeErrorCount: 0,
+        staleLiveBridgeCount: 0,
+        systemVersion: SYSTEM_VERSION,
+      },
+    };
+  }
+
+  const clRes = await sb
+    .from("clients")
+    .select("id, client_name, status, client_sheet_id, metadata")
+    .order("client_name", { ascending: true });
+  if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
+
+  const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+
+  let liveBridgedClientsCount = 0;
+  let pureSupabaseClientsCount = 0;
+  let nonTransientBridgeErrorCount = 0;
+  let staleLiveBridgeCount = 0;
+  const issues = [];
+  const results = [];
+
+  for (const c of activeClients) {
+    const bridgeMode = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+    const bridgeState = c?.metadata?.sheet_bridge_state && typeof c.metadata.sheet_bridge_state === "object"
+      ? c.metadata.sheet_bridge_state
+      : {};
+    const hasLiveGoogleBridge =
+      bridgeMode === "live" &&
+      Boolean(c?.client_sheet_id) &&
+      !isVirtualSupabaseSheetId(c.client_sheet_id);
+
+    if (hasLiveGoogleBridge) liveBridgedClientsCount++;
+    else pureSupabaseClientsCount++;
+
+    const lastErr = String(bridgeState?.lastError || "").trim();
+    const clientNonTransientErr = Boolean(lastErr && !isTransientBridgeNetworkError_(lastErr));
+    let clientStaleBridge = false;
+    let staleHours = null;
+
+    if (hasLiveGoogleBridge) {
+      const lastSuccessMs = parseTimestampMs_(bridgeState?.lastSuccessAt);
+      const hasExplicitNullSuccess =
+        Object.prototype.hasOwnProperty.call(bridgeState, "lastSuccessAt") ||
+        Boolean(bridgeState?.lastOutboundAt || bridgeState?.lastInboundAt || bridgeState?.lastOutboundCheckedAt);
+      if (!lastSuccessMs && hasExplicitNullSuccess) {
+        clientStaleBridge = true;
+      } else if (lastSuccessMs > 0 && nowMs - lastSuccessMs > 24 * 3600 * 1000) {
+        clientStaleBridge = true;
+        staleHours = Math.round((nowMs - lastSuccessMs) / 3600000);
+      }
+    }
+
+    const diffs = [];
+    if (clientNonTransientErr) {
+      nonTransientBridgeErrorCount++;
+      diffs.push({
+        tab: "sheet_bridge_state",
+        cell: "lastError",
+        field: `non_transient_error (${lastErr.slice(0, 80)})`,
+      });
+    }
+    if (clientStaleBridge) {
+      staleLiveBridgeCount++;
+      diffs.push({
+        tab: "sheet_bridge_state",
+        cell: "lastSuccessAt",
+        field: staleHours !== null ? `stale_${staleHours}h` : "missing_last_success_at",
+      });
+    }
+
+    if (clientNonTransientErr || clientStaleBridge) {
+      issues.push({
+        clientId: c.id,
+        clientName: c.client_name,
+        nonTransientBridgeErrorCount: clientNonTransientErr ? 1 : 0,
+        staleLiveBridgeCount: clientStaleBridge ? 1 : 0,
+        lastError: clientNonTransientErr ? lastErr.slice(0, 120) : "",
+        staleHours,
+      });
+    }
+
+    results.push({
+      clientName: c.client_name,
+      matched: diffs.length === 0,
+      mismatchCount: diffs.length,
+      totalMismatchCount: diffs.length,
+      sampleMismatches: diffs,
+    });
+  }
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    results,
+    summary: {
+      checkedClientsCount: activeClients.length,
+      liveBridgedClientsCount,
+      pureSupabaseClientsCount,
+      nonTransientBridgeErrorCount,
+      staleLiveBridgeCount,
+      systemVersion: SYSTEM_VERSION,
     },
   };
 }

@@ -1,5 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
@@ -58,13 +59,22 @@ export default async function handler(req, res) {
   }
 
   try {
-    const sheets = await getSheetsClient();
-    const tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
+    let sheets = null;
+    let tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!tenantAuth.authorized && tenantAuth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+      sheets = await getSheetsClient();
+      tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId,
+        clientName,
+        sheets,
+      });
+    }
     if (!tenantAuth.authorized) {
       return res.status(tenantAuth.status || 403).json({
         success: false,

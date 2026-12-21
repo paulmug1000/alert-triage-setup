@@ -4265,6 +4265,12 @@ export function extractUncappedQuarantinedPlCategories_(syncCfg = null, tki = nu
       }
     }
   }
+  const extraOverflowQ = plMeta?.quarantinedCategories;
+  if (Array.isArray(extraOverflowQ)) {
+    for (let i = 0; i < extraOverflowQ.length; i++) {
+      pushVal(extraOverflowQ[i], 180 + seed.length + i);
+    }
+  }
   const extraQ = tki?.accounting_category_mappings?.quarantined;
   if (Array.isArray(extraQ)) {
     for (let i = 0; i < extraQ.length; i++) {

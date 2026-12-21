@@ -5628,8 +5628,9 @@ export async function computePipelineBridge3SlotAdjustedGrids({
   clientId,
   supaVatGrid = null,
   supaCashGrid = null,
+  supaGpByPlGrid = null,
 } = {}) {
-  if (!clientId || (!supaVatGrid && !supaCashGrid)) {
+  if (!clientId || (!supaVatGrid && !supaCashGrid && !supaGpByPlGrid)) {
     return {
       applied: false,
       storedDagV: 0,
@@ -5637,6 +5638,7 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
+      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
   const supabase = getSupabaseAdmin();
@@ -5648,17 +5650,21 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
+      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
   const inputs = await loadPureRelationalInputs(supabase, clientId);
   const storedDagV =
     Number(unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors)?.v ?? inputs?._dagState?.domain_vectors?.v) || 0;
-  const res1N = runPureRelationalCalculation(inputs, {
+  const resCur = runPureRelationalCalculation(inputs, {
     useStoredRollupDate: true,
-    allowPipelineOverflow: true,
+    allowPipelineOverflow: storedDagV >= 3,
+    useLegacyGpByPlRow49: storedDagV < 4,
   });
-  const overflowJobs = res1N?.meta?.pipelineBridgeOverflowJobs || [];
-  if (storedDagV < DAG_VECTORS_VERSION || overflowJobs.length === 0) {
+  const overflowJobs = resCur?.meta?.pipelineBridgeOverflowJobs || [];
+  const applyDecision1 = storedDagV >= 3 && overflowJobs.length > 0 && Boolean(supaVatGrid || supaCashGrid);
+  const applyDecision3 = storedDagV >= 4 && Boolean(supaGpByPlGrid);
+  if (!applyDecision1 && !applyDecision3) {
     return {
       applied: false,
       storedDagV,
@@ -5666,31 +5672,33 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       adjustedCellsCount: 0,
       vatValuesGrid: supaVatGrid,
       cashValuesGrid: supaCashGrid,
+      gpByPlValuesGrid: supaGpByPlGrid,
     };
   }
 
-  const res3Slot = runPureRelationalCalculation(inputs, {
+  const resSheetLegacy = runPureRelationalCalculation(inputs, {
     useStoredRollupDate: true,
-    allowPipelineOverflow: false,
+    allowPipelineOverflow: applyDecision1 ? false : storedDagV >= 3,
+    useLegacyGpByPlRow49: applyDecision3 ? true : storedDagV < 4,
   });
-  const winFyOffset = Math.max(0, Number(res1N?.bridgeOffsetYears) || 0);
+  const winFyOffset = Math.max(0, Number(resCur?.bridgeOffsetYears) || 0);
   const wStart = winFyOffset * 12;
   let adjustedCellsCount = 0;
 
   const vatValuesGrid = Array.isArray(supaVatGrid)
     ? supaVatGrid.map((r) => (Array.isArray(r) ? [...r] : r))
     : supaVatGrid;
-  if (Array.isArray(vatValuesGrid)) {
+  if (applyDecision1 && Array.isArray(vatValuesGrid)) {
     const vatTotCols = [19, 34, 49];
     const sumSlice_ = (arr, s, e) => arr.slice(s, e).reduce((acc, v) => acc + toNumOrZero(v), 0);
-    for (const [rKey, arr1N] of Object.entries(res1N.vatResult?.rows || {})) {
+    for (const [rKey, arrCur] of Object.entries(resCur.vatResult?.rows || {})) {
       const rNum = Number(rKey.slice(1));
       const r0 = rNum - 1;
       if (!Array.isArray(vatValuesGrid[r0])) continue;
-      const arr3 = res3Slot.vatResult?.rows?.[rKey] || [];
+      const arrLeg = resSheetLegacy.vatResult?.rows?.[rKey] || [];
       for (let m = 0; m < 36; m++) {
         const col0 = 6 + Math.floor(m / 12) * 15 + (m % 12);
-        const delta = toNumOrZero(arr3[wStart + m]) - toNumOrZero(arr1N[wStart + m]);
+        const delta = toNumOrZero(arrLeg[wStart + m]) - toNumOrZero(arrCur[wStart + m]);
         if (Math.abs(delta) > 1e-9) {
           vatValuesGrid[r0][col0] = toNumOrZero(vatValuesGrid[r0][col0]) + delta;
           adjustedCellsCount++;
@@ -5699,8 +5707,8 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       for (let fy = 0; fy < 3; fy++) {
         const col0 = vatTotCols[fy];
         const delta =
-          sumSlice_(arr3, wStart + fy * 12, wStart + fy * 12 + 12) -
-          sumSlice_(arr1N, wStart + fy * 12, wStart + fy * 12 + 12);
+          sumSlice_(arrLeg, wStart + fy * 12, wStart + fy * 12 + 12) -
+          sumSlice_(arrCur, wStart + fy * 12, wStart + fy * 12 + 12);
         if (Math.abs(delta) > 1e-9 && vatValuesGrid[r0]?.[col0] !== "" && vatValuesGrid[r0]?.[col0] !== undefined) {
           vatValuesGrid[r0][col0] = toNumOrZero(vatValuesGrid[r0][col0]) + delta;
           adjustedCellsCount++;
@@ -5712,18 +5720,49 @@ export async function computePipelineBridge3SlotAdjustedGrids({
   const cashValuesGrid = Array.isArray(supaCashGrid)
     ? supaCashGrid.map((r) => (Array.isArray(r) ? [...r] : r))
     : supaCashGrid;
-  if (Array.isArray(cashValuesGrid)) {
-    for (const [rKey, arr1N] of Object.entries(res1N.cashResult?.rows || {})) {
+  if (applyDecision1 && Array.isArray(cashValuesGrid)) {
+    for (const [rKey, arrCur] of Object.entries(resCur.cashResult?.rows || {})) {
       const rNum = Number(rKey.slice(1));
       if (rNum === 23 || rNum === 65) continue;
       const r0 = rNum - 1;
       if (!Array.isArray(cashValuesGrid[r0])) continue;
-      const arr3 = res3Slot.cashResult?.rows?.[rKey] || [];
+      const arrLeg = resSheetLegacy.cashResult?.rows?.[rKey] || [];
       for (let m = 0; m < 36; m++) {
         const col0 = 1 + m;
-        const delta = toNumOrZero(arr3[wStart + m]) - toNumOrZero(arr1N[wStart + m]);
+        const delta = toNumOrZero(arrLeg[wStart + m]) - toNumOrZero(arrCur[wStart + m]);
         if (Math.abs(delta) > 1e-9) {
           cashValuesGrid[r0][col0] = toNumOrZero(cashValuesGrid[r0][col0]) + delta;
+          adjustedCellsCount++;
+        }
+      }
+    }
+  }
+
+  const gpByPlValuesGrid = Array.isArray(supaGpByPlGrid)
+    ? supaGpByPlGrid.map((r) => (Array.isArray(r) ? [...r] : r))
+    : supaGpByPlGrid;
+  if (applyDecision3 && Array.isArray(gpByPlValuesGrid)) {
+    const gpTotCols = [19, 34, 49];
+    for (const [rKey, arrCur] of Object.entries(resCur.gpByPlResult?.rows || {})) {
+      const rNum = Number(rKey.slice(1));
+      const r0 = rNum - 1;
+      if (!Array.isArray(gpByPlValuesGrid[r0])) continue;
+      const arrLeg = resSheetLegacy.gpByPlResult?.rows?.[rKey] || [];
+      for (let m = 0; m < 36; m++) {
+        const col0 = 6 + Math.floor(m / 12) * 15 + (m % 12);
+        const legVal = arrLeg[wStart + m];
+        const curVal = arrCur[wStart + m];
+        if (legVal !== curVal && Math.abs(toNumOrZero(legVal) - toNumOrZero(curVal)) > 1e-12) {
+          gpByPlValuesGrid[r0][col0] = legVal;
+          adjustedCellsCount++;
+        }
+      }
+      for (let fy = 0; fy < 3; fy++) {
+        const col0 = gpTotCols[fy];
+        const legFy = resSheetLegacy.gpByPlResult?.fyTotals?.[rKey]?.[winFyOffset + fy];
+        const curFy = resCur.gpByPlResult?.fyTotals?.[rKey]?.[winFyOffset + fy];
+        if (legFy !== curFy && Math.abs(toNumOrZero(legFy) - toNumOrZero(curFy)) > 1e-12) {
+          gpByPlValuesGrid[r0][col0] = legFy;
           adjustedCellsCount++;
         }
       }
@@ -5737,5 +5776,6 @@ export async function computePipelineBridge3SlotAdjustedGrids({
     adjustedCellsCount,
     vatValuesGrid,
     cashValuesGrid,
+    gpByPlValuesGrid,
   };
 }

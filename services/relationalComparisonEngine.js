@@ -411,13 +411,10 @@ export function buildInvCompLeftRows({
 
   for (const rec of invRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum > 25000) continue;
+    if (rNum > 250000) continue;
     invAppRowLimitCount++;
-    if (invAppRowLimitCount > 25000) break;
-    const srcRow =
-      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
-        ? rec.raw_row
-        : synthesizeAccountingInvoiceRow(rec, rawInvHeaders);
+    if (invAppRowLimitCount > 250000) break;
+    const srcRow = synthesizeAccountingInvoiceRow(rec, rawInvHeaders);
     const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
     if (!hasSrcRow && hasInvSeedMap) continue;
     const getVal = (idx) => (idx >= 0 ? (srcRow[idx] ?? "") : "");
@@ -1078,8 +1075,13 @@ function getJobFieldByHeaderForCrm_(
 
 function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start, { isJobCosting = false } = {}) {
   const placed = buildEntityPlacedJobsForComp_(entityInputs, isConfMode ? "Confirmed" : "Pipeline");
-  const dmLimitR = isConfMode ? 5001 : 1002;
-  const efLimitR = isConfMode ? 1001 : 1002;
+  let maxPlacedRow = 0;
+  for (const pj of placed) {
+    const endRow = (Number(pj.baseRow) || 0) + Math.max(0, Number(pj.maxChild) || 0);
+    if (endRow > maxPlacedRow) maxPlacedRow = endRow;
+  }
+  const dmLimitR = Math.max(isConfMode ? 5001 : 1002, maxPlacedRow + 100);
+  const efLimitR = Math.max(isConfMode ? 1001 : 1002, maxPlacedRow + 100);
   const dmObjs = [];
   const efObjs = [];
 
@@ -2086,13 +2088,10 @@ export function evaluateRelationalDirDomain({
 
   for (const rec of jnlRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum > 5002) continue;
+    if (rNum > 100000) continue;
     jnlCount++;
-    if (jnlCount > 5001) break;
-    const srcRow =
-      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
-        ? rec.raw_row
-        : synthesizeDirectCostRow(rec, rawJnlHeaders);
+    if (jnlCount > 100000) break;
+    const srcRow = synthesizeDirectCostRow(rec, rawJnlHeaders);
     const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
     if (!hasSrcRow && hasJnlSeedMap) continue;
     const abRow = hasJnlSeedMap && hasSrcRow
@@ -2815,14 +2814,11 @@ export function evaluateRelationalCrmDomain({
 
   for (const rec of crmRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum > 5002) continue;
+    if (rNum > 100000) continue;
     crmLimitCount++;
-    if (crmLimitCount > 5001) break;
+    if (crmLimitCount > 100000) break;
     const rawCrmHeaders = masterBundle?.config?.crm_raw_headers || [];
-    const srcRow =
-      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
-        ? rec.raw_row
-        : synthesizeCrmDealRow(rec, rawCrmHeaders);
+    const srcRow = synthesizeCrmDealRow(rec, rawCrmHeaders);
     const hasSrcRow = srcRow.length > 0 && !srcRow.every(isBlankCell);
     if (!hasSrcRow && hasCrmSeedMap) continue;
     const abRow = hasCrmSeedMap && hasSrcRow

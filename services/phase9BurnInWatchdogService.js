@@ -309,7 +309,7 @@ export async function runLiveGoogleSheetsParityCheck({
 
       let diffs = [];
       let diffsByTab = {};
-      const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null) => {
+      const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null, gpByPlOverride = null) => {
         const nextDiffs = [];
         const nextByTab = {};
         for (const spec of tabSpecs) {
@@ -319,7 +319,9 @@ export async function runLiveGoogleSheetsParityCheck({
               ? vatOverride
               : spec.tabName === "Cash" && cashOverride
                 ? cashOverride
-                : relRes?.tabs?.[spec.tabName]?.values_grid || [];
+                : spec.tabName === "GPbyPL" && gpByPlOverride
+                  ? gpByPlOverride
+                  : relRes?.tabs?.[spec.tabName]?.values_grid || [];
           let tabDiffCount = 0;
           for (const row1 of spec.rows) {
             const r0 = row1 - 1;
@@ -352,20 +354,21 @@ export async function runLiveGoogleSheetsParityCheck({
         diffs.length > 0 &&
         !diffsByTab.Performance &&
         !diffsByTab.Dashboard &&
-        !diffsByTab.GPbyPL &&
         ctx?.clientId
       ) {
         const overflowAdj = await computePipelineBridge3SlotAdjustedGrids({
           clientId: ctx.clientId,
           supaVatGrid: relRes?.tabs?.VAT?.values_grid || null,
           supaCashGrid: relRes?.tabs?.Cash?.values_grid || null,
+          supaGpByPlGrid: relRes?.tabs?.GPbyPL?.values_grid || null,
         }).catch(() => null);
         if (overflowAdj?.applied) {
           pipelineBridgeOverflowJobsCount = overflowAdj.overflowJobsCount;
           pipelineOverflowAdjustedCellsCount = overflowAdj.adjustedCellsCount;
           ({ nextDiffs: diffs, nextByTab: diffsByTab } = evalSpecsWithGrids_(
             overflowAdj.vatValuesGrid,
-            overflowAdj.cashValuesGrid
+            overflowAdj.cashValuesGrid,
+            overflowAdj.gpByPlValuesGrid
           ));
         }
       }

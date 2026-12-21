@@ -3102,6 +3102,32 @@ export async function seedNewClientTemplatesToSupabase(
           }
           return { rowCount: 62, headerRows, extraRowsAfter62: [] };
         })(),
+        crm_list_config: (() => {
+          const row1 = new Array(80).fill("");
+          row1[0] = "Other";
+          row1[3] = "Actual";
+          row1[5] = "Actual";
+          row1[6] = "Actual";
+          row1[7] = "Actual";
+          row1[9] = "From CRM";
+          row1[10] = "Actual";
+          row1[12] = "Actual";
+          row1[79] = "Start date";
+          const crmCanonicalHeaders = [
+            "Company Name", "Deal Name", "Project Code", "Revenue", "Direct Costs",
+            "Start Date", "End Date", "Likelihood", "Status", "Deal Type",
+            "Lead Source", "Date Added", "Product Line", "External ID", "",
+          ];
+          crmCanonicalHeaders.forEach((h, i) => {
+            row1[27 + i] = h;
+          });
+          return { rowCount: 3, headerRows: [[], row1, []], extraCells: [] };
+        })(),
+        crm_comp_controls: {
+          rowCount: 5,
+          headerRows: [[], [], [], [], []],
+          extraCells: [],
+        },
       },
       { supabase, clientName }
     ),

@@ -829,3 +829,36 @@ export async function stampMasterCompTimestamp(ctx, compTabName, cellA1, dateObj
     await saveConnectorConfigPatch(ctx, { [colName]: ctrl });
   } catch { }
 }
+
+/**
+ * Phase 12 Stage 5: Typed-first KeyInfo reader for native connectors.
+ * Prefers typed `tenant_key_info` value returned by `typedGetterFn(tki)` and
+ * only falls back to reading `keyInfoGrid` A1 cell when the typed value is empty.
+ */
+export function readTypedOrGridKeyInfo(ctxState, typedGetterFn, cellA1, fallback = "") {
+  const tki = ctxState?.tki || ctxState?.tenantKeyInfo || null;
+  if (tki && typeof typedGetterFn === "function") {
+    try {
+      const typedVal = typedGetterFn(tki);
+      if (typedVal !== undefined && typedVal !== null && String(typedVal).trim() !== "") {
+        return typedVal;
+      }
+    } catch {
+      // fall through to grid fallback
+    }
+  }
+  const grid = ctxState?.keyInfoGrid;
+  if (Array.isArray(grid) && typeof cellA1 === "string") {
+    const m = cellA1.trim().replace(/^[^!]+!/, "").replace(/\$/g, "").toUpperCase().match(/^([A-Z]+)(\d+)$/);
+    if (m) {
+      let col1 = 0;
+      for (let i = 0; i < m[1].length; i++) col1 = col1 * 26 + (m[1].charCodeAt(i) - 64);
+      const row1 = parseInt(m[2], 10);
+      const v = grid[row1 - 1]?.[col1 - 1];
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        return v;
+      }
+    }
+  }
+  return fallback;
+}

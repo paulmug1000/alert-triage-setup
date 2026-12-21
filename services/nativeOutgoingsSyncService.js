@@ -1931,8 +1931,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const isReady = cr2Val === true || String(cr2Val || "").trim().toUpperCase() === "TRUE";
     reconReadyMonthsMap.set(monthKey, isReady);
 
-    // DA1 (row 0, col idx 104) & CD4:CN60 (rows 3..59, cols 81..91)
-    const lastR = Math.min(rGrid.length, 60);
+    // DA1 (row 0, col idx 104) & CD4:CN* (rows 3.., cols 81..91 — uncapped beyond row 60)
+    const lastR = rGrid.length;
     const maxCols = rGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
     if (maxCols >= 92 && lastR >= 4) {
       const da1Val = String(rGrid[0]?.[104] || "").trim().toLowerCase();

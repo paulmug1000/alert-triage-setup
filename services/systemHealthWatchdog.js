@@ -2122,6 +2122,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  // Phase 12 Stage 5: Master ingestion, comparisons, TimeComp & automators integrity + telemetry
+  let phase12Stage5Issues = [];
+  let stage5MasterAutomatorsSummary = null;
+  try {
+    const s5Audit = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: client });
+    phase12Stage5Issues = Array.isArray(s5Audit?.issues) ? s5Audit.issues : [];
+    stage5MasterAutomatorsSummary = s5Audit?.summary || null;
+  } catch (p12s5Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage5_master_automators_integrity",
+      error: String(p12s5Err?.message || p12s5Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2143,6 +2158,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     pipelineBridgeOverflowSummary,
     phase12Stage4Issues,
     stage4InputsBudgetSummary,
+    phase12Stage5Issues,
+    stage5MasterAutomatorsSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3328,6 +3345,35 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
 
+  // 24. Phase 12 Stage 5 master ingestion, comparisons, TimeComp & automators integrity
+  const p12s5Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage5Issues)
+      ? integrityTelemetry.phase12Stage5Issues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s5Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage5_master_automators_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Master ingestion, comparisons or automators integrity mismatch",
+      detail: p12s5Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.missingTypedCreditNoteMetaCount) > 0) {
+            parts.push(`missingCreditNoteMeta=${p.missingTypedCreditNoteMetaCount}`);
+          }
+          if (Number(p.invalidDiscrepancyCount) > 0) {
+            parts.push(`invalidDisc=${p.invalidDiscrepancyCount}`);
+          }
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -3338,6 +3384,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
     phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
     stage4InputsBudgetSummary: integrityTelemetry?.stage4InputsBudgetSummary || null,
+    stage5MasterAutomatorsSummary: integrityTelemetry?.stage5MasterAutomatorsSummary || null,
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
@@ -3811,6 +3858,210 @@ export async function auditPhase12Stage4InputsAndBudgetIntegrity({ supabase = nu
       nFyBudgetItemsCount,
       orphanContractorOutgoingFkCount,
       invalidDividendDeliveryPctCount,
+    },
+  };
+}
+
+/**
+ * Phase 12 Stage 5: Read-only audit of master ingestion, comparisons, TimeComp & automators.
+ * Checks:
+ *   1. `accounting_invoices` rows whose `raw_row[19]` contains a JSON object but typed `credit_note_meta` is null.
+ *   2. `pulse_discrepancies` rows with invalid `domain` / `side`.
+ *   3. Telemetry: typed `credit_note_meta` count, `TimeComp` staff count & overflow clients,
+ *      `jobs` overflow clients (`> 5001` or `> 1002`), and quarantined P&L categories count (including overflow).
+ */
+export async function auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase = null } = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: true,
+      issues: [],
+      results: [],
+      summary: {
+        checkedClientsCount: 0,
+        typedCreditNoteMetaCount: 0,
+        missingTypedCreditNoteMetaCount: 0,
+        invalidDiscrepancyCount: 0,
+        timeCompStaffCount: 0,
+        overflowTimeCompClientsCount: 0,
+        overflowJobsCompClientsCount: 0,
+        quarantinedPlCategoriesCount: 0,
+        overflowQuarantinedPlCategoriesCount: 0,
+      },
+    };
+  }
+
+  const fetchAll_ = async (table, cols) => {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb
+        .from(table)
+        .select(cols)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`${table} query failed: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  };
+
+  const [clRes, invRows, timeRows, discRows, jobRows, tkiRes] = await Promise.all([
+    sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+    fetchAll_("accounting_invoices", "id, client_id, credit_note_meta, raw_row"),
+    fetchAll_("time_entries_raw", "id, client_id, entry_kind, sheet_row_num, staff_name"),
+    fetchAll_("pulse_discrepancies", "id, client_id, domain, side, row_index"),
+    fetchAll_("pulse_jobs", "id, client_id, tab_type"),
+    sb.from("tenant_key_info").select("client_id, connector_state"),
+  ]);
+  if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
+  const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+  const activeById = new Map(activeClients.map((c) => [c.id, c]));
+
+  const issuesByClient = new Map();
+  const ensureIssueRec_ = (clientId) => {
+    const cl = activeById.get(clientId);
+    if (!cl) return null;
+    if (!issuesByClient.has(clientId)) {
+      issuesByClient.set(clientId, {
+        clientId,
+        clientName: cl.client_name,
+        missingTypedCreditNoteMetaCount: 0,
+        invalidDiscrepancyCount: 0,
+      });
+    }
+    return issuesByClient.get(clientId);
+  };
+
+  let typedCreditNoteMetaCount = 0;
+  let missingTypedCreditNoteMetaCount = 0;
+  for (const inv of invRows) {
+    if (!inv?.client_id || !activeById.has(inv.client_id)) continue;
+    const hasTyped =
+      inv.credit_note_meta && typeof inv.credit_note_meta === "object" && Object.keys(inv.credit_note_meta).length > 0;
+    if (hasTyped) {
+      typedCreditNoteMetaCount++;
+      continue;
+    }
+    const raw19 = Array.isArray(inv.raw_row) && inv.raw_row.length > 19 ? inv.raw_row[19] : null;
+    if (typeof raw19 === "string" && raw19.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw19);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          missingTypedCreditNoteMetaCount++;
+          const rec = ensureIssueRec_(inv.client_id);
+          if (rec) rec.missingTypedCreditNoteMetaCount++;
+        }
+      } catch {
+        // ignore unparseable legacy strings
+      }
+    }
+  }
+
+  let timeCompStaffCount = 0;
+  const staffCountByClient = new Map();
+  for (const tr of timeRows) {
+    if (!tr?.client_id || !activeById.has(tr.client_id)) continue;
+    if (tr.entry_kind !== "staff_config") continue;
+    if (!String(tr.staff_name || "").trim()) continue;
+    timeCompStaffCount++;
+    staffCountByClient.set(tr.client_id, (staffCountByClient.get(tr.client_id) || 0) + 1);
+  }
+  let overflowTimeCompClientsCount = 0;
+  for (const cnt of staffCountByClient.values()) {
+    if (cnt > 51) overflowTimeCompClientsCount++;
+  }
+
+  const validDomains = new Set(["inv", "dir", "crm"]);
+  const validSides = new Set(["app_vs_pulse", "pulse_vs_app", "meta"]);
+  let invalidDiscrepancyCount = 0;
+  for (const d of discRows) {
+    if (!d?.client_id || !activeById.has(d.client_id)) continue;
+    if (!validDomains.has(String(d.domain || "")) || !validSides.has(String(d.side || ""))) {
+      invalidDiscrepancyCount++;
+      const rec = ensureIssueRec_(d.client_id);
+      if (rec) rec.invalidDiscrepancyCount++;
+    }
+  }
+
+  const jobsCountByClient = new Map();
+  for (const j of jobRows) {
+    if (!j?.client_id || !activeById.has(j.client_id)) continue;
+    const mode = String(j.tab_type || "").toLowerCase() === "pipeline" ? "pipe" : "conf";
+    const key = `${j.client_id}:${mode}`;
+    jobsCountByClient.set(key, (jobsCountByClient.get(key) || 0) + 1);
+  }
+  const overflowJobClients = new Set();
+  for (const [key, cnt] of jobsCountByClient.entries()) {
+    const [cid, mode] = key.split(":");
+    if ((mode === "pipe" && cnt > 1002) || (mode === "conf" && cnt > 5001)) {
+      overflowJobClients.add(cid);
+    }
+  }
+
+  let quarantinedPlCategoriesCount = 0;
+  let overflowQuarantinedPlCategoriesCount = 0;
+  for (const t of tkiRes?.data || []) {
+    if (!t?.client_id || !activeById.has(t.client_id)) continue;
+    const plMeta = t?.connector_state?.pl_comp_meta;
+    if (!plMeta || typeof plMeta !== "object") continue;
+    const seed = Array.isArray(plMeta.seedColsAtoE) ? plMeta.seedColsAtoE : [];
+    for (let r0 = 179; r0 <= 228 && r0 < seed.length; r0++) {
+      if (String(seed[r0]?.[1] || "").trim()) quarantinedPlCategoriesCount++;
+    }
+    const extra = Array.isArray(plMeta.quarantinedCategories) ? plMeta.quarantinedCategories : [];
+    for (const item of extra) {
+      if (String(item || "").trim()) {
+        quarantinedPlCategoriesCount++;
+        overflowQuarantinedPlCategoriesCount++;
+      }
+    }
+  }
+
+  const issues = [...issuesByClient.values()].filter(
+    (r) => r.missingTypedCreditNoteMetaCount > 0 || r.invalidDiscrepancyCount > 0
+  );
+  const results = activeClients.map((c) => {
+    const rec = issuesByClient.get(c.id);
+    const diffs = [];
+    if (rec?.missingTypedCreditNoteMetaCount > 0) {
+      diffs.push({
+        tab: "accounting_invoices",
+        cell: "credit_note_meta",
+        field: `missing_typed (${rec.missingTypedCreditNoteMetaCount})`,
+      });
+    }
+    if (rec?.invalidDiscrepancyCount > 0) {
+      diffs.push({
+        tab: "pulse_discrepancies",
+        cell: "domain/side",
+        field: `invalid_enum (${rec.invalidDiscrepancyCount})`,
+      });
+    }
+    return {
+      clientName: c.client_name,
+      matched: diffs.length === 0,
+      mismatchCount: diffs.length,
+      totalMismatchCount: diffs.length,
+      sampleMismatches: diffs,
+    };
+  });
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    results,
+    summary: {
+      checkedClientsCount: activeClients.length,
+      typedCreditNoteMetaCount,
+      missingTypedCreditNoteMetaCount,
+      invalidDiscrepancyCount,
+      timeCompStaffCount,
+      overflowTimeCompClientsCount,
+      overflowJobsCompClientsCount: overflowJobClients.size,
+      quarantinedPlCategoriesCount,
+      overflowQuarantinedPlCategoriesCount,
     },
   };
 }

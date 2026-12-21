@@ -317,6 +317,7 @@ export function extractQuarantinedNamesFromGrid({
   plCompGrid = null,
   plCompSeedColsAtoE = null,
   plCompB180To229 = null,
+  plCompQuarantinedCategories = null,
 } = {}) {
   const names = [];
   const seenNorm = new Set();
@@ -339,8 +340,14 @@ export function extractQuarantinedNamesFromGrid({
       pushIfValid(plCompSeedColsAtoE[r0]?.[1]);
     }
   } else if (Array.isArray(plCompB180To229) && plCompB180To229.length > 0) {
-    for (let i = 0; i < 50 && i < plCompB180To229.length; i++) {
+    for (let i = 0; i < plCompB180To229.length; i++) {
       pushIfValid(plCompB180To229[i]?.[0]);
+    }
+  }
+
+  if (Array.isArray(plCompQuarantinedCategories)) {
+    for (const extraName of plCompQuarantinedCategories) {
+      pushIfValid(extraName);
     }
   }
 
@@ -444,6 +451,7 @@ export function extractQuarantinedPLCategoriesWithAmounts({
   plCompGrid = null,
   plCompSeedColsAtoE = null,
   plCompB180To229 = null,
+  plCompQuarantinedCategories = null,
   plFromAppGrid = [],
   targetMonthKey = "",
   clientName = "",
@@ -452,6 +460,7 @@ export function extractQuarantinedPLCategoriesWithAmounts({
     plCompGrid,
     plCompSeedColsAtoE,
     plCompB180To229,
+    plCompQuarantinedCategories,
   });
   if (quarantinedNames.length === 0) return [];
 
@@ -563,13 +572,15 @@ export async function loadQuarantinedPLCategoriesForClient({
   plCompGrid = null,
   plCompSeedColsAtoE = null,
   plCompB180To229 = null,
+  plCompQuarantinedCategories = null,
   plFromAppGrid = null,
 } = {}) {
   try {
     const hasPreloadedQuarantine = Boolean(
       (Array.isArray(plCompGrid) && plCompGrid.length > 0) ||
       (Array.isArray(plCompSeedColsAtoE) && plCompSeedColsAtoE.length > 0) ||
-      (Array.isArray(plCompB180To229) && plCompB180To229.length > 0)
+      (Array.isArray(plCompB180To229) && plCompB180To229.length > 0) ||
+      (Array.isArray(plCompQuarantinedCategories) && plCompQuarantinedCategories.length > 0)
     );
 
     if (hasPreloadedQuarantine) {
@@ -577,12 +588,14 @@ export async function loadQuarantinedPLCategoriesForClient({
         plCompGrid,
         plCompSeedColsAtoE,
         plCompB180To229,
+        plCompQuarantinedCategories,
       });
       if (preNames.length === 0) return [];
     }
 
     let resolvedSeed = plCompSeedColsAtoE;
     let resolvedB180 = plCompB180To229;
+    let resolvedOverflow = plCompQuarantinedCategories;
     let resolvedPlFromApp = Array.isArray(plFromAppGrid) && plFromAppGrid.length > 0 ? plFromAppGrid : null;
 
     const isSupabaseMaster = Boolean(sbCtx?.masterMode === "supabase" && sbCtx?.clientId);
@@ -597,10 +610,14 @@ export async function loadQuarantinedPLCategoriesForClient({
         });
         if (needSeed) {
           resolvedSeed = bundle?.config?.pl_comp_meta?.seedColsAtoE || [];
+          resolvedOverflow = Array.isArray(bundle?.config?.pl_comp_meta?.quarantinedCategories)
+            ? bundle.config.pl_comp_meta.quarantinedCategories
+            : [];
           const namesAfterLoad = extractQuarantinedNamesFromGrid({
             plCompGrid,
             plCompSeedColsAtoE: resolvedSeed,
             plCompB180To229: resolvedB180,
+            plCompQuarantinedCategories: resolvedOverflow,
           });
           if (namesAfterLoad.length === 0) return [];
         }
@@ -641,6 +658,7 @@ export async function loadQuarantinedPLCategoriesForClient({
       plCompGrid,
       plCompSeedColsAtoE: resolvedSeed,
       plCompB180To229: resolvedB180,
+      plCompQuarantinedCategories: resolvedOverflow,
       plFromAppGrid: resolvedPlFromApp || [],
       targetMonthKey,
       clientName: sbCtx?.clientName || clientName || "",

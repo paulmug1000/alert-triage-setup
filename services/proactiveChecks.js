@@ -4370,7 +4370,7 @@ export async function handleClassifyPLCategory(sheets, {
           tkiPatch.pl_categories = existingPlCats;
         }
 
-        // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229)
+        // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229 + overflow `quarantinedCategories`)
         const prevMeta = syncCfg?.pl_comp_meta && typeof syncCfg.pl_comp_meta === "object" ? syncCfg.pl_comp_meta : {};
         const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
           ? prevMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
@@ -4384,9 +4384,20 @@ export async function handleClassifyPLCategory(sheets, {
             seedCleared = true;
           }
         }
+        const prevOverflowQ = Array.isArray(prevMeta.quarantinedCategories) ? prevMeta.quarantinedCategories : [];
+        const nextOverflowQ = prevOverflowQ.filter((entry) => {
+          const val = String(entry || "").trim();
+          const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          return val && valClean !== cleanName.toLowerCase() && val.toLowerCase() !== categoryName.toLowerCase();
+        });
+        const overflowCleared = nextOverflowQ.length !== prevOverflowQ.length;
         const cfgPatch = {};
-        if (seedCleared) {
-          cfgPatch.pl_comp_meta = { ...prevMeta, seedColsAtoE: nextSeed };
+        if (seedCleared || overflowCleared) {
+          cfgPatch.pl_comp_meta = {
+            ...prevMeta,
+            seedColsAtoE: nextSeed,
+            quarantinedCategories: nextOverflowQ,
+          };
         }
         await Promise.all([
           Object.keys(tkiPatch).length > 0 ? upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase }) : Promise.resolve(),

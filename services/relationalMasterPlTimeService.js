@@ -13,7 +13,11 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
-import { preloadClientRelationalMasterBundle } from "./relationalMasterService.js";
+import {
+  preloadClientRelationalMasterBundle,
+  synthesizePlLineRow,
+  synthesizeTimeEntryRow,
+} from "./relationalMasterService.js";
 import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
@@ -104,7 +108,9 @@ function seedPLCompFromMeta_(meta = {}) {
 export function hasTimeCompIncludeColumn_(tcGrid = []) {
   if (!Array.isArray(tcGrid) || tcGrid.length === 0) return false;
   if (String(tcGrid?.[7]?.[4] ?? "").trim() !== "") return true;
-  const maxR = Math.min(61, tcGrid.length - 1);
+  const maxR = Number.isInteger(tcGrid._maxStaffRow0)
+    ? Math.min(tcGrid._maxStaffRow0, tcGrid.length - 1)
+    : Math.max(61, Math.min(tcGrid.length - 1, 61));
   for (let r0 = 11; r0 <= maxR; r0++) {
     const v = tcGrid?.[r0]?.[4];
     if (v === true || v === false) return true;
@@ -142,47 +148,43 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
     while (grid[7].length < 5) grid[7].push("");
     grid[7][4] = "Incl?";
   }
+  let lastStaffR0 = 61;
+  let nextOverflowR0 = 62;
+  const pinnedStaff = [];
+  const overflowStaff = [];
   for (const sr of staffRows) {
-    const r0 = Number(sr.sheet_row_num) - 1;
-    if (r0 >= 11 && r0 <= 61) {
-      let row;
-      if (Array.isArray(sr.raw_row) && sr.raw_row.length > 0) {
-        row = [...sr.raw_row];
-      } else {
-        row = [
-          sr.staff_name ?? "",
-          sr.fte ?? 1,
-          sr.util_target_pct ?? 0,
-          sr.days_pattern ?? "",
-          sr.is_included !== false,
-        ];
-      }
-      const ov = sr.monthly_overrides && typeof sr.monthly_overrides === "object" ? sr.monthly_overrides : null;
-      if (ov) {
-        for (const [k, v] of Object.entries(ov)) {
-          const colIdx = Number(k);
-          if (Number.isInteger(colIdx) && colIdx >= 5 && colIdx < 2000) {
-            while (row.length <= colIdx) row.push("");
-            row[colIdx] = v ?? "";
-          }
-        }
-      }
-      if (
-        String(row[0] ?? "").trim() !== "" &&
-        (row[4] === undefined || row[4] === null || row[4] === "")
-      ) {
-        while (row.length < 5) row.push("");
-        row[4] = sr.is_included !== false;
-      }
-      grid[r0] = row;
+    const rn = Number(sr?.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 12 && rn <= 62) {
+      pinnedStaff.push({ sr, r0: rn - 1 });
+    } else if (sr?.staff_name || (Array.isArray(sr?.raw_row) && sr.raw_row[0])) {
+      overflowStaff.push(sr);
     }
   }
+  for (const { sr, r0 } of pinnedStaff) {
+    while (grid.length <= r0) grid.push([]);
+    grid[r0] = synthesizeTimeEntryRow(sr);
+    if (r0 > lastStaffR0) lastStaffR0 = r0;
+  }
+  for (const sr of overflowStaff) {
+    const explicitRn = Number(sr?.sheet_row_num);
+    const targetR0 =
+      Number.isInteger(explicitRn) && explicitRn > 62 && !grid[explicitRn - 1]?.length
+        ? explicitRn - 1
+        : nextOverflowR0;
+    while (grid.length <= targetR0) grid.push([]);
+    grid[targetR0] = synthesizeTimeEntryRow(sr);
+    nextOverflowR0 = Math.max(nextOverflowR0, targetR0 + 1);
+    if (targetR0 > lastStaffR0) lastStaffR0 = targetR0;
+  }
+  const tailStartR0 = Math.max(62, lastStaffR0 + 1);
   for (let i = 0; i < extraTail.length; i++) {
-    const r0 = 62 + i;
-    if (r0 < grid.length && Array.isArray(extraTail[i]) && extraTail[i].length > 0) {
+    const r0 = tailStartR0 + i;
+    while (grid.length <= r0) grid.push([]);
+    if (Array.isArray(extraTail[i]) && extraTail[i].length > 0) {
       grid[r0] = [...extraTail[i]];
     }
   }
+  grid._maxStaffRow0 = Math.max(61, lastStaffR0);
   return grid;
 }
 
@@ -199,10 +201,7 @@ function orderSourceTabRows_(headers = [], records = [], sourceTab = "PLFromApp"
   let nextAppendR0 = 1;
   for (const rec of filtered) {
     const rn = Number(rec?.sheet_row_num);
-    const rawRow =
-      Array.isArray(rec?.raw_row) && rec.raw_row.length > 0
-        ? [...rec.raw_row]
-        : [rec?.account_name ?? "", ...(Array.isArray(rec?.monthly_amounts) ? rec.monthly_amounts : [])];
+    const rawRow = synthesizePlLineRow(rec);
     if (Number.isInteger(rn) && rn >= 2) {
       const r0 = rn - 1;
       rows[r0] = rawRow;
@@ -777,7 +776,9 @@ export async function evaluateRelationalTimeCompDirect(
   const hasIncludeCol = hasTimeCompIncludeColumn_(tc);
   let countB = 0;
   let sumProdBC = 0;
-  const maxStaffRow = Math.min(61, tc.length - 1);
+  const maxStaffRow = Number.isInteger(tc._maxStaffRow0)
+    ? Math.min(tc._maxStaffRow0, tc.length - 1)
+    : Math.min(61, tc.length - 1);
   for (let r0 = 11; r0 <= maxStaffRow; r0++) {
     if (!isTimeCompStaffRowIncluded_(tc[r0], { hasIncludeColumn: hasIncludeCol })) continue;
     const bNum = toNumOrNull(getCell(tc, r0, 1));
@@ -810,10 +811,18 @@ export async function evaluateRelationalTimeCompDirect(
   let prevMonthSerial = fyStart;
 
   const staffConfigByRow0 = new Map();
+  let nextOverflowCfgR0 = 62;
   for (const sr of (bundleMaster?.timeEntries || []).filter((e) => e.entry_kind === "staff_config")) {
-    const r0 = Number(sr.sheet_row_num) - 1;
-    if (Number.isInteger(r0) && r0 >= 11 && r0 <= maxStaffRow) {
-      staffConfigByRow0.set(r0, sr);
+    const rn = Number(sr.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 12 && rn <= 62) {
+      staffConfigByRow0.set(rn - 1, sr);
+    } else if (sr?.staff_name || (Array.isArray(sr?.raw_row) && sr.raw_row[0])) {
+      const targetR0 =
+        Number.isInteger(rn) && rn > 62 && !staffConfigByRow0.has(rn - 1)
+          ? rn - 1
+          : nextOverflowCfgR0;
+      staffConfigByRow0.set(targetR0, sr);
+      nextOverflowCfgR0 = Math.max(nextOverflowCfgR0, targetR0 + 1);
     }
   }
 
@@ -880,7 +889,7 @@ export async function evaluateRelationalTimeCompDirect(
 
     const sums = [];
     for (let off = 0; off <= 5; off++) {
-      const s = sumRangeColIncluded_(tc, 11, 61, baseC0 + off, hasIncludeCol);
+      const s = sumRangeColIncluded_(tc, 11, maxStaffRow, baseC0 + off, hasIncludeCol);
       sums[off] = s;
       setCell(tc, 9, baseC0 + off, s);
     }

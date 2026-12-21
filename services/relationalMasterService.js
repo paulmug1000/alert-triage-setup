@@ -18,7 +18,7 @@ import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
 } from "./masterEngineService.js";
-import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { compactGrid2D, pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
   checkStage6SchemaStatus,
@@ -329,7 +329,6 @@ function sortMasterRecordsSemanticFirst_(records = []) {
 }
 
 export function synthesizeAccountingInvoiceRow(rec, headers = []) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
   if (!rec || typeof rec !== "object") return [];
 
   const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -341,55 +340,84 @@ export function synthesizeAccountingInvoiceRow(rec, headers = []) {
     }
     return hdrs.length === 0 ? fallback : -1;
   };
-
+  const hasRaw = Array.isArray(rec.raw_row) && rec.raw_row.length > 0;
+  const out = hasRaw ? [...rec.raw_row] : [];
   const cells = new Map();
-  const put = (col, val) => {
-    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  const put = (col, val, opts = {}) => {
+    if (col < 0) return;
+    if (hasRaw) {
+      if (val === undefined || val === null || val === "") return;
+      if (col >= out.length && !opts.allowAppend) return;
+      const merged = pickTypedOverRawValue({
+        typedVal: val,
+        rawVal: out[col],
+        isDateCol: Boolean(opts.isDateCol),
+        suppressZeroWithoutRaw: opts.suppressZeroWithoutRaw !== false,
+      });
+      if (opts.preserveRawWhenTypedDefault && val === opts.defaultVal && out[col] !== undefined && out[col] !== null && out[col] !== "") {
+        return;
+      }
+      cells.set(col, merged);
+    } else if (!cells.has(col)) {
+      cells.set(col, val ?? opts.fallback ?? "");
+    }
   };
 
+  const cnMetaStr =
+    rec.credit_note_meta && typeof rec.credit_note_meta === "object" && Object.keys(rec.credit_note_meta).length > 0
+      ? JSON.stringify(rec.credit_note_meta)
+      : "";
+
   if ((rec.record_kind || "invoice") === "revenue_line") {
-    put(findCol(["lineid", "id"], 0), rec.external_id ?? "");
-    put(findCol(["clientname", "contactname", "customer"], 1), rec.contact_name ?? "");
-    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number ?? "");
-    put(findCol(["description"], 3), rec.description ?? "");
-    put(findCol(["effectiverevenue", "revenue"], 4), rec.sub_total ?? rec.total ?? 0);
-    put(findCol(["date", "txndate"], 5), rec.issue_date ?? "");
-    put(findCol(["status"], 6), rec.status ?? "");
-    put(findCol(["draftamount"], 7), rec.draft_amount ?? 0);
+    put(findCol(["lineid", "id"], 0), rec.external_id);
+    put(findCol(["clientname", "contactname", "customer"], 1), rec.contact_name);
+    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number);
+    put(findCol(["description"], 3), rec.description);
+    put(findCol(["effectiverevenue", "revenue"], 4), rec.sub_total ?? rec.total, { fallback: 0 });
+    put(findCol(["date", "txndate"], 5), rec.issue_date, { isDateCol: true });
+    put(findCol(["status"], 6), rec.status);
+    put(findCol(["draftamount"], 7), rec.draft_amount, { fallback: 0 });
   } else {
-    put(findCol(["invoiceid", "id"], 0), rec.external_id ?? "");
-    put(findCol(["contactname", "clientname", "client", "customer"], 1), rec.contact_name ?? "");
-    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number ?? "");
-    put(findCol(["reference", "ref", "description", "desc"], 3), rec.reference || rec.description || "");
-    put(findCol(["type", "invoicetype"], 4), rec.invoice_type || "ACCREC");
-    put(findCol(["date", "issuedate", "sentdate", "txndate"], 5), rec.issue_date ?? "");
-    put(findCol(["duedate"], 6), rec.due_date ?? "");
-    put(findCol(["status"], 7), rec.status ?? "");
-    put(findCol(["amountdue", "balance"], 8), rec.amount_due ?? 0);
-    put(findCol(["amountpaid"], 9), rec.amount_paid ?? 0);
-    put(findCol(["total", "gross", "totalamt", "totalincltax"], 10), rec.total ?? 0);
-    put(findCol(["fullypaidondate", "fullypaiddate", "paiddate", "fullypaidon", "datepaid"], 11), rec.fully_paid_date ?? "");
-    put(findCol(["senttocontact"], 12), rec.sent_to_contact ?? "");
-    put(findCol(["subtotal", "subtotalexclvat", "net", "totalexcltax"], 13), rec.sub_total ?? 0);
-    put(findCol(["totaltax", "totaltaxvat", "taxtotal", "vat"], 14), rec.tax_total ?? 0);
-    put(findCol(["currencycode", "currency"], 15), rec.currency_code || "GBP");
-    put(findCol(["currencyrate", "rate", "exchangerate"], 16), rec.currency_rate ?? 1);
-    put(findCol(["rechargedamount"], 17), rec.recharged_amount ?? 0);
-    put(
-      findCol(["linebreakdown"], 18),
-      Array.isArray(rec.line_items) && rec.line_items.length > 0 ? JSON.stringify(rec.line_items) : ""
-    );
+    put(findCol(["invoiceid", "id"], 0), rec.external_id);
+    put(findCol(["contactname", "clientname", "client", "customer"], 1), rec.contact_name);
+    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number);
+    put(findCol(["reference", "ref", "description", "desc"], 3), rec.reference || rec.description);
+    put(findCol(["type", "invoicetype"], 4), rec.invoice_type, { fallback: "ACCREC", preserveRawWhenTypedDefault: true, defaultVal: "ACCREC" });
+    put(findCol(["date", "issuedate", "sentdate", "txndate"], 5), rec.issue_date, { isDateCol: true });
+    put(findCol(["duedate"], 6), rec.due_date, { isDateCol: true });
+    put(findCol(["status"], 7), rec.status);
+    put(findCol(["amountdue", "balance"], 8), rec.amount_due, { fallback: 0 });
+    put(findCol(["amountpaid"], 9), rec.amount_paid, { fallback: 0 });
+    put(findCol(["total", "gross", "totalamt", "totalincltax"], 10), rec.total, { fallback: 0 });
+    put(findCol(["fullypaidondate", "fullypaiddate", "paiddate", "fullypaidon", "datepaid"], 11), rec.fully_paid_date, { isDateCol: true });
+    put(findCol(["senttocontact"], 12), rec.sent_to_contact);
+    put(findCol(["subtotal", "subtotalexclvat", "net", "totalexcltax"], 13), rec.sub_total, { fallback: 0 });
+    put(findCol(["totaltax", "totaltaxvat", "taxtotal", "vat"], 14), rec.tax_total, { fallback: 0 });
+    put(findCol(["currencycode", "currency"], 15), rec.currency_code, { fallback: "GBP", preserveRawWhenTypedDefault: true, defaultVal: "GBP" });
+    put(findCol(["currencyrate", "rate", "exchangerate"], 16), rec.currency_rate, { fallback: 1, preserveRawWhenTypedDefault: true, defaultVal: 1 });
+    put(findCol(["rechargedamount"], 17), rec.recharged_amount, { fallback: 0 });
+    const lineCol = findCol(["linebreakdown"], 18);
+    if (lineCol >= 0 && (!hasRaw || (Array.isArray(rec.line_items) && rec.line_items.length > 0))) {
+      put(
+        lineCol,
+        Array.isArray(rec.line_items) && rec.line_items.length > 0 ? JSON.stringify(rec.line_items) : "",
+        { allowAppend: true }
+      );
+    }
+    const cnCol = findCol(["creditnotemeta"], 19);
+    if (cnCol >= 0 && (!hasRaw || cnMetaStr)) {
+      put(cnCol, cnMetaStr, { allowAppend: true });
+    }
   }
 
-  let maxCol = hdrs.length;
+  let maxCol = Math.max(out.length, hdrs.length);
   for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
-  const out = new Array(maxCol).fill("");
+  while (out.length < maxCol) out.push("");
   for (const [col, val] of cells.entries()) out[col] = val;
   return out;
 }
 
 export function synthesizeDirectCostRow(rec, headers = []) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
   if (!rec || typeof rec !== "object") return [];
 
   const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -401,51 +429,129 @@ export function synthesizeDirectCostRow(rec, headers = []) {
     }
     return hdrs.length === 0 ? fallback : -1;
   };
-
+  const hasRaw = Array.isArray(rec.raw_row) && rec.raw_row.length > 0;
+  const out = hasRaw ? [...rec.raw_row] : [];
   const cells = new Map();
-  const put = (col, val) => {
-    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  const put = (col, val, opts = {}) => {
+    if (col < 0) return;
+    if (hasRaw) {
+      if (val === undefined || val === null || val === "") return;
+      if (col >= out.length) return;
+      if (opts.preserveRawWhenTypedDefault && val === opts.defaultVal && out[col] !== undefined && out[col] !== null && out[col] !== "") {
+        return;
+      }
+      cells.set(
+        col,
+        pickTypedOverRawValue({
+          typedVal: val,
+          rawVal: out[col],
+          isDateCol: Boolean(opts.isDateCol),
+          suppressZeroWithoutRaw: opts.suppressZeroWithoutRaw !== false,
+        })
+      );
+    } else if (!cells.has(col)) {
+      cells.set(col, val ?? opts.fallback ?? "");
+    }
   };
 
-  put(findCol(["date", "txndate", "recdate"], 0), rec.txn_date ?? "");
-  put(findCol(["description", "supplier", "suppliername"], 1), rec.supplier_name || rec.description || "");
-  put(findCol(["netexclvat", "netamount", "net"], 2), rec.net_amount ?? 0);
-  put(findCol(["vat", "vatamount"], 3), rec.vat_amount ?? 0);
-  put(findCol(["grossinclvat", "grossamount", "gross"], 4), rec.gross_amount ?? 0);
-  put(findCol(["reference", "ref"], 5), rec.reference ?? "");
-  put(findCol(["accountname"], 6), rec.account_name ?? "");
-  put(findCol(["status"], 7), rec.status ?? "");
-  put(findCol(["transactionid", "externalid", "id"], 8), rec.external_id ?? "");
-  put(findCol(["datepaid", "paiddate"], 9), rec.paid_date ?? "");
-  put(findCol(["currencycode", "currency"], 10), rec.currency_code || "GBP");
-  put(findCol(["currencyrate", "rate"], 11), rec.currency_rate ?? 1);
-  put(findCol(["amountdue"], 12), rec.amount_due ?? 0);
-  put(findCol(["amountpaid"], 13), rec.amount_paid ?? 0);
-  put(findCol(["duedate"], 14), rec.due_date ?? "");
-  put(findCol(["sourcetype"], -1), rec.source_type ?? "");
-  put(findCol(["sourceid"], -1), rec.source_id ?? "");
+  put(findCol(["date", "txndate", "recdate"], 0), rec.txn_date, { isDateCol: true });
+  put(findCol(["description", "supplier", "suppliername"], 1), rec.description || rec.supplier_name);
+  put(findCol(["netexclvat", "netamount", "net"], 2), rec.net_amount, { fallback: 0 });
+  put(findCol(["vat", "vatamount"], 3), rec.vat_amount, { fallback: 0 });
+  put(findCol(["grossinclvat", "grossamount", "gross"], 4), rec.gross_amount, { fallback: 0 });
+  put(findCol(["reference", "ref"], 5), rec.reference);
+  put(findCol(["accountname"], 6), rec.account_name);
+  put(findCol(["status"], 7), rec.status);
+  put(findCol(["transactionid", "externalid", "id"], 8), rec.external_id);
+  put(findCol(["datepaid", "paiddate"], 9), rec.paid_date, { isDateCol: true });
+  put(findCol(["currencycode", "currency"], 10), rec.currency_code, { fallback: "GBP", preserveRawWhenTypedDefault: true, defaultVal: "GBP" });
+  put(findCol(["currencyrate", "rate"], 11), rec.currency_rate, { fallback: 1, preserveRawWhenTypedDefault: true, defaultVal: 1 });
+  put(findCol(["amountdue"], 12), rec.amount_due, { fallback: 0 });
+  put(findCol(["amountpaid"], 13), rec.amount_paid, { fallback: 0 });
+  put(findCol(["duedate"], 14), rec.due_date, { isDateCol: true });
+  put(findCol(["sourcetype"], -1), rec.source_type);
+  put(findCol(["sourceid"], -1), rec.source_id);
 
-  let maxCol = hdrs.length;
+  let maxCol = Math.max(out.length, hdrs.length);
   for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
-  const out = new Array(maxCol).fill("");
+  while (out.length < maxCol) out.push("");
   for (const [col, val] of cells.entries()) out[col] = val;
   return out;
 }
 
 export function synthesizePlLineRow(rec) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
   if (!rec || typeof rec !== "object") return [];
-  return [rec?.account_name ?? "", ...(Array.isArray(rec?.monthly_amounts) ? rec.monthly_amounts : [])];
+  const hasRaw = Array.isArray(rec.raw_row) && rec.raw_row.length > 0;
+  const monthly = Array.isArray(rec.monthly_amounts) ? rec.monthly_amounts : [];
+  if (!hasRaw) {
+    return [rec.account_name ?? "", ...monthly];
+  }
+  const out = [...rec.raw_row];
+  const mergedName = pickTypedOverRawValue({
+    typedVal: rec.account_name,
+    rawVal: out[0],
+  });
+  if (out.length === 0) out.push(mergedName);
+  else out[0] = mergedName;
+  for (let m = 0; m < monthly.length; m++) {
+    const col = m + 1;
+    while (out.length <= col) out.push("");
+    out[col] = pickTypedOverRawValue({
+      typedVal: monthly[m],
+      rawVal: out[col],
+      suppressZeroWithoutRaw: true,
+    });
+  }
+  return out;
 }
 
 export function synthesizeCrmDealRow(rec, headers = []) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
   if (!rec || typeof rec !== "object") return [];
-
+  const hasRaw = Array.isArray(rec.raw_row) && rec.raw_row.length > 0;
   const payload =
     rec.raw_payload && typeof rec.raw_payload === "object" && !Array.isArray(rec.raw_payload)
       ? rec.raw_payload
       : null;
+
+  if (hasRaw) {
+    const out = [...rec.raw_row];
+    if (Array.isArray(headers) && headers.length > 0) {
+      const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+      const hdrs = headers.map(normHdr);
+      const overlay = (aliases, typedVal, isDateCol = false) => {
+        if (typedVal === undefined || typedVal === null || typedVal === "") return;
+        for (const a of aliases) {
+          const idx = hdrs.indexOf(a);
+          if (idx >= 0) {
+            while (out.length <= idx) out.push("");
+            out[idx] = pickTypedOverRawValue({
+              typedVal,
+              rawVal: out[idx],
+              isDateCol,
+              suppressZeroWithoutRaw: true,
+            });
+            return;
+          }
+        }
+      };
+      overlay(["companyname", "company", "client", "clientname", "organization"], rec.company_name);
+      overlay(["dealname", "title", "jobname", "job", "projectname"], rec.deal_name);
+      overlay(["projectcode", "dealcode", "jobcode", "code"], rec.project_code);
+      overlay(["revenue", "value", "amount", "dealvalue"], rec.revenue);
+      overlay(["directcosts", "externalcosts", "costs"], rec.direct_costs);
+      overlay(["startdate", "expectedstartdate"], rec.start_date, true);
+      overlay(["enddate", "expectedenddate"], rec.end_date, true);
+      overlay(["likelihood", "probability"], rec.likelihood);
+      overlay(["status", "stage", "dealstage"], rec.status);
+      overlay(["dealtype", "type"], rec.deal_type);
+      overlay(["leadsource", "source"], rec.lead_source);
+      overlay(["dateadded", "createddate", "addtime"], rec.date_added, true);
+      overlay(["productline", "service", "category"], rec.product_line);
+      overlay(["externalid", "dealid", "id"], rec.external_id);
+    }
+    return out;
+  }
+
   if (Array.isArray(headers) && headers.length > 0 && payload) {
     return headers.map((h, idx) => {
       const key = String(h ?? "").trim();
@@ -469,28 +575,36 @@ export function synthesizeCrmDealRow(rec, headers = []) {
 }
 
 export function synthesizeTimeEntryRow(rec, headers = []) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) {
-    const out = [...rec.raw_row];
-    if (
-      rec.entry_kind === "staff_config" &&
-      String(out[0] ?? "").trim() !== "" &&
-      (out[4] === undefined || out[4] === null || out[4] === "")
-    ) {
-      while (out.length < 5) out.push("");
-      out[4] = rec.is_included !== false;
-    }
-    return out;
-  }
   if (!rec || typeof rec !== "object") return [];
+  const hasRaw = Array.isArray(rec.raw_row) && rec.raw_row.length > 0;
 
   if (rec.entry_kind === "staff_config") {
-    const out = [
+    const out = hasRaw ? [...rec.raw_row] : [];
+    const base = [
       rec.staff_name ?? "",
       rec.fte ?? 1,
       rec.util_target_pct ?? 0,
       rec.days_pattern ?? "",
       rec.is_included !== false,
     ];
+    for (let c = 0; c < 5; c++) {
+      while (out.length <= c) out.push("");
+      if (!hasRaw) {
+        out[c] = base[c];
+      } else if (c === 4) {
+        if (typeof rec.is_included === "boolean") {
+          out[4] = rec.is_included;
+        } else if (String(out[0] ?? "").trim() !== "" && (out[4] === undefined || out[4] === null || out[4] === "")) {
+          out[4] = rec.is_included !== false;
+        }
+      } else {
+        out[c] = pickTypedOverRawValue({
+          typedVal: base[c],
+          rawVal: out[c],
+          suppressZeroWithoutRaw: c === 2,
+        });
+      }
+    }
     const ov = rec.monthly_overrides && typeof rec.monthly_overrides === "object" ? rec.monthly_overrides : null;
     if (ov) {
       for (const [k, v] of Object.entries(ov)) {
@@ -513,13 +627,28 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
     }
     return hdrs.length === 0 ? fallback : -1;
   };
+  const out = hasRaw ? [...rec.raw_row] : [];
   const cells = new Map();
-  const put = (col, val) => {
-    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  const put = (col, val, opts = {}) => {
+    if (col < 0) return;
+    if (hasRaw) {
+      if (col >= out.length && (val === undefined || val === null || val === "")) return;
+      cells.set(
+        col,
+        pickTypedOverRawValue({
+          typedVal: val,
+          rawVal: out[col],
+          isDateCol: Boolean(opts.isDateCol),
+          suppressZeroWithoutRaw: true,
+        })
+      );
+    } else if (!cells.has(col)) {
+      cells.set(col, val ?? "");
+    }
   };
 
   if (rec.entry_kind === "project_month") {
-    put(findCol(["month"], 0), rec.month_date ?? "");
+    put(findCol(["month"], 0), rec.month_date ?? "", { isDateCol: true });
     put(findCol(["projectname", "job"], 1), rec.job_label ?? "");
     put(findCol(["client"], 2), rec.client_label ?? "");
     put(findCol(["status"], 3), rec.status ?? "");
@@ -531,7 +660,7 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
     put(findCol(["costbillable"], 9), rec.billable_cost ?? 0);
     put(findCol(["costnonbillable"], 10), rec.non_billable_cost ?? 0);
   } else {
-    put(findCol(["month", "monthdate"], 0), rec.month_date ?? "");
+    put(findCol(["month", "monthdate"], 0), rec.month_date ?? "", { isDateCol: true });
     put(findCol(["employeename", "staffname", "name"], 1), rec.staff_name ?? "");
     put(findCol(["totalhours"], 2), rec.total_hours ?? 0);
     put(findCol(["billablehours"], 3), rec.hours_logged ?? 0);
@@ -539,9 +668,9 @@ export function synthesizeTimeEntryRow(rec, headers = []) {
     put(findCol(["costnonbillable"], 5), rec.non_billable_cost ?? 0);
   }
 
-  let maxCol = hdrs.length;
+  let maxCol = Math.max(out.length, hdrs.length);
   for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
-  const out = new Array(maxCol).fill("");
+  while (out.length < maxCol) out.push("");
   for (const [col, val] of cells.entries()) out[col] = val;
   return out;
 }
@@ -1240,11 +1369,12 @@ export function parseTimeTablesFromGrids({
     });
   }
 
-  // 3. TimeComp rows 12..62 (r0 = 11..61) -> entry_kind = 'staff_config'
+  // 3. TimeComp rows 12+ (r0 >= 11) -> entry_kind = 'staff_config' (uncapped beyond row 62)
   // Capture non-formula input columns inside TimeComp monthly 13-col blocks (offsets 0,1,3,9..12) + cols 0..11
-  for (let r = 11; r < Math.min(timeCompGrid.length, 62); r++) {
+  for (let r = 11; r < timeCompGrid.length; r++) {
     const row = Array.isArray(timeCompGrid[r]) ? trimTrailingEmptyCells_(timeCompGrid[r]) : [];
     if (isRowEmpty_(row)) continue;
+    if (r >= 62 && !str_(row[0])) continue;
     const isInc = row[4] !== false && normKey_(row[4]) !== "false";
     const monthlyOverrides = {};
     for (let c = 5; c < row.length; c++) {
@@ -1499,18 +1629,43 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
     while (grid[7].length < 5) grid[7].push("");
     grid[7][4] = "Incl?";
   }
+  let lastStaffR0 = 61;
+  let nextOverflowR0 = 62;
+  const pinnedStaff = [];
+  const overflowStaff = [];
   for (const sr of staffRows) {
-    const r0 = Number(sr.sheet_row_num) - 1;
-    if (r0 >= 11 && r0 <= 61) {
-      grid[r0] = synthesizeTimeEntryRow(sr);
+    const rn = Number(sr?.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 12 && rn <= 62) {
+      pinnedStaff.push({ sr, r0: rn - 1 });
+    } else if (sr?.staff_name || (Array.isArray(sr?.raw_row) && sr.raw_row[0])) {
+      overflowStaff.push(sr);
     }
   }
+  for (const { sr, r0 } of pinnedStaff) {
+    while (grid.length <= r0) grid.push([]);
+    grid[r0] = synthesizeTimeEntryRow(sr);
+    if (r0 > lastStaffR0) lastStaffR0 = r0;
+  }
+  for (const sr of overflowStaff) {
+    const explicitRn = Number(sr?.sheet_row_num);
+    const targetR0 =
+      Number.isInteger(explicitRn) && explicitRn > 62 && !grid[explicitRn - 1]?.length
+        ? explicitRn - 1
+        : nextOverflowR0;
+    while (grid.length <= targetR0) grid.push([]);
+    grid[targetR0] = synthesizeTimeEntryRow(sr);
+    nextOverflowR0 = Math.max(nextOverflowR0, targetR0 + 1);
+    if (targetR0 > lastStaffR0) lastStaffR0 = targetR0;
+  }
+  const tailStartR0 = Math.max(62, lastStaffR0 + 1);
   for (let i = 0; i < extraTail.length; i++) {
-    const r0 = 62 + i;
-    if (r0 < grid.length && Array.isArray(extraTail[i]) && extraTail[i].length > 0) {
+    const r0 = tailStartR0 + i;
+    while (grid.length <= r0) grid.push([]);
+    if (Array.isArray(extraTail[i]) && extraTail[i].length > 0) {
       grid[r0] = [...extraTail[i]];
     }
   }
+  grid._maxStaffRow0 = Math.max(61, lastStaffR0);
   return grid;
 }
 

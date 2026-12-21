@@ -50,6 +50,7 @@ import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js"
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 import { parseOutgoingPeriodTransactionsJson, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { dateToSerial, formatGasDate } from "../utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "../utils/sheetPrimitives.js";
 import {
   computeExpenseTransactionBreakdownEdits_,
   computePullOutgoingsNotesGrid_,
@@ -229,7 +230,15 @@ export function buildOutgoingsMatricesFromRepo_(repo) {
     };
     for (let c = 0; c <= 5; c++) {
       const k = String(c);
-      const val = Object.prototype.hasOwnProperty.call(rs, k) ? rs[k] : (c <= 4 ? fallbacks[c] : "");
+      const hasRawKey = Object.prototype.hasOwnProperty.call(rs, k);
+      const val = c <= 4
+        ? pickTypedOverRawValue({
+            typedVal: fallbacks[c],
+            rawVal: hasRawKey ? rs[k] : undefined,
+            hasRaw: hasRawKey,
+            suppressZeroWithoutRaw: c === 4,
+          })
+        : (hasRawKey ? rs[k] : "");
       if (val !== "" && val !== undefined && val !== null) {
         values[r0][c] = val;
         formulas[r0][c] = val;
@@ -280,6 +289,8 @@ export function buildOutgoingsMatricesFromRepo_(repo) {
     non_op_income: [262, 271],
     non_op_expense: [282, 291],
   };
+  const virtualOverflowSectionByRow = new Map();
+  let nextVirtualOverflowRow = 320;
   for (const it of unpinnedItems) {
     const sec = String(it?.section || "expense").trim().toLowerCase();
     const isDepExp = sec === "expense" && /^depreciation\s+expense$/i.test(String(it?.name || "").trim());
@@ -298,13 +309,15 @@ export function buildOutgoingsMatricesFromRepo_(repo) {
         freeRow = 224;
       }
     }
-    if (freeRow !== -1) {
-      if (it?.id) unpinnedItemIds.add(it.id);
-      placeItemAtRow_(it, freeRow);
+    if (freeRow === -1) {
+      freeRow = nextVirtualOverflowRow++;
+      virtualOverflowSectionByRow.set(freeRow, sec);
     }
+    if (it?.id) unpinnedItemIds.add(it.id);
+    placeItemAtRow_(it, freeRow);
   }
 
-  return { values, formulas, itemsByRowNum, slotByItemId, unpinnedItemIds, outR };
+  return { values, formulas, itemsByRowNum, slotByItemId, unpinnedItemIds, virtualOverflowSectionByRow, outR };
 }
 
 function buildNotesObjFromRepo_(repo, { slotByItemId = null } = {}) {
@@ -342,7 +355,7 @@ function buildNotesObjFromRepo_(repo, { slotByItemId = null } = {}) {
   return notesObj;
 }
 
-function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, itemsByRowNum, unpinnedItemIds = null, touchedRows1 = null, clearedRows1 = [], upsertNonOpRollupRows = [] }) {
+function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, itemsByRowNum, unpinnedItemIds = null, virtualOverflowSectionByRow = null, touchedRows1 = null, clearedRows1 = [], upsertNonOpRollupRows = [] }) {
   // 1. Delete cleared invalid rows from repo.outgoingItems (e.g., row 125 or error categories)
   for (const rNum of clearedRows1 || []) {
     const existing = itemsByRowNum.get(rNum);
@@ -376,7 +389,11 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
       for (let rNum = 282; rNum <= 291; rNum++) targetRows.add(rNum);
     }
     for (const rNum of itemsByRowNum.keys()) {
-      if ((rNum >= 118 && rNum <= 224) || (nonOpReady && ((rNum >= 262 && rNum <= 271) || (rNum >= 282 && rNum <= 291)))) {
+      if (
+        (rNum >= 118 && rNum <= 224) ||
+        (virtualOverflowSectionByRow && virtualOverflowSectionByRow.has(rNum)) ||
+        (nonOpReady && ((rNum >= 262 && rNum <= 271) || (rNum >= 282 && rNum <= 291)))
+      ) {
         targetRows.add(rNum);
       }
     }
@@ -420,15 +437,18 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     const existingNameStr = String(existing?.name ?? "").trim();
     if (!nameStr && !hasMonthly && (!existing || !existingNameStr)) continue;
 
+    const isVirtualOverflow = Boolean(virtualOverflowSectionByRow?.has(rowNum));
     const derivedSection =
-      rowNum === 118 || rowNum === 119
+      (isVirtualOverflow ? virtualOverflowSectionByRow.get(rowNum) : null) ||
+      (rowNum === 118 || rowNum === 119
         ? "dividend"
         : rowNum >= 262 && rowNum <= 271
           ? "non_op_income"
           : rowNum >= 282 && rowNum <= 291
             ? "non_op_expense"
-            : "expense";
+            : "expense");
     const isUnpinned = Boolean(
+      isVirtualOverflow ||
       (existing?.id && unpinnedItemIds?.has(existing.id)) ||
       (!existing && repo.sheetBridgeMode === "off")
     );
@@ -591,29 +611,34 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
       if (it?.item_type !== "unreconciled") continue;
       const r0 = Number(it.row_index) - 1;
       if (!Number.isInteger(r0) || r0 < 3) continue;
-      const raw =
-        Array.isArray(it.raw_row) && it.raw_row.length > 0
-          ? it.raw_row
-          : [
-              it.account_name || "",
-              it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
-              it.txn_date || "",
-              it.payee || "",
-              it.particulars || "",
-              isQbPlatform
-                ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
-                : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
-              "",
-              "",
-              "",
-              it.category || "",
-              it.vat_applies || "No",
-            ];
+      const raw = Array.isArray(it.raw_row) && it.raw_row.length > 0 ? [...it.raw_row] : [];
+      const typedArr = [
+        it.account_name || "",
+        it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
+        it.txn_date || "",
+        it.payee || "",
+        it.particulars || "",
+        isQbPlatform
+          ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+          : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+        "",
+        "",
+        "",
+        it.category || "",
+        it.vat_applies || "No",
+      ];
       while (grid.length <= r0) grid.push([]);
-      for (let c = 0; c < raw.length && c <= 10; c++) {
+      for (let c = 0; c <= 10; c++) {
         const destC = 81 + c;
         while (grid[r0].length <= destC) grid[r0].push("");
-        grid[r0][destC] = raw[c];
+        const hasRawCol = raw.length > c;
+        grid[r0][destC] = pickTypedOverRawValue({
+          typedVal: typedArr[c],
+          rawVal: hasRawCol ? raw[c] : undefined,
+          hasRaw: hasRawCol && raw[c] !== "" && raw[c] !== null && raw[c] !== undefined,
+          isDateCol: c === 2,
+          suppressZeroWithoutRaw: c === 5,
+        });
       }
       const cpFlag =
         it.cp_flag_value ??
@@ -665,7 +690,7 @@ export async function pushOutgoingsPureEntity(
     plCompGrid = plRes?.grid || [];
   }
 
-  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
+  const { values, formulas, itemsByRowNum, unpinnedItemIds, virtualOverflowSectionByRow } = buildOutgoingsMatricesFromRepo_(repo);
   const evalRes = computePushOutgoingsGridEdits_({
     plCompGrid,
     outgoingsValues: values,
@@ -717,6 +742,7 @@ export async function pushOutgoingsPureEntity(
       nextFormulas: evalRes.nextFormulas,
       itemsByRowNum,
       unpinnedItemIds,
+      virtualOverflowSectionByRow,
       touchedRows1: [...touchedRows],
       upsertNonOpRollupRows: [...nonOpRollupRows],
     });
@@ -939,7 +965,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const isQbBreakdown = /quickbooks/i.test(
     String(repo.tenantKeyInfo?.accounting_tool || keyInfoGrid?.[10]?.[1] || "")
   );
-  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
+  const { values, formulas, itemsByRowNum, unpinnedItemIds, virtualOverflowSectionByRow } = buildOutgoingsMatricesFromRepo_(repo);
   const knownPlAccountNames = buildKnownPlAccountNamesSet({
     plFromAppGrid,
     outgoingsValues: values,
@@ -1103,6 +1129,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       nextFormulas,
       itemsByRowNum,
       unpinnedItemIds,
+      virtualOverflowSectionByRow,
       touchedRows1: [...touchedExpenseRows],
       clearedRows1: evalRes.clearedInvalidRows || [],
       upsertNonOpRollupRows: [...rollupRowsToSync],
@@ -1260,9 +1287,18 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         const nextSeed = Array.isArray(freshPrevMeta.seedColsAtoE)
           ? freshPrevMeta.seedColsAtoE.map((r) => [...(r || [])])
           : [];
+        const nextOverflowQuarantined = Array.isArray(freshPrevMeta.quarantinedCategories)
+          ? [...freshPrevMeta.quarantinedCategories]
+          : [];
         const existingQuarantinedNorms = new Set();
         for (let r0 = 179; r0 <= 228 && r0 < nextSeed.length; r0++) {
           const v = String(nextSeed[r0]?.[1] || "").trim();
+          if (v && v.toLowerCase() !== "extra ignore") {
+            existingQuarantinedNorms.add(v.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim());
+          }
+        }
+        for (const extraName of nextOverflowQuarantined) {
+          const v = String(extraName || "").trim();
           if (v && v.toLowerCase() !== "extra ignore") {
             existingQuarantinedNorms.add(v.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim());
           }
@@ -1275,6 +1311,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         });
 
         let seedMutated = false;
+        let overflowMutated = false;
         for (const qItem of genuinelyUnmapped) {
           const qNorm = String(qItem.safeTitle || qItem.rawTitle || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
           if (!qNorm || existingQuarantinedNorms.has(qNorm)) continue;
@@ -1287,7 +1324,14 @@ export async function syncExpenseTransactionBreakdownPureEntity(
               break;
             }
           }
-          if (freeSlot === -1) continue;
+          if (freeSlot === -1) {
+            // Phase 12 Stage 5: Lift 50-category PLComp!B180:B229 cap via typed overflow list
+            nextOverflowQuarantined.push(qItem.safeTitle);
+            existingQuarantinedNorms.add(qNorm);
+            addedNormsSet.add(qNorm);
+            overflowMutated = true;
+            continue;
+          }
           while (nextSeed.length <= freeSlot) nextSeed.push([]);
           while (nextSeed[freeSlot].length <= 1) nextSeed[freeSlot].push("");
           nextSeed[freeSlot][1] = qItem.safeTitle;
@@ -1297,9 +1341,13 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         }
 
         persistedFreshSeed = nextSeed;
-        if (seedMutated) {
+        if (seedMutated || overflowMutated) {
           await saveConnectorConfigPatch(ctx, {
-            pl_comp_meta: { ...freshPrevMeta, seedColsAtoE: nextSeed },
+            pl_comp_meta: {
+              ...freshPrevMeta,
+              seedColsAtoE: nextSeed,
+              quarantinedCategories: nextOverflowQuarantined,
+            },
           }).catch(() => {});
           invalidateClientNativeMasterCompCache(ctx.clientName);
           await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "db" }).catch(() => {});
@@ -1413,6 +1461,9 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const quarantinedCategories = extractQuarantinedPLCategoriesWithAmounts({
     plCompGrid: effectivePlComp,
     plCompSeedColsAtoE: effectiveSeed,
+    plCompQuarantinedCategories: Array.isArray(prevMetaForExtract.quarantinedCategories)
+      ? prevMetaForExtract.quarantinedCategories
+      : [],
     plFromAppGrid: effectivePlFromApp,
     targetMonthKey,
     clientName: ctx?.clientName || "",

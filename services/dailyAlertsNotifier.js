@@ -57,7 +57,10 @@ import {
   ALERTS_BURNIN_TELEMETRY_KEY,
   verifyRelationalAlertsParity,
 } from "./alertsParityWatchdogService.js";
-import { auditPhase12Stage4InputsAndBudgetIntegrity } from "./systemHealthWatchdog.js";
+import {
+  auditPhase12Stage4InputsAndBudgetIntegrity,
+  auditPhase12Stage5MasterAndAutomatorsIntegrity,
+} from "./systemHealthWatchdog.js";
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
 import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
@@ -1794,6 +1797,7 @@ export async function runParityMonitorWorkerSuite({
     typedMetaRep,
     jobsFkRep,
     stage4InputsBudgetRep,
+    stage5MasterAutoRep,
     jobsDbRep,
     inputsDbRep,
     jobsReadRep,
@@ -1934,6 +1938,12 @@ export async function runParityMonitorWorkerSuite({
       const r = await auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
+    runSuiteSafe_("Master ingestion, comparisons & automators", suiteFailures, async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return { results: [] };
+      const r = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb });
+      return { results: Array.isArray(r?.results) ? r.results : [] };
+    }),
     hasUnretiredClients
       ? runSuiteSafe_("Jobs DB", suiteFailures, () => verifyRelationalJobsParity({ source: "db", onlyActive: true }))
       : noopSuite,
@@ -1990,6 +2000,7 @@ export async function runParityMonitorWorkerSuite({
       typedMetaRep,
       jobsFkRep,
       stage4InputsBudgetRep,
+      stage5MasterAutoRep,
       phase7aDiscRep,
     },
   };
@@ -2334,6 +2345,7 @@ async function runFullActiveClientsParityCheck_({
     typedMetaRep = { results: [] },
     jobsFkRep = { results: [] },
     stage4InputsBudgetRep = { results: [] },
+    stage5MasterAutoRep = { results: [] },
     phase7aDiscRep = { results: [] },
   } = relReports;
 
@@ -2373,6 +2385,7 @@ async function runFullActiveClientsParityCheck_({
   const typedMetaMap = indexSuiteResultsByClient_(typedMetaRep);
   const jobsFkMap = indexSuiteResultsByClient_(jobsFkRep);
   const stage4InputsBudgetMap = indexSuiteResultsByClient_(stage4InputsBudgetRep);
+  const stage5MasterAutoMap = indexSuiteResultsByClient_(stage5MasterAutoRep);
   const phase7aDiscMap = indexSuiteResultsByClient_(phase7aDiscRep);
 
   const activeNames = (sheetReport?.results || []).map((r) => r?.clientName).filter(Boolean);
@@ -2589,6 +2602,7 @@ async function runFullActiveClientsParityCheck_({
     const tMeta = typedMetaMap.get(name) || null;
     const jFk = jobsFkMap.get(name) || null;
     const s4In = stage4InputsBudgetMap.get(name) || null;
+    const s5Ma = stage5MasterAutoMap.get(name) || null;
     const p7a = phase7aDiscMap.get(name) || null;
 
     const suites = [
@@ -2611,6 +2625,7 @@ async function runFullActiveClientsParityCheck_({
       { label: "Typed metadata & bank balances", rec: tMeta, isRead: false },
       { label: "Jobs & retainers FK integrity", rec: jFk, isRead: false },
       { label: "Inputs, multi-dividends & N-FY budget", rec: s4In, isRead: false },
+      { label: "Master ingestion, comparisons & automators", rec: s5Ma, isRead: false },
       { label: "Phase 7A discrepancies", rec: p7a, isRead: false },
     ];
 

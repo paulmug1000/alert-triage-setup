@@ -126,7 +126,18 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
     let storedBreakdowns = null;
     let relCashAdjustments = null;
     let usedRelCashGrid = false;
+    let showCashInPortal = true;
     let taxBillMetaByTypeYm = new Map();
+
+    if (sbCtx?.clientId && isSupabaseConfigured()) {
+      try {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const tkiVis = await loadTenantKeyInfo(sbCtx.clientId);
+        if (tkiVis?.portal_feature_flags && tkiVis.portal_feature_flags.showCashMenu !== undefined) {
+          showCashInPortal = String(tkiVis.portal_feature_flags.showCashMenu).trim().toLowerCase() !== "no";
+        }
+      } catch { }
+    }
 
     if (useRelReads && useRelFinReads && sbCtx?.clientId) {
       const { checkTaxBillsSchemaStatus } = await import("./taxBillsSchemaStatus.js");
@@ -485,6 +496,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
       table1Rows,
       table2Rows,
       inputsReadMode: usedRelReads ? "relational" : "grid",
+      showCashInPortal,
       lastUpdated: new Date().toISOString(),
     };
 

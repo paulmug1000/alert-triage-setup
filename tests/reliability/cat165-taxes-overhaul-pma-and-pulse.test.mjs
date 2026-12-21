@@ -12,6 +12,7 @@ import {
   formatUkFullDate,
   computeStatutoryHmrcDueDate,
   buildHmrcPaymentSchedule,
+  isBankInterestInflow,
 } from "../../utils/taxesKpiHelper.js";
 import { mergeTaxPotTransfers } from "../../services/taxTransfersService.js";
 import { computeTaxPotAdequacySummary } from "../../services/taxBillsService.js";
@@ -211,7 +212,7 @@ test("Cat165.2: redactPortalTaxesPayloadForUser gates tables by role, strips coo
   assert.equal(JSON.stringify(sourceStandard), snapshotBefore);
 });
 
-test("Cat165.3: Portal URL routing registers taxes view slug and leaves PortalShell menu untouched", () => {
+test("Cat165.3: Portal URL routing registers taxes view slug and gates PortalShell menu behind hasTaxes", () => {
   assert.equal(normalizePortalViewSlug("taxes"), "taxes");
   assert.equal(normalizePortalViewSlug("vat"), "taxes");
   assert.deepEqual(VIEW_ALLOWED_PARAM_KEYS.taxes, ["fy"]);
@@ -219,9 +220,12 @@ test("Cat165.3: Portal URL routing registers taxes view slug and leaves PortalSh
 
   const portalIndex = readRel("pages/portal/index.jsx");
   assert.ok(portalIndex.includes("PortalTaxesView") && portalIndex.includes('activeView === "taxes"'));
+  assert.ok(portalIndex.includes("hasTaxes={hasTaxes}") && portalIndex.includes("!hasTaxes && activeView === \"taxes\""));
 
   const shellSrc = readRel("components/portal/PortalShell.jsx");
-  assert.equal(shellSrc.includes('getPortalViewHref("taxes")'), false, "PortalShell nav link is deferred to follow-up");
+  assert.ok(shellSrc.includes("hasTaxes = false"), "PortalShell must accept hasTaxes prop defaulting to false");
+  assert.ok(shellSrc.includes('getPortalViewHref("taxes")'), "PortalShell must render Taxes link when hasTaxes is true");
+  assert.equal((shellSrc.match(/hasTaxes && \(/g) || []).length, 2, "Taxes link must be gated in both desktop and mobile menus");
 });
 
 test("Cat165.4: Pulse label and section title helpers map legacy wording to plain English", () => {
@@ -659,4 +663,90 @@ test("Cat165.10: VATView renders HMRC payment schedule in both modes, Record tra
   assert.ok(vatSrc.includes("handleRecordTaxTransfer") && vatSrc.includes("/api/pma/tax-transfers"));
   assert.equal((vatSrc.match(/className="portal-kpi-grid"/g) || []).length, 1);
   assert.equal(vatSrc.includes("VAT!Rows") || vatSrc.includes("Performance!Rows"), false);
+});
+
+test("Cat165.11: isBankInterestInflow excludes interest credits while preserving real tax reserve transfers", () => {
+  assert.equal(isBankInterestInflow({ contactName: "Starling Bank", reference: "Interest received" }), true);
+  assert.equal(isBankInterestInflow({ descriptions: ["Gross interest credit Dec 26"] }), true);
+  assert.equal(isBankInterestInflow({ accountNames: ["Bank Interest Income"] }), true);
+  assert.equal(
+    isBankInterestInflow({
+      contactName: "Tide Savings",
+      reference: "Monthly credit",
+      accountCodes: ["800"],
+      interestAccountCodes: new Set(["800"]),
+    }),
+    true
+  );
+
+  assert.equal(isBankInterestInflow({ contactName: "Current Account", reference: "Monthly tax transfer" }), false);
+  assert.equal(isBankInterestInflow({ contactName: "HMRC", reference: "VAT refund Q3" }), false);
+  assert.equal(isBankInterestInflow({ descriptions: ["Transfer from operating account"], accountCodes: ["200"], interestAccountCodes: new Set(["800"]) }), false);
+});
+
+test("Cat165.12: mergeTaxPotTransfers adds pending Transfer to be made when current month has no actual transfer and removes it once paid", () => {
+  const expected = {
+    sourceYm: "2026-11",
+    sourceMonthLabel: "Nov 26",
+    amount: 18050,
+    vatAmount: 12050,
+    corpTaxAmount: 6000,
+  };
+
+  // No actual Dec transfer yet -> synthetic pending transfer appended
+  const pendingRes = mergeTaxPotTransfers({
+    asOfYm: "2026-11",
+    todayYm: "2026-12",
+    manualTransfers: [],
+    accountingTransfers: [],
+    expectedCurrentMonthTransfer: expected,
+  });
+  assert.equal(pendingRes.items.length, 1);
+  assert.equal(pendingRes.items[0].source, "pending");
+  assert.equal(pendingRes.items[0].isPendingTransfer, true);
+  assert.equal(pendingRes.items[0].amount, 18050);
+  assert.equal(pendingRes.hasPendingTransfer, true);
+  assert.equal(pendingRes.actualTotal, 0);
+  assert.equal(pendingRes.pendingTotal, 18050);
+  assert.equal(pendingRes.total, 18050);
+
+  // Actual Dec transfer detected -> pending item automatically suppressed (zero double-counting)
+  const settledRes = mergeTaxPotTransfers({
+    asOfYm: "2026-11",
+    todayYm: "2026-12",
+    manualTransfers: [],
+    accountingTransfers: [{ id: "x-dec", transferDate: "2026-12-14", transferYm: "2026-12", amount: 18050, accountName: "Tax Reserve", source: "xero" }],
+    expectedCurrentMonthTransfer: expected,
+  });
+  assert.equal(settledRes.items.length, 1);
+  assert.equal(settledRes.items[0].source, "xero");
+  assert.equal(settledRes.hasPendingTransfer, false);
+  assert.equal(settledRes.actualTotal, 18050);
+  assert.equal(settledRes.pendingTotal, 0);
+  assert.equal(settledRes.total, 18050);
+});
+
+test("Cat165.13: Desktop duplication fix, liability label, funding status thresholds, and PMA visibility pills across Taxes/Budget/Cash", () => {
+  const vatSrc = readRel("components/VATView.jsx");
+  assert.ok(vatSrc.includes(".taxes-view-root :global(.portal-mobile-card-list)"), "VATView must scope mobile card list rule globally under .taxes-view-root to prevent desktop duplication");
+  assert.ok(vatSrc.includes("Accrued unpaid tax liability"), "Must rename Accrued unpaid tax needed -> Accrued unpaid tax liability");
+  assert.equal(vatSrc.includes("Accrued unpaid tax needed"), false);
+  assert.ok(vatSrc.includes("coverPct > 90") && vatSrc.includes("coverPct > 75"), "Funding status card must use >90% green and >75% orange thresholds");
+  assert.ok(vatSrc.includes("Transfer to be made"), "VATView must render orange Transfer to be made pill");
+  assert.ok(vatSrc.includes("PmaPortalVisibilityPill") && vatSrc.includes('pageKey="taxes"'));
+
+  const budgetSrc = readRel("components/BudgetView.jsx");
+  assert.ok(budgetSrc.includes("PmaPortalVisibilityPill") && budgetSrc.includes('pageKey="budget"'));
+
+  const cashSrc = readRel("components/CashEditView.jsx");
+  assert.ok(cashSrc.includes("PmaPortalVisibilityPill") && cashSrc.includes('pageKey="cash"'));
+
+  const settingsViewSrc = readRel("components/ClientSettingsView.jsx");
+  assert.ok(settingsViewSrc.includes("setting-pulse-showTaxes") && settingsViewSrc.includes("Show taxes page?"));
+
+  const settingsApiSrc = readRel("pages/api/client-settings.js");
+  assert.ok(settingsApiSrc.includes("set_portal_page_visibility") && settingsApiSrc.includes("setPortalPageVisibility"));
+
+  const portalTaxesApiSrc = readRel("pages/api/portal/taxes.js");
+  assert.ok(portalTaxesApiSrc.includes("portal_feature_flags?.showTaxes"));
 });

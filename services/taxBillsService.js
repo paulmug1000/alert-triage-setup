@@ -1000,6 +1000,7 @@ export function computeTaxPotAdequacySummary({
   taxReserveCash = 0,
   hasTaxReserveAccount = false,
   postAsOfTransfersTotal = 0,
+  pendingTransferTotal = 0,
 } = {}) {
   const now = new Date();
   const prevCal = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
@@ -1010,6 +1011,7 @@ export function computeTaxPotAdequacySummary({
 
   const cleanReserve = round2(Number(taxReserveCash) || 0);
   const cleanPostTransfers = round2(Math.max(0, Number(postAsOfTransfersTotal) || 0));
+  const cleanPendingTransfers = round2(Math.max(0, Number(pendingTransferTotal) || 0));
   let paidAfterAsOfOutflow = 0;
   const accruedItems = [];
   const fmtYmShort_ = (ym) => {
@@ -1173,6 +1175,7 @@ export function computeTaxPotAdequacySummary({
     taxReserveCash: effectiveReserve,
     closingTaxReserveCash: cleanReserve,
     postAsOfTransfersTotal: cleanPostTransfers,
+    pendingTransferTotal: cleanPendingTransfers,
     paidAfterAsOfOutflow,
     hasTaxReserveAccount: Boolean(hasTaxReserveAccount || Math.abs(effectiveReserve) > 0.005),
     accruedUnpaidVat,

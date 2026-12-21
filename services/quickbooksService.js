@@ -8,6 +8,7 @@
  */
 
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { isBankInterestInflow } from "../utils/taxesKpiHelper.js";
 
 const QB_AUTH_URL = "https://appcenter.intuit.com/connect/oauth2";
 const QB_TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
@@ -1297,6 +1298,11 @@ export async function fetchQuickBooksTaxReserveInflows({
       if (!isoRe.test(transferDate) || transferDate < fromDate || transferDate > toDate) continue;
 
       const payee = String(dep?.Line?.[0]?.DepositLineDetail?.Entity?.DisplayName || "").trim();
+      const descriptions = (Array.isArray(dep?.Line) ? dep.Line : []).map((l) => l?.Description || "");
+      const accountNames = (Array.isArray(dep?.Line) ? dep.Line : []).map((l) => l?.DepositLineDetail?.AccountRef?.name || "");
+      if (isBankInterestInflow({ contactName: payee, reference: dep?.PrivateNote || "", descriptions, accountNames })) {
+        continue;
+      }
       inflows.push({
         id: String(dep?.Id || `qb_dep_${transferDate}_${amt}`),
         transferDate,

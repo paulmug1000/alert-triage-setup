@@ -31,7 +31,8 @@ import {
   fetchCrmLeadSourcesFromSheet,
   refreshChartOfAccountsService,
   pullFreshPlCategoriesService,
-  pullCrmDataService
+  pullCrmDataService,
+  setPortalPageVisibility,
 } from "../../services/clientSettingsService.js";
 
 export const config = {
@@ -204,6 +205,36 @@ export default async function handler(req, res) {
           ? "Missing required clientId, clientName, masterSheetId, or settings payload."
           : "Missing required client identifier or settings payload.",
       });
+    }
+
+    // Handle quick-toggle of Pulse portal visibility (`Taxes`, `Budget`, `Cash`) for Admins & Client Managers
+    if (action === "set_portal_page_visibility") {
+      const pageKey = String(req.body?.pageKey || "").trim().toLowerCase();
+      if (!["taxes", "budget", "cash"].includes(pageKey) || typeof req.body?.visible !== "boolean") {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid pageKey or visible flag.",
+        });
+      }
+      try {
+        const result = await setPortalPageVisibility({
+          clientId: bindAuth.clientId || reqClientId,
+          clientName,
+          masterSheetId,
+          clientSheetId,
+          pageKey,
+          visible: req.body.visible,
+          userEmail: sessionUser.email || "",
+        });
+        return res.status(200).json(result);
+      } catch (err) {
+        console.error("POST /api/client-settings (set_portal_page_visibility) error:", err);
+        const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+        return res.status(status).json({
+          success: false,
+          error: sessionUser.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update page visibility."),
+        });
+      }
     }
 
     // Strip admin-only sections for non-admins to prevent unauthorized modifications

@@ -22,6 +22,38 @@ import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper.
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const YM_RE = /^\d{4}-\d{2}$/;
+const BANK_INTEREST_INFLOW_RE = /\b(?:gross\s+|net\s+|credit\s+|bank\s+|savings\s+|deposit\s+)?interest(?:\s+(?:received|earned|paid|income|credit))?\b|\bint(?:erest)?\s*(?:rec|paid|cr)\b/i;
+
+/**
+ * Pure detector for bank interest received transactions so tax-reserve inflow
+ * auto-detection ignores small monthly savings-account interest credits.
+ */
+export function isBankInterestInflow({
+  contactName = "",
+  reference = "",
+  descriptions = [],
+  accountNames = [],
+  accountCodes = [],
+  interestAccountCodes = null,
+} = {}) {
+  const candidates = [
+    contactName,
+    reference,
+    ...(Array.isArray(descriptions) ? descriptions : []),
+    ...(Array.isArray(accountNames) ? accountNames : []),
+  ];
+  for (const val of candidates) {
+    const s = String(val || "").trim();
+    if (s && BANK_INTEREST_INFLOW_RE.test(s)) return true;
+  }
+  if (interestAccountCodes && interestAccountCodes.size > 0 && Array.isArray(accountCodes)) {
+    for (const code of accountCodes) {
+      const clean = String(code || "").trim().toLowerCase();
+      if (clean && interestAccountCodes.has(clean)) return true;
+    }
+  }
+  return false;
+}
 
 function round2_(n) {
   const v = Number(n);

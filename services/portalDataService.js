@@ -417,6 +417,8 @@ export function buildPortalPayloadFromGrids({
     normalizeYesNoFlag(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
   const hasLeadSourceAnalysis =
     normalizeYesNoFlag(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
+  const hasTaxes =
+    normalizeYesNoFlag(featureFlags?.showTaxes, "No").toLowerCase() === "yes";
   const commissionsEnabled =
     normalizeYesNoFlag(featureFlags?.commissionsEnabled, "Yes").toLowerCase() !== "no";
   const hasCommissions =
@@ -697,6 +699,7 @@ export function buildPortalPayloadFromGrids({
     hasBudget,
     hasCash,
     hasLeadSourceAnalysis,
+    hasTaxes,
     hasCommissions,
     showCommissions: hasCommissions,
     commissionsEnabled,
@@ -719,6 +722,7 @@ export function buildPortalPayloadFromGrids({
       hasBudget,
       hasCash,
       hasLeadSourceAnalysis,
+      hasTaxes,
       hasCommissions,
       showCommissions: hasCommissions,
       commissionsEnabled,
@@ -1197,6 +1201,10 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         relPortalFlags?.showLeadSourceAnalysis ?? dbFallbackFlags?.showLeadSourceAnalysis,
         "No"
       ),
+      showTaxes: normalizeYesNoFlag(
+        relPortalFlags?.showTaxes ?? dbFallbackFlags?.showTaxes,
+        "No"
+      ),
       ...(await resolvePortalCommissionsVisibility_(
         isSupabaseConfigured() ? getSupabaseAdmin() : null,
         sbCtx?.clientId || "",
@@ -1334,6 +1342,10 @@ export async function warmPortalHomeFromVirtualGrids({
     ),
     showLeadSourceAnalysis: normalizeYesNoFlag(
       dbFallbackFlags?.showLeadSourceAnalysis,
+      "No"
+    ),
+    showTaxes: normalizeYesNoFlag(
+      dbFallbackFlags?.showTaxes,
       "No"
     ),
     showCommissions: normalizeYesNoFlag(dbFallbackFlags?.showCommissions, "No"),

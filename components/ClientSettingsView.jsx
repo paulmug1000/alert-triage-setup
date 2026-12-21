@@ -7463,6 +7463,16 @@ export default function ClientSettingsView({
                     )}
 
                     {renderToggle(
+                      "Show taxes page?",
+                      settings.pulse?.showTaxes === "Yes",
+                      (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showTaxes: v ? "Yes" : "No" } })),
+                      "Enables the VAT, corporation tax, and HMRC payment schedule screen in Pulse.",
+                      null,
+                      "setting-pulse-showTaxes",
+                      "pulse.showTaxes"
+                    )}
+
+                    {renderToggle(
                       "Show cashflow chart?",
                       settings.pulse?.showCashflowChart === "Yes",
                       (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showCashflowChart: v ? "Yes" : "No" } })),

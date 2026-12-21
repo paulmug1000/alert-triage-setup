@@ -149,6 +149,7 @@ export function mergeTaxPotTransfers({
   todayYm = "",
   manualTransfers = [],
   accountingTransfers = [],
+  expectedCurrentMonthTransfer = null,
 } = {}) {
   const cleanAsOf = YM_RE.test(String(asOfYm || "").trim()) ? String(asOfYm).trim() : "";
   const cleanToday = YM_RE.test(String(todayYm || "").trim()) ? String(todayYm).trim() : getTodayIsoLocal_().slice(0, 7);
@@ -157,6 +158,9 @@ export function mergeTaxPotTransfers({
     return {
       items: [],
       total: 0,
+      actualTotal: 0,
+      pendingTotal: 0,
+      hasPendingTransfer: false,
       manualTotal: 0,
       autoTotal: 0,
       windowStartYm: "",
@@ -222,10 +226,39 @@ export function mergeTaxPotTransfers({
     if (it.source === "manual") manualTotal += it.amount;
     else autoTotal += it.amount;
   }
+  const actualTotal = round2_(manualTotal + autoTotal);
+  let pendingTotal = 0;
+
+  const expectedAmt = Number(expectedCurrentMonthTransfer?.amount || 0);
+  const hasActualForCurrentMonth = items.some((it) => it.transferYm === cleanToday);
+  if (expectedCurrentMonthTransfer && Number.isFinite(expectedAmt) && expectedAmt > 0.005 && !hasActualForCurrentMonth) {
+    pendingTotal = round2_(expectedAmt);
+    const srcLabel = String(expectedCurrentMonthTransfer.sourceMonthLabel || "").trim();
+    items.push({
+      id: `pending_transfer_${cleanToday}`,
+      transferDate: "",
+      transferYm: cleanToday,
+      sourceYm: String(expectedCurrentMonthTransfer.sourceYm || cleanAsOf),
+      amount: pendingTotal,
+      vatAmount: round2_(expectedCurrentMonthTransfer.vatAmount || 0),
+      corpTaxAmount: round2_(expectedCurrentMonthTransfer.corpTaxAmount || 0),
+      accountName: "",
+      fromAccountName: "",
+      reference: srcLabel ? `${srcLabel} VAT & corporation tax` : "Previous month VAT & corporation tax",
+      notes: "",
+      recordedBy: "",
+      source: "pending",
+      isPendingTransfer: true,
+      isPendingBankFeed: false,
+    });
+  }
 
   return {
     items,
-    total: round2_(manualTotal + autoTotal),
+    total: round2_(actualTotal + pendingTotal),
+    actualTotal,
+    pendingTotal,
+    hasPendingTransfer: pendingTotal > 0.005,
     manualTotal: round2_(manualTotal),
     autoTotal: round2_(autoTotal),
     windowStartYm: addMonthsToYm_(cleanAsOf, 1),
@@ -272,6 +305,7 @@ export async function loadClientTaxPotTransfers({
   isTransfersMode = false,
   bypassAccountingCache = false,
   todayIso = "",
+  expectedCurrentMonthTransfer = null,
 } = {}) {
   const cleanTodayIso = isValidCalendarDate_(todayIso) ? String(todayIso).trim() : getTodayIsoLocal_();
   const cleanTodayYm = cleanTodayIso.slice(0, 7);
@@ -284,6 +318,9 @@ export async function loadClientTaxPotTransfers({
       accountingTool: "",
       items: [],
       total: 0,
+      actualTotal: 0,
+      pendingTotal: 0,
+      hasPendingTransfer: false,
       manualTotal: 0,
       autoTotal: 0,
       windowStartYm: "",
@@ -399,6 +436,7 @@ export async function loadClientTaxPotTransfers({
     todayYm: cleanTodayYm,
     manualTransfers: manualRows,
     accountingTransfers,
+    expectedCurrentMonthTransfer,
   });
 
   return {

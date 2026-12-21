@@ -25,6 +25,7 @@ export default function PortalShell({
   onLogout,
   hasBudget = true,
   hasCash = true,
+  hasTaxes = false,
   hasLeadSourceAnalysis = false,
   hasCommissions = false,
   isPassThroughMode = false,
@@ -788,6 +789,16 @@ export default function PortalShell({
                   >
                     New business to find
                   </a>
+                  {hasTaxes && (
+                    <a
+                      href={getPortalViewHref("taxes")}
+                      className={`portal-dropdown-item${activeView === "taxes" ? " is-active" : ""}`}
+                      onClick={(e) => handleLinkClick(e, "taxes")}
+                      style={dropdownItemStyle(activeView === "taxes")}
+                    >
+                      Taxes
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -1493,6 +1504,11 @@ export default function PortalShell({
                     <a href={getPortalViewHref("nbtofind")} onClick={(e) => handleLinkClick(e, "nbtofind")} style={mobileSubItemStyle(activeView === "nbtofind")}>
                       New business to find
                     </a>
+                    {hasTaxes && (
+                      <a href={getPortalViewHref("taxes")} onClick={(e) => handleLinkClick(e, "taxes")} style={mobileSubItemStyle(activeView === "taxes")}>
+                        Taxes
+                      </a>
+                    )}
                   </div>
                 )}
               </div>

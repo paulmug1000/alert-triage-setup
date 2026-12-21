@@ -27,6 +27,7 @@ import {
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { fetchVatData } from "../../../services/vatService.js";
 import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -193,6 +194,17 @@ export default async function handler(req, res) {
     const cleanClientSheetId = auth.clientSheetId;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    const tki = await loadTenantKeyInfo(auth.clientId || verifiedClientName).catch(() => null);
+    const taxesEnabled =
+      String(tki?.portal_feature_flags?.showTaxes || "No").trim().toLowerCase() === "yes";
+    if (!taxesEnabled) {
+      return res.status(403).json({
+        success: false,
+        enabled: false,
+        error: "Taxes is not enabled in the Pulse portal for this client.",
+      });
+    }
 
     const data = await fetchVatData(
       verifiedClientName,

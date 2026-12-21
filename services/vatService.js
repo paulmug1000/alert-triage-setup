@@ -438,7 +438,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         typeof p.corpTax.unifiedByFy === "object" &&
         Array.isArray(p.fyConfigs) &&
         Boolean(p.kpiSummary) &&
-        Array.isArray(p.paymentSchedule)
+        Array.isArray(p.paymentSchedule) &&
+        typeof p.showTaxesInPortal === "boolean"
       ),
     fetchFreshFn: async () => {
       const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
@@ -459,13 +460,19 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
       let perfFormattedRows = [];
       let unformattedRows = [];
       let perfUnformattedRows = [];
+      let cashHdrRow = [];
+      let cashTaxRows = [];
       let usedRel = false;
 
       if (useRelReads && sbCtx?.clientId) {
-        const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance"]);
+        const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance", "Cash"]);
         if ((tabs.VAT && tabs.Performance) || isPureRel) {
           const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
           usedRel = true;
+          if (tabs.Cash) {
+            cashHdrRow = sliceFinancialTabValues(tabs.Cash, "Cash", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 36, formatted: true })[0] || [];
+            cashTaxRows = sliceFinancialTabValues(tabs.Cash, "Cash", { startRow0: 18, endRow0: 21, startCol0: 0, endCol0: 36, formatted: false }) || [];
+          }
           formattedRows = tabs.VAT
             ? sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 0, endRow0: 28, startCol0: 0, endCol0: 49, formatted: true })
             : [];
@@ -847,40 +854,6 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
           hasSavedBalance: true,
         });
       }
-      const hasTaxReserveAccount = configuredTaxReserveAccounts.length > 0 || hasSavedTaxReserveBalance;
-      const taxPotTransfers =
-        isTransfersModeFlag && sbCtx?.clientId
-          ? await loadClientTaxPotTransfers({
-              clientId: sbCtx.clientId,
-              clientName: sbCtx.clientName || clientName || "",
-              masterSheetId: sbCtx.masterSheetId || "",
-              asOfYm: latestBdYm,
-              configuredTaxReserveAccounts,
-              isTransfersMode: true,
-              bypassAccountingCache: Boolean(bypassCache),
-            }).catch(() => null)
-          : null;
-      const taxPotSummary = sbCtx?.clientId
-        ? {
-            isTransfersMode: isTransfersModeFlag,
-            configuredTaxReserveAccounts,
-            asOfYm: latestBdYm,
-            asOfLabel: latestBdYm ? formatPulseMonthYm(latestBdYm) : "",
-            hasSavedTaxReserveBalance,
-            accounts: mergedTaxAccounts,
-            currentMonthTransfers: taxPotTransfers,
-            adequacy: taxBillsData
-              ? computeTaxPotAdequacySummary({
-                  taxSchedule: taxBillsData,
-                  asOfYm: latestBdYm,
-                  taxReserveCash: potSplit.taxReserveTotal,
-                  hasTaxReserveAccount,
-                  postAsOfTransfersTotal: taxPotTransfers?.total || 0,
-                })
-              : null,
-          }
-        : null;
-
       const unifiedByFy =
         taxBillsData?.unifiedCorpTaxByFy && typeof taxBillsData.unifiedCorpTaxByFy === "object"
           ? taxBillsData.unifiedCorpTaxByFy
@@ -895,6 +868,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
       const rawDirectCostsMode = String(tkiForPot?.direct_costs_mode || "Contractors").trim();
       const isPassThroughMode = rawDirectCostsMode.toLowerCase().startsWith("pass");
       const directCostsMode = isPassThroughMode ? "Pass-through" : rawDirectCostsMode || "Contractors";
+      const showTaxesInPortal =
+        String(tkiForPot?.portal_feature_flags?.showTaxes || "No").trim().toLowerCase() === "yes";
       const taxBillsPayload = taxBillsData
         ? {
             schemaReady: Boolean(taxBillsData.schemaReady),
@@ -917,6 +892,96 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatScheme,
         isTransfersMode: isTransfersModeFlag,
       });
+
+      // Compute expected current-month transfer from Cashflow forecast (Rows 19–22) with m-1 fallback
+      let expectedCurrentMonthTransfer = null;
+      if (isTransfersModeFlag) {
+        const mt = kpiSummary?.monthlyTransferThisMonth || null;
+        const targetYm = String(kpiSummary?.asOfYm || "").trim();
+        let cashColIdx = -1;
+        if (targetYm && Array.isArray(cashHdrRow) && cashHdrRow.length > 0) {
+          for (let c = 1; c < cashHdrRow.length; c++) {
+            const p = parseMonthYearHeader(String(cashHdrRow[c] || "").trim());
+            if (p) {
+              const cYm = `${p.year}-${String(p.monthIdx + 1).padStart(2, "0")}`;
+              if (cYm === targetYm) {
+                cashColIdx = c;
+                break;
+              }
+            }
+          }
+        }
+        if (cashColIdx >= 0 && Array.isArray(cashTaxRows) && cashTaxRows.length >= 4) {
+          const toN_ = (v) => {
+            const n = typeof v === "number" ? v : parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+            return Number.isFinite(n) ? n : 0;
+          };
+          const round2_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
+          const r19 = toN_(cashTaxRows[0]?.[cashColIdx]);
+          const r20 = toN_(cashTaxRows[1]?.[cashColIdx]);
+          const r21 = toN_(cashTaxRows[2]?.[cashColIdx]);
+          const r22 = toN_(cashTaxRows[3]?.[cashColIdx]);
+          const cashCorpTax = round2_(-(r19 + r20));
+          const cashVat = round2_(-(r21 + r22));
+          const cashTotal = round2_(cashVat + cashCorpTax);
+          if (cashTotal > 0.005) {
+            expectedCurrentMonthTransfer = {
+              transferYm: targetYm,
+              sourceYm: mt?.sourceYm || "",
+              sourceMonthLabel: mt?.sourceMonthLabel || "",
+              amount: cashTotal,
+              vatAmount: cashVat,
+              corpTaxAmount: cashCorpTax,
+            };
+          }
+        }
+        if (!expectedCurrentMonthTransfer && mt && Number(mt.totalAmount) > 0.005) {
+          expectedCurrentMonthTransfer = {
+            transferYm: targetYm,
+            sourceYm: mt.sourceYm || "",
+            sourceMonthLabel: mt.sourceMonthLabel || "",
+            amount: mt.totalAmount,
+            vatAmount: mt.vatAmount || 0,
+            corpTaxAmount: mt.corpTaxAmount || 0,
+          };
+        }
+      }
+
+      const hasTaxReserveAccount = configuredTaxReserveAccounts.length > 0 || hasSavedTaxReserveBalance;
+      const taxPotTransfers =
+        isTransfersModeFlag && sbCtx?.clientId
+          ? await loadClientTaxPotTransfers({
+              clientId: sbCtx.clientId,
+              clientName: sbCtx.clientName || clientName || "",
+              masterSheetId: sbCtx.masterSheetId || "",
+              asOfYm: latestBdYm,
+              configuredTaxReserveAccounts,
+              isTransfersMode: true,
+              bypassAccountingCache: Boolean(bypassCache),
+              expectedCurrentMonthTransfer,
+            }).catch(() => null)
+          : null;
+      const taxPotSummary = sbCtx?.clientId
+        ? {
+            isTransfersMode: isTransfersModeFlag,
+            configuredTaxReserveAccounts,
+            asOfYm: latestBdYm,
+            asOfLabel: latestBdYm ? formatPulseMonthYm(latestBdYm) : "",
+            hasSavedTaxReserveBalance,
+            accounts: mergedTaxAccounts,
+            currentMonthTransfers: taxPotTransfers,
+            adequacy: taxBillsData
+              ? computeTaxPotAdequacySummary({
+                  taxSchedule: taxBillsData,
+                  asOfYm: latestBdYm,
+                  taxReserveCash: potSplit.taxReserveTotal,
+                  hasTaxReserveAccount,
+                  postAsOfTransfersTotal: taxPotTransfers?.total || 0,
+                  pendingTransferTotal: taxPotTransfers?.pendingTotal || 0,
+                })
+              : null,
+          }
+        : null;
       const paymentSchedule = buildHmrcPaymentSchedule({
         taxBills: taxBillsPayload,
         isTransfersMode: isTransfersModeFlag,
@@ -932,6 +997,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatQuarters,
         directCostsMode,
         isPassThroughMode,
+        showTaxesInPortal,
         taxPaymentMethod: taxBillsData?.taxPaymentMethod || tkiForPot?.tax_payment_method || "Standard",
         isTransfersMode: isTransfersModeFlag,
         taxPotSummary,

@@ -9,6 +9,7 @@ import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper"
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
 import InitialTaxPaymentsModal from "./setup/InitialTaxPaymentsModal";
+import PmaPortalVisibilityPill from "./PmaPortalVisibilityPill";
 import PerformanceKpiCard from "./portal/PerformanceKpiCard";
 import DeepDivePopover from "./portal/DeepDivePopover";
 import {
@@ -747,8 +748,11 @@ export default function VATView({
     }
   };
 
-  const handleOpenTransferForm = () => {
-    const suggestedAmt = Number(vatData?.kpiSummary?.monthlyTransferThisMonth?.totalAmount || 0);
+  const handleOpenTransferForm = (prefillAmount = null) => {
+    const suggestedAmt =
+      prefillAmount !== null && Number.isFinite(Number(prefillAmount)) && Number(prefillAmount) > 0
+        ? Number(prefillAmount)
+        : Number(vatData?.kpiSummary?.monthlyTransferThisMonth?.totalAmount || 0);
     const now = new Date();
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const firstAcct = vatData?.taxPotSummary?.accounts?.[0]?.name || vatData?.taxPotSummary?.configuredTaxReserveAccounts?.[0]?.name || "";
@@ -2767,7 +2771,7 @@ export default function VATView({
 
   return (
     <div
-      className={isPortal ? undefined : "pma-taxes-page-container"}
+      className={isPortal ? "taxes-view-root" : "taxes-view-root pma-taxes-page-container"}
       style={
         isPortal
           ? { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }
@@ -2840,8 +2844,27 @@ export default function VATView({
               </button>
             )}
             <div>
-              <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+              <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <span>Taxes</span>
+                {effectiveClient && vatData && (
+                  <PmaPortalVisibilityPill
+                    clientId={getClientId(effectiveClient)}
+                    clientName={effectiveClient.clientName || ""}
+                    pageKey="taxes"
+                    pageLabel="Taxes"
+                    isVisibleInPortal={vatData?.showTaxesInPortal}
+                    canManage={canManageTaxes}
+                    onMadeVisible={() => {
+                      setVatData((prev) => {
+                        if (!prev) return prev;
+                        const next = { ...prev, showTaxesInPortal: true };
+                        const cid = getClientId(effectiveClient);
+                        if (cid) setCachedClientData(cid, "vat", next);
+                        return next;
+                      });
+                    }}
+                  />
+                )}
               </h1>
               {effectiveClient && (
                 <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
@@ -3190,6 +3213,8 @@ export default function VATView({
             const transfersInfo = pot?.currentMonthTransfers || null;
             const transferItems = Array.isArray(transfersInfo?.items) ? transfersInfo.items : [];
             const postAsOfTransfersTotal = Number(adequacy?.postAsOfTransfersTotal ?? transfersInfo?.total ?? 0);
+            const pendingTransferTotal = Number(adequacy?.pendingTransferTotal ?? transfersInfo?.pendingTotal ?? 0);
+            const actualTransfersTotal = Math.max(0, postAsOfTransfersTotal - pendingTransferTotal);
             const paidAfterAsOfOutflow = Number(adequacy?.paidAfterAsOfOutflow || 0);
             const closingReserveCash = Number(adequacy?.closingTaxReserveCash ?? adequacy?.taxReserveCash ?? 0);
             const taxReserveCash = Number(adequacy?.taxReserveCash || 0);
@@ -3202,20 +3227,45 @@ export default function VATView({
             const status = !hasEffectiveReserve ? "awaiting" : (adequacy?.status || "clear");
 
             const sourceBadgeLabel_ = (item) => {
+              if (item?.source === "pending" || item?.isPendingTransfer) return "Transfer to be made";
               if (item?.source === "manual") return "Recorded";
               if (item?.source === "xero_bank_feed") return "Xero bank feed";
               if (item?.source === "quickbooks") return "QuickBooks";
               return "Xero";
             };
             const sourceBadgeStyle_ = (item) => {
-              if (item?.source === "manual") return { bg: "#dbeafe", color: "#1d4ed8" };
-              if (item?.source === "xero_bank_feed") return { bg: "#fef3c7", color: "#92400e" };
-              return { bg: "#dcfce7", color: "#166534" };
+              if (item?.source === "pending" || item?.isPendingTransfer) {
+                return { bg: "#ffedd5", color: "#c2410c", border: "1px solid #fdba74" };
+              }
+              if (item?.source === "manual") return { bg: "#dbeafe", color: "#1d4ed8", border: "none" };
+              if (item?.source === "xero_bank_feed") return { bg: "#fef3c7", color: "#92400e", border: "none" };
+              return { bg: "#dcfce7", color: "#166534", border: "none" };
             };
 
-            const statusBorder = status === "shortfall" ? "#fecaca" : status === "awaiting" ? "#e2e8f0" : "#bbf7d0";
-            const statusBg = status === "shortfall" ? "#fef2f2" : status === "awaiting" ? "#f8fafc" : "#f0fdf4";
-            const statusText = status === "shortfall" ? "#b91c1c" : status === "awaiting" ? "#475569" : "#166534";
+            const statusBorder =
+              status === "awaiting"
+                ? "#e2e8f0"
+                : status === "clear" || coverPct > 90
+                  ? "#bbf7d0"
+                  : coverPct > 75
+                    ? "#fdba74"
+                    : "#fecaca";
+            const statusBg =
+              status === "awaiting"
+                ? "#f8fafc"
+                : status === "clear" || coverPct > 90
+                  ? "#f0fdf4"
+                  : coverPct > 75
+                    ? "#fff7ed"
+                    : "#fef2f2";
+            const statusText =
+              status === "awaiting"
+                ? "#475569"
+                : status === "clear" || coverPct > 90
+                  ? "#166534"
+                  : coverPct > 75
+                    ? "#c2410c"
+                    : "#b91c1c";
 
             return (
               <div style={{ marginTop: "24px", paddingTop: "22px", borderTop: "1px solid #e2e8f0" }}>
@@ -3268,7 +3318,8 @@ export default function VATView({
                       {postAsOfTransfersTotal > 0.005 || paidAfterAsOfOutflow > 0.005
                         ? [
                             pot?.asOfLabel ? `${pot.asOfLabel} closing ${formatMoney(closingReserveCash)}` : `Closing ${formatMoney(closingReserveCash)}`,
-                            postAsOfTransfersTotal > 0.005 ? `+${formatMoney(postAsOfTransfersTotal)} transferred` : null,
+                            actualTransfersTotal > 0.005 ? `+${formatMoney(actualTransfersTotal)} transferred` : null,
+                            pendingTransferTotal > 0.005 ? `+${formatMoney(pendingTransferTotal)} pending` : null,
                             paidAfterAsOfOutflow > 0.005 ? `-${formatMoney(paidAfterAsOfOutflow)} paid` : null,
                           ].filter(Boolean).join(" · ")
                         : accounts.length > 0
@@ -3279,7 +3330,7 @@ export default function VATView({
 
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px" }}>
                     <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
-                      Accrued unpaid tax needed
+                      Accrued unpaid tax liability
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                       {adequacy ? formatMoney(accruedTotal) : "—"}
@@ -3296,22 +3347,22 @@ export default function VATView({
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: statusText, fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
                         ? "Awaiting closing balance"
-                        : status === "shortfall"
-                          ? `-${formatMoney(Math.abs(diff))} shortfall`
-                          : status === "clear"
-                            ? "All accrued tax covered"
-                            : `+${formatMoney(Math.max(0, diff))} cover`}
+                        : status === "clear"
+                          ? "100% funded"
+                          : `${coverPct}% funded`}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px" }}>
+                    <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
                         ? (canManageTaxes
                             ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
                             : "Awaiting recorded month-end balance")
-                        : status === "shortfall"
-                          ? `${coverPct}% of accrued tax covered`
-                          : status === "clear"
-                            ? "No unpaid VAT or Corporation tax accrued"
-                            : `${coverPct}% funded`}
+                        : status === "clear"
+                          ? "No unpaid VAT or corporation tax accrued"
+                          : diff < -0.005
+                            ? `${formatMoney(Math.abs(diff))} shortfall`
+                            : diff > 0.005
+                              ? `+${formatMoney(diff)} excess`
+                              : "Exact match to accrued liability"}
                     </div>
                   </div>
                 </div>
@@ -3500,25 +3551,54 @@ export default function VATView({
                                   </tr>
                                   {transferItems.map((it) => {
                                     const badge = sourceBadgeStyle_(it);
+                                    const isPending = Boolean(it.isPendingTransfer || it.source === "pending");
+                                    const detailParts = isPending
+                                      ? [
+                                          it.reference,
+                                          Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
+                                          Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
+                                        ].filter(Boolean)
+                                      : [it.accountName, it.reference].filter(Boolean);
                                     return (
-                                      <tr key={`tx_${it.source}_${it.id}`} style={{ borderBottom: "1px solid #f1f5f9", background: "#fbfdff" }}>
+                                      <tr key={`tx_${it.source}_${it.id}`} style={{ borderBottom: "1px solid #f1f5f9", background: isPending ? "#fffaf5" : "#fbfdff" }}>
                                         <td style={{ padding: "7px 14px", color: "#0f172a" }}>
                                           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                            <span style={{ fontWeight: 600 }}>
-                                              {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
-                                            </span>
+                                            {!isPending && (
+                                              <span style={{ fontWeight: 600 }}>
+                                                {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
+                                              </span>
+                                            )}
                                             <span
                                               style={{
                                                 fontSize: "10px",
                                                 fontWeight: 700,
-                                                padding: "1px 6px",
+                                                padding: "1px 7px",
                                                 borderRadius: "999px",
                                                 background: badge.bg,
                                                 color: badge.color,
+                                                border: badge.border,
                                               }}
                                             >
                                               {sourceBadgeLabel_(it)}
                                             </span>
+                                            {canManageTaxes && isPending && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenTransferForm(it.amount)}
+                                                style={{
+                                                  padding: "1px 5px",
+                                                  border: "none",
+                                                  background: "transparent",
+                                                  color: "#0047AB",
+                                                  fontSize: "10.5px",
+                                                  fontWeight: 600,
+                                                  cursor: "pointer",
+                                                  textDecoration: "underline",
+                                                }}
+                                              >
+                                                Mark transferred
+                                              </button>
+                                            )}
                                             {canManageTaxes && it.source === "manual" && it.id && (
                                               <button
                                                 type="button"
@@ -3539,13 +3619,13 @@ export default function VATView({
                                               </button>
                                             )}
                                           </div>
-                                          {(it.reference || it.accountName) && (
+                                          {detailParts.length > 0 && (
                                             <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
-                                              {[it.accountName, it.reference].filter(Boolean).join(" · ")}
+                                              {detailParts.join(" · ")}
                                             </div>
                                           )}
                                         </td>
-                                        <td style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#15803d", whiteSpace: "nowrap" }}>
+                                        <td style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: isPending ? "#c2410c" : "#15803d", whiteSpace: "nowrap" }}>
                                           +{formatMoney(it.amount)}
                                         </td>
                                       </tr>
@@ -3564,7 +3644,9 @@ export default function VATView({
                                 </tr>
                               )}
                               <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
-                                <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Effective tax pot</td>
+                                <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>
+                                  {pendingTransferTotal > 0.005 ? "Effective tax pot (incl. pending transfer)" : "Effective tax pot"}
+                                </td>
                                 <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 800, fontVariantNumeric: "tabular-nums", color: hasEffectiveReserve ? "#0047AB" : "#94a3b8" }}>
                                   {hasEffectiveReserve ? formatMoney(taxReserveCash) : "—"}
                                 </td>
@@ -3596,6 +3678,14 @@ export default function VATView({
                           ))}
                           {transferItems.map((it) => {
                             const badge = sourceBadgeStyle_(it);
+                            const isPending = Boolean(it.isPendingTransfer || it.source === "pending");
+                            const detailParts = isPending
+                              ? [
+                                  it.reference,
+                                  Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
+                                  Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
+                                ].filter(Boolean)
+                              : [it.accountName, it.reference].filter(Boolean);
                             return (
                               <div
                                 key={`m_tx_${it.source}_${it.id}`}
@@ -3606,24 +3696,45 @@ export default function VATView({
                                   gap: "10px",
                                   padding: "8px 10px",
                                   borderRadius: "8px",
-                                  border: "1px solid #dbeafe",
-                                  background: "#f8fbff",
+                                  border: isPending ? "1px solid #fdba74" : "1px solid #dbeafe",
+                                  background: isPending ? "#fffaf5" : "#f8fbff",
                                   fontSize: "12px",
                                 }}
                               >
                                 <div>
                                   <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                    <span style={{ fontWeight: 600, color: "#0f172a" }}>
-                                      {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
-                                    </span>
-                                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: badge.bg, color: badge.color }}>
+                                    {!isPending && (
+                                      <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                                        {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
+                                      </span>
+                                    )}
+                                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: badge.bg, color: badge.color, border: badge.border }}>
                                       {sourceBadgeLabel_(it)}
                                     </span>
                                   </div>
-                                  {(it.accountName || it.reference) && (
+                                  {detailParts.length > 0 && (
                                     <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
-                                      {[it.accountName, it.reference].filter(Boolean).join(" · ")}
+                                      {detailParts.join(" · ")}
                                     </div>
+                                  )}
+                                  {canManageTaxes && isPending && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenTransferForm(it.amount)}
+                                      style={{
+                                        marginTop: "2px",
+                                        padding: 0,
+                                        border: "none",
+                                        background: "transparent",
+                                        color: "#0047AB",
+                                        fontSize: "10.5px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                        textDecoration: "underline",
+                                      }}
+                                    >
+                                      Mark transferred
+                                    </button>
                                   )}
                                   {canManageTaxes && it.source === "manual" && it.id && (
                                     <button
@@ -3638,7 +3749,7 @@ export default function VATView({
                                         color: "#b91c1c",
                                         fontSize: "10.5px",
                                         fontWeight: 600,
-                                        cursor: "pointer",
+                                        cursor: deletingTransferId === it.id ? "not-allowed" : "pointer",
                                         textDecoration: "underline",
                                       }}
                                     >
@@ -3646,7 +3757,7 @@ export default function VATView({
                                     </button>
                                   )}
                                 </div>
-                                <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, color: "#15803d", whiteSpace: "nowrap" }}>
+                                <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, color: isPending ? "#c2410c" : "#15803d", whiteSpace: "nowrap" }}>
                                   +{formatMoney(it.amount)}
                                 </span>
                               </div>
@@ -3893,43 +4004,43 @@ export default function VATView({
       )}
 
       <style jsx>{`
-        .portal-table-scroll-hint {
+        .taxes-view-root :global(.portal-table-scroll-hint) {
           display: none;
         }
-        .portal-mobile-card-list {
-          display: none;
+        .taxes-view-root :global(.portal-mobile-card-list) {
+          display: none !important;
         }
         @media (max-width: 1024px) {
-          .portal-kpi-grid {
+          .taxes-view-root :global(.portal-kpi-grid) {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
           }
         }
         @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
-          .taxes-kpi-section {
+          .taxes-view-root :global(.taxes-kpi-section) {
             display: none !important;
           }
         }
         @media (max-width: 768px) {
-          .portal-table-scroll-hint {
+          .taxes-view-root :global(.portal-table-scroll-hint) {
             display: block;
             font-size: 11.5px;
             color: #64748b;
             font-weight: 500;
             margin-bottom: 6px;
           }
-          .portal-desktop-table {
+          .taxes-view-root :global(.portal-desktop-table) {
             display: none !important;
           }
-          .portal-mobile-card-list {
+          .taxes-view-root :global(.portal-mobile-card-list) {
             display: flex !important;
           }
-          .taxes-sticky-col {
+          .taxes-view-root :global(.taxes-sticky-col) {
             width: 132px !important;
             max-width: 132px !important;
           }
         }
         @media (max-width: 640px) {
-          .portal-title-row h2 {
+          .taxes-view-root :global(.portal-title-row h2) {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }

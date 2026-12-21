@@ -567,6 +567,7 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
   const profitShareAccrual = String(tki?.profit_share_accrual || "None").trim() || "None";
   const profitShareNone = profitShareAccrual.toLowerCase() === "none";
   const showStaffCostsRatio = String(tki?.portal_feature_flags?.showStaffCostsRatio ?? "Yes").trim().toLowerCase() !== "no";
+  const showBudgetInPortal = String(tki?.portal_feature_flags?.showBudget ?? "Yes").trim().toLowerCase() !== "no";
   const commissionsEnabled = String(tki?.portal_feature_flags?.commissionsEnabled ?? "Yes").trim().toLowerCase() !== "no";
   const assumedDirectCostsByFy = normalizeAssumedDirectCostsByFy(
     relBundle?.rollups?._budgetRollups?.assumedDirectCostsByFy
@@ -685,6 +686,7 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     profitShareNone,
     profitShareAccrual,
     showStaffCostsRatio,
+    showBudgetInPortal,
     commissionsEnabled,
     assumedDirectCostsByFy,
     commissionsAssumptionsByFy,

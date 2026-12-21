@@ -312,17 +312,24 @@ function sanitizeCachedSettings_(parsed) {
       clone.pulse.showLeadSourceAnalysis !== undefined
         ? clone.pulse.showLeadSourceAnalysis
         : clone.main?.showLeadSourceAnalysis;
+    const fallbackShowTaxes =
+      clone.pulse.showTaxes !== undefined
+        ? clone.pulse.showTaxes
+        : clone.main?.showTaxes;
     clone.pulse = {
       ...clone.pulse,
       showLeadSourceAnalysis:
         String(fallbackLeadSource || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showTaxes:
+        String(fallbackShowTaxes || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
       showExpansionBreakdowns:
         String(clone.pulse.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
     };
   }
-  if (clone.main && typeof clone.main === "object" && "showLeadSourceAnalysis" in clone.main) {
+  if (clone.main && typeof clone.main === "object" && ("showLeadSourceAnalysis" in clone.main || "showTaxes" in clone.main)) {
     const nextMain = { ...clone.main };
     delete nextMain.showLeadSourceAnalysis;
+    delete nextMain.showTaxes;
     clone.main = nextMain;
   }
   return clone;
@@ -985,6 +992,8 @@ function buildSettingsObjectFromRelational_({
       showTrendlines: String(pFlags.showTrendlines || "Yes").trim(),
       showLeadSourceAnalysis:
         String(pFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showTaxes:
+        String(pFlags.showTaxes || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
       showExpansionBreakdowns:
         String(pFlags.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes",
     },
@@ -1735,6 +1744,8 @@ export async function getClientSettings({
       showTrendlines: String(sheetPulseVals[5] || pulseDbFlags?.showTrendlines || "Yes").trim(),           // B148
       showLeadSourceAnalysis:
         String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showTaxes:
+        String(pulseDbFlags?.showTaxes || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
       showExpansionBreakdowns:
         String(pulseDbFlags?.showExpansionBreakdowns ?? "").trim().toLowerCase() === "no" ? "No" : "Yes"
     }
@@ -2704,6 +2715,12 @@ async function saveClientSettingsRelational_({
         ? {
           showLeadSourceAnalysis:
             String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+        }
+        : {}),
+      ...(settings.pulse.showTaxes !== undefined
+        ? {
+          showTaxes:
+            String(settings.pulse.showTaxes ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
         }
         : {}),
       ...(settings.pulse.showExpansionBreakdowns !== undefined
@@ -3796,6 +3813,12 @@ export async function saveClientSettings({
             String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
         }
         : {}),
+      ...(settings.pulse.showTaxes !== undefined
+        ? {
+          showTaxes:
+            String(settings.pulse.showTaxes ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+        }
+        : {}),
       ...(settings.pulse.showExpansionBreakdowns !== undefined
         ? {
           showExpansionBreakdowns:
@@ -4402,6 +4425,127 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
     previewMappedJobs,
     previewConfirmedJobs,
     previewPipelineJobs
+  };
+}
+
+const PORTAL_PAGE_VISIBILITY_MAP = Object.freeze({
+  taxes: Object.freeze({ flagKey: "showTaxes", sheetCell: null, label: "Taxes" }),
+  budget: Object.freeze({ flagKey: "showBudget", sheetCell: "KeyInfo!B145", label: "Budget" }),
+  cash: Object.freeze({ flagKey: "showCashMenu", sheetCell: "KeyInfo!B144", label: "Cash" }),
+});
+
+/**
+ * Updates Pulse portal visibility for a single gated page (`taxes`, `budget`,
+ * or `cash`) from PMA header quick-enable pills or settings actions.
+ */
+export async function setPortalPageVisibility({
+  clientId = "",
+  clientName = "",
+  masterSheetId = "",
+  clientSheetId = "",
+  pageKey = "",
+  visible = true,
+  userEmail = "",
+} = {}) {
+  const cleanPageKey = String(pageKey || "").trim().toLowerCase();
+  const spec = Object.prototype.hasOwnProperty.call(PORTAL_PAGE_VISIBILITY_MAP, cleanPageKey)
+    ? PORTAL_PAGE_VISIBILITY_MAP[cleanPageKey]
+    : null;
+  if (!spec) {
+    const err = new Error("Unsupported page visibility key.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanClientId = String(clientId || "").trim();
+  const cleanClientName = String(clientName || "").trim();
+  const cleanMasterId = unwrapSheetId(masterSheetId || "");
+  const cleanClientSheetId = unwrapSheetId(clientSheetId || "");
+  const flagValue = visible ? "Yes" : "No";
+
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanClientSheetId || cleanMasterId,
+    clientName: cleanClientName,
+  }).catch(() => null);
+  const targetClientId = cleanClientId || sbCtx?.clientId || "";
+  if (!targetClientId) {
+    const err = new Error("Client record could not be resolved.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const existingTki = await loadTenantKeyInfo(targetClientId, { bypassCache: true }).catch(() => null);
+  const nextPortalFlags = {
+    ...(existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
+      ? existingTki.portal_feature_flags
+      : {}),
+    [spec.flagKey]: flagValue,
+  };
+  const upsertRes = await upsertTenantKeyInfo(
+    {
+      clientId: targetClientId,
+      clientName: existingTki?.client_name || sbCtx?.clientName || cleanClientName,
+    },
+    {
+      portal_feature_flags: nextPortalFlags,
+    }
+  );
+  if (!upsertRes?.ok) {
+    throw new Error(`Failed to update portal visibility (${upsertRes?.reason || "unknown"}).`);
+  }
+  invalidateTenantKeyInfoCache(targetClientId);
+  invalidateTenantKeyInfoCache(existingTki?.client_name || cleanClientName);
+
+  // Best-effort Master Sheet bridge sync for sheet-backed flags (`Budget`, `Cash`)
+  const realMasterSheetId = cleanMasterId && !cleanMasterId.startsWith("sb-client-") ? cleanMasterId : "";
+  if (spec.sheetCell && realMasterSheetId) {
+    try {
+      const sheets = await getSheetsClient();
+      await withRetry(() =>
+        sheets.spreadsheets.values.update({
+          spreadsheetId: realMasterSheetId,
+          range: spec.sheetCell,
+          valueInputOption: "USER_ENTERED",
+          requestBody: { values: [[flagValue]] },
+        })
+      );
+    } catch (sheetErr) {
+      console.warn(`[setPortalPageVisibility] Sheet sync skipped for ${spec.label}:`, sheetErr?.message || sheetErr);
+    }
+  }
+
+  const resolvedName = existingTki?.client_name || sbCtx?.clientName || cleanClientName;
+  const resolvedClientSheet = cleanClientSheetId || sbCtx?.clientSheetId || `sb-client-${targetClientId}`;
+  clearClientSettingsMemoryCache_(resolvedName);
+  clearPortalFeatureFlagsMemoryCache(resolvedClientSheet);
+  if (cleanClientSheetId && cleanClientSheetId !== resolvedClientSheet) {
+    clearPortalFeatureFlagsMemoryCache(cleanClientSheetId);
+  }
+  await invalidatePmaClientCache(resolvedClientSheet, null, ["vat", "budget", "cash", "views", "dashboard"]).catch(() => {});
+  if (redisClient?.isOpen) {
+    try {
+      await ensureRedisConnected(300).catch(() => {});
+      const keys = [
+        getSettingsRedisKey(resolvedName),
+        `portal_payload_${resolvedClientSheet}`,
+      ].filter(Boolean);
+      if (keys.length > 0) await redisClient.del(keys);
+    } catch { }
+  }
+
+  const { logPmaActivity } = await import("./pmaLogger.js");
+  await logPmaActivity({
+    action: "portal_page_visibility_updated",
+    clientName: resolvedName,
+    userEmail: String(userEmail || "").trim(),
+    details: `${spec.label} set to ${visible ? "visible" : "not visible"} in Pulse portal`,
+  }).catch(() => {});
+
+  return {
+    success: true,
+    pageKey: cleanPageKey,
+    visible: Boolean(visible),
+    flagValue,
   };
 }
 

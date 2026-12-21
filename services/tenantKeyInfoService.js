@@ -923,6 +923,8 @@ export function extractTypedKeyInfoFromGrids({
       showTrendlines: cell(148, "B") || existingPortalFlags.showTrendlines || "Yes",
       showLeadSourceAnalysis:
         String(existingPortalFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showTaxes:
+        String(existingPortalFlags.showTaxes || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
       showExpansionBreakdowns:
         String(existingPortalFlags.showExpansionBreakdowns || "Yes").trim().toLowerCase() === "no" ? "No" : "Yes",
     }

@@ -2217,6 +2217,9 @@ export default function PortalPage({
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
     : false;
+  const hasTaxes = payload
+    ? Boolean(payload.clientInfo?.hasTaxes ?? payload.hasTaxes)
+    : false;
   const parsePortalFlag = (val, fallback = false) => {
     if (val === undefined || val === null || val === "") return fallback;
     if (typeof val === "boolean") return val;
@@ -2377,6 +2380,13 @@ export default function PortalPage({
       fallbackViewToMonth();
     }
   }, [isSeniorRestricted, activeView, fallbackViewToMonth]);
+
+  // Guard taxes view when disabled in Client Settings -> Pulse portal
+  useEffect(() => {
+    if (payload && !hasTaxes && activeView === "taxes") {
+      fallbackViewToMonth();
+    }
+  }, [payload, hasTaxes, activeView, fallbackViewToMonth]);
 
   // Redirect legacy ?view=dividends links into Salaries (expanded & scrolled to Dividends)
   useEffect(() => {
@@ -2597,6 +2607,7 @@ export default function PortalPage({
         onLogout={handleLogout}
         hasBudget={hasBudget}
         hasCash={hasCash}
+        hasTaxes={hasTaxes}
         hasLeadSourceAnalysis={hasLeadSourceAnalysis}
         hasCommissions={hasCommissions}
         isPassThroughMode={isPassThroughMode}

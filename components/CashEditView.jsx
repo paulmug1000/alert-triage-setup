@@ -7,6 +7,7 @@ import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import ActualTaxBillModal from "./ActualTaxBillModal";
+import PmaPortalVisibilityPill from "./PmaPortalVisibilityPill";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import CashBankBreakdownModal from "./CashBankBreakdownModal";
@@ -1520,6 +1521,25 @@ export default function CashEditView({
               }}
             >
               <span>Cash</span>
+              {selectedClient && cashData && (
+                <PmaPortalVisibilityPill
+                  clientId={selectedClient?.clientId || ""}
+                  clientName={selectedClient?.clientName || ""}
+                  pageKey="cash"
+                  pageLabel="Cash"
+                  isVisibleInPortal={cashData?.showCashInPortal}
+                  canManage={isAdmin}
+                  onMadeVisible={() => {
+                    setCashData((prev) => {
+                      if (!prev) return prev;
+                      const next = { ...prev, showCashInPortal: true };
+                      const cid = selectedClient?.clientId || "";
+                      if (cid) setCachedClientData(cid, "cash", next);
+                      return next;
+                    });
+                  }}
+                />
+              )}
             </h1>
             {selectedClient && (
               <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>

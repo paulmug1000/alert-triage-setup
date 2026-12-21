@@ -16,6 +16,7 @@ import EditClientSelector from "./EditClientSelector";
 import BelowOperatingProfitToggle, { POST_TAX_PROFIT_BAR_BG, POST_TAX_PROFIT_ACCENT } from "./portal/BelowOperatingProfitToggle";
 import { buildCorpTaxDeepDiveData, computeFyBelowOperatingProfit, normalizeBudgetNonOperatingByFy, redactBelowOperatingProfitForRestrictedUser } from "../utils/corpTaxCalcHelper";
 import BudgetAssumptionsBar from "./budget/BudgetAssumptionsBar";
+import PmaPortalVisibilityPill from "./PmaPortalVisibilityPill";
 import { resolveReadyCellKeyAction, findNextGridCoordinate, scrollGridCellIntoView } from "../utils/spreadsheetNav";
 import { ISO_YM_RE, parseFiniteTargetNumber } from "../utils/clientTargetsHelper";
 import { BudgetLowerSections, BudgetModalsAndMenus } from "./budget/BudgetLowerSectionsAndModals";
@@ -4834,6 +4835,23 @@ export default function BudgetView({
                   >
                     {isIncomeMode ? "Income mode" : "Revenue mode"}
                   </span>
+                  <PmaPortalVisibilityPill
+                    clientId={getClientId(selectedClient)}
+                    clientName={selectedClient?.clientName || ""}
+                    pageKey="budget"
+                    pageLabel="Budget"
+                    isVisibleInPortal={budgetData?.showBudgetInPortal}
+                    canManage={canManageBudget}
+                    onMadeVisible={() => {
+                      setBudgetData((prev) => {
+                        if (!prev) return prev;
+                        const next = { ...prev, showBudgetInPortal: true };
+                        const cid = getClientId(selectedClient);
+                        if (cid) setCachedClientData(cid, "budget", next);
+                        return next;
+                      });
+                    }}
+                  />
                 </>
               )}
             </h1>

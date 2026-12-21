@@ -9,6 +9,7 @@
  */
 
 import crypto from "crypto";
+import { isBankInterestInflow } from "../utils/taxesKpiHelper.js";
 
 const XERO_AUTH_URL = "https://login.xero.com/identity/connect/authorize";
 const XERO_TOKEN_URL = "https://identity.xero.com/connect/token";
@@ -1199,6 +1200,25 @@ export async function fetchXeroTaxReserveInflows({
     }
   };
 
+  const interestAccountCodes = new Set();
+  const fetchInterestAccountCodes = async () => {
+    try {
+      const acctWhere = 'Type=="REVENUE"||Type=="OTHERINCOME"';
+      const url = `https://api.xero.com/api.xro/2.0/Accounts?where=${encodeURIComponent(acctWhere)}`;
+      const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, "Xero Interest Accounts");
+      if (!res.ok) return;
+      const data = await res.json();
+      for (const acc of data?.Accounts || []) {
+        if (/interest/i.test(String(acc?.Name || ""))) {
+          const code = String(acc?.Code || "").trim().toLowerCase();
+          if (code) interestAccountCodes.add(code);
+        }
+      }
+    } catch {
+      // Non-fatal; regex matching on descriptions/references still applies
+    }
+  };
+
   const fetchReceives = async () => {
     const btWhere = `Type=="RECEIVE"&&Status!="DELETED"&&Status!="VOIDED"&&${dateClause}`;
     for (let page = 1; page <= 3; page++) {
@@ -1218,13 +1238,20 @@ export async function fetchXeroTaxReserveInflows({
         const acctName = String(bt?.BankAccount?.Name || "").trim();
         if (!isTaxReserveMatch_(acctId, acctName)) continue;
 
+        const contactName = String(bt?.Contact?.Name || "").trim();
+        const lineItems = Array.isArray(bt?.LineItems) ? bt.LineItems : [];
+        const descriptions = lineItems.map((l) => l?.Description || "");
+        const accountCodes = lineItems.map((l) => l?.AccountCode || "");
+        if (isBankInterestInflow({ contactName, reference: bt?.Reference || "", descriptions, accountCodes, interestAccountCodes })) {
+          continue;
+        }
+
         const amt = round2_(Math.abs(parseFloat(bt?.Total) || 0));
         if (amt < 0.01) continue;
 
         const transferDate = normalizeXeroIsoDate_(bt?.Date, bt?.DateString) || fromDate;
         if (transferDate < fromDate || transferDate > toDate) continue;
 
-        const contactName = String(bt?.Contact?.Name || "").trim();
         const ref = String(bt?.Reference || contactName || "Bank deposit").trim().slice(0, 160);
         postedInflows.push({
           id: String(bt?.BankTransactionID || `xero_bt_${transferDate}_${amt}`),
@@ -1260,6 +1287,7 @@ export async function fetchXeroTaxReserveInflows({
     }
   };
 
+  await fetchInterestAccountCodes();
   const results = await Promise.allSettled([fetchTransfers(), fetchReceives(), fetchSummary()]);
   for (const r of results) {
     if (r.status === "rejected" && (r.reason?.statusCode === 401 || r.reason?.statusCode === 403)) {

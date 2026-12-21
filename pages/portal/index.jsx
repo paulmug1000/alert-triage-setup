@@ -3145,7 +3145,7 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "taxes" && (
+              {activeView === "taxes" && hasTaxes && (
                 <PortalTaxesView
                   key={selectedClient?.clientId || "taxes"}
                   clientName={selectedClient?.clientName || "Client"}
@@ -3286,7 +3286,7 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance", "help"].includes(activeView) && (
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "invoices", "passthrough", "contractors", "expenses", "salaries", "commissions", "dividends", "nbtofind", "taxes", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance", "help"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -3429,6 +3429,7 @@ function getViewTitle(key) {
     commissions: "Commissions",
     dividends: "Salaries",
     nbtofind: "New business to find",
+    taxes: "Taxes",
     scenarios: "Scenario planning",
     leadSourceAnalysis: "Bookings & pipeline",
     viewBudget: "Budget overview",

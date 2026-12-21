@@ -219,8 +219,13 @@ test("Cat165.3: Portal URL routing registers taxes view slug and gates PortalShe
   assert.ok(PORTAL_NAV_SECTION_VIEWS.keyData.includes("taxes"));
 
   const portalIndex = readRel("pages/portal/index.jsx");
-  assert.ok(portalIndex.includes("PortalTaxesView") && portalIndex.includes('activeView === "taxes"'));
+  assert.ok(portalIndex.includes("PortalTaxesView") && portalIndex.includes('activeView === "taxes" && hasTaxes && ('));
+  assert.ok(portalIndex.includes('"nbtofind", "taxes", "scenarios"'), "taxes must be included in portal fallback exclusion list so View unavailable never renders");
+  assert.ok(portalIndex.includes('taxes: "Taxes"'), "getViewTitle must map taxes to Taxes");
   assert.ok(portalIndex.includes("hasTaxes={hasTaxes}") && portalIndex.includes("!hasTaxes && activeView === \"taxes\""));
+
+  const vatSrcForCashflow = readRel("components/VATView.jsx");
+  assert.ok(vatSrcForCashflow.includes("Taxable profit") && vatSrcForCashflow.includes("Corporation tax transfer amount"));
 
   const shellSrc = readRel("components/portal/PortalShell.jsx");
   assert.ok(shellSrc.includes("hasTaxes = false"), "PortalShell must accept hasTaxes prop defaulting to false");

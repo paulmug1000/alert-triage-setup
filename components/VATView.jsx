@@ -2561,14 +2561,28 @@ export default function VATView({
             {renderMatrixHeader()}
 
             <tbody>
-              {section.rows.map((row, rIdx) => {
+              {(section.key === "cashflow"
+                ? (section.rows || []).filter((row, idx) =>
+                    row?.sheetRow !== undefined && row?.sheetRow !== null
+                      ? Number(row.sheetRow) === 57 || Number(row.sheetRow) === 58
+                      : idx < 2
+                  )
+                : (section.rows || [])
+              ).map((row, rIdx, renderedRows) => {
                 const fyRow = row.fyData?.[fyId] || { months: [], total: 0, isError: false };
                 const isPercent = row.valueType === "percent";
                 const isHighlight = Boolean(row.isHighlight);
                 const isFyTotalOnly = Boolean(row.fyTotalOnly);
-                const isFirstFyTotalOnly = isFyTotalOnly && !section.rows[rIdx - 1]?.fyTotalOnly;
+                const isFirstFyTotalOnly = isFyTotalOnly && !renderedRows[rIdx - 1]?.fyTotalOnly;
                 const rowBg = isHighlight ? "#f8fafc" : isFyTotalOnly ? "#f8fafc" : "#ffffff";
-                const displayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
+                let displayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
+                if (section.key === "cashflow") {
+                  if (Number(row?.sheetRow) === 57 || (rIdx === 0 && /op\.?\s*profit/i.test(String(row?.label || "")))) {
+                    displayLabel = "Taxable profit";
+                  } else if (Number(row?.sheetRow) === 58 || (rIdx === 1 && /corporation\s+tax/i.test(String(row?.label || "")))) {
+                    displayLabel = "Corporation tax transfer amount";
+                  }
+                }
 
                 return (
                   <tr

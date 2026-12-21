@@ -202,13 +202,14 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   const budgetUuidByRow = new Map();
 
   if (useRelReads && sbCtx?.clientId) {
-    const [relBundle, finRes, series] = await Promise.all([
+    const canTrySeries = isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid");
+    const [relBundle, series, preloadedKiCtx] = await Promise.all([
       preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
-      useRelFinReads
-        ? loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
-        : Promise.resolve(null),
-      (isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid"))
+      canTrySeries
         ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
+        : Promise.resolve(null),
+      canTrySeries
+        ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
         : Promise.resolve(null),
     ]);
     relBundleRef = relBundle;
@@ -217,8 +218,8 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
     }
 
-    if (series || finRes?.tabs?.Performance || isPureRel) {
-      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle });
+    if (series) {
+      const kiCtx = preloadedKiCtx || (await loadRelationalKeyInfoContext(sbCtx));
       const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
       if (!isPureRel && hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
         return {
@@ -227,34 +228,44 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           message: "No Budget tab found for this client sheet",
         };
       }
-      if (series) {
-        const rawBudState =
-          relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)
-            ? reconstructRelationalTabFromBundle(relBundle, "Budget")
-            : null;
-        return buildPortalBudgetPayloadFromSeries({
-          series,
-          kiCtx,
-          budgetItems: relBundle?.budgetItems || [],
-          salaryIncreaseRules: Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
-            ? relBundle.rollups._budgetRollups.salaryIncreaseRules
-            : [],
-          employeeAdjustments: Array.isArray(relBundle?.employeeAdjustments)
-            ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
-            : [],
-          perFyListsEnabled: Boolean(relBundle?.rollups?._budgetRollups?.perFyListsEnabled),
-          salaryParityMinFyStartYm: relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
-          salaryParityByFy: relBundle?.rollups?._budgetRollups?.salaryParityByFy || null,
-          assumedDirectCostsByFy: relBundle?.rollups?._budgetRollups?.assumedDirectCostsByFy || null,
-          commissionsAssumptionsByFy: relBundle?.rollups?._budgetRollups?.commissionsAssumptionsByFy || null,
-          plannedBonuses: Array.isArray(relBundle?.rollups?._budgetRollups?.plannedBonuses)
-            ? relBundle.rollups._budgetRollups.plannedBonuses
-            : [],
-          nonOperatingByFy: relBundle?.rollups?._budgetRollups?.nonOperatingByFy || null,
-          budgetLocksByFy: relBundle?.rollups?._budgetRollups?.budgetLocksByFy || null,
-          fallbackBudgetTab: rawBudState,
-          fallbackPerfTab: finRes?.tabs?.Performance || null,
-        });
+      return buildPortalBudgetPayloadFromSeries({
+        series,
+        kiCtx,
+        budgetItems: relBundle?.budgetItems || [],
+        salaryIncreaseRules: Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
+          ? relBundle.rollups._budgetRollups.salaryIncreaseRules
+          : [],
+        employeeAdjustments: Array.isArray(relBundle?.employeeAdjustments)
+          ? relBundle.employeeAdjustments.filter((a) => String(a?.scope || "").toLowerCase() === "budget")
+          : [],
+        perFyListsEnabled: Boolean(relBundle?.rollups?._budgetRollups?.perFyListsEnabled),
+        salaryParityMinFyStartYm: relBundle?.rollups?._budgetRollups?.salaryParityMinFyStartYm || undefined,
+        salaryParityByFy: relBundle?.rollups?._budgetRollups?.salaryParityByFy || null,
+        assumedDirectCostsByFy: relBundle?.rollups?._budgetRollups?.assumedDirectCostsByFy || null,
+        commissionsAssumptionsByFy: relBundle?.rollups?._budgetRollups?.commissionsAssumptionsByFy || null,
+        plannedBonuses: Array.isArray(relBundle?.rollups?._budgetRollups?.plannedBonuses)
+          ? relBundle.rollups._budgetRollups.plannedBonuses
+          : [],
+        nonOperatingByFy: relBundle?.rollups?._budgetRollups?.nonOperatingByFy || null,
+        budgetLocksByFy: relBundle?.rollups?._budgetRollups?.budgetLocksByFy || null,
+        fallbackBudgetTab: relBundle?.tabBlueprints?.Budget || null,
+        fallbackPerfTab: null,
+      });
+    }
+
+    const finRes = useRelFinReads
+      ? await loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
+      : null;
+
+    if (finRes?.tabs?.Performance || isPureRel) {
+      const kiCtx = preloadedKiCtx || (await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle }));
+      const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
+      if (!isPureRel && hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
+        return {
+          _skipCache: true,
+          _noBudgetTab: true,
+          message: "No Budget tab found for this client sheet",
+        };
       }
       usedRelActuals = true;
       actualsDisp = finRes?.tabs?.Performance

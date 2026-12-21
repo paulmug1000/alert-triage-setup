@@ -212,6 +212,7 @@ async function run() {
     const storedDagV = Number(dagStateRow?.domain_vectors?.v) || 0;
     const storedUsesPipelineOverflow =
       storedDagV >= 3 || String(c?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "off";
+    const storedUsesLegacyGpByPlRow49 = storedDagV < 4;
     const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, retainerSeries, tenantKeyInfo: tki, tabType: "confirmed" });
     const pipelineVectors = computeJobVectors({
       jobs,
@@ -620,6 +621,7 @@ async function run() {
         asOfDate: refDateIso,
         salariesSummaryOverrides: salSummaryOverrides,
         allowPipelineOverflow: storedUsesPipelineOverflow,
+        useLegacyGpByPlRow49: storedUsesLegacyGpByPlRow49,
       });
       const cmp = comparePureRelationalWithStored({ inputs: inputs9a2, result: res9a2, tolerance: 0.01 });
       maxPerfDiff = cmp.maxDiffByTab.Performance || 0;
@@ -885,6 +887,7 @@ async function run() {
           asOfDate: refDateIso,
           salariesSummaryOverrides: salSummaryOverrides,
           allowPipelineOverflow: storedUsesPipelineOverflow,
+          useLegacyGpByPlRow49: storedUsesLegacyGpByPlRow49,
         });
         // Preserve booked metrics coerced via arithmetic (`=EO-rech`) in legacy blueprint
         for (let m = 0; m < 36; m++) {

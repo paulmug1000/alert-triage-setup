@@ -212,7 +212,11 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       : null;
 
   const fetchFreshFn = async () => {
-    const sheets = await getSheetsClient();
+    let sheets = null;
+    const ensureSheets = async () => {
+      if (!sheets) sheets = await getSheetsClient();
+      return sheets;
+    };
     const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanClientId,
       clientName: clientName && clientName !== "Client" ? clientName : "",
@@ -743,7 +747,11 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
       : null;
 
   const fetchFreshFn = async () => {
-    const sheets = await getSheetsClient();
+    let sheets = null;
+    const ensureSheets = async () => {
+      if (!sheets) sheets = await getSheetsClient();
+      return sheets;
+    };
     const sbCtx = await resolveSupabaseSheetContext({
       spreadsheetId: cleanClientId,
       clientName: clientName && clientName !== "Client" ? clientName : "",
@@ -783,7 +791,8 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
     }
 
     if (!usedRelReads) {
-      const titles = await getSheetTitles(sheets, cleanClientId);
+      const activeSheets = await ensureSheets();
+      const titles = await getSheetTitles(activeSheets, cleanClientId);
       if (!titles.has("Budget")) {
         return {
           success: true,
@@ -796,7 +805,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
         };
       }
       const batchResp = await withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
+        activeSheets.spreadsheets.values.batchGet({
           spreadsheetId: cleanClientId,
           ranges: ["Budget!A1:AX1", "Budget!A149:AX251"],
           valueRenderOption: "FORMATTED_VALUE",

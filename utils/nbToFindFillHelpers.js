@@ -4,6 +4,50 @@
  */
 
 /**
+ * Canonical semantic field keys for New business to find editable lines.
+ * Preserves legacy spreadsheet row mappings strictly at compatibility boundaries.
+ */
+export const NB_FIELD_KEY_TO_LEGACY_ROW = Object.freeze({
+  manual_revenue_targets: 3,
+  manual_direct_costs: 5,
+  total_income_targets: 10,
+  use_nb_flags: 25,
+});
+
+export const NB_LEGACY_ROW_TO_FIELD_KEY = Object.freeze({
+  3: "manual_revenue_targets",
+  5: "manual_direct_costs",
+  10: "total_income_targets",
+  25: "use_nb_flags",
+});
+
+export function resolveNbSemanticFieldKey(fieldKeyOrRowNum) {
+  if (typeof fieldKeyOrRowNum === "string") {
+    const clean = fieldKeyOrRowNum.trim();
+    if (Object.prototype.hasOwnProperty.call(NB_FIELD_KEY_TO_LEGACY_ROW, clean)) return clean;
+    const asNum = Number(clean);
+    if (Number.isInteger(asNum) && Object.prototype.hasOwnProperty.call(NB_LEGACY_ROW_TO_FIELD_KEY, asNum)) {
+      return NB_LEGACY_ROW_TO_FIELD_KEY[asNum];
+    }
+    return "";
+  }
+  const n = Number(fieldKeyOrRowNum);
+  return Number.isInteger(n) && Object.prototype.hasOwnProperty.call(NB_LEGACY_ROW_TO_FIELD_KEY, n)
+    ? NB_LEGACY_ROW_TO_FIELD_KEY[n]
+    : "";
+}
+
+export function nbFieldKeyToLegacyRowNum(fieldKeyOrRowNum) {
+  if (typeof fieldKeyOrRowNum === "number" && Number.isInteger(fieldKeyOrRowNum)) {
+    return Object.prototype.hasOwnProperty.call(NB_LEGACY_ROW_TO_FIELD_KEY, fieldKeyOrRowNum)
+      ? fieldKeyOrRowNum
+      : null;
+  }
+  const fk = resolveNbSemanticFieldKey(fieldKeyOrRowNum);
+  return fk ? NB_FIELD_KEY_TO_LEGACY_ROW[fk] : null;
+}
+
+/**
  * Resolve a stable per-month key even when colLetter is redacted for non-sysAdmin users.
  */
 export function getNbMonthKey(monthObj, idx = 0) {

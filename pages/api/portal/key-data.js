@@ -4,6 +4,8 @@ import { resolveAuthorizedApiTenant, isPulseOnlyUser } from "../../../services/u
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache, memoryCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { pickTypedOverRawValue } from "../../../services/utils/sheetPrimitives.js";
+import { formatCellForDisplay } from "../../../services/utils/sheetValueUtils.js";
 import { parseMoney, formatMoney, normalizeMakingUpCosText, normalizeContractorCashTransaction } from "../../../services/deepDiveHelper.js";
 import {
   isPlaceholderExpense,
@@ -59,6 +61,7 @@ import {
   reconstructRelationalReconTabFromBundle,
   getAvailableReconTabsFromBundle,
   sliceReconTabValues,
+  isReconPeriodComplete,
 } from "../../../services/relationalReconService.js";
 import {
   buildPortalScenarioCommissionsModel,
@@ -807,7 +810,7 @@ export async function buildPortalKeyDataPayload({
       outgoingsRows = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 305, startCol0: 0, endCol0: 47, formatted: true });
       outgoingsRawRows = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 305, startCol0: 0, endCol0: 47, formatted: false });
     }
-    if (hasOutgNotes) {
+    if (hasOutgNotes && !(Array.isArray(relInputsBundle?.contractorEntries) && forceInputMode !== "grid")) {
       const outNState = reconstructRelationalTabFromBundle(relInputsBundle, "OutgNotes");
       outgNotesPreloadedRows = sliceRelationalTabValues(outNState, "OutgNotes", { startRow0: 0, endRow0: 111, startCol0: 0, endCol0: 47, formatted: true });
     }
@@ -1518,13 +1521,15 @@ export async function buildPortalKeyDataPayload({
       name: h.name,
       fyVisibility: h.fyVisibility || {},
     }));
-  // Dividends: rows 118 to 121 (indices 117 to 120), strictly excluding summary/total rows as in original WebApp
+  // Dividends: rows 118 to 121 (indices 117 to 120), strictly excluding summary/total rows as in original WebApp + overflow sheet_row_num = null
   const dividendsList = parseOutgoingsSection(117, 120).filter((item) => !item.name.toLowerCase().includes("total"));
+  appendOverflowOutgoingsSection("dividend", dividendsList);
   // Expenses: rows 126 to 226 (indices 125 to 225; includes non-editable system rows 225 & 226 for reporting/deep-dive) + overflow sheet_row_num = null
   const expensesList = parseOutgoingsSection(125, 225);
   appendOverflowOutgoingsSection("expense", expensesList);
 
   // Extract Transaction Breakdown (Row 300) and Actual VAT (Rows 304 & 305) from Outgoings
+  // Prefer direct typed SQL rows (`outgoingPeriodTransactions`, `vatPeriodActuals`) when present.
   // 0-indexed row indices: Row 300 -> 299, Row 304 -> 303, Row 305 -> 304
   const row300 = outgoingsRows[299] || [];
   const row304 = outgoingsRows[303] || [];
@@ -1561,6 +1566,42 @@ export async function buildPortalKeyDataPayload({
     2: parseYearRow(row305, 21, 33, formatMoneyVal),
     3: parseYearRow(row305, 36, 48, formatMoneyVal),
   };
+
+  if (usedRelationalInputReads && forceInputMode !== "grid") {
+    const outgYmToYrMonthIdx = new Map();
+    for (const yr of [1, 2, 3]) {
+      (outgoingsMonthYms[yr] || []).forEach((ym, idx) => {
+        if (ym) outgYmToYrMonthIdx.set(ym, { yr, idx });
+      });
+    }
+    if (Array.isArray(relInputsBundle?.outgoingPeriodTransactions) && relInputsBundle.outgoingPeriodTransactions.length > 0) {
+      for (const txRow of relInputsBundle.outgoingPeriodTransactions) {
+        const ym = String(txRow?.period_ym || "").trim();
+        const loc = outgYmToYrMonthIdx.get(ym);
+        if (!loc) continue;
+        while (transactionsByMonth[loc.yr].length <= loc.idx) transactionsByMonth[loc.yr].push([]);
+        const parsed = parseJsonCell(txRow?.transactions_json ?? txRow?.transactions);
+        if (parsed.length > 0) {
+          transactionsByMonth[loc.yr][loc.idx] = parsed;
+        }
+      }
+    }
+    if (Array.isArray(relInputsBundle?.vatPeriodActuals) && relInputsBundle.vatPeriodActuals.length > 0) {
+      for (const va of relInputsBundle.vatPeriodActuals) {
+        const ym = String(va?.period_ym || "").trim();
+        const loc = outgYmToYrMonthIdx.get(ym);
+        if (!loc) continue;
+        if (va?.actual_vat_cash !== null && va?.actual_vat_cash !== undefined && va?.actual_vat_cash !== "") {
+          while (vatCashByMonth[loc.yr].length <= loc.idx) vatCashByMonth[loc.yr].push("");
+          vatCashByMonth[loc.yr][loc.idx] = formatMoneyVal(va.actual_vat_cash);
+        }
+        if (va?.actual_vat_accrual !== null && va?.actual_vat_accrual !== undefined && va?.actual_vat_accrual !== "") {
+          while (vatAccrualByMonth[loc.yr].length <= loc.idx) vatAccrualByMonth[loc.yr].push("");
+          vatAccrualByMonth[loc.yr][loc.idx] = formatMoneyVal(va.actual_vat_accrual);
+        }
+      }
+    }
+  }
 
   // Parse OutgNotes into contractor monthlyBlocks & lockedCells for all clients so
   // individual contractor expenses appear when expanded regardless of B20 mode,
@@ -1722,8 +1763,192 @@ export async function buildPortalKeyDataPayload({
     }
   }
 
-  // Hydrate overflow (sheet_row_num = null) contractors' entries by outgoing_item_id + period_ym
-  if (usedRelationalInputReads && Array.isArray(relInputsBundle?.contractorEntries)) {
+  // Direct SQL hydration from `pulse_contractor_entries` across ALL contractors (pinned 13..111 + unpinned overflow)
+  // Skips reconstructing the 2D `OutgNotes` tab when relational input reads are active.
+  const usedDirectSqlContractorEntries = Boolean(
+    usedRelationalInputReads &&
+      Array.isArray(relInputsBundle?.contractorEntries) &&
+      forceInputMode !== "grid"
+  );
+  if (usedDirectSqlContractorEntries) {
+    const ymToYrMonthIdx = new Map();
+    for (const yr of [1, 2, 3]) {
+      (outgoingsMonthYms[yr] || []).forEach((ym, idx) => {
+        if (ym) ymToYrMonthIdx.set(ym, { yr, idx });
+      });
+    }
+    const colToYrMonthIdx = (colIdx) => {
+      const c = Number(colIdx);
+      if (!Number.isInteger(c)) return null;
+      if (c >= 6 && c <= 17) return { yr: 1, idx: c - 6, colIdx: c };
+      if (c >= 21 && c <= 32) return { yr: 2, idx: c - 21, colIdx: c };
+      if (c >= 36 && c <= 47) return { yr: 3, idx: c - 36, colIdx: c };
+      return null;
+    };
+    const outItemById = new Map();
+    const outItemByRow = new Map();
+    for (const oi of relInputsBundle?.outgoingItems || []) {
+      if (!oi) continue;
+      if (oi.id) outItemById.set(oi.id, oi);
+      const rn = Number(oi.sheet_row_num);
+      if (Number.isInteger(rn) && rn > 0) outItemByRow.set(rn, oi);
+    }
+    const ensureMaps = (key) => {
+      if (key === null || key === undefined || key === "") return;
+      if (!contractorLockedMap[key]) {
+        contractorLockedMap[key] = {
+          1: new Array(12).fill(false),
+          2: new Array(12).fill(false),
+          3: new Array(12).fill(false),
+        };
+      }
+      if (!contractorBlocksMap[key]) {
+        contractorBlocksMap[key] = {
+          1: Array.from({ length: 12 }, () => []),
+          2: Array.from({ length: 12 }, () => []),
+          3: Array.from({ length: 12 }, () => []),
+        };
+      }
+    };
+    const sortedEntries = [...relInputsBundle.contractorEntries].sort((a, b) => {
+      const ra = a?.sheet_row_num != null ? Number(a.sheet_row_num) : 999999;
+      const rb = b?.sheet_row_num != null ? Number(b.sheet_row_num) : 999999;
+      if (ra !== rb) return ra - rb;
+      const ca = a?.sheet_col_idx != null ? Number(a.sheet_col_idx) : 999;
+      const cb = b?.sheet_col_idx != null ? Number(b.sheet_col_idx) : 999;
+      if (ca !== cb) return ca - cb;
+      const ya = String(a?.period_ym || "");
+      const yb = String(b?.period_ym || "");
+      if (ya !== yb) return ya.localeCompare(yb);
+      const oa = Number(a?.entry_order ?? a?.sort_order ?? 0);
+      const ob = Number(b?.entry_order ?? b?.sort_order ?? 0);
+      if (oa !== ob) return oa - ob;
+      return String(a?.id || "").localeCompare(String(b?.id || ""));
+    });
+    for (const ent of sortedEntries) {
+      if (!ent) continue;
+      const oi =
+        (ent.outgoing_item_id && outItemById.get(ent.outgoing_item_id)) ||
+        (ent.sheet_row_num != null && outItemByRow.get(Number(ent.sheet_row_num))) ||
+        null;
+      const rowNumber =
+        oi?.sheet_row_num != null
+          ? Number(oi.sheet_row_num)
+          : ent.sheet_row_num != null
+            ? Number(ent.sheet_row_num)
+            : null;
+      const isPinned = Number.isInteger(rowNumber) && rowNumber >= 13 && rowNumber <= 111;
+      const rawContractorName = String(
+        oi?.name ||
+          (rowNumber === 111 ? "Making up CoS amount" : rowNumber ? `Contractor ${rowNumber - 11}` : "")
+      ).trim();
+      const contractorName = normalizeMakingUpCosText(rawContractorName);
+      if (!contractorName || contractorName.toLowerCase() === "hide") continue;
+
+      const ym = String(ent.period_ym || "").trim();
+      const loc =
+        (isPinned && ent.sheet_col_idx != null ? colToYrMonthIdx(ent.sheet_col_idx) : null) ||
+        (ym && ymToYrMonthIdx.get(ym)) ||
+        colToYrMonthIdx(ent.sheet_col_idx);
+      if (!loc) continue;
+      const resolvedColIdx =
+        loc.colIdx !== undefined
+          ? loc.colIdx
+          : loc.yr === 1
+            ? 6 + loc.idx
+            : loc.yr === 2
+              ? 21 + loc.idx
+              : 36 + loc.idx;
+      const rowUuid = oi?.id || ent.outgoing_item_id || null;
+      const primaryKey = isPinned ? rowNumber : rowUuid;
+      if (primaryKey === null || primaryKey === undefined) continue;
+      ensureMaps(primaryKey);
+      if (rowUuid && rowUuid !== primaryKey) {
+        contractorLockedMap[rowUuid] = contractorLockedMap[primaryKey];
+        contractorBlocksMap[rowUuid] = contractorBlocksMap[primaryKey];
+      }
+
+      const rawDesc = String(ent.description || "").trim();
+      const st = String(ent.status || "").trim();
+      const appId = ent.external_app_id ?? ent.app_id ?? "";
+      const netAmt = Number(ent.amount) || 0;
+      const recDate = ent.received_date ?? ent.rec_date ?? "";
+      const payDate = ent.payment_date ?? ent.pay_date ?? "";
+      const vatSetting = String(oi?.vat_applicable || "").trim();
+      const isItemVat = vatSetting.toLowerCase() === "yes";
+      const isActualOrPaid =
+        !isPlaceholderExpense(appId, rawDesc, st) ||
+        st.toLowerCase() === "paid" ||
+        st.toLowerCase().includes("part-paid (paid)");
+      if (isActualOrPaid) {
+        contractorLockedMap[primaryKey][loc.yr][loc.idx] = true;
+      }
+
+      contractorBlocksMap[primaryKey][loc.yr][loc.idx].push({
+        appId,
+        contractorEntryUuid: ent.id || null,
+        amount: netAmt,
+        status: st,
+        recDate,
+        payDate,
+        description: normalizeMakingUpCosText(rawDesc),
+        vat: isItemVat ? "Yes" : "No",
+        ...(isPinned ? { colLetter: colToLetter(resolvedColIdx), sheetRow: rowNumber } : { periodYm: ym }),
+      });
+
+      if (isNotesMode) {
+        const vatAmt = isItemVat ? Math.round(netAmt * effVatRate * 100) / 100 : 0;
+        const grossAmt = Math.round((netAmt + vatAmt) * 100) / 100;
+        if (isPinned) {
+          const normTx = normalizeContractorCashTransaction({
+            rowNumber,
+            contractorName,
+            rawDesc,
+            appId,
+          });
+          contractorTransactions.push({
+            appId,
+            contractorEntryUuid: ent.id || null,
+            contractorKey: normTx.contractorKey,
+            isPlaceholder: normTx.isPlaceholder,
+            vendor: normTx.vendor,
+            itemDesc: normTx.itemDesc,
+            rawDesc: normTx.rawDesc,
+            contractorName,
+            netAmount: netAmt,
+            vatAmount: vatAmt,
+            grossAmount: grossAmt,
+            amount: -Math.abs(grossAmt),
+            vatSetting: isItemVat ? "Yes" : "No",
+            status: st,
+            recDate,
+            payDate,
+            rowNumber,
+          });
+        } else {
+          contractorTransactions.push({
+            appId,
+            contractorEntryUuid: ent.id || null,
+            vendor: contractorName,
+            itemDesc: rawDesc || "Contractor entry",
+            rawDesc,
+            contractorName,
+            netAmount: netAmt,
+            vatAmount: vatAmt,
+            grossAmount: grossAmt,
+            amount: -Math.abs(grossAmt),
+            vatSetting: isItemVat ? "Yes" : "No",
+            status: st,
+            recDate,
+            payDate,
+            rowNumber: null,
+            outgoingItemUuid: rowUuid,
+            periodYm: ym,
+          });
+        }
+      }
+    }
+  } else if (usedRelationalInputReads && Array.isArray(relInputsBundle?.contractorEntries)) {
     const ymToYrMonthIdx = new Map();
     for (const yr of [1, 2, 3]) {
       (outgoingsMonthYms[yr] || []).forEach((ym, idx) => {
@@ -1886,18 +2111,92 @@ export async function buildPortalKeyDataPayload({
 
         for (let i = 0; i < targetTabNames.length; i++) {
           const tabName = targetTabNames[i];
-          let cr2Val;
-          let unrecRows;
-          let bankRows;
-          if (useSqlReconData) {
+          let isReconciled = false;
+          let unrecRows = [];
+          let bankRows = [];
+          if (useSqlReconData && forceReconMode !== "grid") {
+            const period = reconBundle?.periodByMonth?.get(tabName) || null;
+            const periodItems = [...(reconBundle?.itemsByMonth?.get(tabName) || [])].sort(
+              (a, b) => (Number(a?.row_index) || 0) - (Number(b?.row_index) || 0)
+            );
+            isReconciled = isReconPeriodComplete(period);
+            const isQbPeriod = /quickbooks/i.test(String(period?.platform_tag || period?.accounting_platform || ""));
+            const formatReconRow_ = (rawArr, r0, colOffset = 0) =>
+              rawArr.map((val, cIdx) => {
+                if (val === undefined || val === null || val === "") return "";
+                if (typeof val === "boolean") return val ? "TRUE" : "FALSE";
+                const disp = formatCellForDisplay("recon", tabName, r0, colOffset + cIdx, val);
+                return disp !== "" ? disp : val === "" ? "" : String(val);
+              });
+            for (const it of periodItems) {
+              if (!it) continue;
+              const r0 = Number(it.row_index) - 1;
+              const hasRaw = Array.isArray(it.raw_row) && it.raw_row.length > 0;
+              if (it.item_type === "unreconciled" && Number(it.row_index) >= 4) {
+                const raw = hasRaw ? [...it.raw_row] : new Array(11).fill("");
+                while (raw.length < 11) raw.push("");
+                const overlay = (idx, typedVal, isDateCol = false) => {
+                  if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+                    raw[idx] = pickTypedOverRawValue({
+                      typedVal,
+                      rawVal: raw[idx],
+                      hasRaw: raw[idx] !== "" && raw[idx] != null,
+                      isDateCol,
+                    });
+                  }
+                };
+                overlay(0, it.account_name);
+                overlay(2, it.txn_date, true);
+                overlay(3, it.payee);
+                overlay(4, it.particulars);
+                if (
+                  (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) ||
+                  (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) ||
+                  !hasRaw
+                ) {
+                  raw[5] = isQbPeriod
+                    ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+                    : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0);
+                }
+                overlay(9, it.category);
+                overlay(10, it.vat_applies || (!hasRaw ? "No" : ""));
+                unrecRows.push(formatReconRow_(raw.slice(0, 11), r0, 81));
+              } else if (it.item_type === "reconciled" && Number(it.row_index) >= 3) {
+                const raw = hasRaw ? [...it.raw_row] : new Array(17).fill("");
+                while (raw.length < 17) raw.push("");
+                const overlay = (idx, typedVal, isDateCol = false) => {
+                  if (typedVal !== undefined && typedVal !== null && typedVal !== "") {
+                    raw[idx] = pickTypedOverRawValue({
+                      typedVal,
+                      rawVal: raw[idx],
+                      hasRaw: raw[idx] !== "" && raw[idx] != null,
+                      isDateCol,
+                    });
+                  }
+                };
+                overlay(1, it.txn_date, true);
+                overlay(2, it.account_name);
+                overlay(3, it.payee);
+                overlay(4, it.particulars);
+                overlay(6, it.reference);
+                if (it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0) raw[8] = Number(it.out_amount);
+                else if (!hasRaw) raw[8] = "";
+                if (it.in_amount !== undefined && it.in_amount !== null && Number(it.in_amount) !== 0) raw[9] = Number(it.in_amount);
+                else if (!hasRaw) raw[9] = "";
+                overlay(16, it.category);
+                bankRows.push(formatReconRow_(raw.slice(0, 17), r0, 0));
+              }
+            }
+          } else if (useSqlReconData) {
             const tabRec = reconstructRelationalReconTabFromBundle(reconBundle, tabName);
-            cr2Val = sliceReconTabValues(tabRec, tabName, {
+            const cr2Val = sliceReconTabValues(tabRec, tabName, {
               startRow0: 1,
               endRow0: 1,
               startCol0: 95,
               endCol0: 95,
               formatted: true,
             })?.[0]?.[0];
+            isReconciled = Boolean(cr2Val === true || String(cr2Val || "").trim().toUpperCase() === "TRUE");
             unrecRows = sliceReconTabValues(tabRec, tabName, {
               startRow0: 3,
               endRow0: 29,
@@ -1913,11 +2212,11 @@ export async function buildPortalKeyDataPayload({
               formatted: true,
             });
           } else {
-            cr2Val = valueRanges?.[i * 3]?.values?.[0]?.[0];
+            const cr2Val = valueRanges?.[i * 3]?.values?.[0]?.[0];
+            isReconciled = Boolean(cr2Val === true || String(cr2Val || "").trim().toUpperCase() === "TRUE");
             unrecRows = valueRanges?.[i * 3 + 1]?.values || [];
             bankRows = valueRanges?.[i * 3 + 2]?.values || [];
           }
-          const isReconciled = Boolean(cr2Val === true || String(cr2Val || "").trim().toUpperCase() === "TRUE");
 
           const unreconciledItems = [];
           unrecRows.forEach((r) => {

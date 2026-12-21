@@ -2880,7 +2880,7 @@ export function buildBudgetVarianceExpansionNodes({
   return mergeTrees(effectiveActNodes12, budNodes12, 1, `bv:${metricKey}`);
 }
 
-function buildCashSalariesBreakdownNodes({
+export function buildCashSalariesBreakdownNodes({
   prefix,
   monthDates = [],
   parentValues = [],
@@ -2901,7 +2901,13 @@ function buildCashSalariesBreakdownNodes({
     if (hd) colIdxByYm.set(`${hd.getFullYear()}-${hd.getMonth()}`, i);
   }
 
-  const maxEmpRows = Math.min(50, salariesData.deepDive.length);
+  const maxEmpRows = Math.max(
+    0,
+    Math.min(
+      salariesData.deepDive.length,
+      Math.max(50, Array.isArray(salariesData.staff) ? salariesData.staff.length : 0, salariesData.deepDive.length - 10)
+    )
+  );
   const netParent = new Array(monthCount).fill(0);
   const hmrcParent = new Array(monthCount).fill(0);
   const pensionParent = new Array(monthCount).fill(0);

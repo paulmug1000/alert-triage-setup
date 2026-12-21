@@ -340,21 +340,19 @@ export async function buildPortalCashPayload({
   }
 
   if (useRel && sbCtx?.clientId) {
-    const [{ bundle, tabs }, series] = await Promise.all([
-      loadRelationalFinancialGrids(sbCtx, ["Cash"], {
-        includeCashAdjustments: true,
-      }),
-      (sbCtx?.gridStorageRetired === true || forceMode !== "grid")
-        ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-    if (series || tabs.Cash || isPureRel) {
-      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+    const canTrySeries = sbCtx?.gridStorageRetired === true || forceMode !== "grid";
+    let series = null;
+    let kiCtx = null;
+    if (canTrySeries) {
+      [series, kiCtx] = await Promise.all([
+        loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null),
+        loadRelationalKeyInfoContext(sbCtx).catch(() => null),
+      ]);
       if (series) {
         const cashPayload = buildPortalCashPayloadFromSeries({
           series,
-          kiCtx,
-          fallbackCashTab: tabs.Cash || null,
+          kiCtx: kiCtx || (await loadRelationalKeyInfoContext(sbCtx)),
+          fallbackCashTab: null,
           taxBillMetaByMonth,
           adjustmentItemsByMonth,
         });
@@ -366,6 +364,12 @@ export async function buildPortalCashPayload({
             }
           : cashPayload;
       }
+    }
+    const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Cash"], {
+      includeCashAdjustments: true,
+    });
+    if (tabs.Cash || isPureRel) {
+      if (!kiCtx) kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
       usedRel = true;
       rawRows = tabs.Cash
         ? buildFinancialSheetRowData(tabs.Cash, "Cash", {

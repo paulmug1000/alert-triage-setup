@@ -23,6 +23,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { isActiveClientRow } from "../utils/helpers.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
 import { ALERTS_BURNIN_TELEMETRY_KEY } from "./alertsParityWatchdogService.js";
@@ -2106,6 +2107,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
+  // Phase 12 Stage 4: Inputs, multi-dividends & N-FY budget integrity + telemetry
+  let phase12Stage4Issues = [];
+  let stage4InputsBudgetSummary = null;
+  try {
+    const s4Audit = await auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: client });
+    phase12Stage4Issues = Array.isArray(s4Audit?.issues) ? s4Audit.issues : [];
+    stage4InputsBudgetSummary = s4Audit?.summary || null;
+  } catch (p12s4Err) {
+    telemetryErrors.push({
+      clientName: "ALL",
+      check: "phase12_stage4_inputs_budget_integrity",
+      error: String(p12s4Err?.message || p12s4Err).slice(0, 200),
+    });
+  }
+
   const nextValue = {
     checkedAt: new Date().toISOString(),
     clientsEvaluated: activeClients.length,
@@ -2125,6 +2141,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     phase12Stage2IntegrityIssues,
     phase12Stage3JobsFkIssues,
     pipelineBridgeOverflowSummary,
+    phase12Stage4Issues,
+    stage4InputsBudgetSummary,
     stuckRepackClients,
     telemetryErrors,
   };
@@ -3281,6 +3299,35 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     });
   }
 
+  // 23. Phase 12 Stage 4 inputs, multi-dividends & N-FY budget integrity
+  const p12s4Issues = (
+    Array.isArray(integrityTelemetry?.phase12Stage4Issues)
+      ? integrityTelemetry.phase12Stage4Issues
+      : []
+  ).filter((p) => p?.clientName && !isTestWatchdogClient_(p.clientName));
+  if (p12s4Issues.length > 0) {
+    issues.push({
+      id: "phase12_stage4_inputs_budget_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Operating inputs, dividends or budget integrity mismatch",
+      detail: p12s4Issues
+        .slice(0, 5)
+        .map((p) => {
+          const parts = [];
+          if (Number(p.orphanContractorOutgoingFkCount) > 0) {
+            parts.push(`orphanContrEntry=${p.orphanContractorOutgoingFkCount}`);
+          }
+          if (Number(p.invalidDividendDeliveryPctCount) > 0) {
+            parts.push(`badDivPct=${p.invalidDividendDeliveryPctCount}`);
+          }
+          return `${p.clientName}: ${parts.join(", ")}`;
+        })
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -3290,6 +3337,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     integrityCheckedAt: integrityTelemetry?.checkedAt || null,
     integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
     phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
+    stage4InputsBudgetSummary: integrityTelemetry?.stage4InputsBudgetSummary || null,
     api500Count: api500Issue ? api500Issue.totalCount : 0,
     api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
@@ -3570,5 +3618,199 @@ export async function checkAndNotifySystemHealth({
     emailSubject,
     emailText,
     emailHtml,
+  };
+}
+
+/**
+ * Phase 12 Stage 4 integrity & telemetry audit (read-only):
+ *   1. Detects orphan `pulse_contractor_entries.outgoing_item_id` references.
+ *   2. Detects non-finite or out-of-range `delivery_pct` (< 0 or > 1) on dividend rows.
+ *   3. Reports adoption telemetry: multi-dividend clients, unpinned employees/expenses/budget items, N-FY budget items.
+ */
+export async function auditPhase12Stage4InputsAndBudgetIntegrity({ supabase = null } = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: true,
+      issues: [],
+      results: [],
+      summary: {
+        checkedClientsCount: 0,
+        multiDividendClientsCount: 0,
+        unpinnedEmployeesCount: 0,
+        unpinnedExpensesCount: 0,
+        unpinnedBudgetItemsCount: 0,
+        nFyBudgetItemsCount: 0,
+        orphanContractorOutgoingFkCount: 0,
+        invalidDividendDeliveryPctCount: 0,
+      },
+    };
+  }
+
+  const fetchAll_ = async (table, cols) => {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb
+        .from(table)
+        .select(cols)
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`${table} query failed: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  };
+
+  const [clRes, outItems, contrEntries, budItems, employees, tkiRes] = await Promise.all([
+    sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+    fetchAll_("pulse_outgoing_items", "id, client_id, section, sheet_row_num, delivery_pct"),
+    fetchAll_("pulse_contractor_entries", "id, client_id, outgoing_item_id"),
+    fetchAll_("pulse_budget_items", "id, client_id, section, sheet_row_num, fy_start_ym, delivery_pct"),
+    fetchAll_("pulse_employees", "id, client_id, sheet_row_num"),
+    sb.from("tenant_key_info").select("client_id, fy_start_date"),
+  ]);
+  if (clRes?.error) throw new Error(`clients query failed: ${clRes.error.message}`);
+  const activeClients = (clRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+  const activeById = new Map(activeClients.map((c) => [c.id, c]));
+
+  const fy3EndByClientId = new Map();
+  for (const t of tkiRes?.data || []) {
+    const s = String(t?.fy_start_date || "").slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(s)) continue;
+    const [y, m] = s.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1 + 36, 1));
+    fy3EndByClientId.set(t.client_id, `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
+  }
+
+  const outIdsByClient = new Map();
+  const divCountByClient = new Map();
+  const issuesByClient = new Map();
+  const ensureIssueRec_ = (clientId) => {
+    const cl = activeById.get(clientId);
+    if (!cl) return null;
+    if (!issuesByClient.has(clientId)) {
+      issuesByClient.set(clientId, {
+        clientId,
+        clientName: cl.client_name,
+        orphanContractorOutgoingFkCount: 0,
+        invalidDividendDeliveryPctCount: 0,
+      });
+    }
+    return issuesByClient.get(clientId);
+  };
+
+  let unpinnedExpensesCount = 0;
+  let invalidDividendDeliveryPctCount = 0;
+  for (const oi of outItems) {
+    if (!oi?.client_id || !activeById.has(oi.client_id)) continue;
+    if (!outIdsByClient.has(oi.client_id)) outIdsByClient.set(oi.client_id, new Set());
+    outIdsByClient.get(oi.client_id).add(oi.id);
+    const sec = String(oi.section || "").trim().toLowerCase();
+    const rn = oi.sheet_row_num != null ? Number(oi.sheet_row_num) : null;
+    if (sec === "expense" && rn === null) unpinnedExpensesCount++;
+    if ((sec === "dividend" || sec === "dividends") && rn !== 117 && rn !== 120 && rn !== 121 && rn !== 122 && rn !== 123) {
+      divCountByClient.set(oi.client_id, (divCountByClient.get(oi.client_id) || 0) + 1);
+      if (oi.delivery_pct !== null && oi.delivery_pct !== undefined && oi.delivery_pct !== "") {
+        const dp = Number(oi.delivery_pct);
+        if (!Number.isFinite(dp) || dp < 0 || dp > 1) {
+          invalidDividendDeliveryPctCount++;
+          const rec = ensureIssueRec_(oi.client_id);
+          if (rec) rec.invalidDividendDeliveryPctCount++;
+        }
+      }
+    }
+  }
+
+  let orphanContractorOutgoingFkCount = 0;
+  for (const ce of contrEntries) {
+    if (!ce?.client_id || !activeById.has(ce.client_id) || !ce.outgoing_item_id) continue;
+    const validIds = outIdsByClient.get(ce.client_id);
+    if (!validIds || !validIds.has(ce.outgoing_item_id)) {
+      orphanContractorOutgoingFkCount++;
+      const rec = ensureIssueRec_(ce.client_id);
+      if (rec) rec.orphanContractorOutgoingFkCount++;
+    }
+  }
+
+  let unpinnedEmployeesCount = 0;
+  for (const emp of employees) {
+    if (!emp?.client_id || !activeById.has(emp.client_id)) continue;
+    if (emp.sheet_row_num === null || emp.sheet_row_num === undefined) unpinnedEmployeesCount++;
+  }
+
+  let unpinnedBudgetItemsCount = 0;
+  let nFyBudgetItemsCount = 0;
+  for (const bi of budItems) {
+    if (!bi?.client_id || !activeById.has(bi.client_id)) continue;
+    if (bi.sheet_row_num === null || bi.sheet_row_num === undefined) unpinnedBudgetItemsCount++;
+    const sec = String(bi.section || "").trim().toLowerCase();
+    const rn = bi.sheet_row_num != null ? Number(bi.sheet_row_num) : null;
+    if ((sec === "dividend" || sec === "dividends") && rn !== 118 && rn !== 120 && rn !== 121 && rn !== 122) {
+      if (bi.delivery_pct !== null && bi.delivery_pct !== undefined && bi.delivery_pct !== "") {
+        const dp = Number(bi.delivery_pct);
+        if (!Number.isFinite(dp) || dp < 0 || dp > 1) {
+          invalidDividendDeliveryPctCount++;
+          const rec = ensureIssueRec_(bi.client_id);
+          if (rec) rec.invalidDividendDeliveryPctCount++;
+        }
+      }
+    }
+    const fy4Start = fy3EndByClientId.get(bi.client_id);
+    const biFy = String(bi.fy_start_ym || "").trim();
+    if (fy4Start && /^\d{4}-\d{2}$/.test(biFy) && biFy >= fy4Start) {
+      nFyBudgetItemsCount++;
+    }
+  }
+
+  let multiDividendClientsCount = 0;
+  for (const cnt of divCountByClient.values()) {
+    if (cnt > 1) multiDividendClientsCount++;
+  }
+
+  const issues = [...issuesByClient.values()].filter(
+    (r) => r.orphanContractorOutgoingFkCount > 0 || r.invalidDividendDeliveryPctCount > 0
+  );
+  const results = activeClients.map((c) => {
+    const rec = issuesByClient.get(c.id);
+    const diffs = [];
+    if (rec?.orphanContractorOutgoingFkCount > 0) {
+      diffs.push({
+        tab: "pulse_contractor_entries",
+        cell: "outgoing_item_id",
+        field: `orphan_fk (${rec.orphanContractorOutgoingFkCount})`,
+      });
+    }
+    if (rec?.invalidDividendDeliveryPctCount > 0) {
+      diffs.push({
+        tab: "dividends",
+        cell: "delivery_pct",
+        field: `out_of_range (${rec.invalidDividendDeliveryPctCount})`,
+      });
+    }
+    return {
+      clientName: c.client_name,
+      matched: diffs.length === 0,
+      mismatchCount: diffs.length,
+      totalMismatchCount: diffs.length,
+      sampleMismatches: diffs,
+    };
+  });
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    results,
+    summary: {
+      checkedClientsCount: activeClients.length,
+      multiDividendClientsCount,
+      unpinnedEmployeesCount,
+      unpinnedExpensesCount,
+      unpinnedBudgetItemsCount,
+      nFyBudgetItemsCount,
+      orphanContractorOutgoingFkCount,
+      invalidDividendDeliveryPctCount,
+    },
   };
 }

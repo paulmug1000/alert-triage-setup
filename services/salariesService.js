@@ -1620,8 +1620,8 @@ export async function saveSalaryActualsBatch({
     err.statusCode = 400;
     throw err;
   }
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
-    const err = new Error("Please provide between 1 and 50 employee actual entries.");
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 500) {
+    const err = new Error("Please provide between 1 and 500 employee actual entries.");
     err.statusCode = 400;
     throw err;
   }
@@ -2208,7 +2208,8 @@ export function findForecastOnlyEmployeesInMonth_({
     suggestedNextStartIso = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, "0")}-01`;
   }
 
-  for (let i = 0; i < 50; i++) {
+  const empLimit = Math.max(50, Array.isArray(employeesRows) ? employeesRows.length : 50);
+  for (let i = 0; i < empLimit; i++) {
     const empRow = employeesRows[i] || [];
     const name = String(empRow[0] || "").trim();
     if (!name || name.startsWith("Employee commissions (")) continue;

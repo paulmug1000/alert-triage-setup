@@ -1083,14 +1083,29 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let fallbackYear0Tab = null;
 
     if (useRelReads && sbCtx?.clientId) {
-      const [{ bundle, tabs }, series] = await Promise.all([
-        loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]),
-        (isGridRetired || forceMode !== "grid")
-          ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const canTrySeries = isGridRetired || forceMode !== "grid";
+      let series = null;
+      let kiCtx = null;
+      let bundle = null;
+      let tabs = {};
+      if (canTrySeries) {
+        [series, kiCtx] = await Promise.all([
+          loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null),
+          loadRelationalKeyInfoContext(sbCtx).catch(() => null),
+        ]);
+      }
+      if (!series) {
+        const finRes = await loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]);
+        bundle = finRes.bundle;
+        tabs = finRes.tabs || {};
+        if (!kiCtx && (tabs.Dashboard && tabs.Year0Data)) {
+          kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+        }
+      }
       if (series || (tabs.Dashboard && tabs.Year0Data)) {
-        const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+        if (!kiCtx) {
+          kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+        }
         usedRel = true;
         relPortalFlags = kiCtx?.portalFeatureFlags || null;
         relKeyInfoExtra = kiCtx?.tki?.key_info_extra || null;

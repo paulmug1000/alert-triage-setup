@@ -275,7 +275,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 3;
+export const DAG_VECTORS_VERSION = 4;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1729,8 +1729,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   const dv = unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors);
   const effectiveAllowPipelineOverflow =
     options.allowPipelineOverflow !== undefined ? Boolean(options.allowPipelineOverflow) : true;
+  const effectiveLegacyGpByPlRow49 =
+    options.useLegacyGpByPlRow49 !== undefined ? Boolean(options.useLegacyGpByPlRow49) : false;
   const canHydrateDag = Boolean(
     effectiveAllowPipelineOverflow === true &&
+      effectiveLegacyGpByPlRow49 === false &&
       requestedClosure &&
       !requestedClosure.isFull &&
       dv &&
@@ -2084,6 +2087,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       dashboardResult,
       tenantKeyInfo,
       gpByPlMeta,
+      useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
     });
   }
 
@@ -3574,6 +3578,7 @@ async function executeRecalculateClientPureRelational_({
   skipCommissionsSync = false,
   skipBudgetSalarySync = false,
   allowPipelineOverflow = true,
+  useLegacyGpByPlRow49 = false,
   readConcurrency = 8,
   writeConcurrency = 4,
 } = {}) {
@@ -3644,6 +3649,7 @@ async function executeRecalculateClientPureRelational_({
 
   const resolvedName = clientName || inputs.clientName;
   const effectiveAllowOverflow = persist ? true : Boolean(allowPipelineOverflow);
+  const effectiveLegacyGpByPlRow49 = persist ? false : Boolean(useLegacyGpByPlRow49);
   const result = runPureRelationalCalculation(inputs, {
     asOfDate,
     useStoredRollupDate,
@@ -3652,6 +3658,7 @@ async function executeRecalculateClientPureRelational_({
     forwardYearsAfterCurrent,
     dirtyDomains: effectiveDirtyDomains,
     allowPipelineOverflow: effectiveAllowOverflow,
+    useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 

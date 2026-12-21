@@ -19,6 +19,10 @@ import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { computeNbToFindKpis } from "../../utils/portalKeyDataKpis";
 import {
+  NB_FIELD_KEY_TO_LEGACY_ROW,
+  NB_LEGACY_ROW_TO_FIELD_KEY,
+  resolveNbSemanticFieldKey,
+  nbFieldKeyToLegacyRowNum,
   getNbMonthKey,
   parseNbAmount,
   formatNbCurrency,
@@ -41,12 +45,7 @@ import {
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { toast } from "../../utils/toastManager";
 
-const NB_ROW_KEY_TO_FIELD = {
-  3: "manual_revenue_targets",
-  5: "manual_direct_costs",
-  10: "total_income_targets",
-  25: "use_nb_flags",
-};
+const NB_ROW_KEY_TO_FIELD = NB_LEGACY_ROW_TO_FIELD_KEY;
 
 export default function PortalNBToFindView({
   clientName,
@@ -340,15 +339,16 @@ export default function PortalNBToFindView({
   const [entryModalNote, setEntryModalNote] = useState("");
   const [setYearModal, setSetYearModal] = useState({
     isOpen: false,
-    rowNum: 10,
+    fieldKey: "total_income_targets",
+    rowNum: NB_FIELD_KEY_TO_LEGACY_ROW.total_income_targets,
     rowLabel: "",
     mode: "monthly",
     amount: "",
     scope: "all",
   });
 
-  // Grid interaction state
-  const [activeEntry, setActiveEntry] = useState(null); // { rowNum, colIdx }
+  // Grid interaction state (semantic fieldKey primary; rowNum derived for legacy DOM/API compat)
+  const [activeEntry, setActiveEntry] = useState(null); // { fieldKey, rowNum, colIdx }
   const [inlineEditEntry, setInlineEditEntry] = useState(null);
   const [hoveredHandleEntry, setHoveredHandleEntry] = useState(null);
   const [dragState, setDragState] = useState(null);
@@ -401,8 +401,16 @@ export default function PortalNBToFindView({
   );
 
   const getMonthObjectsForRow = useCallback(
-    (rowNum) => {
-      const targetRow = rowNum === 3 ? fyRow3 : rowNum === 5 ? fyRow5 : rowNum === 10 ? fyRow10 : null;
+    (fieldKeyOrRowNum) => {
+      const fk = resolveNbSemanticFieldKey(fieldKeyOrRowNum);
+      const targetRow =
+        fk === "manual_revenue_targets"
+          ? fyRow3
+          : fk === "manual_direct_costs"
+            ? fyRow5
+            : fk === "total_income_targets"
+              ? fyRow10
+              : null;
       if (Array.isArray(targetRow?.months) && targetRow.months.length > 0) return targetRow.months;
       return (currentFy?.monthCols || []).map((m) => ({
         monthLabel: m.label,
@@ -681,7 +689,8 @@ export default function PortalNBToFindView({
 
   // Set for year plan + submit
   const setYearPlan = useMemo(() => {
-    const targetMonths = getMonthObjectsForRow(setYearModal.rowNum);
+    const activeFieldKey = resolveNbSemanticFieldKey(setYearModal.fieldKey || setYearModal.rowNum);
+    const targetMonths = getMonthObjectsForRow(activeFieldKey);
     return buildSetForYearPlan({
       months: targetMonths,
       activeFlags: monthActiveFlags,
@@ -695,16 +704,18 @@ export default function PortalNBToFindView({
 
   const handleApplySetForYear = useCallback(() => {
     if (!setYearPlan.valid || setYearPlan.updates.length === 0) return;
-    const isDcRow = setYearModal.rowNum === 5;
+    const activeFieldKey = resolveNbSemanticFieldKey(setYearModal.fieldKey || setYearModal.rowNum);
+    const resolvedRowNum = nbFieldKeyToLegacyRowNum(activeFieldKey) ?? setYearModal.rowNum;
+    const isDcRow = activeFieldKey === "manual_direct_costs";
     saveRowMonthlyBatch({
-      rowNum: setYearModal.rowNum,
+      rowNum: resolvedRowNum,
       updates: setYearPlan.updates,
       successMessage: isDcRow
         ? `Updated ${setYearPlan.targetCount} monthly ${dcTerm} amounts`
         : `Updated ${setYearPlan.targetCount} monthly targets`,
       closeSetYearModal: true,
     });
-  }, [setYearPlan, setYearModal.rowNum, saveRowMonthlyBatch, dcTerm]);
+  }, [setYearPlan, setYearModal.fieldKey, setYearModal.rowNum, saveRowMonthlyBatch, dcTerm]);
 
   // Visible editable rows for keyboard navigation
   const visibleEditableRowNums = useMemo(() => {
@@ -725,8 +736,10 @@ export default function PortalNBToFindView({
       const monthKey = getNbMonthKey(m, colIdx);
       const origNorm = normalizeCurrency(m.value);
       committedByKeyRef.current = false;
-      setActiveEntry({ rowNum, colIdx });
+      const fieldKey = resolveNbSemanticFieldKey(rowNum);
+      setActiveEntry({ fieldKey, rowNum, colIdx });
       setInlineEditEntry({
+        fieldKey,
         rowNum,
         colIdx,
         monthKey,
@@ -808,7 +821,11 @@ export default function PortalNBToFindView({
           coordDeltaCol
         );
         if (nextCoord) {
-          setActiveEntry({ rowNum: nextCoord.rowKey, colIdx: nextCoord.colIdx });
+          setActiveEntry({
+            fieldKey: resolveNbSemanticFieldKey(nextCoord.rowKey),
+            rowNum: nextCoord.rowKey,
+            colIdx: nextCoord.colIdx,
+          });
         }
       }
     },
@@ -874,7 +891,13 @@ export default function PortalNBToFindView({
           action.deltaRow,
           action.deltaCol
         );
-        if (next) setActiveEntry({ rowNum: next.rowKey, colIdx: next.colIdx });
+        if (next) {
+          setActiveEntry({
+            fieldKey: resolveNbSemanticFieldKey(next.rowKey),
+            rowNum: next.rowKey,
+            colIdx: next.colIdx,
+          });
+        }
       } else if (action.type === "start_edit") {
         e.preventDefault();
         startInlineNbCellEdit(activeEntry.rowNum, activeEntry.colIdx, {
@@ -938,7 +961,9 @@ export default function PortalNBToFindView({
       const src = months[colIdx];
       if (!src) return;
       const { displayValue } = normalizeNbDragSourceValue(src.value, currencySymbol, thousandsSeparator);
+      const fieldKey = resolveNbSemanticFieldKey(rowNum);
       const startState = {
+        fieldKey,
         rowNum,
         startIdx: colIdx,
         endIdx: colIdx,
@@ -1230,11 +1255,16 @@ export default function PortalNBToFindView({
     const cellKey = `${rowNum}:${mKey}`;
     const isPending = pendingEntries.has(cellKey);
     const isJustSaved = recentlySavedEntries.has(cellKey);
-    const isActive = Boolean(activeEntry && activeEntry.rowNum === rowNum && activeEntry.colIdx === idx);
-    const isEditingThis = Boolean(inlineEditEntry && inlineEditEntry.rowNum === rowNum && inlineEditEntry.colIdx === idx);
+    const fieldKey = resolveNbSemanticFieldKey(rowNum);
+    const isActive = Boolean(
+      activeEntry && (activeEntry.fieldKey ? activeEntry.fieldKey === fieldKey : activeEntry.rowNum === rowNum) && activeEntry.colIdx === idx
+    );
+    const isEditingThis = Boolean(
+      inlineEditEntry && (inlineEditEntry.fieldKey ? inlineEditEntry.fieldKey === fieldKey : inlineEditEntry.rowNum === rowNum) && inlineEditEntry.colIdx === idx
+    );
     const inDragPreview = Boolean(
       dragState &&
-        dragState.rowNum === rowNum &&
+        (dragState.fieldKey ? dragState.fieldKey === fieldKey : dragState.rowNum === rowNum) &&
         idx !== dragState.startIdx &&
         idx >= Math.min(dragState.startIdx, dragState.endIdx) &&
         idx <= Math.max(dragState.startIdx, dragState.endIdx)
@@ -1254,10 +1284,13 @@ export default function PortalNBToFindView({
         data-sum-key={!isEditingThis && !isNaN(parsedNum) ? `nb:${fyId}:${rowNum}:${mKey}` : undefined}
         data-sum-value={!isEditingThis && !isNaN(parsedNum) ? parsedNum : undefined}
         onMouseEnter={() => {
-          if (isEditableCell) setHoveredHandleEntry({ rowNum, colIdx: idx });
+          if (isEditableCell) setHoveredHandleEntry({ fieldKey, rowNum, colIdx: idx });
         }}
         onMouseLeave={() => {
-          if (hoveredHandleEntry?.rowNum === rowNum && hoveredHandleEntry?.colIdx === idx) {
+          if (
+            (hoveredHandleEntry?.fieldKey ? hoveredHandleEntry.fieldKey === fieldKey : hoveredHandleEntry?.rowNum === rowNum) &&
+            hoveredHandleEntry?.colIdx === idx
+          ) {
             setHoveredHandleEntry(null);
           }
         }}
@@ -1266,7 +1299,7 @@ export default function PortalNBToFindView({
           if (isActive && !isEditingThis) {
             startInlineNbCellEdit(rowNum, idx, { selectAllOnOpen: true });
           } else if (!isEditingThis) {
-            setActiveEntry({ rowNum, colIdx: idx });
+            setActiveEntry({ fieldKey, rowNum, colIdx: idx });
           }
         }}
         onDoubleClick={() => {
@@ -2023,7 +2056,8 @@ export default function PortalNBToFindView({
                               onClick={() =>
                                 setSetYearModal({
                                   isOpen: true,
-                                  rowNum: 10,
+                                  fieldKey: "total_income_targets",
+                                  rowNum: NB_FIELD_KEY_TO_LEGACY_ROW.total_income_targets,
                                   rowLabel: `Monthly ${modeTermLower} targets`,
                                   mode: "monthly",
                                   amount: "",
@@ -2146,7 +2180,8 @@ export default function PortalNBToFindView({
                             onClick={() =>
                               setSetYearModal({
                                 isOpen: true,
-                                rowNum: 3,
+                                fieldKey: "manual_revenue_targets",
+                                rowNum: NB_FIELD_KEY_TO_LEGACY_ROW.manual_revenue_targets,
                                 rowLabel: `New business to find (${modeTermLower})`,
                                 mode: "monthly",
                                 amount: "",
@@ -2268,7 +2303,8 @@ export default function PortalNBToFindView({
                                   onClick={() =>
                                     setSetYearModal({
                                       isOpen: true,
-                                      rowNum: 5,
+                                      fieldKey: "manual_direct_costs",
+                                      rowNum: NB_FIELD_KEY_TO_LEGACY_ROW.manual_direct_costs,
                                       rowLabel: `New business ${dcTerm}`,
                                       mode: "monthly",
                                       amount: "",

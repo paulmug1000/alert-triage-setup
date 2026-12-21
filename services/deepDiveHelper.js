@@ -1207,7 +1207,7 @@ export const DeepDiveEngine = {
         const amt = Math.round(rawAmt * applicablePct * 100) / 100;
         if (Math.abs(amt) > 0.01) {
           list.push({
-            name: d.name || "Dividends as salary",
+            name: d.name || d.label || "Dividends as salary",
             amount: amt,
             totalCost: rawAmt,
             pct: applicablePct,
@@ -1313,7 +1313,7 @@ export const CashDeepDiveEngine = {
         const ref = job[`inv${i}Ref`];
         const status = job[`inv${i}Status`];
         const isChild = job[`inv${i}IsChild`];
-        if (amt === undefined && sDate === undefined && ref === undefined && i > 50) break;
+        if (amt === undefined && sDate === undefined && ref === undefined && i > 500) break;
         if (amt || sDate || ref || status) {
           list.push({ amount: amt, sendDate: sDate, recDate: job[`inv${i}RecDate`], ref, status, isChild });
         }
@@ -1466,7 +1466,7 @@ export const CashDeepDiveEngine = {
         const items = [];
         for (let s = 1; ; s++) {
           const amt = j[`dirInv${s}Amount`];
-          if (amt === undefined && j[`dirInv${s}SendDate`] === undefined && j[`dirInv${s}Desc`] === undefined && s > 50) break;
+          if (amt === undefined && j[`dirInv${s}SendDate`] === undefined && j[`dirInv${s}Desc`] === undefined && s > 500) break;
           if (amt || j[`dirInv${s}SendDate`] || j[`dirInv${s}Desc`] || j[`dirInv${s}Ref`]) {
             items.push({
               amount: amt,
@@ -1488,7 +1488,7 @@ export const CashDeepDiveEngine = {
       const items = [];
       for (let s = 1; ; s++) {
         const amt = j[`inv${s}Amount`];
-        if (amt === undefined && j[`inv${s}SendDate`] === undefined && j[`inv${s}Ref`] === undefined && s > 50) break;
+        if (amt === undefined && j[`inv${s}SendDate`] === undefined && j[`inv${s}Ref`] === undefined && s > 500) break;
         if (amt || j[`inv${s}SendDate`] || j[`inv${s}Ref`]) {
           items.push({
             amount: amt,
@@ -2912,7 +2912,7 @@ export function buildDeepDiveData({
       const amt = Math.round(rawAmt * applicablePct * 100) / 100;
       if (amt > 0) {
         dividends.push({
-          name: d.name || "Dividends as salary",
+          name: d.name || d.label || "Dividends as salary",
           role: "",
           amount: amt,
           totalCost: rawAmt,

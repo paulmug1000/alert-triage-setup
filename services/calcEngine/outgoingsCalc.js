@@ -481,7 +481,14 @@ export function computeBudgetModel({
   const dcRows = [13, 14, 15, 16, 17];
   const incManualRows = [24, 25];
   const salaryItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 58 && Number(r.sheet_row_num) <= 112) || r.section === "salary" || r.section === "salaries"));
-  const divItem = itemsByRowNum.get(119) || (budgetItems || []).find((r) => r && (r.section === "dividend" || r.section === "dividends")) || null;
+  const divItems = (budgetItems || []).filter((r) => {
+    if (!r) return false;
+    const rn = Number(r.sheet_row_num);
+    const sec = String(r.section || "").trim().toLowerCase();
+    if (rn === 118 || rn === 120 || rn === 121 || rn === 122) return false;
+    return rn === 119 || sec === "dividend" || sec === "dividends";
+  });
+  const divItem = itemsByRowNum.get(119) || divItems[0] || null;
   const contr126to141 = (budgetItems || []).filter((r) => r && (r.section === "contractor" || r.section === "contractors" || (Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 141)));
   const makingUpItem142 = itemsByRowNum.get(142) || (budgetItems || []).find((r) => r && r.section === "making_up_cos") || null;
   const contrItem143 = itemsByRowNum.get(143) || null;
@@ -528,6 +535,7 @@ export function computeBudgetModel({
 
   const contr126Set = new Set(contr126to141);
   const salaryEntries = salaryItems.map((item) => ({ item, months: zerosN(totalMonths) }));
+  const dividendEntries = divItems.map((item) => ({ item, months: zerosN(totalMonths) }));
   const contractorEntries = contr126to141.map((item) => ({ item, months: zerosN(totalMonths) }));
   const hasSeparateContr143 = Boolean(contrItem143 && !contr126Set.has(contrItem143));
   const contr143Entry = hasSeparateContr143 ? { item: contrItem143, months: zerosN(totalMonths) } : null;
@@ -689,9 +697,11 @@ export function computeBudgetModel({
       typeof fyFrozen?.profitShareNone === "boolean"
         ? fyFrozen.profitShareNone
         : profitShareNone;
-    const fyDel119 = Number.isFinite(Number(fyFrozen?.dividendDeliveryPct))
+    const hasFrozenDivDel = Number.isFinite(Number(fyFrozen?.dividendDeliveryPct));
+    const frozenDivDel = hasFrozenDivDel
       ? Math.max(0, Math.min(1, Number(fyFrozen.dividendDeliveryPct)))
-      : del119;
+      : null;
+    const fyDel119 = hasFrozenDivDel ? frozenDivDel : del119;
     const fyDel142 = Number.isFinite(Number(fyFrozen?.makingUpCosDeliveryPct))
       ? Math.max(0, Math.min(1, Number(fyFrozen.makingUpCosDeliveryPct)))
       : del142;
@@ -1061,11 +1071,20 @@ export function computeBudgetModel({
     rows.R114[m] = r114;
     rows.R115[m] = isParityMonth && eaStep.eaClaimed > 0.0001 ? Math.round(eaStep.eaClaimed * 100) / 100 : "";
 
-    // Dividends R119
-    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
+    // Dividends R119 (Decision #2: sum all section='dividend' rows weighted by each row's delivery_pct)
+    let r119 = 0;
+    let r121 = 0;
+    for (let dIdx = 0; dIdx < divItems.length; dIdx++) {
+      const dItem = divItems[dIdx];
+      if (!itemMatchesFy_(dItem, curFyStartYm)) continue;
+      const dv = resolveMonthlyLineCell_(dItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
+      const dPct = hasFrozenDivDel ? fyDel119 : toNumOrZero(dItem?.delivery_pct ?? 0.5);
+      dividendEntries[dIdx].months[m] = dv;
+      r119 += dv;
+      r121 += dv * dPct;
+    }
     rows.R119[m] = r119;
-    const r121 = r119 * fyDel119;
-    const r122Val = r119 * (1 - fyDel119);
+    const r122Val = r119 - r121;
     rows.R121[m] = r121;
     rows.R122[m] = useGpNo ? "" : r122Val;
 
@@ -1317,8 +1336,26 @@ export function computeBudgetModel({
         ? { del: eaDelArr.map(round2_), nonDel: eaNonDelArr.map(round2_) }
         : null,
     dividends: hasAnyNonZero_(rows.R119)
-      ? { name: "Dividends as salary", delPct: del119, months: rows.R119.map(round2_) }
+      ? {
+          name:
+            divItems.length === 1
+              ? String(divItems[0]?.name || "").trim() || "Dividends as salary"
+              : "Dividends as salary",
+          delPct: (() => {
+            const tot = rows.R119.reduce((s, v) => s + toNumOrZero(v), 0);
+            const totDel = rows.R121.reduce((s, v) => s + toNumOrZero(v), 0);
+            return Math.abs(tot) > 1e-9 ? round2_(totDel / tot) : del119;
+          })(),
+          months: rows.R119.map(round2_),
+        }
       : null,
+    dividendRows: dividendEntries
+      .filter((e) => hasAnyNonZero_(e.months))
+      .map((e) => ({
+        name: String(e.item?.name || "").trim() || "Dividends as salary",
+        delPct: toNumOrZero(e.item?.delivery_pct ?? 0.5),
+        months: e.months.map(round2_),
+      })),
     contractors: contractorEntries
       .filter((e) => hasAnyNonZero_(e.months))
       .map((e) => ({
@@ -1774,6 +1811,7 @@ export function computeOutgoingsRollups({
   }
   const contractors12_110 = [];
   const expenses125_224 = [];
+  const dividendItems = [];
   let row111Item = null;
   let row112Item = null;
   let row118Item = null;
@@ -1787,8 +1825,18 @@ export function computeOutgoingsRollups({
     if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
     if (rn === 111 || (sec === "making_up_cos" && rn !== 112)) row111Item = it;
     else if (rn === 112) row112Item = it;
-    else if (rn === 118 || ((sec === "dividend" || sec === "dividends") && (it.sheet_row_num == null || rn === 118))) row118Item = it;
-    else if (rn === 238) row238Item = it;
+    else if (
+      rn === 118 ||
+      (((sec === "dividend" || sec === "dividends") &&
+        rn !== 117 &&
+        rn !== 120 &&
+        rn !== 121 &&
+        rn !== 122 &&
+        rn !== 123))
+    ) {
+      dividendItems.push(it);
+      if (rn === 118 || !row118Item) row118Item = it;
+    } else if (rn === 238) row238Item = it;
     else if (sec === "contractor" || sec === "contractors") contractors12_110.push(it);
     else if ((sec === "expense" || sec === "expenses") && rn !== 225 && rn !== 226) expenses125_224.push(it);
     else if (!sec) {
@@ -1804,6 +1852,9 @@ export function computeOutgoingsRollups({
       (outgoingItems || []).find(
         (r) => r && r.section === "dividend" && (r.sheet_row_num == null || Number(r.sheet_row_num) === 118)
       ) || null;
+  }
+  if (dividendItems.length === 0 && row118Item) {
+    dividendItems.push(row118Item);
   }
 
   const a112 = toNumOrZero(row112Item?.raw_scalars?.["0"] ?? row112Item?.name ?? 0);
@@ -1896,6 +1947,26 @@ export function computeOutgoingsRollups({
 
   const resolvedContr12_110 = resolveListVectors(contractors12_110);
   const resolvedExp125_224 = resolveListVectors(expenses125_224);
+  const resolvedDividends = dividendItems.map((it) => {
+    const vals = zerosN(totalMonths);
+    for (let m = 0; m < totalMonths; m++) {
+      vals[m] = resolveMonthlyLineCell_(it, m, months[m]?.ym || "", {
+        semanticCtx: outgoingsSemanticCtx,
+        windowOffsetMonths,
+      }).value;
+    }
+    const parsedSheetRow = Number(it?.sheet_row_num);
+    return {
+      item: it,
+      sheetRowNum:
+        it?.sheet_row_num != null && Number.isInteger(parsedSheetRow) && parsedSheetRow > 0
+          ? parsedSheetRow
+          : null,
+      name: String(it?.name || ""),
+      delPct: toNumOrZero(it?.delivery_pct ?? 0.5),
+      vals,
+    };
+  });
 
   const nonOpInByMonth = outgoingsExtraMeta?.nonOpIncomeByMonth || zerosN(totalMonths);
   const nonOpOutByMonth = outgoingsExtraMeta?.nonOpExpenseByMonth || zerosN(totalMonths);
@@ -1915,6 +1986,10 @@ export function computeOutgoingsRollups({
     if (re.sheetRowNum !== null) rowValuesBySheetNum.set(re.sheetRowNum, re.vals);
     if (re.item?.id) rowValuesByItemId.set(re.item.id, re.vals);
   }
+  for (const rd of resolvedDividends) {
+    if (rd.sheetRowNum !== null) rowValuesBySheetNum.set(rd.sheetRowNum, rd.vals);
+    if (rd.item?.id) rowValuesByItemId.set(rd.item.id, rd.vals);
+  }
 
   const salRollups = salariesResult?.monthlyRollups || [];
 
@@ -1929,6 +2004,8 @@ export function computeOutgoingsRollups({
   const R114 = blanksN(totalMonths);
   const R116 = a112 === 0 ? blanksN(totalMonths) : zerosN(totalMonths);
   const R118 = zerosN(totalMonths);
+  const divDelByMonth = zerosN(totalMonths);
+  const divNonDelByMonth = zerosN(totalMonths);
   const R120 = zerosN(totalMonths);
   const R121 = blanksN(totalMonths);
   const R122 = zerosN(totalMonths);
@@ -2054,10 +2131,19 @@ export function computeOutgoingsRollups({
     const perfR18 = confDc + pipeDc + nb23;
     R9[m] = isIncome ? 0 : (isContrDC ? perfR18 : 0);
 
-    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym, { semanticCtx: outgoingsSemanticCtx, windowOffsetMonths }).value : 0;
+    let r118 = 0;
+    let divDelTotal = 0;
+    for (const rd of resolvedDividends) {
+      const dv = toNumOrZero(rd.vals[m]);
+      r118 += dv;
+      divDelTotal += dv * rd.delPct;
+    }
+    const divNonDelTotal = r118 - divDelTotal;
+    divDelByMonth[m] = divDelTotal;
+    divNonDelByMonth[m] = divNonDelTotal;
     R118[m] = r118;
-    R120[m] = useGpNo ? r118 : r118 * del118;
-    R121[m] = useGpNo ? "" : r118 * (1 - del118);
+    R120[m] = useGpNo ? r118 : divDelTotal;
+    R121[m] = useGpNo ? "" : divNonDelTotal;
 
     // Recharged expenses & Other expenses R225..R228 (`recoveryRow226ByMonth` is already negated)
     const r226 = toNumOrZero(rechargedByMonth[m]);
@@ -2131,7 +2217,7 @@ export function computeOutgoingsRollups({
       let next111 = 0;
       if (makingUpActive) {
         const raw111 =
-          dashR9 * a112 - dashR13 - dashR14 - r6 - R9[m] - next235 - cDel - r118 * del118;
+          dashR9 * a112 - dashR13 - dashR14 - r6 - R9[m] - next235 - cDel - divDelTotal;
         next111 = raw111 < 0 ? 0 : raw111;
       }
 
@@ -2158,11 +2244,11 @@ export function computeOutgoingsRollups({
     R236[m] = r236Val;
 
     R122[m] = useGpNo ? r6 + R9[m] + r113Val + r118 + (profitShareNone ? 0 : r234Val) : r6 + R9[m] + r113Val + R120[m] + r235Val;
-    R123[m] = useGpNo ? "" : r7Num + r114Val + r118 * (1 - del118) + r236Val;
+    R123[m] = useGpNo ? "" : r7Num + r114Val + divNonDelTotal + r236Val;
 
     // Verbatim Outgoings!R237 & Outgoings!R245 / R116 (confirmed only)
     const confDcExpr = isIncome ? dashR13 : confDc + (isContrDC ? dashR13 : dashR14);
-    const innerBase = dashR4 * a112 - confDcExpr - r6 - cDel - r118 * del118;
+    const innerBase = dashR4 * a112 - confDcExpr - r6 - cDel - divDelTotal;
     const innerPos = innerBase < 0 ? 0 : innerBase;
     const confProfit = dashR4 - confDcExpr - dashR24 - r6 - r7Num - cDel - cNonDel - r118 - innerPos;
 
@@ -2388,6 +2474,9 @@ export function computeOutgoingsRollups({
     row111PayTiming,
     row111InvTiming,
     del118,
+    divDelByMonth,
+    divNonDelByMonth,
+    dividendItemsCount: dividendItems.length,
     rechargedDelPct,
   };
 }

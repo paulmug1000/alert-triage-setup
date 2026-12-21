@@ -321,7 +321,7 @@ export default async function handler(req, res) {
       if (!orderedSheetRows && !orderedBudgetItemUuids) {
         return res.status(400).json({
           success: false,
-          error: "orderedBudgetItemUuids or orderedSheetRows must contain between 2 and 103 expense rows.",
+          error: "orderedBudgetItemUuids or orderedSheetRows must contain at least 2 expense rows.",
         });
       }
       if (orderedSheetRows && (orderedSheetRows.length < 2 || orderedSheetRows.length > 103)) {
@@ -330,10 +330,10 @@ export default async function handler(req, res) {
           error: "orderedSheetRows must contain between 2 and 103 expense rows.",
         });
       }
-      if (orderedBudgetItemUuids && (orderedBudgetItemUuids.length < 2 || orderedBudgetItemUuids.length > 103)) {
+      if (orderedBudgetItemUuids && (orderedBudgetItemUuids.length < 2 || orderedBudgetItemUuids.length > 500)) {
         return res.status(400).json({
           success: false,
-          error: "orderedBudgetItemUuids must contain between 2 and 103 expense rows.",
+          error: "orderedBudgetItemUuids must contain between 2 and 500 expense rows.",
         });
       }
       const result = await reorderBudgetExpenseRows({
@@ -355,7 +355,7 @@ export default async function handler(req, res) {
       if (!orderedSheetRows && !orderedBudgetItemUuids) {
         return res.status(400).json({
           success: false,
-          error: "orderedBudgetItemUuids or orderedSheetRows must contain between 2 and 55 salary rows.",
+          error: "orderedBudgetItemUuids or orderedSheetRows must contain at least 2 salary rows.",
         });
       }
       if (orderedSheetRows && (orderedSheetRows.length < 2 || orderedSheetRows.length > 55)) {
@@ -364,10 +364,10 @@ export default async function handler(req, res) {
           error: "orderedSheetRows must contain between 2 and 55 salary rows.",
         });
       }
-      if (orderedBudgetItemUuids && (orderedBudgetItemUuids.length < 2 || orderedBudgetItemUuids.length > 55)) {
+      if (orderedBudgetItemUuids && (orderedBudgetItemUuids.length < 2 || orderedBudgetItemUuids.length > 500)) {
         return res.status(400).json({
           success: false,
-          error: "orderedBudgetItemUuids must contain between 2 and 55 salary rows.",
+          error: "orderedBudgetItemUuids must contain between 2 and 500 salary rows.",
         });
       }
       const result = await reorderBudgetSalaryRows({

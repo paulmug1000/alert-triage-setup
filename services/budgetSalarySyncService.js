@@ -550,11 +550,7 @@ export async function syncBudgetFySalariesFromLive({
     return true;
   });
 
-  if (liveEmployeesRaw.length > 55) {
-    throw new Error(`Budget supports up to 55 employees per FY (Live Salaries has ${liveEmployeesRaw.length}).`);
-  }
-
-  // Match against existing Budget salary rows for `resolvedFyYm` to preserve IDs where names match
+  // Decision / Stage 4C: lift 55-employee hard cap; rows 0..54 get pinned sheet_row_num 58..112, 55+ are unpinned (null)
   const existingBudSalaryRows = budRows.filter(
     (r) =>
       r &&
@@ -576,7 +572,8 @@ export async function syncBudgetFySalariesFromLive({
 
   for (let i = 0; i < liveEmployeesRaw.length; i++) {
     const liveEmp = liveEmployeesRaw[i];
-    const rowNum = 58 + i;
+    const rowNum = i < 55 ? 58 + i : null;
+    const sortOrder = 58 + i;
     const existing = takeExistingMatch(liveEmp.employee_name);
     const budgetItemId = existing?.id || crypto.randomUUID();
     const rawScalars =
@@ -616,7 +613,7 @@ export async function syncBudgetFySalariesFromLive({
     rawScalars._fte = fte;
     rawScalars._pensionOptIn = pensionOptIn;
 
-    const r0 = rowNum - 1;
+    const r0 = rowNum !== null ? rowNum - 1 : 57;
     applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, cleanName);
     applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, equivSalary);
     applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Budget", r0, 2, startFormatted);
@@ -649,7 +646,7 @@ export async function syncBudgetFySalariesFromLive({
 
     const patch = {
       section: "salary",
-      sort_order: rowNum,
+      sort_order: sortOrder,
       sheet_row_num: rowNum,
       fy_start_ym: resolvedFyYm,
       name: stripSheetTextEscape(cleanName),
@@ -723,26 +720,50 @@ export async function syncBudgetFySalariesFromLive({
     if (failed) throw new Error(`Failed updating synced budget salary rows: ${failed.message}`);
   }
 
-  // 2. Sync Dividends (`Outgoings` row 118 -> `Budget` row 119 for `resolvedFyYm`)
-  const liveDivList = Array.isArray(divOutRes?.data) ? divOutRes.data : [];
-  const liveDivRow =
-    liveDivList.find((r) => Number(r?.sheet_row_num) === 118) ||
-    liveDivList.find((r) => String(r?.section || "").toLowerCase().startsWith("dividend")) ||
-    null;
-  const budDivRow =
-    budRows.find((r) => Number(r?.sheet_row_num) === 119) ||
-    budRows.find((r) => String(r?.section || "").toLowerCase().startsWith("dividend")) ||
-    null;
+  // 2. Sync ALL Dividends (`Outgoings` section='dividend' -> `Budget` section='dividend' for `resolvedFyYm`)
+  // Row 118 -> pinned row 119; any additional dividend rows -> unpinned (`sheet_row_num: null`).
+  const liveDivList = (Array.isArray(divOutRes?.data) ? divOutRes.data : []).filter((r) => {
+    if (!r) return false;
+    const rn = Number(r?.sheet_row_num);
+    if (rn === 117 || rn === 120 || rn === 121 || rn === 122 || rn === 123) return false;
+    return rn === 118 || String(r?.section || "").toLowerCase().startsWith("dividend");
+  });
+  liveDivList.sort((a, b) => {
+    const ra = Number(a?.sheet_row_num) === 118 ? 0 : 1;
+    const rb = Number(b?.sheet_row_num) === 118 ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    return (Number(a?.sort_order) || 0) - (Number(b?.sort_order) || 0);
+  });
+  const budDivRows = budRows.filter((r) => {
+    if (!r) return false;
+    const rn = Number(r?.sheet_row_num);
+    if (rn === 118 || rn === 120 || rn === 121 || rn === 122) return false;
+    return rn === 119 || String(r?.section || "").toLowerCase().startsWith("dividend");
+  });
+  const unmatchedBudDivs = [...budDivRows];
+  const takeBudDivMatch_ = (liveDiv, idx) => {
+    if (idx === 0) {
+      const pIdx = unmatchedBudDivs.findIndex((b) => Number(b?.sheet_row_num) === 119);
+      if (pIdx !== -1) return unmatchedBudDivs.splice(pIdx, 1)[0];
+    }
+    const norm = normalizeBudgetCategoryName(liveDiv?.name || "");
+    if (norm) {
+      const nIdx = unmatchedBudDivs.findIndex((b) => normalizeBudgetCategoryName(b?.name || "") === norm);
+      if (nIdx !== -1) return unmatchedBudDivs.splice(nIdx, 1)[0];
+    }
+    return unmatchedBudDivs.length > 0 ? unmatchedBudDivs.shift() : null;
+  };
 
-  if (liveDivRow || budDivRow) {
-    const liveDivColMap = liveDivRow
-      ? resolveSemanticMonthlyColMap_(
-          liveDivRow,
-          "monthly_ym_amounts",
-          "monthly_amounts",
-          ymLookups?.Outgoings?.ymToCol
-        )
-      : {};
+  for (let dIdx = 0; dIdx < liveDivList.length; dIdx++) {
+    const liveDivRow = liveDivList[dIdx];
+    const budDivRow = takeBudDivMatch_(liveDivRow, dIdx);
+    const targetSheetRow = dIdx === 0 ? 119 : null;
+    const liveDivColMap = resolveSemanticMonthlyColMap_(
+      liveDivRow,
+      "monthly_ym_amounts",
+      "monthly_amounts",
+      ymLookups?.Outgoings?.ymToCol
+    );
     const budDivColMap = budDivRow
       ? resolveSemanticMonthlyColMap_(
           budDivRow,
@@ -752,34 +773,42 @@ export async function syncBudgetFySalariesFromLive({
         )
       : {};
     const nextBudDivColMap = { ...budDivColMap };
+    const extraYmValues = {};
     for (let m = 0; m < 12; m++) {
       const ym = monthYms[m];
       const outCol = ym && ymLookups?.Outgoings?.ymToCol?.get(ym);
       const val =
-        liveDivRow && ym && liveDivRow.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(liveDivRow.monthly_ym_amounts, ym)
+        ym && liveDivRow.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(liveDivRow.monthly_ym_amounts, ym)
           ? parseNumericOrDefault_(liveDivRow.monthly_ym_amounts[ym], 0)
           : outCol
             ? parseNumericOrDefault_(liveDivColMap[String(outCol)], 0)
             : 0;
-      nextBudDivColMap[String(monthCols[m])] = round2(val);
+      const mc = monthCols[m];
+      if (Number.isInteger(mc) && mc >= 0) nextBudDivColMap[String(mc)] = round2(val);
+      if (ym) extraYmValues[ym] = round2(val);
     }
-    const nextBudDivYmMap = mergePreservedOutOfWindowYmMap_(
-      budDivRow?.monthly_ym_values,
-      convertColMapToYmMap(nextBudDivColMap, ymLookups.Budget.colToYm),
-      ymLookups.Budget.ymToCol
-    );
-    const liveDivDel = liveDivRow ? Math.max(0, Math.min(1, parseDeliveryFraction_(liveDivRow.delivery_pct, 0.5))) : 0.5;
+    const nextBudDivYmMap = {
+      ...mergePreservedOutOfWindowYmMap_(
+        budDivRow?.monthly_ym_values,
+        convertColMapToYmMap(nextBudDivColMap, ymLookups.Budget.colToYm),
+        ymLookups.Budget.ymToCol
+      ),
+      ...extraYmValues,
+    };
+    const liveDivDel = Math.max(0, Math.min(1, parseDeliveryFraction_(liveDivRow.delivery_pct, 0.5)));
     const divScalars =
       budDivRow?.raw_scalars && typeof budDivRow.raw_scalars === "object" ? { ...budDivRow.raw_scalars } : {};
     const divFormulas =
       budDivRow?.custom_formulas && typeof budDivRow.custom_formulas === "object" ? { ...budDivRow.custom_formulas } : {};
-    divScalars["0"] = budDivRow?.name || "Dividends as salary";
+    const divName = String(liveDivRow?.name || budDivRow?.name || "Dividends as salary").trim() || "Dividends as salary";
+    divScalars["0"] = divName;
     divScalars["4"] = `${round2(liveDivDel * 100)}%`;
 
     if (budDivRow?.id) {
       const { error: divUpdErr } = await adminSb
         .from("pulse_budget_items")
         .update({
+          name: divName,
           delivery_pct: liveDivDel,
           raw_scalars: divScalars,
           monthly_values: nextBudDivColMap,
@@ -795,10 +824,10 @@ export async function syncBudgetFySalariesFromLive({
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName || "",
         section: "dividend",
-        sort_order: 119,
-        sheet_row_num: 119,
+        sort_order: 119 + dIdx,
+        sheet_row_num: targetSheetRow,
         fy_start_ym: null,
-        name: "Dividends as salary",
+        name: divName,
         equiv_salary: 0,
         delivery_pct: liveDivDel,
         making_up_cos_pct: 0,

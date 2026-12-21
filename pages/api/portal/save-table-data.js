@@ -9,6 +9,7 @@ import { assertTrustedOrigin, sanitizeSpreadsheetTerms, normalizeLocalizedNumeri
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { saveTableDataDirect, commitTableDataBatchDirect } from "../../../services/relationalWorkspaceService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 
 function colIdxToLetter_(idx) {
@@ -86,19 +87,30 @@ export default async function handler(req, res) {
   }
 
   let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   let verifiedClientName = "";
   let cleanClientSheetId = "";
 
   try {
-    sheets = await getSheetsClient();
-
-    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
-    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() strictly to non-Supabase fallback
+    let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+      const sheetsClient = await ensureSheets();
+      auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId,
+        clientName,
+        sheets: sheetsClient,
+      });
+    }
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -566,8 +578,9 @@ export default async function handler(req, res) {
     }
 
     if (!directRes?.handled && hasUpdates) {
+      const sheetsForLegacy = await ensureSheets();
       await withRetry(() =>
-        sheets.spreadsheets.values.batchUpdate({
+        sheetsForLegacy.spreadsheets.values.batchUpdate({
           spreadsheetId: cleanClientSheetId,
           _deferBackgroundRecompute: true,
           requestBody: {

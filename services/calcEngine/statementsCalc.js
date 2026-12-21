@@ -851,6 +851,7 @@ export function computeGpByPl({
   dashboardResult,
   tenantKeyInfo = {},
   gpByPlMeta = {},
+  useLegacyGpByPlRow49 = false,
 } = {}) {
   const totalMonths = outgoingsResult?.R6?.length || calcsRollups.length || 36;
   const fyCount = Math.max(1, Math.floor(totalMonths / 12));
@@ -899,11 +900,15 @@ export function computeGpByPl({
     const v5 = toNumOrZero(outgoingsResult?.R6?.[m]);
     const v10 = v5 - (salAlloc[0][m] + salAlloc[1][m] + salAlloc[2][m] + salAlloc[3][m]);
 
-    const v201 = toNumOrZero(outgoingsResult?.R118?.[m]) * del118;
+    const v201 = Array.isArray(outgoingsResult?.divDelByMonth)
+      ? toNumOrZero(outgoingsResult.divDelByMonth[m])
+      : toNumOrZero(outgoingsResult?.R118?.[m]) * del118;
     const v12 = v201;
     const v17 = v12 - (divAlloc[0][m] + divAlloc[1][m] + divAlloc[2][m] + divAlloc[3][m]);
 
-    const v19 = toNumOrZero(r49Values[m]);
+    const v19 = useLegacyGpByPlRow49
+      ? toNumOrZero(r49Values[m])
+      : toNumOrZero(outgoingsResult?.R113?.[m]);
     const v24 = v19 - (contrAlloc[0][m] + contrAlloc[1][m] + contrAlloc[2][m] + contrAlloc[3][m]);
 
     const v26 = v5 + v12 + v19;

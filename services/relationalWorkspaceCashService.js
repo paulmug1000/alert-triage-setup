@@ -1098,7 +1098,8 @@ export async function saveCashBankBreakdownDirect({
     }
   }
   const targetColIdx = byMonthKey.get(cleanMonth) ?? -1;
-  if (targetColIdx < 1 || targetColIdx > 36) {
+  const isOutOfWindowYm = targetColIdx < 1 || targetColIdx > 36;
+  if (isOutOfWindowYm && !/^\d{4}-\d{2}$/.test(cleanMonth)) {
     throw new Error(`Month "${cleanMonth}" was not found on the Cash tab.`);
   }
 
@@ -1110,19 +1111,21 @@ export async function saveCashBankBreakdownDirect({
 
   const cleanAccounts = sanitizeBreakdownAccounts(accounts);
   const shouldClear = Boolean(clear) || cleanAccounts.length === 0;
-  const colLetter = colIdxToLetter_(targetColIdx);
+  const colLetter = !isOutOfWindowYm ? colIdxToLetter_(targetColIdx) : "";
 
   if (shouldClear) {
-    const clearCashRes = await saveCashBatchDirect({
-      clientName: sbCtx.clientName,
-      clientSheetId,
-      updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: "" }],
-      cellNotes: [],
-      isAdmin: true,
-      confirmFormulaOverride: true,
-      preserveBankBreakdown: true,
-    });
-    if (clearCashRes?.handled && !clearCashRes.success) return clearCashRes;
+    if (!isOutOfWindowYm) {
+      const clearCashRes = await saveCashBatchDirect({
+        clientName: sbCtx.clientName,
+        clientSheetId,
+        updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: "" }],
+        cellNotes: [],
+        isAdmin: true,
+        confirmFormulaOverride: true,
+        preserveBankBreakdown: true,
+      });
+      if (clearCashRes?.handled && !clearCashRes.success) return clearCashRes;
+    }
     await deleteClientCashBankBreakdownMonth({
       clientName: sbCtx.clientName,
       monthKey: cleanMonth,
@@ -1172,16 +1175,18 @@ export async function saveCashBankBreakdownDirect({
   const sheetCellValue = buildRow36FormulaFromAccounts(splitRes.allAccounts, {
     excludeTaxReserve: isTransfersMode,
   });
-  const saveCashRes = await saveCashBatchDirect({
-    clientName: sbCtx.clientName,
-    clientSheetId,
-    updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: sheetCellValue }],
-    cellNotes: [],
-    isAdmin: true,
-    confirmFormulaOverride: true,
-    preserveBankBreakdown: true,
-  });
-  if (saveCashRes?.handled && !saveCashRes.success) return saveCashRes;
+  if (!isOutOfWindowYm) {
+    const saveCashRes = await saveCashBatchDirect({
+      clientName: sbCtx.clientName,
+      clientSheetId,
+      updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: sheetCellValue }],
+      cellNotes: [],
+      isAdmin: true,
+      confirmFormulaOverride: true,
+      preserveBankBreakdown: true,
+    });
+    if (saveCashRes?.handled && !saveCashRes.success) return saveCashRes;
+  }
 
   const savedEntry = await saveClientCashBankBreakdownMonth({
     clientName: sbCtx.clientName,
@@ -1198,7 +1203,7 @@ export async function saveCashBankBreakdownDirect({
     success: true,
     cleared: false,
     monthKey: cleanMonth,
-    colIdx: targetColIdx,
+    colIdx: isOutOfWindowYm ? null : targetColIdx,
     total,
     numericValue: total,
     formattedValue: universalFormatMoney(total, 0, currencySymbol, ","),
@@ -1313,31 +1318,35 @@ export async function saveCashCellNoteDirect({
           : NaN;
   }
 
+  const cleanMonthKey = /^\d{4}-\d{2}$/.test(String(monthKey || "").trim()) ? String(monthKey).trim() : "";
   if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 100) {
     throw new Error("Invalid Cash row index: must be an integer between 1 and 100.");
   }
-  if (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 40) {
+  const isOutOfWindowSemanticYm = Boolean(cleanMonthKey && (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 36));
+  if (!isOutOfWindowSemanticYm && (!Number.isInteger(finalColIdx) || finalColIdx < 1 || finalColIdx > 40)) {
     throw new Error("Notes can only be added between Column B and Column AO (column index 1 to 40).");
   }
-  // `pulse_cash_adjustments` covers rows 1..80, cols 1..36; fallback to grid if outside
-  if (rowNum > 80 || finalColIdx > 36) return { handled: false };
+  // `pulse_cash_adjustments` covers rows 1..80, cols 1..36, plus FY4+ semantic `period_ym` with `sheet_col_idx: null`
+  if (rowNum > 80 || (!isOutOfWindowSemanticYm && finalColIdx > 36)) return { handled: false };
 
-  const finalColLetter = colIdxToLetter_(finalColIdx);
+  const resolvedColIdx = isOutOfWindowSemanticYm ? null : finalColIdx;
+  const finalColLetter = resolvedColIdx ? colIdxToLetter_(resolvedColIdx) : "";
   const cleanNote = String(note ?? "");
   await saveCashBatchDirect({
     clientName: sbCtx.clientName,
     clientSheetId,
     updates: [],
-    cellNotes: [{ sheetRow: rowNum, colIdx: finalColIdx, colLetter: finalColLetter, lineKey, monthKey, note: cleanNote }],
+    cellNotes: [{ sheetRow: rowNum, colIdx: resolvedColIdx, colLetter: finalColLetter, lineKey, monthKey: cleanMonthKey || monthKey, note: cleanNote }],
     isAdmin: true,
   });
 
   return {
     handled: true,
     success: true,
-    cellRef: `${finalColLetter}${rowNum}`,
+    cellRef: finalColLetter ? `${finalColLetter}${rowNum}` : `${cleanMonthKey}:R${rowNum}`,
     sheetRow: rowNum,
-    colIdx: finalColIdx,
+    colIdx: resolvedColIdx,
+    monthKey: cleanMonthKey || monthKey || "",
     note: cleanNote,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,

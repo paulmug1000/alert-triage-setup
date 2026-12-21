@@ -407,28 +407,44 @@ async function run() {
         if (!cmp.ok) {
           const storedDagV = Number(inputs?._dagState?.domain_vectors?.v) || 0;
           const overflowJobs = result?.meta?.pipelineBridgeOverflowJobs || [];
-          let verifiedPreCutover3Slot = false;
-          if (storedDagV < DAG_VECTORS_VERSION && overflowJobs.length > 0) {
-            const res3Slot = runPureRelationalCalculation(inputs, {
+          let verifiedPreCutoverBaseline = false;
+          if (storedDagV < DAG_VECTORS_VERSION) {
+            const useLegacy3Slot = storedDagV < 3 && overflowJobs.length > 0;
+            const useLegacyGpRow49 = storedDagV < 4;
+            const resBaseline = runPureRelationalCalculation(inputs, {
               useStoredRollupDate: true,
-              allowPipelineOverflow: false,
+              allowPipelineOverflow: !useLegacy3Slot,
+              useLegacyGpByPlRow49: useLegacyGpRow49,
             });
-            const cmp3Slot = comparePureRelationalWithStored({ inputs, result: res3Slot, tolerance: 0.01 });
-            const res1NPass2 = runPureRelationalCalculation(inputs, {
+            const cmpBaseline = comparePureRelationalWithStored({
+              inputs,
+              result: resBaseline,
+              tolerance: 0.01,
+            });
+            const resFreshPass2 = runPureRelationalCalculation(inputs, {
               useStoredRollupDate: true,
               allowPipelineOverflow: true,
+              useLegacyGpByPlRow49: false,
             });
-            const deterministic1N =
-              JSON.stringify(result.vatResult?.rows) === JSON.stringify(res1NPass2.vatResult?.rows) &&
-              JSON.stringify(result.cashResult?.rows) === JSON.stringify(res1NPass2.cashResult?.rows);
-            if (cmp3Slot.ok && deterministic1N) {
-              verifiedPreCutover3Slot = true;
+            const deterministicFresh =
+              JSON.stringify(result.vatResult?.rows) === JSON.stringify(resFreshPass2.vatResult?.rows) &&
+              JSON.stringify(result.cashResult?.rows) === JSON.stringify(resFreshPass2.cashResult?.rows) &&
+              JSON.stringify(result.gpByPlResult?.rows) === JSON.stringify(resFreshPass2.gpByPlResult?.rows);
+            if (cmpBaseline.ok && deterministicFresh) {
+              verifiedPreCutoverBaseline = true;
+              const notes = [];
+              if (useLegacy3Slot) {
+                notes.push(`${overflowJobs.length} Pipeline >3 job(s) ready for Decision #1 1:N recalc`);
+              }
+              if (useLegacyGpRow49) {
+                notes.push(`GPbyPL R19 ready for Decision #3 (R113) recalc`);
+              }
               console.log(
-                `   ℹ️ [L8] ${c.client_name}: pre-cutover stored snapshot (dv.v=${storedDagV}) matches 3-slot baseline (0 drift); ${cmp.diffCount} cell(s) across ${overflowJobs.length} Pipeline >3 job(s) ready for Decision #1 1:N recalculation.`
+                `   ℹ️ [L8] ${c.client_name}: pre-cutover stored snapshot (dv.v=${storedDagV}) matches legacy baseline (0 drift); ${cmp.diffCount} cell(s) (${notes.join("; ")}).`
               );
             }
           }
-          if (!verifiedPreCutover3Slot) {
+          if (!verifiedPreCutoverBaseline) {
             const first = cmp.diffs[0];
             bad.push(
               `${c.client_name}: ${cmp.diffCount} cell drift(s) (first=${first.tab}!R${first.rowNum}@${first.period} exp=${first.expected} act=${first.actual})`

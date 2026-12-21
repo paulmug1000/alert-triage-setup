@@ -1665,13 +1665,22 @@ export async function handleUpdateCellNote(req, res, sheets) {
     Confirmed: { minRow: 2, maxRow: 5000, minCol: 0, maxCol: 100 },
     Pipeline: { minRow: 2, maxRow: 5000, minCol: 0, maxCol: 100 },
   };
+  const hasSemanticEntityNote = Boolean(
+    (req.body?.outgoingItemUuid ||
+      req.body?.budgetItemUuid ||
+      req.body?.employeeUuid ||
+      jobUuid) &&
+      (/^\d{4}-\d{2}$/.test(String(req.body?.periodYm || req.body?.monthKey || "").trim()) ||
+        Boolean(req.body?.fieldKey || req.body?.lineKey))
+  );
   const tabBounds = TAB_NOTE_BOUNDS[targetTab];
   if (
     !tabBounds ||
-    rowNum < tabBounds.minRow ||
-    rowNum > tabBounds.maxRow ||
-    colIndex < tabBounds.minCol ||
-    colIndex > tabBounds.maxCol
+    (!hasSemanticEntityNote &&
+      (rowNum < tabBounds.minRow ||
+        rowNum > tabBounds.maxRow ||
+        colIndex < tabBounds.minCol ||
+        colIndex > tabBounds.maxCol))
   ) {
     return res.status(400).json({ success: false, error: "Invalid cell coordinates for note update" });
   }

@@ -417,6 +417,8 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
     cashflow: createScopeStore_(fyCount),
     budget: createScopeStore_(fyCount),
     nb_to_find: createScopeStore_(fyCount),
+    outgoings: createScopeStore_(fyCount),
+    salaries: createScopeStore_(fyCount),
     year0: createScopeStore_(1, true),
   };
 
@@ -427,6 +429,8 @@ export function projectRollingModelToContinuousSeries(rolling, { scenarioId = "b
   projectScopeFromCalc_(scopes.cashflow, res.cashResult?.rows, null, totalMonths, fyCount, cashLabels);
   projectScopeFromCalc_(scopes.budget, res.budgetResult?.rows, res.budgetResult?.fyTotals, totalMonths, fyCount, budLabels);
   projectScopeFromCalc_(scopes.nb_to_find, res.nbToFindResult, null, totalMonths, fyCount, {});
+  projectScopeFromCalc_(scopes.outgoings, res.outgoingsResult, null, totalMonths, fyCount, {});
+  projectScopeFromCalc_(scopes.salaries, res.salariesResult, null, totalMonths, fyCount, {});
 
   // Year 0 scope (12 months prior to fyStartIso)
   const y0Rows = res.year0Result?.rows || {};
@@ -533,6 +537,8 @@ function reconstructSeriesFromSql_({
     cashflow: createScopeStore_(fyCount),
     budget: createScopeStore_(fyCount),
     nb_to_find: createScopeStore_(fyCount),
+    outgoings: createScopeStore_(fyCount),
+    salaries: createScopeStore_(fyCount),
     year0: createScopeStore_(1, true),
   };
 
@@ -919,7 +925,7 @@ export async function loadClientContinuousMetricSeries(
             await Promise.all([
               fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
                 scenarioId,
-                scopes: ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow", "gp_by_pl"],
+                scopes: ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow", "gp_by_pl", "outgoings", "salaries"],
                 selectCols:
                   "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
                 concurrency: 8,
@@ -2442,7 +2448,7 @@ export function extendPortalKeyDataFromSeries(
     return out;
   };
 
-  const r9ContrVec = outRes.rowValuesBySheetNum?.get(9) || outRes.R9 || outRes.R8 || [];
+  const r9ContrVec = outRes.R9 || [];
   const sDelRatioVec = calMonths.map((_, gIdx) => {
     const sd = toNumOrZero(outRes.R6?.[gIdx]);
     const snd = toNumOrZero(outRes.R7?.[gIdx]);

@@ -105,13 +105,24 @@ export function redactPortalTaxesPayloadForUser(data, sessionUser) {
     const totalOnly = rawSections.filter((sec) => sec?.key === "total");
     const visibleSections = totalOnly.length > 0 ? totalOnly : rawSections.slice(-1);
 
+    let sanitizedPot = null;
+    if (out.isTransfersMode && out.taxPotSummary) {
+      sanitizedPot = { ...out.taxPotSummary };
+      if (sanitizedPot.currentMonthTransfers && typeof sanitizedPot.currentMonthTransfers === "object") {
+        sanitizedPot.currentMonthTransfers = {
+          ...sanitizedPot.currentMonthTransfers,
+          items: (sanitizedPot.currentMonthTransfers.items || []).map(({ notes: _n, recordedBy: _rb, ...rest }) => rest),
+        };
+      }
+    }
+
     out = stripSheetCoordinatesDeep({
       ...out,
       sections: visibleSections,
       otherSections: [],
       otherScheme: "",
       taxBills: null,
-      taxPotSummary: out.isTransfersMode ? (out.taxPotSummary || null) : null,
+      taxPotSummary: sanitizedPot,
     });
   } else if (!out.isTransfersMode) {
     out = {

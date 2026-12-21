@@ -1083,3 +1083,221 @@ export async function fetchXeroUnreconciledLedgerItems({
   return { items, warnings };
 }
 
+/**
+ * Fetches inflows into a client's dedicated tax savings reserve account(s)
+ * between `fromDate` and `toDate` (inclusive) from Xero.
+ *
+ * Unlike `fetchXeroAccountTransactions`, internal bank pot/space transfers
+ * (e.g. `Starling Bank` -> `Starling Bank:Tax`) MUST be included because
+ * clients frequently move monthly tax reserves into a linked tax space.
+ */
+export async function fetchXeroTaxReserveInflows({
+  accessToken,
+  tenantId,
+  fromDate,
+  toDate,
+  taxReserveAccounts = [],
+}) {
+  if (!accessToken || !tenantId) {
+    throw new Error("Missing accessToken or tenantId for fetchXeroTaxReserveInflows");
+  }
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (!isoRe.test(String(fromDate || "")) || !isoRe.test(String(toDate || ""))) {
+    return [];
+  }
+  const normName_ = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const round2_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+  const idSet = new Set();
+  const nameSet = new Set();
+  for (const a of Array.isArray(taxReserveAccounts) ? taxReserveAccounts : []) {
+    const aid = String(a?.id || a?.accountId || "").trim().toLowerCase();
+    const nm = normName_(typeof a === "string" ? a : a?.name);
+    if (aid) idSet.add(aid);
+    if (nm) nameSet.add(nm);
+  }
+  if (idSet.size === 0 && nameSet.size === 0) return [];
+
+  const isTaxReserveMatch_ = (id, name) => {
+    const cid = String(id || "").trim().toLowerCase();
+    const cnm = normName_(name);
+    return Boolean((cid && idSet.has(cid)) || (cnm && nameSet.has(cnm)));
+  };
+
+  const [fy, fm, fd] = fromDate.split("-").map(Number);
+  const [ty, tm, td] = toDate.split("-").map(Number);
+  const dateClause = `Date>=DateTime(${fy},${fm},${fd})&&Date<=DateTime(${ty},${tm},${td})`;
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Xero-tenant-id": tenantId,
+    Accept: "application/json",
+  };
+
+  const makeAuthError_ = (status, label) => {
+    const err = new Error(`Xero ${label} authentication error (${status})`);
+    err.statusCode = status;
+    return err;
+  };
+
+  const postedInflows = [];
+  const postedAccountKeys = new Set();
+  const markPostedAccount_ = (id, name) => {
+    const cid = String(id || "").trim().toLowerCase();
+    const cnm = normName_(name);
+    if (cid) postedAccountKeys.add(`id:${cid}`);
+    if (cnm) postedAccountKeys.add(`nm:${cnm}`);
+  };
+  const hasPostedForAccount_ = (id, name) => {
+    const cid = String(id || "").trim().toLowerCase();
+    const cnm = normName_(name);
+    return Boolean(
+      (cid && postedAccountKeys.has(`id:${cid}`)) ||
+      (cnm && postedAccountKeys.has(`nm:${cnm}`))
+    );
+  };
+
+  const fetchTransfers = async () => {
+    const url = `https://api.xero.com/api.xro/2.0/BankTransfers?where=${encodeURIComponent(dateClause)}`;
+    const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, "Xero Tax Reserve BankTransfers");
+    if (res.status === 401 || res.status === 403) throw makeAuthError_(res.status, "BankTransfers");
+    if (!res.ok) {
+      console.warn(`[xeroService] Tax reserve BankTransfers HTTP ${res.status}`);
+      return;
+    }
+    const data = await res.json();
+    for (const xf of data?.BankTransfers || []) {
+      const toId = String(xf?.ToBankAccount?.AccountID || "").trim();
+      const toName = String(xf?.ToBankAccount?.Name || "").trim();
+      const fromId = String(xf?.FromBankAccount?.AccountID || "").trim();
+      const fromName = String(xf?.FromBankAccount?.Name || "").trim();
+      if (!isTaxReserveMatch_(toId, toName)) continue;
+      if (isTaxReserveMatch_(fromId, fromName)) continue;
+
+      let amt = Math.abs(parseFloat(xf?.Amount) || 0);
+      const fxRate = parseFloat(xf?.CurrencyRate);
+      if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+        amt = amt * fxRate;
+      }
+      amt = round2_(amt);
+      if (amt < 0.01) continue;
+
+      const transferDate = normalizeXeroIsoDate_(xf?.Date, xf?.DateString) || fromDate;
+      if (transferDate < fromDate || transferDate > toDate) continue;
+
+      postedInflows.push({
+        id: String(xf?.BankTransferID || `xero_xf_${transferDate}_${amt}`),
+        transferDate,
+        transferYm: transferDate.slice(0, 7),
+        amount: amt,
+        accountName: toName || "Tax reserve",
+        fromAccountName: fromName,
+        reference: String(xf?.Reference || (fromName ? `Transfer from ${fromName}` : "Bank transfer")).trim().slice(0, 160),
+        source: "xero",
+        isPendingBankFeed: false,
+      });
+      markPostedAccount_(toId, toName);
+    }
+  };
+
+  const fetchReceives = async () => {
+    const btWhere = `Type=="RECEIVE"&&Status!="DELETED"&&Status!="VOIDED"&&${dateClause}`;
+    for (let page = 1; page <= 3; page++) {
+      const url = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(btWhere)}&page=${page}`;
+      const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, `Xero Tax Reserve BankTransactions (p${page})`);
+      if (res.status === 401 || res.status === 403) throw makeAuthError_(res.status, "BankTransactions");
+      if (!res.ok) {
+        console.warn(`[xeroService] Tax reserve BankTransactions HTTP ${res.status}`);
+        break;
+      }
+      const data = await res.json();
+      const batch = Array.isArray(data?.BankTransactions) ? data.BankTransactions : [];
+      for (const bt of batch) {
+        const rawType = String(bt?.Type || "").toUpperCase();
+        if (rawType.includes("TRANSFER")) continue;
+        const acctId = String(bt?.BankAccount?.AccountID || "").trim();
+        const acctName = String(bt?.BankAccount?.Name || "").trim();
+        if (!isTaxReserveMatch_(acctId, acctName)) continue;
+
+        const amt = round2_(Math.abs(parseFloat(bt?.Total) || 0));
+        if (amt < 0.01) continue;
+
+        const transferDate = normalizeXeroIsoDate_(bt?.Date, bt?.DateString) || fromDate;
+        if (transferDate < fromDate || transferDate > toDate) continue;
+
+        const contactName = String(bt?.Contact?.Name || "").trim();
+        const ref = String(bt?.Reference || contactName || "Bank deposit").trim().slice(0, 160);
+        postedInflows.push({
+          id: String(bt?.BankTransactionID || `xero_bt_${transferDate}_${amt}`),
+          transferDate,
+          transferYm: transferDate.slice(0, 7),
+          amount: amt,
+          accountName: acctName || "Tax reserve",
+          fromAccountName: contactName,
+          reference: ref,
+          source: "xero",
+          isPendingBankFeed: false,
+        });
+        markPostedAccount_(acctId, acctName);
+      }
+      if (batch.length < 100) break;
+    }
+  };
+
+  let summaryReport = null;
+  const fetchSummary = async () => {
+    try {
+      summaryReport = await fetchXeroBankSummaryReport({
+        accessToken,
+        tenantId,
+        fromDate,
+        toDate,
+      });
+    } catch (err) {
+      if (/\(401\)|\(403\)/.test(String(err?.message || ""))) {
+        throw makeAuthError_(String(err?.message || "").includes("403") ? 403 : 401, "BankSummary");
+      }
+      console.warn(`[xeroService] Tax reserve BankSummary warning:`, err?.message || err);
+    }
+  };
+
+  const results = await Promise.allSettled([fetchTransfers(), fetchReceives(), fetchSummary()]);
+  for (const r of results) {
+    if (r.status === "rejected" && (r.reason?.statusCode === 401 || r.reason?.statusCode === 403)) {
+      throw r.reason;
+    }
+  }
+
+  // Fallback for unreconciled bank-feed inflows (statement balance > Xero ledger balance)
+  if (summaryReport) {
+    const parsedSummary = parseXeroBankSummaryReport(summaryReport);
+    for (const acc of parsedSummary) {
+      if (!isTaxReserveMatch_(acc.accountId, acc.accountName)) continue;
+      if (hasPostedForAccount_(acc.accountId, acc.accountName)) continue;
+      if (!acc.hasStatementBalance || acc.statementBalance === null) continue;
+      const diff = round2_(Number(acc.statementBalance) - Number(acc.closingXeroBalance || 0));
+      if (diff > 0.01) {
+        const keyPart = normName_(acc.accountId || acc.accountName) || "tax";
+        postedInflows.push({
+          id: `xero_feed_${keyPart}_${toDate}`,
+          transferDate: toDate,
+          transferYm: toDate.slice(0, 7),
+          amount: diff,
+          accountName: acc.accountName || "Tax reserve",
+          fromAccountName: "",
+          reference: "Pending bank feed inflow (unreconciled)",
+          source: "xero_bank_feed",
+          isPendingBankFeed: true,
+        });
+      }
+    }
+  }
+
+  postedInflows.sort((a, b) => {
+    const dc = String(a.transferDate || "").localeCompare(String(b.transferDate || ""));
+    if (dc !== 0) return dc;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+
+  return postedInflows;
+}
+

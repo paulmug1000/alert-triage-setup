@@ -116,6 +116,14 @@ export function redactTaxesPayloadForNonAdmin(data) {
           },
         }
       : {}),
+    ...(Array.isArray(data.paymentSchedule)
+      ? {
+          paymentSchedule: data.paymentSchedule.map((row) => ({
+            ...row,
+            periodLabel: sanitizeSpreadsheetTerms(row?.periodLabel || ""),
+          })),
+        }
+      : {}),
     ...(data.taxPotSummary && typeof data.taxPotSummary === "object"
       ? {
           taxPotSummary: {
@@ -128,6 +136,20 @@ export function redactTaxesPayloadForNonAdmin(data) {
               ...a,
               name: sanitizeSpreadsheetTerms(a?.name || ""),
             })),
+            ...(data.taxPotSummary.currentMonthTransfers && typeof data.taxPotSummary.currentMonthTransfers === "object"
+              ? {
+                  currentMonthTransfers: {
+                    ...data.taxPotSummary.currentMonthTransfers,
+                    items: (data.taxPotSummary.currentMonthTransfers.items || []).map((it) => ({
+                      ...it,
+                      accountName: sanitizeSpreadsheetTerms(it?.accountName || ""),
+                      fromAccountName: sanitizeSpreadsheetTerms(it?.fromAccountName || ""),
+                      reference: sanitizeSpreadsheetTerms(it?.reference || ""),
+                      notes: sanitizeSpreadsheetTerms(it?.notes || ""),
+                    })),
+                  },
+                }
+              : {}),
             adequacy: data.taxPotSummary.adequacy
               ? {
                   ...data.taxPotSummary.adequacy,

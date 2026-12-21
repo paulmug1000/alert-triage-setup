@@ -9,7 +9,12 @@ import {
   formatPulseTaxRowLabel,
   computeTaxesKpiSummary,
   buildTaxesKpiCards,
+  formatUkFullDate,
+  computeStatutoryHmrcDueDate,
+  buildHmrcPaymentSchedule,
 } from "../../utils/taxesKpiHelper.js";
+import { mergeTaxPotTransfers } from "../../services/taxTransfersService.js";
+import { computeTaxPotAdequacySummary } from "../../services/taxBillsService.js";
 
 const ROOT = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
@@ -411,4 +416,247 @@ test("Cat165.6: VATView implements Pulse-native cobalt styling, KPI cards, statu
   assert.ok(vatSrc.includes("formatPulseVatSectionTitle") && vatSrc.includes("formatPulseTaxRowLabel"), "VATView must use plain-English Pulse label helpers");
   assert.equal(vatSrc.includes("VAT payment scheme:"), false, "Boxed VAT settings strip must be collapsed into subbar pills");
   assert.equal(vatSrc.includes("font-size: 16px"), false, "Must not force font-size: 16px on mobile");
+});
+
+test("Cat165.7: Statutory UK HMRC full dates, 12-month payment schedule, and portal redaction", () => {
+  assert.equal(formatUkFullDate("2027-02-07"), "7 Feb 2027");
+  assert.equal(formatUkFullDate("2027-01-01"), "1 Jan 2027");
+
+  const vatDue = computeStatutoryHmrcDueDate({ taxType: "vat", periodEndYm: "2026-12", defaultDueYm: "2027-02" });
+  assert.equal(vatDue.dueDateIso, "2027-02-07");
+  assert.equal(vatDue.dueLabel, "7 Feb 2027");
+
+  const ctDue = computeStatutoryHmrcDueDate({ taxType: "corp_tax", periodEndYm: "2026-03", defaultDueYm: "2026-12" });
+  assert.equal(ctDue.dueDateIso, "2027-01-01");
+  assert.equal(ctDue.dueLabel, "1 Jan 2027");
+
+  const taxBills = {
+    vatBills: [
+      {
+        taxType: "vat",
+        periodKey: "2026-07..2026-09",
+        periodStartYm: "2026-07",
+        periodEndYm: "2026-09",
+        periodLabel: "Jul–Sep 26",
+        defaultDueYm: "2026-11",
+        modelledAmount: 9000,
+        existingBill: { status: "paid", actualAmount: 9000, cashflowMode: "standard", paymentSchedule: [] },
+      },
+      {
+        taxType: "vat",
+        periodKey: "2026-10..2026-12",
+        periodStartYm: "2026-10",
+        periodEndYm: "2026-12",
+        periodLabel: "Oct–Dec 26",
+        defaultDueYm: "2027-02",
+        modelledAmount: 14000,
+        existingBill: null,
+      },
+      {
+        taxType: "vat",
+        periodKey: "2027-01..2027-03",
+        periodStartYm: "2027-01",
+        periodEndYm: "2027-03",
+        periodLabel: "Jan–Mar 27",
+        defaultDueYm: "2027-05",
+        modelledAmount: 10000,
+        existingBill: {
+          status: "confirmed",
+          actualAmount: 10000,
+          cashflowMode: "standard",
+          paymentSchedule: [
+            { payment_ym: "2027-05", amount: 5000 },
+            { payment_ym: "2027-06", amount: 5000 },
+          ],
+        },
+      },
+      // Beyond 12-month window (todayYm = 2026-12 -> window ends 2027-11)
+      {
+        taxType: "vat",
+        periodKey: "2027-10..2027-12",
+        periodStartYm: "2027-10",
+        periodEndYm: "2027-12",
+        periodLabel: "Oct–Dec 27",
+        defaultDueYm: "2028-02",
+        modelledAmount: 11000,
+        existingBill: null,
+      },
+    ],
+    corpTaxBills: [
+      {
+        taxType: "corp_tax",
+        periodKey: "2025-04..2026-03",
+        periodStartYm: "2025-04",
+        periodEndYm: "2026-03",
+        periodLabel: "Year 0",
+        defaultDueYm: "2026-12",
+        isYear0: true,
+        isPlaceholder: true,
+        needsInitialConfirmation: true,
+        modelledAmount: null,
+        existingBill: null,
+      },
+    ],
+  };
+
+  const stdSchedule = buildHmrcPaymentSchedule({ taxBills, isTransfersMode: false, todayYm: "2026-12", monthsAhead: 12 });
+  assert.equal(stdSchedule.length, 4);
+  assert.equal(stdSchedule[0].dueLabel, "1 Jan 2027");
+  assert.equal(stdSchedule[0].taxType, "corp_tax");
+  assert.equal(stdSchedule[0].amount, null);
+  assert.equal(stdSchedule[0].needsConfirmation, true);
+  assert.equal(stdSchedule[1].dueLabel, "7 Feb 2027");
+  assert.equal(stdSchedule[1].taxType, "vat");
+  assert.equal(stdSchedule[1].amount, 14000);
+  assert.equal(stdSchedule[1].isExactDate, true);
+  assert.equal(stdSchedule[2].dueLabel, "May 2027");
+  assert.equal(stdSchedule[2].isExactDate, false);
+  assert.equal(stdSchedule[2].instalmentIndex, 1);
+  assert.equal(stdSchedule[2].instalmentCount, 2);
+  assert.equal(stdSchedule[3].dueLabel, "Jun 2027");
+  assert.equal(stdSchedule[3].instalmentIndex, 2);
+
+  // Redaction preserves paymentSchedule for ClientUser and strips notes/recordedBy from currentMonthTransfers
+  const payload = {
+    ...makeSampleTaxesPayload(true),
+    paymentSchedule: stdSchedule,
+  };
+  payload.taxPotSummary.currentMonthTransfers = {
+    schemaReady: true,
+    items: [
+      { id: "m1", transferDate: "2026-12-14", transferYm: "2026-12", amount: 18050, accountName: "Tax Savings", reference: "Dec transfer", notes: "Internal note", recordedBy: "admin@test.com", source: "manual" },
+    ],
+    total: 18050,
+  };
+  const redacted = redactPortalTaxesPayloadForUser(payload, { email: "u@t.com", role: "ClientUser", isClientUser: true });
+  assert.deepEqual(redacted.paymentSchedule, stdSchedule);
+  assert.equal(redacted.taxPotSummary.currentMonthTransfers.items[0].amount, 18050);
+  assert.equal("notes" in redacted.taxPotSummary.currentMonthTransfers.items[0], false);
+  assert.equal("recordedBy" in redacted.taxPotSummary.currentMonthTransfers.items[0], false);
+});
+
+test("Cat165.8: Hybrid tax pot transfers merge precedence, auto drop-off on month close, and Eleven shortfall bridge", () => {
+  const manual = [
+    { id: "m-dec", transfer_date: "2026-12-14", transfer_ym: "2026-12", amount: 18050, account_name: "Tax Reserve", reference: "Dec transfer" },
+    { id: "m-nov", transfer_date: "2026-11-14", transfer_ym: "2026-11", amount: 15000, account_name: "Tax Reserve" },
+  ];
+  const auto = [
+    { id: "x-dec", transferDate: "2026-12-14", transferYm: "2026-12", amount: 18050, accountName: "Tax Reserve", source: "xero" },
+    { id: "x-jan", transferDate: "2027-01-12", transferYm: "2027-01", amount: 16200, accountName: "Tax Reserve", source: "xero" },
+  ];
+
+  // Open window (Nov closed, Dec open): manual Dec overrides Xero Dec (no double-count); Nov excluded automatically
+  const decOpen = mergeTaxPotTransfers({ asOfYm: "2026-11", todayYm: "2026-12", manualTransfers: manual, accountingTransfers: auto });
+  assert.equal(decOpen.items.length, 1);
+  assert.equal(decOpen.items[0].source, "manual");
+  assert.equal(decOpen.total, 18050);
+  assert.equal(decOpen.manualTotal, 18050);
+  assert.equal(decOpen.autoTotal, 0);
+
+  // Month rolled forward (Dec closed, Jan open): manual Dec drops out automatically; Xero Jan picked up
+  const janOpen = mergeTaxPotTransfers({ asOfYm: "2026-12", todayYm: "2027-01", manualTransfers: manual, accountingTransfers: auto });
+  assert.equal(janOpen.items.length, 1);
+  assert.equal(janOpen.items[0].source, "xero");
+  assert.equal(janOpen.total, 16200);
+
+  // Same month closed (asOfYm === todayYm): empty bridge
+  const closed = mergeTaxPotTransfers({ asOfYm: "2026-12", todayYm: "2026-12", manualTransfers: manual, accountingTransfers: auto });
+  assert.equal(closed.total, 0);
+  assert.deepEqual(closed.items, []);
+
+  // Eleven scenario: closing balance leaves £22k shortfall; £18,050 Dec transfer bridges to £3,950 shortfall
+  const taxSchedule = {
+    vatBills: [
+      {
+        periodKey: "2026-09..2026-11",
+        periodStartYm: "2026-09",
+        periodEndYm: "2026-11",
+        defaultDueYm: "2027-01",
+        modelledAmount: 22000,
+        existingBill: null,
+      },
+      // Paid in December after 30 Nov close -> deducted from effective reserve
+      {
+        periodKey: "2026-06..2026-08",
+        periodStartYm: "2026-06",
+        periodEndYm: "2026-08",
+        defaultDueYm: "2026-12",
+        modelledAmount: 1000,
+        existingBill: { status: "paid", actualAmount: 1000, paidAt: "2026-12-07T10:00:00Z" },
+      },
+    ],
+    corpTaxBills: [
+      {
+        periodKey: "2026-04..2027-03",
+        periodStartYm: "2026-04",
+        periodEndYm: "2027-03",
+        defaultDueYm: "2027-12",
+        modelledAmount: 30000,
+        monthlyAccrualsByYm: { "2026-09": 10000, "2026-10": 10000, "2026-11": 10000 },
+        existingBill: null,
+      },
+    ],
+  };
+
+  const withoutTransfer = computeTaxPotAdequacySummary({
+    taxSchedule,
+    asOfYm: "2026-11",
+    taxReserveCash: 30000,
+    hasTaxReserveAccount: true,
+    postAsOfTransfersTotal: 0,
+  });
+  assert.equal(withoutTransfer.accruedUnpaidTotal, 52000);
+  assert.equal(withoutTransfer.surplusOrShortfall, -23000); // 30000 - 1000 paid after close - 52000
+
+  const withTransfer = computeTaxPotAdequacySummary({
+    taxSchedule,
+    asOfYm: "2026-11",
+    taxReserveCash: 30000,
+    hasTaxReserveAccount: true,
+    postAsOfTransfersTotal: 18050,
+  });
+  assert.equal(withTransfer.closingTaxReserveCash, 30000);
+  assert.equal(withTransfer.postAsOfTransfersTotal, 18050);
+  assert.equal(withTransfer.paidAfterAsOfOutflow, 1000);
+  assert.equal(withTransfer.taxReserveCash, 47050);
+  assert.equal(withTransfer.surplusOrShortfall, -4950);
+  assert.equal(withTransfer.status, "shortfall");
+});
+
+test("Cat165.9: Tax transfers API, service firewall, and migration 0066 enforce Rule 15 hardening", () => {
+  const apiSrc = readRel("pages/api/pma/tax-transfers.js");
+  for (const reqToken of [
+    "resolveLiveSessionUser",
+    "assertTrustedOrigin",
+    "isReadOnlySession",
+    "checkRateLimit",
+    "assertSetupClientSheetBinding",
+    "installSheetIdBoundary",
+    "sanitizeSpreadsheetTerms",
+  ]) {
+    assert.ok(apiSrc.includes(reqToken), `tax-transfers API must enforce ${reqToken}`);
+  }
+
+  const svcSrc = readRel("services/taxTransfersService.js");
+  assert.equal(/(?:\bfrom\s+|\bimport\s*\()\s*["'][^"']*(?:sheetsClient|googleapis)/i.test(svcSrc), false, "taxTransfersService must stay Stage 7D firewall compliant");
+  assert.ok(svcSrc.includes("SECURITY VIOLATION"), "taxTransfersService must guard against browser import");
+  assert.ok(svcSrc.includes("refreshStoredIntegrationToken"), "taxTransfersService must refresh tokens safely");
+
+  const migSrc = readRel("supabase/migrations/0066_tax_pot_transfers.sql");
+  assert.ok(migSrc.includes("CREATE TABLE IF NOT EXISTS public.pulse_tax_transfers"));
+  assert.ok(migSrc.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(migSrc.includes("FORCE ROW LEVEL SECURITY"));
+  assert.ok(migSrc.includes("pulse_tax_transfers_deny_all_anon"));
+  assert.ok(migSrc.includes("REVOKE ALL ON TABLE public.pulse_tax_transfers FROM PUBLIC, anon, authenticated"));
+});
+
+test("Cat165.10: VATView renders HMRC payment schedule in both modes, Record transfer button for managers, and Effective tax pot", () => {
+  const vatSrc = readRel("components/VATView.jsx");
+  assert.ok(vatSrc.includes("renderHmrcPaymentScheduleCard({ embedded: false })"), "Standard mode must render standalone HMRC payment schedule");
+  assert.ok(vatSrc.includes("renderHmrcPaymentScheduleCard({ embedded: true })"), "Transfers mode must embed HMRC payment schedule in Tax savings summary");
+  assert.ok(vatSrc.includes("Effective tax pot"), "Transfers summary must display Effective tax pot footer");
+  assert.ok(vatSrc.includes("+ Record transfer"), "Managers must have Record transfer button");
+  assert.ok(vatSrc.includes("handleRecordTaxTransfer") && vatSrc.includes("/api/pma/tax-transfers"));
+  assert.equal((vatSrc.match(/className="portal-kpi-grid"/g) || []).length, 1);
+  assert.equal(vatSrc.includes("VAT!Rows") || vatSrc.includes("Performance!Rows"), false);
 });

@@ -20,6 +20,7 @@ import {
   buildTaxesKpiCards,
   formatPulseTaxRowLabel,
   formatPulseVatSectionTitle,
+  formatUkFullDate,
 } from "../utils/taxesKpiHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
@@ -71,7 +72,8 @@ function isCompleteTaxesPayload_(data) {
     Array.isArray(data.corpTax.sections) &&
     data.corpTax.unifiedByFy &&
     Array.isArray(data.fyConfigs) &&
-    Boolean(data.kpiSummary)
+    Boolean(data.kpiSummary) &&
+    Array.isArray(data.paymentSchedule)
   );
 }
 
@@ -185,6 +187,13 @@ export default function VATView({
   const [savingCtConfig, setSavingCtConfig] = useState(false);
   const [ctConfigFeedback, setCtConfigFeedback] = useState(null);
   const [activePopover, setActivePopover] = useState(null);
+  const [showTransferForm, setShowTransferForm] = useState(false);
+  const [transferAmountDraft, setTransferAmountDraft] = useState("");
+  const [transferDateDraft, setTransferDateDraft] = useState("");
+  const [transferAccountDraft, setTransferAccountDraft] = useState("");
+  const [transferRefDraft, setTransferRefDraft] = useState("");
+  const [savingTransfer, setSavingTransfer] = useState(false);
+  const [deletingTransferId, setDeletingTransferId] = useState(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
   const prevReloadTickRef = useRef(externalReloadTick);
@@ -198,6 +207,12 @@ export default function VATView({
     setShowOtherVatScheme(false);
     setCtConfigFeedback(null);
     setActivePopover(null);
+    setShowTransferForm(false);
+    setTransferAmountDraft("");
+    setTransferDateDraft("");
+    setTransferAccountDraft("");
+    setTransferRefDraft("");
+    setDeletingTransferId(null);
     setFyUrlHydratedKey("");
   }, [effectiveClient?.clientId, effectiveClient?.clientName]);
 
@@ -730,6 +745,392 @@ export default function VATView({
     } finally {
       setReapplyingType(null);
     }
+  };
+
+  const handleOpenTransferForm = () => {
+    const suggestedAmt = Number(vatData?.kpiSummary?.monthlyTransferThisMonth?.totalAmount || 0);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const firstAcct = vatData?.taxPotSummary?.accounts?.[0]?.name || vatData?.taxPotSummary?.configuredTaxReserveAccounts?.[0]?.name || "";
+    setTransferAmountDraft(suggestedAmt > 0 ? suggestedAmt.toFixed(2) : "");
+    setTransferDateDraft(todayIso);
+    setTransferAccountDraft(firstAcct);
+    setTransferRefDraft("");
+    setShowTransferForm(true);
+  };
+
+  const handleRecordTaxTransfer = async (e) => {
+    e?.preventDefault?.();
+    const cid = getClientId(effectiveClient);
+    if (!cid || !canManageTaxes) return;
+    const parsedAmt = parseFloat(String(transferAmountDraft || "").replace(/[£$€,\s]/g, "").trim());
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      toast.error("Enter a transfer amount greater than zero.", { id: "vat-tax-transfer" });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(transferDateDraft || "").trim())) {
+      toast.error("Enter a valid transfer date.", { id: "vat-tax-transfer" });
+      return;
+    }
+    setSavingTransfer(true);
+    try {
+      const res = await fetch("/api/pma/tax-transfers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: cid,
+          clientName: effectiveClient?.clientName || "",
+          transferDate: transferDateDraft.trim(),
+          sourceYm: vatData?.taxPotSummary?.asOfYm || "",
+          amount: parsedAmt,
+          accountName: transferAccountDraft.trim(),
+          reference: transferRefDraft.trim(),
+        }),
+      });
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to record tax transfer");
+      }
+      if (resData.data) {
+        setVatData(resData.data);
+        if (!isPortal) setCachedClientData(cid, "vat", resData.data);
+      } else if (effectiveClient) {
+        await fetchVatData(effectiveClient, true, true);
+      }
+      setShowTransferForm(false);
+      toast.success("Tax reserve transfer recorded", { id: "vat-tax-transfer", duration: 4000 });
+    } catch (err) {
+      toast.error(err.message || "Failed to record tax transfer", { id: "vat-tax-transfer" });
+    } finally {
+      setSavingTransfer(false);
+    }
+  };
+
+  const handleDeleteTaxTransfer = async (transferId) => {
+    const cid = getClientId(effectiveClient);
+    if (!cid || !transferId || !canManageTaxes) return;
+    setDeletingTransferId(transferId);
+    try {
+      const res = await fetch("/api/pma/tax-transfers", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: cid,
+          clientName: effectiveClient?.clientName || "",
+          transferId,
+        }),
+      });
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        throw new Error(resData.error || "Failed to remove tax transfer");
+      }
+      if (resData.data) {
+        setVatData(resData.data);
+        if (!isPortal) setCachedClientData(cid, "vat", resData.data);
+      } else if (effectiveClient) {
+        await fetchVatData(effectiveClient, true, true);
+      }
+      toast.success("Tax reserve transfer removed", { id: "vat-tax-transfer", duration: 4000 });
+    } catch (err) {
+      toast.error(err.message || "Failed to remove tax transfer", { id: "vat-tax-transfer" });
+    } finally {
+      setDeletingTransferId(null);
+    }
+  };
+
+  const renderHmrcPaymentScheduleCard = ({ embedded = false } = {}) => {
+    const schedule = Array.isArray(vatData?.paymentSchedule) ? vatData.paymentSchedule : [];
+    const totalNumeric = schedule.reduce(
+      (acc, row) => (typeof row.amount === "number" && Number.isFinite(row.amount) ? acc + row.amount : acc),
+      0
+    );
+    const hasTbc = schedule.some((row) => row.amount === null || row.amount === undefined);
+    const isTransfers = Boolean(vatData?.isTransfersMode);
+
+    const card = (
+      <div
+        style={{
+          background: "#ffffff",
+          border: "1px solid #e2e8f0",
+          borderRadius: "10px",
+          overflow: "hidden",
+          boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+        }}
+      >
+        <div
+          style={{
+            padding: "10px 14px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+              {embedded ? "HMRC payment schedule (next 12 months)" : "Upcoming HMRC payments"}
+            </h3>
+            {isTransfers && (
+              <span
+                style={{
+                  fontSize: "10.5px",
+                  fontWeight: 600,
+                  padding: "2px 8px",
+                  borderRadius: "999px",
+                  background: "#fef3c7",
+                  color: "#92400e",
+                  border: "1px solid #fde68a",
+                }}
+              >
+                Paid from tax savings account
+              </span>
+            )}
+          </div>
+          <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 500 }}>
+            {schedule.length === 0
+              ? "No upcoming payments"
+              : `${schedule.length} ${schedule.length === 1 ? "payment" : "payments"} due`}
+          </span>
+        </div>
+
+        {schedule.length === 0 ? (
+          <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+            No upcoming VAT or corporation tax payments due in the next 12 months.
+          </div>
+        ) : (
+          <>
+            <div className="portal-desktop-table" style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                <thead>
+                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
+                    <th style={{ padding: "8px 14px", textAlign: "left", fontWeight: 700 }}>Due date</th>
+                    <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700 }}>Tax</th>
+                    <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700 }}>Period</th>
+                    <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700 }}>Status</th>
+                    <th style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700 }}>Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {schedule.map((row) => {
+                    const isVatRow = row.taxType === "vat";
+                    const statusLabel = row.needsConfirmation
+                      ? "Needs confirmation"
+                      : row.isConfirmed
+                        ? "Confirmed"
+                        : "Forecast";
+                    const statusStyle = row.needsConfirmation
+                      ? { bg: "#fef3c7", color: "#92400e" }
+                      : row.isConfirmed
+                        ? { bg: "#dbeafe", color: "#1d4ed8" }
+                        : { bg: "#f1f5f9", color: "#475569" };
+                    return (
+                      <tr key={row.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                        <td style={{ padding: "8px 14px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
+                          {row.dueLabel}
+                        </td>
+                        <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
+                          <span
+                            style={{
+                              fontSize: "10.5px",
+                              fontWeight: 700,
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              background: isVatRow ? "#eff6ff" : "#fef3c7",
+                              color: isVatRow ? "#1d4ed8" : "#92400e",
+                            }}
+                          >
+                            {isVatRow ? "VAT" : "Corp tax"}
+                          </span>
+                        </td>
+                        <td style={{ padding: "8px 10px", color: "#334155" }}>
+                          {row.periodLabel}
+                        </td>
+                        <td style={{ padding: "8px 10px" }}>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                fontWeight: 700,
+                                padding: "2px 7px",
+                                borderRadius: "999px",
+                                background: statusStyle.bg,
+                                color: statusStyle.color,
+                              }}
+                            >
+                              {statusLabel}
+                            </span>
+                            {row.instalmentCount > 1 && (
+                              <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#475569" }}>
+                                Instalment {row.instalmentIndex}/{row.instalmentCount}
+                              </span>
+                            )}
+                            {row.isMoved && (
+                              <span
+                                style={{
+                                  fontSize: "10.5px",
+                                  fontWeight: 600,
+                                  padding: "2px 6px",
+                                  borderRadius: "999px",
+                                  background: "#f1f5f9",
+                                  color: "#475569",
+                                }}
+                              >
+                                Moved
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td
+                          style={{
+                            padding: "8px 14px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            fontVariantNumeric: "tabular-nums",
+                            whiteSpace: "nowrap",
+                            color: row.amount === null
+                              ? "#92400e"
+                              : row.isRefund
+                                ? "#15803d"
+                                : "#0f172a",
+                          }}
+                        >
+                          {row.amount === null ? "TBC" : formatMoney(row.amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
+                    <td colSpan={4} style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>
+                      Total scheduled (next 12 months)
+                    </td>
+                    <td
+                      style={{
+                        padding: "8px 14px",
+                        textAlign: "right",
+                        fontWeight: 800,
+                        fontVariantNumeric: "tabular-nums",
+                        color: totalNumeric < -0.005 ? "#15803d" : "#0047AB",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {formatMoney(totalNumeric)}{hasTbc ? " + TBC" : ""}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="portal-mobile-card-list" style={{ padding: "10px 12px", flexDirection: "column", gap: "8px" }}>
+              {schedule.map((row) => {
+                const isVatRow = row.taxType === "vat";
+                const statusLabel = row.needsConfirmation
+                  ? "Needs confirmation"
+                  : row.isConfirmed
+                    ? "Confirmed"
+                    : "Forecast";
+                return (
+                  <div
+                    key={`m_${row.key}`}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                      padding: "9px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #e2e8f0",
+                      background: "#ffffff",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span
+                          style={{
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                            background: isVatRow ? "#eff6ff" : "#fef3c7",
+                            color: isVatRow ? "#1d4ed8" : "#92400e",
+                          }}
+                        >
+                          {isVatRow ? "VAT" : "Corp tax"}
+                        </span>
+                        <span style={{ fontWeight: 700, color: "#0f172a" }}>{row.dueLabel}</span>
+                      </div>
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          fontVariantNumeric: "tabular-nums",
+                          color: row.amount === null ? "#92400e" : row.isRefund ? "#15803d" : "#0047AB",
+                        }}
+                      >
+                        {row.amount === null ? "TBC" : formatMoney(row.amount)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "11px", color: "#64748b" }}>
+                      {row.periodLabel} · {statusLabel}
+                      {row.instalmentCount > 1 ? ` · Instalment ${row.instalmentIndex}/${row.instalmentCount}` : ""}
+                      {row.isMoved ? " · Moved" : ""}
+                    </div>
+                  </div>
+                );
+              })}
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  padding: "8px 10px",
+                  borderRadius: "8px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                }}
+              >
+                <span style={{ color: "#0f172a" }}>Total (next 12 months)</span>
+                <span style={{ color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                  {formatMoney(totalNumeric)}{hasTbc ? " + TBC" : ""}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    );
+
+    if (embedded) {
+      return <div style={{ marginTop: "14px" }}>{card}</div>;
+    }
+
+    return (
+      <div style={{ marginTop: "24px", paddingTop: "22px", borderTop: "1px solid #e2e8f0" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", flexWrap: "wrap" }}>
+          <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
+            HMRC payment schedule
+          </h2>
+          <span
+            style={{
+              fontSize: "11px",
+              fontWeight: 600,
+              padding: "2px 9px",
+              borderRadius: "999px",
+              background: "#eff6ff",
+              color: "#0047AB",
+              border: "1px solid #bfdbfe",
+            }}
+          >
+            Next 12 months
+          </span>
+        </div>
+        {card}
+      </div>
+    );
   };
 
   const renderTaxBillsCard = (taxType) => {
@@ -2776,23 +3177,41 @@ export default function VATView({
             </div>
           )}
 
-          {/* ── 3. TAX SAVINGS ACCOUNT SUMMARY & ANALYSIS ── */}
+          {/* ── 3. TAX SAVINGS ACCOUNT SUMMARY & ANALYSIS (TRANSFERS MODE) OR STANDALONE HMRC SCHEDULE (STANDARD MODE) ── */}
           {(() => {
             const shouldShow = Boolean(vatData?.isTransfersMode);
-            if (!shouldShow) return null;
+            if (!shouldShow) return renderHmrcPaymentScheduleCard({ embedded: false });
 
             const pot = vatData?.taxPotSummary;
             const adequacy = pot?.adequacy || null;
             const accounts = Array.isArray(pot?.accounts) ? pot.accounts : [];
             const hasSavedBal = Boolean(pot?.hasSavedTaxReserveBalance);
             const accruedItems = Array.isArray(adequacy?.accruedItems) ? adequacy.accruedItems : [];
+            const transfersInfo = pot?.currentMonthTransfers || null;
+            const transferItems = Array.isArray(transfersInfo?.items) ? transfersInfo.items : [];
+            const postAsOfTransfersTotal = Number(adequacy?.postAsOfTransfersTotal ?? transfersInfo?.total ?? 0);
+            const paidAfterAsOfOutflow = Number(adequacy?.paidAfterAsOfOutflow || 0);
+            const closingReserveCash = Number(adequacy?.closingTaxReserveCash ?? adequacy?.taxReserveCash ?? 0);
             const taxReserveCash = Number(adequacy?.taxReserveCash || 0);
             const accruedTotal = Number(adequacy?.accruedUnpaidTotal || 0);
             const accruedVat = Number(adequacy?.accruedUnpaidVat || 0);
             const accruedCt = Number(adequacy?.accruedUnpaidCorpTax || 0);
             const diff = Number(adequacy?.surplusOrShortfall || 0);
             const coverPct = Number.isFinite(Number(adequacy?.coverRatioPct)) ? Number(adequacy.coverRatioPct) : 0;
-            const status = !hasSavedBal ? "awaiting" : (adequacy?.status || "clear");
+            const hasEffectiveReserve = hasSavedBal || postAsOfTransfersTotal > 0.005;
+            const status = !hasEffectiveReserve ? "awaiting" : (adequacy?.status || "clear");
+
+            const sourceBadgeLabel_ = (item) => {
+              if (item?.source === "manual") return "Recorded";
+              if (item?.source === "xero_bank_feed") return "Xero bank feed";
+              if (item?.source === "quickbooks") return "QuickBooks";
+              return "Xero";
+            };
+            const sourceBadgeStyle_ = (item) => {
+              if (item?.source === "manual") return { bg: "#dbeafe", color: "#1d4ed8" };
+              if (item?.source === "xero_bank_feed") return { bg: "#fef3c7", color: "#92400e" };
+              return { bg: "#dcfce7", color: "#166534" };
+            };
 
             const statusBorder = status === "shortfall" ? "#fecaca" : status === "awaiting" ? "#e2e8f0" : "#bbf7d0";
             const statusBg = status === "shortfall" ? "#fef2f2" : status === "awaiting" ? "#f8fafc" : "#f0fdf4";
@@ -2842,13 +3261,19 @@ export default function VATView({
                     <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
                       Set aside in tax accounts
                     </div>
-                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: hasSavedBal ? "#0f172a" : "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
-                      {hasSavedBal ? formatMoney(taxReserveCash) : "Not yet recorded"}
+                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: hasEffectiveReserve ? "#0f172a" : "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
+                      {hasEffectiveReserve ? formatMoney(taxReserveCash) : "Not yet recorded"}
                     </div>
                     <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
-                      {accounts.length > 0
-                        ? `${accounts.length} tax reserve ${accounts.length === 1 ? "account" : "accounts"} tracked`
-                        : "No tax reserve accounts configured"}
+                      {postAsOfTransfersTotal > 0.005 || paidAfterAsOfOutflow > 0.005
+                        ? [
+                            pot?.asOfLabel ? `${pot.asOfLabel} closing ${formatMoney(closingReserveCash)}` : `Closing ${formatMoney(closingReserveCash)}`,
+                            postAsOfTransfersTotal > 0.005 ? `+${formatMoney(postAsOfTransfersTotal)} transferred` : null,
+                            paidAfterAsOfOutflow > 0.005 ? `-${formatMoney(paidAfterAsOfOutflow)} paid` : null,
+                          ].filter(Boolean).join(" · ")
+                        : accounts.length > 0
+                          ? `${accounts.length} tax reserve ${accounts.length === 1 ? "account" : "accounts"} tracked`
+                          : "No tax reserve accounts configured"}
                     </div>
                   </div>
 
@@ -2893,12 +3318,143 @@ export default function VATView({
 
                 {/* Two-column detail breakdown */}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "14px" }}>
-                  {/* Left: Tax reserve accounts */}
+                  {/* Left: Tax reserve accounts + current-month transfers */}
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.06)" }}>
-                    <div style={{ padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                      Tax reserve accounts
+                    <div
+                      style={{
+                        padding: "9px 14px",
+                        background: "#f8fafc",
+                        borderBottom: "1px solid #e2e8f0",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                        Tax reserve accounts
+                      </span>
+                      {canManageTaxes && (
+                        <button
+                          type="button"
+                          onClick={() => (showTransferForm ? setShowTransferForm(false) : handleOpenTransferForm())}
+                          style={{
+                            padding: "4px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #0047AB",
+                            background: showTransferForm ? "#0047AB" : "#eff6ff",
+                            color: showTransferForm ? "#ffffff" : "#0047AB",
+                            fontSize: "11.5px",
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {showTransferForm ? "Close" : "+ Record transfer"}
+                        </button>
+                      )}
                     </div>
-                    {accounts.length === 0 ? (
+
+                    {isSysAdmin && transfersInfo && transfersInfo.schemaReady === false && (
+                      <div style={{ padding: "8px 14px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "11.5px", color: "#92400e" }}>
+                        Migration 0066 (`pulse_tax_transfers`) is not yet applied. Run it in Supabase to enable manual transfer recording; accounting auto-detection remains active.
+                      </div>
+                    )}
+
+                    {canManageTaxes && showTransferForm && (
+                      <form
+                        onSubmit={handleRecordTaxTransfer}
+                        style={{
+                          padding: "12px 14px",
+                          background: "#f8fbff",
+                          borderBottom: "1px solid #bfdbfe",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "8px",
+                        }}
+                      >
+                        <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB" }}>
+                          Record mid-month transfer into tax savings
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))", gap: "8px" }}>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                            <span>Amount ({currencySymbol})</span>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              required
+                              value={transferAmountDraft}
+                              onChange={(e) => setTransferAmountDraft(e.target.value)}
+                              placeholder="18050.00"
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                            />
+                          </label>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                            <span>Transfer date</span>
+                            <input
+                              type="date"
+                              required
+                              value={transferDateDraft}
+                              onChange={(e) => setTransferDateDraft(e.target.value)}
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                            />
+                          </label>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                            <span>Account</span>
+                            {accounts.length > 0 ? (
+                              <select
+                                value={transferAccountDraft}
+                                onChange={(e) => setTransferAccountDraft(e.target.value)}
+                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                              >
+                                {accounts.map((acc, idx) => (
+                                  <option key={`opt_${acc.id || acc.name}_${idx}`} value={acc.name}>
+                                    {acc.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                value={transferAccountDraft}
+                                onChange={(e) => setTransferAccountDraft(e.target.value)}
+                                placeholder="Tax reserve"
+                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                              />
+                            )}
+                          </label>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                            <span>Reference (optional)</span>
+                            <input
+                              type="text"
+                              value={transferRefDraft}
+                              onChange={(e) => setTransferRefDraft(e.target.value)}
+                              placeholder="Monthly tax transfer"
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                            />
+                          </label>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            onClick={() => setShowTransferForm(false)}
+                            style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingTransfer}
+                            style={{ padding: "5px 12px", borderRadius: "5px", border: "1px solid #0047AB", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: 700, cursor: savingTransfer ? "not-allowed" : "pointer" }}
+                          >
+                            {savingTransfer ? "Saving..." : "Save transfer"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {accounts.length === 0 && transferItems.length === 0 ? (
                       <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
                         {canManageTaxes
                           ? "No tax reserve accounts are configured yet. Add dedicated tax savings accounts in Client settings → Accounting → Bank accounts."
@@ -2911,7 +3467,7 @@ export default function VATView({
                             <thead>
                               <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                                 <th style={{ padding: "7px 14px", textAlign: "left", fontWeight: 700 }}>Account</th>
-                                <th style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700 }}>Closing balance</th>
+                                <th style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700 }}>Balance</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -2925,10 +3481,92 @@ export default function VATView({
                                   </td>
                                 </tr>
                               ))}
+                              {(transferItems.length > 0 || paidAfterAsOfOutflow > 0.005) && (
+                                <tr style={{ background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                                  <td style={{ padding: "7px 14px", fontWeight: 600, color: "#475569" }}>
+                                    {pot?.asOfLabel ? `Closing subtotal (${pot.asOfLabel})` : "Closing subtotal"}
+                                  </td>
+                                  <td style={{ padding: "7px 14px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums", color: "#475569" }}>
+                                    {hasSavedBal ? formatMoney(closingReserveCash) : "—"}
+                                  </td>
+                                </tr>
+                              )}
+                              {transferItems.length > 0 && (
+                                <>
+                                  <tr style={{ background: "#f0f7ff", borderTop: "1px solid #dbeafe" }}>
+                                    <td colSpan={2} style={{ padding: "5px 14px", fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
+                                      {pot?.asOfLabel ? `Transfers since ${pot.asOfLabel}` : "Mid-month transfers"}
+                                    </td>
+                                  </tr>
+                                  {transferItems.map((it) => {
+                                    const badge = sourceBadgeStyle_(it);
+                                    return (
+                                      <tr key={`tx_${it.source}_${it.id}`} style={{ borderBottom: "1px solid #f1f5f9", background: "#fbfdff" }}>
+                                        <td style={{ padding: "7px 14px", color: "#0f172a" }}>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                            <span style={{ fontWeight: 600 }}>
+                                              {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
+                                            </span>
+                                            <span
+                                              style={{
+                                                fontSize: "10px",
+                                                fontWeight: 700,
+                                                padding: "1px 6px",
+                                                borderRadius: "999px",
+                                                background: badge.bg,
+                                                color: badge.color,
+                                              }}
+                                            >
+                                              {sourceBadgeLabel_(it)}
+                                            </span>
+                                            {canManageTaxes && it.source === "manual" && it.id && (
+                                              <button
+                                                type="button"
+                                                disabled={deletingTransferId === it.id}
+                                                onClick={() => handleDeleteTaxTransfer(it.id)}
+                                                style={{
+                                                  padding: "1px 5px",
+                                                  border: "none",
+                                                  background: "transparent",
+                                                  color: "#b91c1c",
+                                                  fontSize: "10.5px",
+                                                  fontWeight: 600,
+                                                  cursor: deletingTransferId === it.id ? "not-allowed" : "pointer",
+                                                  textDecoration: "underline",
+                                                }}
+                                              >
+                                                {deletingTransferId === it.id ? "Removing..." : "Remove"}
+                                              </button>
+                                            )}
+                                          </div>
+                                          {(it.reference || it.accountName) && (
+                                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
+                                              {[it.accountName, it.reference].filter(Boolean).join(" · ")}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#15803d", whiteSpace: "nowrap" }}>
+                                          +{formatMoney(it.amount)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </>
+                              )}
+                              {paidAfterAsOfOutflow > 0.005 && (
+                                <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "7px 14px", fontWeight: 600, color: "#475569" }}>
+                                    {pot?.asOfLabel ? `Tax bills paid since ${pot.asOfLabel}` : "Tax bills paid since close"}
+                                  </td>
+                                  <td style={{ padding: "7px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#b91c1c", whiteSpace: "nowrap" }}>
+                                    -{formatMoney(paidAfterAsOfOutflow)}
+                                  </td>
+                                </tr>
+                              )}
                               <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
-                                <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Total set aside</td>
-                                <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0f172a" : "#94a3b8" }}>
-                                  {hasSavedBal ? formatMoney(taxReserveCash) : "—"}
+                                <td style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>Effective tax pot</td>
+                                <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 800, fontVariantNumeric: "tabular-nums", color: hasEffectiveReserve ? "#0047AB" : "#94a3b8" }}>
+                                  {hasEffectiveReserve ? formatMoney(taxReserveCash) : "—"}
                                 </td>
                               </tr>
                             </tbody>
@@ -2956,6 +3594,86 @@ export default function VATView({
                               </span>
                             </div>
                           ))}
+                          {transferItems.map((it) => {
+                            const badge = sourceBadgeStyle_(it);
+                            return (
+                              <div
+                                key={`m_tx_${it.source}_${it.id}`}
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  gap: "10px",
+                                  padding: "8px 10px",
+                                  borderRadius: "8px",
+                                  border: "1px solid #dbeafe",
+                                  background: "#f8fbff",
+                                  fontSize: "12px",
+                                }}
+                              >
+                                <div>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                                      {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
+                                    </span>
+                                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: badge.bg, color: badge.color }}>
+                                      {sourceBadgeLabel_(it)}
+                                    </span>
+                                  </div>
+                                  {(it.accountName || it.reference) && (
+                                    <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                                      {[it.accountName, it.reference].filter(Boolean).join(" · ")}
+                                    </div>
+                                  )}
+                                  {canManageTaxes && it.source === "manual" && it.id && (
+                                    <button
+                                      type="button"
+                                      disabled={deletingTransferId === it.id}
+                                      onClick={() => handleDeleteTaxTransfer(it.id)}
+                                      style={{
+                                        marginTop: "2px",
+                                        padding: 0,
+                                        border: "none",
+                                        background: "transparent",
+                                        color: "#b91c1c",
+                                        fontSize: "10.5px",
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                        textDecoration: "underline",
+                                      }}
+                                    >
+                                      {deletingTransferId === it.id ? "Removing..." : "Remove"}
+                                    </button>
+                                  )}
+                                </div>
+                                <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, color: "#15803d", whiteSpace: "nowrap" }}>
+                                  +{formatMoney(it.amount)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                          {paidAfterAsOfOutflow > 0.005 && (
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "10px",
+                                padding: "8px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #fecaca",
+                                background: "#fef2f2",
+                                fontSize: "12px",
+                              }}
+                            >
+                              <span style={{ fontWeight: 600, color: "#475569" }}>
+                                {pot?.asOfLabel ? `Tax bills paid since ${pot.asOfLabel}` : "Tax bills paid since close"}
+                              </span>
+                              <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700, color: "#b91c1c" }}>
+                                -{formatMoney(paidAfterAsOfOutflow)}
+                              </span>
+                            </div>
+                          )}
                           <div
                             style={{
                               display: "flex",
@@ -2970,9 +3688,9 @@ export default function VATView({
                               fontWeight: 700,
                             }}
                           >
-                            <span style={{ color: "#0f172a" }}>Total set aside</span>
-                            <span style={{ fontVariantNumeric: "tabular-nums", color: hasSavedBal ? "#0047AB" : "#94a3b8" }}>
-                              {hasSavedBal ? formatMoney(taxReserveCash) : "—"}
+                            <span style={{ color: "#0f172a" }}>Effective tax pot</span>
+                            <span style={{ fontVariantNumeric: "tabular-nums", color: hasEffectiveReserve ? "#0047AB" : "#94a3b8" }}>
+                              {hasEffectiveReserve ? formatMoney(taxReserveCash) : "—"}
                             </span>
                           </div>
                         </div>
@@ -3108,6 +3826,9 @@ export default function VATView({
                     )}
                   </div>
                 </div>
+
+                {/* Embedded HMRC payment schedule (next 12 months) */}
+                {renderHmrcPaymentScheduleCard({ embedded: true })}
               </div>
             );
           })()}

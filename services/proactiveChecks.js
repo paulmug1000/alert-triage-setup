@@ -8882,6 +8882,7 @@ export async function checkTaxPotShortfalls_({
     if (!hasSavedTaxReserveEntry) return [];
 
     const { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } = await import("./taxBillsService.js");
+    const { loadClientTaxPotTransfers } = await import("./taxTransfersService.js");
     const taxSchedule = await loadClientTaxBillsSchedule({
       clientId,
       clientName,
@@ -8889,11 +8890,30 @@ export async function checkTaxPotShortfalls_({
     }).catch(() => null);
     if (!taxSchedule) return [];
 
+    const configuredTaxReserveAccounts = (
+      Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
+        ? tki.key_info_extra.trackedTaxReserveAccounts
+        : []
+    )
+      .filter((a) => a?.name && String(a.name).trim())
+      .map((a) => ({
+        name: String(a.name).trim(),
+        id: String(a.id || a.accountId || "").trim(),
+      }));
+    const transfers = await loadClientTaxPotTransfers({
+      clientId,
+      clientName,
+      asOfYm: latestBdYm,
+      configuredTaxReserveAccounts,
+      isTransfersMode: true,
+    }).catch(() => null);
+
     const adequacy = computeTaxPotAdequacySummary({
       taxSchedule,
       asOfYm: latestBdYm,
       taxReserveCash: split.taxReserveTotal,
       hasTaxReserveAccount: true,
+      postAsOfTransfersTotal: transfers?.total || 0,
     });
 
     return evaluateTaxPotShortfallAlert({

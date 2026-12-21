@@ -1180,3 +1180,145 @@ export async function fetchQuickBooksBankReconciliation({
   };
 }
 
+/**
+ * Fetches inflows into a client's dedicated tax savings reserve account(s)
+ * between `fromDate` and `toDate` (inclusive) from QuickBooks Online.
+ *
+ * Unlike `fetchQuickBooksAccountTransactions`, internal sub-account/pot
+ * transfers (e.g. `Bank` -> `Bank:Tax`) MUST be included.
+ */
+export async function fetchQuickBooksTaxReserveInflows({
+  accessToken,
+  realmId,
+  fromDate,
+  toDate,
+  taxReserveAccounts = [],
+  fetchImpl = null,
+  sleepImpl = null,
+}) {
+  if (!accessToken) {
+    throw new Error("Missing accessToken for fetchQuickBooksTaxReserveInflows");
+  }
+  const safeRealmId = assertValidQBRealmId(realmId);
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (!isoRe.test(String(fromDate || "")) || !isoRe.test(String(toDate || ""))) {
+    return [];
+  }
+
+  const normName_ = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const round2_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+  const idSet = new Set();
+  const nameSet = new Set();
+  for (const a of Array.isArray(taxReserveAccounts) ? taxReserveAccounts : []) {
+    const aid = String(a?.id || a?.accountId || "").trim().toLowerCase();
+    const nm = normName_(typeof a === "string" ? a : a?.name);
+    if (aid) idSet.add(aid);
+    if (nm) nameSet.add(nm);
+  }
+  if (idSet.size === 0 && nameSet.size === 0) return [];
+
+  const isTaxReserveMatch_ = (id, name) => {
+    const cid = String(id || "").trim().toLowerCase();
+    const cnm = normName_(name);
+    return Boolean((cid && idSet.has(cid)) || (cnm && nameSet.has(cnm)));
+  };
+
+  const makeAuthError_ = (status, label) => {
+    const err = new Error(`QuickBooks ${label} authentication error (${status})`);
+    err.statusCode = status;
+    return err;
+  };
+
+  const runQuery_ = async (query, label) => {
+    const url = `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${encodeURIComponent(query)}&minorversion=73`;
+    return fetchQuickBooksWithRetry_(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
+        redirect: "manual",
+      },
+      { label: `QuickBooks Tax Reserve ${label}`, maxRetries: 3, fetchImpl, sleepImpl }
+    );
+  };
+
+  const inflows = [];
+  const [trRes, depRes] = await Promise.all([
+    runQuery_(`select * from Transfer where TxnDate >= '${fromDate}' and TxnDate <= '${toDate}' maxresults 200`, "Transfer"),
+    runQuery_(`select * from Deposit where TxnDate >= '${fromDate}' and TxnDate <= '${toDate}' maxresults 200`, "Deposit"),
+  ]);
+
+  if (trRes.status === 401 || trRes.status === 403) throw makeAuthError_(trRes.status, "Transfer");
+  if (depRes.status === 401 || depRes.status === 403) throw makeAuthError_(depRes.status, "Deposit");
+
+  if (trRes.ok) {
+    for (const tr of trRes.json?.QueryResponse?.Transfer || []) {
+      const toId = String(tr?.ToAccountRef?.value || "").trim();
+      const toName = String(tr?.ToAccountRef?.name || "").trim();
+      const fromId = String(tr?.FromAccountRef?.value || "").trim();
+      const fromName = String(tr?.FromAccountRef?.name || "").trim();
+      if (!isTaxReserveMatch_(toId, toName)) continue;
+      if (isTaxReserveMatch_(fromId, fromName)) continue;
+
+      const amt = round2_(Math.abs(parseFloat(tr?.Amount) || 0));
+      if (amt < 0.01) continue;
+      const transferDate = String(tr?.TxnDate || "").trim();
+      if (!isoRe.test(transferDate) || transferDate < fromDate || transferDate > toDate) continue;
+
+      inflows.push({
+        id: String(tr?.Id || `qb_xf_${transferDate}_${amt}`),
+        transferDate,
+        transferYm: transferDate.slice(0, 7),
+        amount: amt,
+        accountName: toName || "Tax reserve",
+        fromAccountName: fromName,
+        reference: String(tr?.PrivateNote || (fromName ? `Transfer from ${fromName}` : "Bank transfer")).trim().slice(0, 160),
+        source: "quickbooks",
+        isPendingBankFeed: false,
+      });
+    }
+  } else {
+    console.warn(`[quickbooksService] Tax reserve Transfer HTTP ${trRes.status}`);
+  }
+
+  if (depRes.ok) {
+    for (const dep of depRes.json?.QueryResponse?.Deposit || []) {
+      const toId = String(dep?.DepositToAccountRef?.value || "").trim();
+      const toName = String(dep?.DepositToAccountRef?.name || "").trim();
+      if (!isTaxReserveMatch_(toId, toName)) continue;
+
+      const amt = round2_(Math.abs(parseFloat(dep?.TotalAmt) || 0));
+      if (amt < 0.01) continue;
+      const transferDate = String(dep?.TxnDate || "").trim();
+      if (!isoRe.test(transferDate) || transferDate < fromDate || transferDate > toDate) continue;
+
+      const payee = String(dep?.Line?.[0]?.DepositLineDetail?.Entity?.DisplayName || "").trim();
+      inflows.push({
+        id: String(dep?.Id || `qb_dep_${transferDate}_${amt}`),
+        transferDate,
+        transferYm: transferDate.slice(0, 7),
+        amount: amt,
+        accountName: toName || "Tax reserve",
+        fromAccountName: payee,
+        reference: String(dep?.PrivateNote || payee || "Bank deposit").trim().slice(0, 160),
+        source: "quickbooks",
+        isPendingBankFeed: false,
+      });
+    }
+  } else {
+    console.warn(`[quickbooksService] Tax reserve Deposit HTTP ${depRes.status}`);
+  }
+
+  inflows.sort((a, b) => {
+    const dc = String(a.transferDate || "").localeCompare(String(b.transferDate || ""));
+    if (dc !== 0) return dc;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+
+  return inflows;
+}
+

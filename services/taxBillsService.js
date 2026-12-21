@@ -999,6 +999,7 @@ export function computeTaxPotAdequacySummary({
   asOfYm = "",
   taxReserveCash = 0,
   hasTaxReserveAccount = false,
+  postAsOfTransfersTotal = 0,
 } = {}) {
   const now = new Date();
   const prevCal = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
@@ -1008,6 +1009,8 @@ export function computeTaxPotAdequacySummary({
     : fallbackAsOf;
 
   const cleanReserve = round2(Number(taxReserveCash) || 0);
+  const cleanPostTransfers = round2(Math.max(0, Number(postAsOfTransfersTotal) || 0));
+  let paidAfterAsOfOutflow = 0;
   const accruedItems = [];
   const fmtYmShort_ = (ym) => {
     const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
@@ -1033,7 +1036,14 @@ export function computeTaxPotAdequacySummary({
 
       if (bill.existingBill) {
         const status = String(bill.existingBill.status || "").trim().toLowerCase();
-        if (status === "paid") continue;
+        if (status === "paid") {
+          const paidAtRaw = String(bill.existingBill.paidAt || "").trim();
+          const paidYm = /^\d{4}-\d{2}/.test(paidAtRaw) ? paidAtRaw.slice(0, 7) : "";
+          if (dueYm && dueYm > effectiveAsOfYm && (!paidYm || paidYm > effectiveAsOfYm)) {
+            paidAfterAsOfOutflow = round2(paidAfterAsOfOutflow + Math.max(0, Number(bill.existingBill.actualAmount) || 0));
+          }
+          continue;
+        }
         const sched = Array.isArray(bill.existingBill.paymentSchedule)
           ? bill.existingBill.paymentSchedule
           : [];
@@ -1143,11 +1153,12 @@ export function computeTaxPotAdequacySummary({
     return String(a.periodKey || "").localeCompare(String(b.periodKey || ""));
   });
   const accruedUnpaidTotal = round2(accruedUnpaidVat + accruedUnpaidCorpTax);
-  const surplusOrShortfall = round2(cleanReserve - accruedUnpaidTotal);
+  const effectiveReserve = round2(cleanReserve + cleanPostTransfers - paidAfterAsOfOutflow);
+  const surplusOrShortfall = round2(effectiveReserve - accruedUnpaidTotal);
   const coverRatioPct =
     accruedUnpaidTotal > 0.01
-      ? Math.round((cleanReserve / accruedUnpaidTotal) * 100)
-      : cleanReserve >= 0
+      ? Math.round((effectiveReserve / accruedUnpaidTotal) * 100)
+      : effectiveReserve >= 0
         ? 100
         : 0;
   const status =
@@ -1159,8 +1170,11 @@ export function computeTaxPotAdequacySummary({
 
   return {
     asOfYm: effectiveAsOfYm,
-    taxReserveCash: cleanReserve,
-    hasTaxReserveAccount: Boolean(hasTaxReserveAccount || Math.abs(cleanReserve) > 0.005),
+    taxReserveCash: effectiveReserve,
+    closingTaxReserveCash: cleanReserve,
+    postAsOfTransfersTotal: cleanPostTransfers,
+    paidAfterAsOfOutflow,
+    hasTaxReserveAccount: Boolean(hasTaxReserveAccount || Math.abs(effectiveReserve) > 0.005),
     accruedUnpaidVat,
     accruedUnpaidCorpTax,
     accruedUnpaidTotal,

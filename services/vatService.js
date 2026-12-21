@@ -28,8 +28,9 @@ import { loadTenantKeyInfo, upsertTenantKeyInfo, invalidateTenantKeyInfoCache } 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { invalidateClientMetricSeriesCache } from "./metricSeriesService.js";
 import { normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
-import { computeTaxesKpiSummary } from "../utils/taxesKpiHelper.js";
+import { computeTaxesKpiSummary, buildHmrcPaymentSchedule } from "../utils/taxesKpiHelper.js";
 import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "./taxBillsService.js";
+import { loadClientTaxPotTransfers } from "./taxTransfersService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { resolveOperatingCashAccounts, formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper.js";
 
@@ -436,7 +437,8 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         p.corpTax.unifiedByFy &&
         typeof p.corpTax.unifiedByFy === "object" &&
         Array.isArray(p.fyConfigs) &&
-        Boolean(p.kpiSummary)
+        Boolean(p.kpiSummary) &&
+        Array.isArray(p.paymentSchedule)
       ),
     fetchFreshFn: async () => {
       const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
@@ -846,6 +848,18 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         });
       }
       const hasTaxReserveAccount = configuredTaxReserveAccounts.length > 0 || hasSavedTaxReserveBalance;
+      const taxPotTransfers =
+        isTransfersModeFlag && sbCtx?.clientId
+          ? await loadClientTaxPotTransfers({
+              clientId: sbCtx.clientId,
+              clientName: sbCtx.clientName || clientName || "",
+              masterSheetId: sbCtx.masterSheetId || "",
+              asOfYm: latestBdYm,
+              configuredTaxReserveAccounts,
+              isTransfersMode: true,
+              bypassAccountingCache: Boolean(bypassCache),
+            }).catch(() => null)
+          : null;
       const taxPotSummary = sbCtx?.clientId
         ? {
             isTransfersMode: isTransfersModeFlag,
@@ -854,12 +868,14 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             asOfLabel: latestBdYm ? formatPulseMonthYm(latestBdYm) : "",
             hasSavedTaxReserveBalance,
             accounts: mergedTaxAccounts,
+            currentMonthTransfers: taxPotTransfers,
             adequacy: taxBillsData
               ? computeTaxPotAdequacySummary({
                   taxSchedule: taxBillsData,
                   asOfYm: latestBdYm,
                   taxReserveCash: potSplit.taxReserveTotal,
                   hasTaxReserveAccount,
+                  postAsOfTransfersTotal: taxPotTransfers?.total || 0,
                 })
               : null,
           }
@@ -901,6 +917,11 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         vatScheme,
         isTransfersMode: isTransfersModeFlag,
       });
+      const paymentSchedule = buildHmrcPaymentSchedule({
+        taxBills: taxBillsPayload,
+        isTransfersMode: isTransfersModeFlag,
+        monthsAhead: 12,
+      });
 
       return {
         success: true,
@@ -915,6 +936,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         isTransfersMode: isTransfersModeFlag,
         taxPotSummary,
         kpiSummary,
+        paymentSchedule,
         currencySymbol,
         thousandsSeparator,
         fyConfigs: enrichedFyConfigs,

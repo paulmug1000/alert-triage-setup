@@ -345,6 +345,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "default_due_ym", ascending: false }, { col: "tax_type", ascending: true }],
     searchCols: ["tax_type", "period_key", "period_label", "status", "reference", "notes"],
   }),
+  pulse_tax_transfers: Object.freeze({
+    group: "Financial engine & time series",
+    scope: "client_id",
+    label: "Tax pot transfers",
+    cols: "id, client_id, client_name, transfer_ym, transfer_date, source_ym, amount, account_name, reference, notes, recorded_by, created_at, updated_at",
+    orderBy: [{ col: "transfer_date", ascending: false }],
+    searchCols: ["transfer_ym", "source_ym", "account_name", "reference", "notes", "recorded_by"],
+  }),
 
   // External ingestion & comparisons
   accounting_invoices: Object.freeze({

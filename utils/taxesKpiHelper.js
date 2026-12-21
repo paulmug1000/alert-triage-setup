@@ -63,6 +63,48 @@ function formatYmShort_(ym) {
   return `${SHORT_MONTHS[p.month1 - 1]} ${String(p.year).slice(-2)}`;
 }
 
+function formatYmMonthYear_(ym) {
+  const p = parseYm_(ym);
+  if (!p) return String(ym || "");
+  return `${SHORT_MONTHS[p.month1 - 1]} ${p.year}`;
+}
+
+/**
+ * Formats an ISO calendar date (`YYYY-MM-DD`) in UK display format (e.g. `7 Feb 2027`).
+ */
+export function formatUkFullDate(isoDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || "").trim());
+  if (!m) return String(isoDate || "");
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (monthIdx < 0 || monthIdx > 11 || !Number.isInteger(day) || day < 1 || day > 31) {
+    return String(isoDate || "");
+  }
+  return `${day} ${SHORT_MONTHS[monthIdx]} ${m[1]}`;
+}
+
+/**
+ * Computes the standard UK statutory HMRC due date for a VAT quarter or Corporation tax FY:
+ *   - VAT: 1 month + 7 days after period end (`${periodEndYm + 2}-07`)
+ *   - Corporation tax: 9 months + 1 day after FY end (`${periodEndYm + 10}-01`)
+ */
+export function computeStatutoryHmrcDueDate({ taxType = "vat", periodEndYm = "", defaultDueYm = "" } = {}) {
+  const cleanEnd = YM_RE.test(String(periodEndYm || "").trim()) ? String(periodEndYm).trim() : "";
+  const cleanDefault = YM_RE.test(String(defaultDueYm || "").trim()) ? String(defaultDueYm).trim() : "";
+
+  if (taxType === "corp_tax") {
+    const dueYm = cleanEnd ? addMonthsToYm_(cleanEnd, 10) : (cleanDefault ? addMonthsToYm_(cleanDefault, 1) : "");
+    if (!dueYm) return { dueYm: "", dueDateIso: "", dueLabel: "" };
+    const dueDateIso = `${dueYm}-01`;
+    return { dueYm, dueDateIso, dueLabel: formatUkFullDate(dueDateIso) };
+  }
+
+  const dueYm = cleanEnd ? addMonthsToYm_(cleanEnd, 2) : cleanDefault;
+  if (!dueYm) return { dueYm: "", dueDateIso: "", dueLabel: "" };
+  const dueDateIso = `${dueYm}-07`;
+  return { dueYm, dueDateIso, dueLabel: formatUkFullDate(dueDateIso) };
+}
+
 function monthColToYm_(m) {
   if (!m || typeof m !== "object") return "";
   if (Number.isInteger(m.year) && Number.isInteger(m.monthIdx) && m.monthIdx >= 0 && m.monthIdx <= 11) {
@@ -132,11 +174,17 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
   if (ex && String(ex.status || "").toLowerCase() === "paid") return [];
 
   const isVat = bill.taxType === "vat";
+  const taxType = isVat ? "vat" : "corp_tax";
   const hasModelled = bill.modelledAmount !== null && bill.modelledAmount !== undefined && Number.isFinite(Number(bill.modelledAmount));
   const modelledAmt = hasModelled
     ? round2_(Number(bill.modelledAmount) + (isVat && useTotalVat ? Number(bill.pipelineVatDiff) || 0 : 0))
     : null;
   const dueYm = String(bill.defaultDueYm || "").trim();
+  const statutory = computeStatutoryHmrcDueDate({
+    taxType,
+    periodEndYm: bill.periodEndYm || "",
+    defaultDueYm: dueYm,
+  });
 
   if (ex) {
     const actualAmt = Number(ex.actualAmount);
@@ -148,23 +196,46 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
       if (sched.length > 0) {
         return sched
           .filter((leg) => YM_RE.test(String(leg?.payment_ym || "").trim()))
-          .map((leg, idx) => ({
-            paymentYm: String(leg.payment_ym).trim(),
-            amount: round2_(Number(leg.amount) || 0),
-            isConfirmed: true,
-            needsConfirmation: false,
-            instalmentIndex: idx + 1,
-            instalmentCount: sched.length,
-            periodLabel: String(bill.periodLabel || ""),
-            periodStartYm: String(bill.periodStartYm || ""),
-          }));
+          .map((leg, idx) => {
+            const legYm = String(leg.payment_ym).trim();
+            const isMoved = Boolean(dueYm && legYm !== dueYm);
+            const isCustom = sched.length > 1 || isMoved;
+            const resolvedDueYm = !isCustom && statutory.dueYm ? statutory.dueYm : legYm;
+            const dueDateIso = !isCustom && statutory.dueDateIso
+              ? statutory.dueDateIso
+              : `${legYm}-28`;
+            const dueLabel = !isCustom && statutory.dueLabel
+              ? statutory.dueLabel
+              : formatYmMonthYear_(legYm);
+            return {
+              paymentYm: resolvedDueYm,
+              dueDateIso,
+              dueLabel,
+              isExactDate: Boolean(!isCustom && statutory.dueDateIso),
+              isMoved,
+              amount: round2_(Number(leg.amount) || 0),
+              isConfirmed: true,
+              needsConfirmation: false,
+              instalmentIndex: idx + 1,
+              instalmentCount: sched.length,
+              periodLabel: String(bill.periodLabel || ""),
+              periodStartYm: String(bill.periodStartYm || ""),
+              taxType,
+            };
+          });
       }
     }
 
-    if (YM_RE.test(dueYm) && hasActual) {
+    if ((statutory.dueYm || YM_RE.test(dueYm)) && hasActual) {
+      const resolvedDueYm = statutory.dueYm || dueYm;
+      const dueDateIso = statutory.dueDateIso || `${resolvedDueYm}-01`;
       return [
         {
-          paymentYm: dueYm,
+          paymentYm: resolvedDueYm,
+          dueDateIso,
+          dueLabel: statutory.dueLabel || formatYmMonthYear_(resolvedDueYm),
+          isExactDate: Boolean(statutory.dueDateIso),
+          isMoved: false,
           amount: round2_(actualAmt),
           isConfirmed: true,
           needsConfirmation: false,
@@ -172,17 +243,26 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
           instalmentCount: 1,
           periodLabel: String(bill.periodLabel || ""),
           periodStartYm: String(bill.periodStartYm || ""),
+          taxType,
         },
       ];
     }
     return [];
   }
 
-  if (!YM_RE.test(dueYm)) return [];
+  if (!statutory.dueYm && !YM_RE.test(dueYm)) return [];
+  const resolvedDueYm = statutory.dueYm || dueYm;
+  const dueDateIso = statutory.dueDateIso || `${resolvedDueYm}-01`;
+  const dueLabel = statutory.dueLabel || formatYmMonthYear_(resolvedDueYm);
+
   if (bill.isYear0 && bill.isPlaceholder && !hasModelled) {
     return [
       {
-        paymentYm: dueYm,
+        paymentYm: resolvedDueYm,
+        dueDateIso,
+        dueLabel,
+        isExactDate: Boolean(statutory.dueDateIso),
+        isMoved: false,
         amount: null,
         isConfirmed: false,
         needsConfirmation: true,
@@ -190,6 +270,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
         instalmentCount: 1,
         periodLabel: String(bill.periodLabel || ""),
         periodStartYm: String(bill.periodStartYm || ""),
+        taxType,
       },
     ];
   }
@@ -197,7 +278,11 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
   if (!hasModelled) return [];
   return [
     {
-      paymentYm: dueYm,
+      paymentYm: resolvedDueYm,
+      dueDateIso,
+      dueLabel,
+      isExactDate: Boolean(statutory.dueDateIso),
+      isMoved: false,
       amount: modelledAmt,
       isConfirmed: false,
       needsConfirmation: Boolean(bill.needsInitialConfirmation),
@@ -205,6 +290,7 @@ function collectUnpaidLegs_(bill, { isTransfersMode = false, useTotalVat = false
       instalmentCount: 1,
       periodLabel: String(bill.periodLabel || ""),
       periodStartYm: String(bill.periodStartYm || ""),
+      taxType,
     },
   ];
 }
@@ -222,14 +308,16 @@ function findNextPayment_(bills, todayYm, { isTransfersMode = false } = {}) {
   }
   if (!candidates.length) return null;
   candidates.sort((a, b) => {
-    if (a.paymentYm !== b.paymentYm) return a.paymentYm.localeCompare(b.paymentYm);
+    if (a.dueDateIso !== b.dueDateIso) return a.dueDateIso.localeCompare(b.dueDateIso);
     return a.periodStartYm.localeCompare(b.periodStartYm);
   });
   const pick = candidates[0];
   return {
     amount: pick.amount,
     dueYm: pick.paymentYm,
-    dueLabel: formatYmShort_(pick.paymentYm),
+    dueDateIso: pick.dueDateIso,
+    dueLabel: pick.dueLabel || formatYmShort_(pick.paymentYm),
+    isExactDate: Boolean(pick.isExactDate),
     periodLabel: pick.periodLabel,
     isConfirmed: pick.isConfirmed,
     isTransfersMode: Boolean(isTransfersMode),
@@ -238,6 +326,64 @@ function findNextPayment_(bills, todayYm, { isTransfersMode = false } = {}) {
     instalmentCount: pick.instalmentCount,
     needsConfirmation: Boolean(pick.needsConfirmation),
   };
+}
+
+/**
+ * Builds the strictly client-safe, coordinate-free, note-free HMRC payment
+ * schedule for the next `monthsAhead` months (default 12), combining unpaid
+ * VAT and Corporation tax payments in chronological order with full statutory
+ * UK due dates (falling back to month/year for moved or multi-instalment rows).
+ */
+export function buildHmrcPaymentSchedule({
+  taxBills = null,
+  isTransfersMode = false,
+  todayYm = "",
+  monthsAhead = 12,
+} = {}) {
+  if (!taxBills || typeof taxBills !== "object") return [];
+  const cleanTodayYm = YM_RE.test(String(todayYm || "").trim())
+    ? String(todayYm).trim()
+    : getCurrentLocalYm_();
+  const count = Math.max(1, Math.min(36, Math.floor(Number(monthsAhead) || 12)));
+  const windowEndYm = addMonthsToYm_(cleanTodayYm, count - 1);
+  const transfersFlag = Boolean(isTransfersMode);
+  const allBills = [
+    ...(Array.isArray(taxBills.vatBills) ? taxBills.vatBills : []).map((b) => ({ ...b, taxType: "vat" })),
+    ...(Array.isArray(taxBills.corpTaxBills) ? taxBills.corpTaxBills : []).map((b) => ({ ...b, taxType: "corp_tax" })),
+  ];
+
+  const rows = [];
+  for (const bill of allBills) {
+    const legs = collectUnpaidLegs_(bill, { isTransfersMode: transfersFlag, useTotalVat: false });
+    for (const leg of legs) {
+      if (leg.paymentYm < cleanTodayYm || leg.paymentYm > windowEndYm) continue;
+      rows.push({
+        key: `${leg.taxType}:${bill.periodKey || bill.periodStartYm || leg.periodLabel}:${leg.instalmentIndex}`,
+        taxType: leg.taxType,
+        periodLabel: leg.periodLabel,
+        dueYm: leg.paymentYm,
+        dueDateIso: leg.dueDateIso,
+        dueLabel: leg.dueLabel,
+        isExactDate: Boolean(leg.isExactDate),
+        amount: leg.amount,
+        isConfirmed: Boolean(leg.isConfirmed),
+        isRefund: leg.amount !== null && leg.amount < -0.005,
+        isMoved: Boolean(leg.isMoved),
+        needsConfirmation: Boolean(leg.needsConfirmation),
+        instalmentIndex: leg.instalmentIndex,
+        instalmentCount: leg.instalmentCount,
+        paidFromLabel: transfersFlag ? "Tax savings account" : "Operating cash",
+      });
+    }
+  }
+
+  rows.sort((a, b) => {
+    if (a.dueDateIso !== b.dueDateIso) return a.dueDateIso.localeCompare(b.dueDateIso);
+    if (a.taxType !== b.taxType) return a.taxType === "vat" ? -1 : 1;
+    return String(a.periodLabel || "").localeCompare(String(b.periodLabel || ""));
+  });
+
+  return rows;
 }
 
 function findNextVatReturn_({ vatBills, sections, fyConfigs, todayYm, prevYm, vatScheme }) {

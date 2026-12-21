@@ -13,6 +13,14 @@ import {
   formatRateBasisLabel,
   resolveFyCorpTaxSetting,
 } from "../utils/corpTaxCalcHelper";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+} from "../utils/portalUrlState";
+import { usePortalPopstateTick } from "../hooks/usePortalPopstateTick";
 import { toast, dismissToast } from "../utils/toastManager";
 
 function absMonthToYm_(abs) {
@@ -42,6 +50,9 @@ function formatBillScheduleSummary_(bill, horizonMonths = []) {
   return `${items.length} instalments (${labels.join(", ")})`;
 }
 
+const NOOP_CACHE_GET = () => null;
+const NOOP_CACHE_FN = () => {};
+
 function isCompleteTaxesPayload_(data) {
   return Boolean(
     data &&
@@ -57,22 +68,58 @@ function isCompleteTaxesPayload_(data) {
 
 export default function VATView({
   allOutgoingsClients = [],
-  styles = {},
+  styles: _styles = {},
   managedClient,
   onClearManagedClient,
   initialClient,
   onSelectClient,
+  surface = "pma",
+  portalClientId = "",
+  portalClientName = "",
+  portalCurrencySymbol = "",
+  portalThousandsSeparator = "",
+  portalUser = null,
+  portalIsReadOnly = false,
+  syncUrl = false,
+  externalReloadTick = 0,
 }) {
-  const { user } = useAuth();
-  const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const auth = useAuth();
+  const user = portalUser || auth?.user || null;
+  const isPortal = surface === "portal";
+  const isReadOnly = Boolean(portalIsReadOnly || user?.isReadOnly);
+  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const canEditCorpTax = Boolean(
-    !user?.isReadOnly &&
-    (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager")
+    !isReadOnly &&
+    (isSysAdmin || user?.role === "ClientManager")
   );
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const canManageTaxes = canEditCorpTax;
+  const appGlobals = useAppGlobals();
+  const getCachedClientData = appGlobals?.getCachedClientData || NOOP_CACHE_GET;
+  const setCachedClientData = appGlobals?.setCachedClientData || NOOP_CACHE_FN;
+  const invalidateCachedClientData = appGlobals?.invalidateCachedClientData || NOOP_CACHE_FN;
+  const getInFlightPrefetch = appGlobals?.getInFlightPrefetch || null;
+  const resolveClientCacheKey = appGlobals?.resolveClientCacheKey || null;
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
+  const portalClientObj = useMemo(() => {
+    if (!isPortal || (!portalClientId && !portalClientName)) return null;
+    return {
+      clientId: portalClientId || "",
+      clientName: portalClientName || "Client",
+      currencySymbol: portalCurrencySymbol || "",
+      thousandsSeparator: portalThousandsSeparator || "",
+    };
+  }, [isPortal, portalClientId, portalClientName, portalCurrencySymbol, portalThousandsSeparator]);
+
   const [selectedClient, setSelectedClient] = useState(() => {
+    if (isPortal && (portalClientId || portalClientName)) {
+      return {
+        clientId: portalClientId || "",
+        clientName: portalClientName || "Client",
+        currencySymbol: portalCurrencySymbol || "",
+        thousandsSeparator: portalThousandsSeparator || "",
+      };
+    }
     if (managedClient) {
       return (allOutgoingsClients || []).find(
         (c) => c.clientName?.toLowerCase() === managedClient.clientName?.toLowerCase()
@@ -89,7 +136,10 @@ export default function VATView({
     return null;
   });
 
+  const effectiveClient = portalClientObj || selectedClient;
+
   const [vatData, setVatData] = useState(() => {
+    if (isPortal) return null;
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
     const cid = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
     if (cid) {
@@ -99,7 +149,7 @@ export default function VATView({
     return null;
   });
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(isPortal && (portalClientId || portalClientName)));
   const [error, setError] = useState(null);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => vatData?.defaultFyIndex ?? 0);
   const [showOtherVatScheme, setShowOtherVatScheme] = useState(false);
@@ -116,20 +166,24 @@ export default function VATView({
   const [ctAssocDraft, setCtAssocDraft] = useState("0");
   const [savingCtConfig, setSavingCtConfig] = useState(false);
   const [ctConfigFeedback, setCtConfigFeedback] = useState(null);
-  const [showLegacyCtDiagnostic, setShowLegacyCtDiagnostic] = useState(false);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
-  activeClientIdRef.current = getClientId(selectedClient);
+  const prevReloadTickRef = useRef(externalReloadTick);
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [fyUrlHydratedKey, setFyUrlHydratedKey] = useState("");
+  activeClientIdRef.current = getClientId(effectiveClient);
 
   useEffect(() => {
     setShowAllVatBillFys(false);
     setShowOtherVatScheme(false);
-    setShowLegacyCtDiagnostic(false);
     setCtConfigFeedback(null);
-  }, [selectedClient?.clientId, selectedClient?.clientName]);
+    setFyUrlHydratedKey("");
+  }, [effectiveClient?.clientId, effectiveClient?.clientName]);
 
-  // Sync client selection from managedClient or initialClient
+  // Sync client selection from managedClient or initialClient (PMA mode only)
   useEffect(() => {
+    if (isPortal) return;
     if (managedClient) {
       const match = (allOutgoingsClients || []).find(
         (c) => c.clientName?.toLowerCase() === managedClient.clientName?.toLowerCase()
@@ -168,7 +222,7 @@ export default function VATView({
         });
       }
     }
-  }, [managedClient, initialClient, allOutgoingsClients]);
+  }, [isPortal, managedClient, initialClient, allOutgoingsClients]);
 
   const handleBackToClients = () => {
     setShowOtherVatScheme(false);
@@ -193,46 +247,47 @@ export default function VATView({
     const reqSeq = ++fetchReqSeqRef.current;
     const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
-    const cached = !bypassCache ? getCachedClientData(cid, "vat") : null;
-    if (isCompleteTaxesPayload_(cached?.data)) {
-      if (isStale()) return;
-      setVatData(cached.data);
-      if (!silent) {
-        setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
-        setLoading(false);
+    if (!isPortal) {
+      const cached = !bypassCache ? getCachedClientData(cid, "vat") : null;
+      if (isCompleteTaxesPayload_(cached?.data)) {
+        if (isStale()) return;
+        setVatData(cached.data);
+        if (!silent) {
+          setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
+          setLoading(false);
+        }
+        if (!cached.isStale) return;
+      } else if (!silent) {
+        setLoading(true);
       }
-      if (!cached.isStale) return;
+
+      if (!bypassCache && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`vat_${cid}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            if (isStale()) return;
+            const fresh = getCachedClientData(cid, "vat");
+            if (isCompleteTaxesPayload_(fresh?.data)) {
+              setVatData(fresh.data);
+              if (!silent) {
+                setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
+                setLoading(false);
+              }
+              return;
+            }
+          } catch { }
+        }
+      }
     } else if (!silent) {
       setLoading(true);
-    }
-
-    if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`vat_${cid}`);
-      if (inFlight) {
-        try {
-          await inFlight;
-          if (isStale()) return;
-          const fresh = getCachedClientData(cid, "vat");
-          if (isCompleteTaxesPayload_(fresh?.data)) {
-            setVatData(fresh.data);
-            if (!silent) {
-              setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
-              setLoading(false);
-            }
-            return;
-          }
-        } catch { }
-      }
     }
 
     if (isStale()) return;
     if (!silent) setError(null);
     try {
-      const res = await fetch(
-        `/api/pma/vat?clientName=${encodeURIComponent(client.clientName || "")}&clientId=${encodeURIComponent(
-          cid
-        )}${bypassCache ? "&bypassCache=true" : ""}`
-      );
+      const qs = `clientName=${encodeURIComponent(client.clientName || "")}&clientId=${encodeURIComponent(cid)}${bypassCache && !isReadOnly ? "&bypassCache=true" : ""}`;
+      const res = await fetch(isPortal ? `/api/portal/taxes?${qs}` : `/api/pma/vat?${qs}`);
       const data = await res.json();
       if (isStale()) return;
       if (!res.ok || !data.success) {
@@ -242,7 +297,9 @@ export default function VATView({
       if (!silent) {
         setSelectedFyIdx(data.defaultFyIndex ?? 0);
       }
-      setCachedClientData(cid, "vat", data);
+      if (!isPortal) {
+        setCachedClientData(cid, "vat", data);
+      }
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
@@ -250,31 +307,59 @@ export default function VATView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
-    if (selectedClient) {
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem("pma_vat_client", selectedClient.clientName);
+    if (effectiveClient) {
+      if (!isPortal && typeof window !== "undefined") {
+        sessionStorage.setItem("pma_vat_client", effectiveClient.clientName);
       }
-      fetchVatData(selectedClient);
+      fetchVatData(effectiveClient);
     }
-  }, [selectedClient, fetchVatData]);
+  }, [isPortal, effectiveClient, fetchVatData]);
+
+  useEffect(() => {
+    if (!isPortal) return;
+    if (externalReloadTick > 0 && externalReloadTick !== prevReloadTickRef.current) {
+      prevReloadTickRef.current = externalReloadTick;
+      if (effectiveClient) {
+        fetchVatData(effectiveClient, true, true);
+      }
+    }
+  }, [isPortal, externalReloadTick, effectiveClient, fetchVatData]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientId),
-    resetKey: selectedClient?.clientId || "",
+    enabled: Boolean(!isPortal && effectiveClient?.clientId),
+    resetKey: effectiveClient?.clientId || "",
     canRevalidate: () => !loading && !savingSection,
     onRevalidate: () => {
-      if (selectedClient?.clientId) {
-        fetchVatData(selectedClient, true, true);
+      if (effectiveClient?.clientId) {
+        fetchVatData(effectiveClient, true, true);
       }
     },
   });
 
-  const fyConfigs = vatData?.fyConfigs || [];
+  const fyConfigs = useMemo(() => (Array.isArray(vatData?.fyConfigs) ? vatData.fyConfigs : []), [vatData?.fyConfigs]);
   const currentFy = fyConfigs[selectedFyIdx] || fyConfigs[0] || null;
   const maxFyIdx = fyConfigs.length > 0 ? fyConfigs.length - 1 : 0;
+
+  useEffect(() => {
+    if (!isPortal || !syncUrl || fyConfigs.length === 0) return;
+    const params = readPortalSearchParams();
+    const rawFy = params.get("fy");
+    if (rawFy) {
+      const idx = findFyIndexByParam(fyConfigs.map((f) => f.label), rawFy);
+      if (idx >= 0) setSelectedFyIdx(idx);
+    }
+    setFyUrlHydratedKey(hydrateKey);
+  }, [isPortal, syncUrl, fyConfigs, hydrateKey]);
+
+  useEffect(() => {
+    if (!isPortal || !syncUrl || fyUrlHydratedKey !== hydrateKey || !currentFy?.label) return;
+    syncPortalViewParams("taxes", {
+      fy: formatFyParam(currentFy.label),
+    });
+  }, [isPortal, syncUrl, fyUrlHydratedKey, hydrateKey, currentFy?.label]);
 
   // Sync draft corp tax rates whenever payload or selected FY changes
   useEffect(() => {
@@ -306,7 +391,7 @@ export default function VATView({
     setCtConfigFeedback(null);
   }, [vatData, currentFy?.id, currentFy?.fyStartYm]);
 
-  const rawSymbol = vatData?.currencySymbol || selectedClient?.currencySymbol || "£";
+  const rawSymbol = vatData?.currencySymbol || effectiveClient?.currencySymbol || "£";
   const currencySymbol = rawSymbol === "EUR" ? "€" : rawSymbol === "GBP" ? "£" : rawSymbol === "USD" ? "$" : rawSymbol;
   const thousandsSeparator = vatData?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
 
@@ -328,8 +413,69 @@ export default function VATView({
     return `${months[0].label} – ${months[months.length - 1].label}`;
   }, [currentFy]);
 
+  const visibleVatSections = useMemo(() => {
+    const allSecs = Array.isArray(vatData?.sections) ? vatData.sections : [];
+    if (canManageTaxes) return allSecs;
+    const totalOnly = allSecs.filter((sec) => sec?.key === "total");
+    return totalOnly.length > 0 ? totalOnly : allSecs.slice(-1);
+  }, [vatData?.sections, canManageTaxes]);
+
+  const handleDownloadCsv = useCallback(() => {
+    if (!vatData || !currentFy) return;
+    const fyId = currentFy.id;
+    const monthLabels = (currentFy.monthCols || []).map((m) => m.label);
+    const totalLabel = currentFy.totalHeaderLabel || `${currentFy.label} total`;
+    const headers = ["Section", "Line item", ...monthLabels, totalLabel];
+    const csvRows = [];
+
+    for (const sec of visibleVatSections) {
+      for (const row of sec.rows || []) {
+        const fyRow = row.fyData?.[fyId] || { months: [], total: 0, isError: false };
+        csvRows.push([
+          sec.title || "VAT",
+          row.label || "",
+          ...(fyRow.months || []).map((m) => (m.isError ? "Error" : (Number(m.value) || 0).toFixed(2))),
+          fyRow.isError ? "Error" : (Number(fyRow.total) || 0).toFixed(2),
+        ]);
+      }
+    }
+
+    const unified =
+      vatData?.corpTax?.unifiedByFy?.[fyId] ||
+      vatData?.corpTax?.unifiedByFy?.[currentFy?.fyStartYm] ||
+      null;
+    if (unified) {
+      const ctLabel = `Corporation tax (${currentFy.label})`;
+      const ctLines = [
+        ["Operating profit", unified.operatingProfitMonths || [], unified.operatingProfitTotal || 0, false],
+        ...(unified.hasNonOpIncome ? [["Non-operating income", unified.nonOpIncomeMonths || [], unified.nonOpIncomeTotal || 0, false]] : []),
+        ...(unified.hasNonOpExpense ? [["Non-operating expenses", (unified.nonOpExpenseMonths || []).map((v) => -(Number(v) || 0)), -(Number(unified.nonOpExpenseTotal) || 0), false]] : []),
+        ...(unified.hasDividendAdjustment && Array.isArray(unified.dividendsAsSalaryMonths) ? [["Dividends as salary (non-deductible)", unified.dividendsAsSalaryMonths, unified.dividendsAsSalaryTotal || 0, false]] : []),
+        ...(Array.isArray(unified.taxableProfitMonths) ? [["Taxable profit", unified.taxableProfitMonths, unified.taxableProfitTotal || 0, false]] : []),
+        ["Corporation tax (modelled)", unified.modelledTaxMonths || [], unified.modelledTaxTotal || 0, false],
+        ...(unified.hasActualBill && Array.isArray(unified.actualTaxMonths) ? [["Corporation tax (actual)", unified.actualTaxMonths, unified.actualTaxTotal || 0, false]] : []),
+        ["Post-tax profit", unified.postTaxProfitMonths || [], unified.postTaxProfitTotal || 0, false],
+        ["Post-tax profit %", unified.postTaxProfitPctMonths || [], unified.postTaxProfitPctTotal || 0, true],
+      ];
+      for (const [label, monthsArr, totVal, isPct] of ctLines) {
+        csvRows.push([
+          ctLabel,
+          label,
+          ...monthLabels.map((_, mIdx) =>
+            isPct ? `${((Number(monthsArr[mIdx]) || 0) * 100).toFixed(1)}%` : (Number(monthsArr[mIdx]) || 0).toFixed(2)
+          ),
+          isPct ? `${((Number(totVal) || 0) * 100).toFixed(1)}%` : (Number(totVal) || 0).toFixed(2),
+        ]);
+      }
+    }
+
+    const safeClient = String(effectiveClient?.clientName || "client").replace(/[^a-z0-9_-]/gi, "_");
+    const safeFy = String(currentFy.label || "fy").replace(/[^a-z0-9_-]/gi, "_");
+    downloadCsv(`${safeClient}_taxes_${safeFy}.csv`, headers, csvRows);
+  }, [vatData, currentFy, visibleVatSections, effectiveClient?.clientName]);
+
   const handleSaveCorpTaxRate = async (section, confirmFormulaOverride = false) => {
-    const cid = getClientId(selectedClient);
+    const cid = getClientId(effectiveClient);
     if (!cid || !currentFy?.id || !canEditCorpTax) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
     const fyId = currentFy.id;
@@ -357,7 +503,7 @@ export default function VATView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_corp_tax_rate",
-          clientName: selectedClient.clientName || "",
+          clientName: effectiveClient?.clientName || "",
           clientId: cid,
           section: section.key,
           fyId,
@@ -406,7 +552,7 @@ export default function VATView({
   };
 
   const handleSaveCorpTaxConfig = async () => {
-    const cid = getClientId(selectedClient);
+    const cid = getClientId(effectiveClient);
     if (!cid || !currentFy?.id || !canEditCorpTax) return;
     const unified = vatData?.corpTax?.unifiedByFy?.[currentFy.id] || vatData?.corpTax?.unifiedByFy?.[currentFy.fyStartYm] || null;
     const targetFyStartYm = currentFy.fyStartYm || unified?.fyStartYm || "";
@@ -433,7 +579,7 @@ export default function VATView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_corp_tax_config",
-          clientName: selectedClient.clientName || "",
+          clientName: effectiveClient?.clientName || "",
           clientId: cid,
           fyId: currentFy.id,
           fyStartYm: targetFyStartYm,
@@ -469,7 +615,7 @@ export default function VATView({
   };
 
   const handleTaxBillSaved = useCallback(async (resJson, actionLabel = "Saved actual tax bill") => {
-    const cid = getClientId(selectedClient);
+    const cid = getClientId(effectiveClient);
     if (cid && typeof invalidateCachedClientData === "function") {
       invalidateCachedClientData(cid, "cash");
       invalidateCachedClientData(cid, "views");
@@ -478,8 +624,8 @@ export default function VATView({
     if (resJson?.data) {
       setVatData(resJson.data);
       if (cid) setCachedClientData(cid, "vat", resJson.data);
-    } else if (selectedClient) {
-      await fetchVatData(selectedClient, true, true);
+    } else if (effectiveClient) {
+      await fetchVatData(effectiveClient, true, true);
     }
     const skipped = Array.isArray(resJson?.skippedMonths) ? resJson.skippedMonths : [];
     const message = skipped.length > 0
@@ -490,10 +636,10 @@ export default function VATView({
     } else {
       toast.success(message, { id: "vat-tax-bill", duration: 5000 });
     }
-  }, [getClientId, selectedClient, invalidateCachedClientData, setCachedClientData, fetchVatData]);
+  }, [getClientId, effectiveClient, invalidateCachedClientData, setCachedClientData, fetchVatData]);
 
   const handleReapplyTaxBills = async (taxType) => {
-    const cid = getClientId(selectedClient);
+    const cid = getClientId(effectiveClient);
     if (!cid || !canEditCorpTax) return;
     setReapplyingType(taxType);
     try {
@@ -503,7 +649,7 @@ export default function VATView({
         body: JSON.stringify({
           action: "reapply",
           clientId: cid,
-          clientName: selectedClient.clientName || "",
+          clientName: effectiveClient?.clientName || "",
           taxType,
         }),
       });
@@ -921,8 +1067,6 @@ export default function VATView({
       isFullyAlignedFy: false,
       fyReturnSum: null,
     };
-    const firstRowNum = section.rows[0]?.sheetRow;
-    const lastRowNum = section.rows[section.rows.length - 1]?.sheetRow;
 
     return (
       <div
@@ -951,11 +1095,6 @@ export default function VATView({
           <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
             {section.title}
           </h3>
-          {isSysAdmin && firstRowNum && lastRowNum && (
-            <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>
-              VAT!Rows {firstRowNum - 1}–{lastRowNum}
-            </span>
-          )}
         </div>
 
         {/* Responsive monthly matrix table */}
@@ -1045,11 +1184,6 @@ export default function VATView({
                       }}
                     >
                       <span>{row.label}</span>
-                      {isSysAdmin && row.sheetRow && (
-                        <span style={{ fontSize: "10px", color: "#94a3b8", marginLeft: "6px", fontWeight: 500 }}>
-                          (R{row.sheetRow})
-                        </span>
-                      )}
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
@@ -1075,7 +1209,7 @@ export default function VATView({
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {m.isError ? (isSysAdmin ? m.rawDisplay : "Error") : formatMoney(m.value)}
+                          {m.isError ? "Error" : formatMoney(m.value)}
                         </td>
                       );
                     })}
@@ -1098,7 +1232,7 @@ export default function VATView({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {fyRow.isError ? (isSysAdmin && fyRow.rawDisplay ? fyRow.rawDisplay : "Error") : formatMoney(fyRow.total)}
+                      {fyRow.isError ? "Error" : formatMoney(fyRow.total)}
                     </td>
                   </tr>
                 );
@@ -1191,44 +1325,26 @@ export default function VATView({
                       >
                         {formatMoney(grp.total)}
                       </div>
-                      {matchedBill?.existingBill && (
+                      {canManageTaxes && matchedBill?.existingBill && (
                         <div style={{ marginTop: "3px" }}>
-                          {canEditCorpTax ? (
-                            <button
-                              type="button"
-                              onClick={() => setTaxBillModalCtx(matchedBill)}
-                              title="Click to edit confirmed actual VAT bill"
-                              style={{
-                                padding: "1px 6px",
-                                borderRadius: "8px",
-                                border: "1px solid #93c5fd",
-                                background: "#dbeafe",
-                                color: "#1d4ed8",
-                                fontSize: "10px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              Actual: {formatMoney(matchedBill.existingBill.actualAmount)}
-                            </button>
-                          ) : (
-                            <span
-                              style={{
-                                display: "inline-block",
-                                padding: "1px 6px",
-                                borderRadius: "8px",
-                                border: "1px solid #93c5fd",
-                                background: "#dbeafe",
-                                color: "#1d4ed8",
-                                fontSize: "10px",
-                                fontWeight: 700,
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              Actual: {formatMoney(matchedBill.existingBill.actualAmount)}
-                            </span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setTaxBillModalCtx(matchedBill)}
+                            title="Click to edit confirmed actual VAT bill"
+                            style={{
+                              padding: "1px 6px",
+                              borderRadius: "8px",
+                              border: "1px solid #93c5fd",
+                              background: "#dbeafe",
+                              color: "#1d4ed8",
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            Actual: {formatMoney(matchedBill.existingBill.actualAmount)}
+                          </button>
                         </div>
                       )}
                     </td>
@@ -1433,105 +1549,105 @@ export default function VATView({
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
-              <span>Tax mode:</span>
-              <select
-                value={ctRateModeDraft}
-                disabled={!canEditCorpTax || savingCtConfig}
-                onChange={(e) => setCtRateModeDraft(e.target.value)}
-                aria-label="Corporation tax rate mode"
+          {canManageTaxes && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span>Tax mode:</span>
+                <select
+                  value={ctRateModeDraft}
+                  disabled={savingCtConfig}
+                  onChange={(e) => setCtRateModeDraft(e.target.value)}
+                  aria-label="Corporation tax rate mode"
+                  style={{
+                    padding: "4px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#0f172a",
+                  }}
+                >
+                  <option value="auto_uk">Auto (UK marginal relief 19%–25%)</option>
+                  <option value="manual">Manual rate override</option>
+                </select>
+              </label>
+
+              {ctRateModeDraft === "manual" && (
+                <div style={{ display: "inline-flex", alignItems: "center", position: "relative" }}>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.1"
+                    value={ctManualRateDraft}
+                    disabled={savingCtConfig}
+                    onChange={(e) => setCtManualRateDraft(e.target.value)}
+                    aria-label="Manual corporation tax rate percent"
+                    style={{
+                      width: "76px",
+                      padding: "4px 22px 4px 8px",
+                      borderRadius: "5px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "12.5px",
+                      fontWeight: 700,
+                      color: "#0f172a",
+                      textAlign: "right",
+                      background: "#ffffff",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: "absolute",
+                      right: "7px",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      color: "#64748b",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    %
+                  </span>
+                </div>
+              )}
+
+              <label
                 style={{
-                  padding: "4px 8px",
-                  borderRadius: "5px",
-                  border: "1px solid #cbd5e1",
-                  background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
                   fontSize: "12px",
                   fontWeight: 600,
-                  color: "#0f172a",
+                  color: "#475569",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
                 }}
+                title="Associated companies divide the £50k and £250k UK marginal relief thresholds by (N + 1)"
               >
-                <option value="auto_uk">Auto (UK marginal relief 19%–25%)</option>
-                <option value="manual">Manual rate override</option>
-              </select>
-            </label>
-
-            {ctRateModeDraft === "manual" && (
-              <div style={{ display: "inline-flex", alignItems: "center", position: "relative" }}>
+                <span>Associated cos:</span>
                 <input
                   type="number"
                   min="0"
-                  max="100"
-                  step="0.1"
-                  value={ctManualRateDraft}
-                  disabled={!canEditCorpTax || savingCtConfig}
-                  onChange={(e) => setCtManualRateDraft(e.target.value)}
-                  aria-label="Manual corporation tax rate percent"
+                  max="50"
+                  step="1"
+                  value={ctAssocDraft}
+                  disabled={savingCtConfig}
+                  onChange={(e) => setCtAssocDraft(e.target.value)}
+                  aria-label="Associated companies count"
                   style={{
-                    width: "76px",
-                    padding: "4px 22px 4px 8px",
+                    width: "54px",
+                    padding: "4px 6px",
                     borderRadius: "5px",
                     border: "1px solid #cbd5e1",
                     fontSize: "12.5px",
                     fontWeight: 700,
                     color: "#0f172a",
                     textAlign: "right",
-                    background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
+                    background: "#ffffff",
                     fontVariantNumeric: "tabular-nums",
                   }}
                 />
-                <span
-                  style={{
-                    position: "absolute",
-                    right: "7px",
-                    fontSize: "11.5px",
-                    fontWeight: 600,
-                    color: "#64748b",
-                    pointerEvents: "none",
-                  }}
-                >
-                  %
-                </span>
-              </div>
-            )}
+              </label>
 
-            <label
-              style={{
-                fontSize: "12px",
-                fontWeight: 600,
-                color: "#475569",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "5px",
-              }}
-              title="Associated companies divide the £50k and £250k UK marginal relief thresholds by (N + 1)"
-            >
-              <span>Associated cos:</span>
-              <input
-                type="number"
-                min="0"
-                max="50"
-                step="1"
-                value={ctAssocDraft}
-                disabled={!canEditCorpTax || savingCtConfig}
-                onChange={(e) => setCtAssocDraft(e.target.value)}
-                aria-label="Associated companies count"
-                style={{
-                  width: "54px",
-                  padding: "4px 6px",
-                  borderRadius: "5px",
-                  border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  color: "#0f172a",
-                  textAlign: "right",
-                  background: canEditCorpTax ? "#ffffff" : "#f1f5f9",
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              />
-            </label>
-
-            {canEditCorpTax && (
               <button
                 type="button"
                 disabled={!isDirty || savingCtConfig}
@@ -1554,20 +1670,20 @@ export default function VATView({
                 {savingCtConfig && <Spinner size={11} color="#64748b" />}
                 <span>{savingCtConfig ? "Saving..." : "Save"}</span>
               </button>
-            )}
 
-            {ctConfigFeedback && (
-              <span
-                style={{
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  color: ctConfigFeedback.type === "error" ? "#b91c1c" : "#15803d",
-                }}
-              >
-                {ctConfigFeedback.message}
-              </span>
-            )}
-          </div>
+              {ctConfigFeedback && (
+                <span
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: ctConfigFeedback.type === "error" ? "#b91c1c" : "#15803d",
+                  }}
+                >
+                  {ctConfigFeedback.message}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div style={{ overflowX: "auto" }}>
@@ -1715,9 +1831,6 @@ export default function VATView({
       vatData?.corpTax?.unifiedByFy?.[currentFy?.fyStartYm] ||
       null;
 
-    const firstRowNum = section.rows[0]?.sheetRow;
-    const lastRowNum = section.rows[section.rows.length - 1]?.sheetRow;
-
     return (
       <div
         key={`corp_tax_${section.key}`}
@@ -1747,11 +1860,6 @@ export default function VATView({
             <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
               {customTitle || section.title}
             </h3>
-            {isSysAdmin && firstRowNum && lastRowNum && (
-              <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>
-                Performance!Rows {firstRowNum}–{lastRowNum}
-              </span>
-            )}
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -1864,16 +1972,10 @@ export default function VATView({
             ) : (
               <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                 {rateInfo.isError
-                  ? (isSysAdmin && rateInfo.rawDisplay ? rateInfo.rawDisplay : "Error")
+                  ? "Error"
                   : savedPct !== null
                     ? `${savedPct}%`
                     : "—"}
-              </span>
-            )}
-
-            {isSysAdmin && rateInfo.colLetter && section.rateRow && (
-              <span style={{ fontSize: "11px", color: "#94a3b8" }}>
-                (Performance!{rateInfo.colLetter}{section.rateRow})
               </span>
             )}
 
@@ -1992,11 +2094,6 @@ export default function VATView({
                       }}
                     >
                       <span>{row.label}</span>
-                      {isSysAdmin && row.sheetRow && (
-                        <span style={{ fontSize: "10px", color: "#94a3b8", marginLeft: "6px", fontWeight: 500, fontStyle: "normal" }}>
-                          (R{row.sheetRow})
-                        </span>
-                      )}
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
@@ -2044,7 +2141,7 @@ export default function VATView({
                           }}
                         >
                           {m.isError
-                            ? (isSysAdmin ? m.rawDisplay : "Error")
+                            ? "Error"
                             : isPercent
                               ? formatPercent(m.value)
                               : formatMoney(m.value)}
@@ -2076,7 +2173,7 @@ export default function VATView({
                       }}
                     >
                       {fyRow.isError
-                        ? (isSysAdmin && fyRow.rawDisplay ? fyRow.rawDisplay : "Error")
+                        ? "Error"
                         : isPercent
                           ? formatPercent(fyRow.total)
                           : formatMoney(fyRow.total)}
@@ -2091,185 +2188,175 @@ export default function VATView({
     );
   };
 
-  return (
-    <div style={{ ...styles.container, maxWidth: "1520px", margin: "0 auto", padding: "20px 20px 110px" }}>
-      {/* ── HEADER BAR ── */}
-      <div
+  const toolbarActionsJsx = effectiveClient ? (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+      <button
+        type="button"
+        className="refresh-btn no-click-spinner"
+        onClick={() => effectiveClient && fetchVatData(effectiveClient, true)}
+        disabled={loading || Boolean(savingSection)}
+        title="Refresh data"
+        aria-label="Refresh data"
         style={{
+          background: "transparent",
+          border: "none",
+          cursor: loading || Boolean(savingSection) ? "not-allowed" : "pointer",
+          padding: "6px",
           display: "flex",
-          justifyContent: "space-between",
           alignItems: "center",
-          marginBottom: "20px",
-          flexWrap: "wrap",
-          gap: "12px",
+          justifyContent: "center",
+          color: "#0047AB",
+          borderRadius: "50%",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          {selectedClient && !managedClient && (
-            <button
-              type="button"
-              onClick={handleBackToClients}
-              style={{
-                backgroundColor: "#ffffff",
-                border: "1px solid #cbd5e1",
-                borderRadius: "6px",
-                color: "#475569",
-                cursor: "pointer",
-                fontSize: "16px",
-                width: "34px",
-                height: "34px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                transition: "all 0.15s ease",
-                boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = "#f1f5f9";
-                e.currentTarget.style.borderColor = "#94a3b8";
-                e.currentTarget.style.color = "#0f172a";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = "#ffffff";
-                e.currentTarget.style.borderColor = "#cbd5e1";
-                e.currentTarget.style.color = "#475569";
-              }}
-              title="Back to client list"
-            >
-              ←
-            </button>
-          )}
-          <div>
-            <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>Taxes</span>
-            </h1>
-            {selectedClient && (
-              <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
-                {selectedClient.clientName}
-              </div>
-            )}
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{
+            animation: loading ? "spin 1s linear infinite" : "none",
+          }}
+        >
+          <path d="M23 4v6h-6" />
+          <path d="M1 20v-6h6" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        onClick={handleDownloadCsv}
+        disabled={!vatData || !currentFy}
+        title="Download CSV"
+        aria-label="Download CSV"
+        style={{
+          background: "transparent",
+          border: "none",
+          cursor: !vatData || !currentFy ? "default" : "pointer",
+          padding: "6px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: !vatData || !currentFy ? "#94a3b8" : "#0047AB",
+          borderRadius: "50%",
+        }}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    <div
+      className={isPortal ? undefined : "pma-taxes-page-container"}
+      style={
+        isPortal
+          ? { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }
+          : { maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px", boxSizing: "border-box" }
+      }
+    >
+      {/* ── HEADER BAR ── */}
+      {isPortal ? (
+        <div
+          className="portal-page-header"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            padding: "0.25rem 0",
+          }}
+        >
+          <div
+            className="portal-title-row"
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px 12px",
+              width: "100%",
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
+              Taxes
+            </h2>
+            {toolbarActionsJsx}
           </div>
         </div>
-
-        {selectedClient && (
-          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-            {!canEditCorpTax && (
-              <span
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "16px",
+            marginBottom: "16px",
+            background: "#ffffff",
+            padding: "16px 20px",
+            borderRadius: "8px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+            border: "1px solid #e2e8f0",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            {effectiveClient && !managedClient && (allOutgoingsClients || []).length > 1 && (
+              <button
+                type="button"
+                onClick={handleBackToClients}
                 style={{
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  color: "#64748b",
-                  background: "#f1f5f9",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "999px",
-                  padding: "3px 10px",
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  padding: "6px 12px",
+                  fontSize: "16px",
+                  color: "#475569",
+                  lineHeight: 1,
+                  boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
                 }}
+                title="Back to client list"
               >
-                Read-only
-              </span>
+                ←
+              </button>
             )}
-
-            {/* FY Navigator */}
-            {fyConfigs.length > 0 && (
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedFyIdx((prev) => Math.max(0, prev - 1))}
-                  disabled={selectedFyIdx <= 0}
-                  style={{
-                    background: "#fff",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "4px",
-                    padding: "5px 8px",
-                    cursor: selectedFyIdx <= 0 ? "not-allowed" : "pointer",
-                    fontSize: "12px",
-                    color: selectedFyIdx <= 0 ? "#cbd5e1" : "#1e293b",
-                    fontWeight: 700,
-                  }}
-                  title="Previous financial year"
-                >
-                  ◀
-                </button>
-
-                <select
-                  value={selectedFyIdx}
-                  onChange={(e) => setSelectedFyIdx(parseInt(e.target.value, 10))}
-                  aria-label="Select financial year"
-                  style={{
-                    padding: "6px 10px",
-                    borderRadius: "6px",
-                    border: "1px solid #cbd5e1",
-                    background: "#fff",
-                    fontSize: "13px",
-                    fontWeight: 700,
-                    color: "#0047AB",
-                    cursor: "pointer",
-                    outline: "none",
-                  }}
-                >
-                  {fyConfigs.map((fy, idx) => (
-                    <option key={fy.id} value={idx}>
-                      {fy.label}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedFyIdx((prev) => Math.min(maxFyIdx, prev + 1))}
-                  disabled={selectedFyIdx >= maxFyIdx}
-                  style={{
-                    background: "#fff",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "4px",
-                    padding: "5px 8px",
-                    cursor: selectedFyIdx >= maxFyIdx ? "not-allowed" : "pointer",
-                    fontSize: "12px",
-                    color: selectedFyIdx >= maxFyIdx ? "#cbd5e1" : "#1e293b",
-                    fontWeight: 700,
-                  }}
-                  title="Next financial year"
-                >
-                  ▶
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => selectedClient && fetchVatData(selectedClient, true)}
-              disabled={loading || Boolean(savingSection)}
-              title="Refresh data"
-              style={{
-                padding: "7px 14px",
-                background: "#f8fafc",
-                border: "1px solid #cbd5e1",
-                borderRadius: "6px",
-                fontSize: "13px",
-                fontWeight: 600,
-                color: "#334155",
-                cursor: loading || Boolean(savingSection) ? "not-allowed" : "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              {loading ? (
-                <Spinner size={13} color="#0066cc" />
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
+            <div>
+              <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+                <span>Taxes</span>
+              </h1>
+              {effectiveClient && (
+                <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+                  {effectiveClient.clientName}
+                </div>
               )}
-              <span>Refresh</span>
-            </button>
+            </div>
           </div>
-        )}
-      </div>
 
-      {/* ── CLIENT SELECTOR (WHEN NO CLIENT SELECTED) ── */}
-      {!selectedClient && !managedClient && (
+          <div
+            data-pma-header-actions="true"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              flexWrap: "wrap",
+              marginLeft: "auto",
+            }}
+          >
+            {toolbarActionsJsx}
+          </div>
+        </div>
+      )}
+
+      {/* ── CLIENT SELECTOR (WHEN NO CLIENT SELECTED IN PMA) ── */}
+      {!isPortal && !effectiveClient && !managedClient && (
         <EditClientSelector
           clients={allOutgoingsClients}
           onSelectClient={(c) => {
@@ -2287,7 +2374,7 @@ export default function VATView({
       )}
 
       {/* ── ERROR BANNER ── */}
-      {selectedClient && error && (
+      {effectiveClient && error && (
         <div
           style={{
             background: "#fef2f2",
@@ -2302,7 +2389,7 @@ export default function VATView({
             alignItems: "center",
           }}
         >
-          <span>{error}</span>
+          <span>{sanitizeSpreadsheetTerms(error)}</span>
           <button
             type="button"
             onClick={() => setError(null)}
@@ -2315,13 +2402,107 @@ export default function VATView({
       )}
 
       {/* ── SKELETON LOADING STATE ── */}
-      {(selectedClient || managedClient) && loading && !vatData && !error && (
+      {(effectiveClient || managedClient) && loading && !vatData && !error && (
         <PmaVatSkeleton />
       )}
 
       {/* ── MAIN TAXES CONTENT ── */}
-      {selectedClient && vatData && currentFy && (
+      {effectiveClient && vatData && currentFy && (
         <>
+          {/* ── FINANCIAL YEAR SUBBAR ── */}
+          {fyConfigs.length > 0 && (
+            <div
+              className="portal-subbar-row"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "10px 12px",
+                marginBottom: isPortal ? "4px" : "16px",
+                width: "100%",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px 12px" }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFyIdx((prev) => Math.max(0, prev - 1))}
+                    disabled={selectedFyIdx <= 0}
+                    aria-label="Previous financial year"
+                    title="Previous financial year"
+                    style={{
+                      width: "26px",
+                      height: "26px",
+                      border: "none",
+                      borderRadius: "4px",
+                      background: "transparent",
+                      color: selectedFyIdx > 0 ? "#0047AB" : "#94a3b8",
+                      cursor: selectedFyIdx > 0 ? "pointer" : "default",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                  </button>
+                  <select
+                    value={selectedFyIdx}
+                    onChange={(e) => setSelectedFyIdx(parseInt(e.target.value, 10))}
+                    aria-label="Select financial year"
+                    style={{
+                      padding: "3px 6px",
+                      borderRadius: "4px",
+                      border: "none",
+                      background: "transparent",
+                      fontSize: "12.5px",
+                      fontWeight: 700,
+                      color: "#0047AB",
+                      cursor: "pointer",
+                      outline: "none",
+                    }}
+                  >
+                    {fyConfigs.map((fy, idx) => (
+                      <option key={fy.id} value={idx}>
+                        {fy.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFyIdx((prev) => Math.min(maxFyIdx, prev + 1))}
+                    disabled={selectedFyIdx >= maxFyIdx}
+                    aria-label="Next financial year"
+                    title="Next financial year"
+                    style={{
+                      width: "26px",
+                      height: "26px",
+                      border: "none",
+                      borderRadius: "4px",
+                      background: "transparent",
+                      color: selectedFyIdx < maxFyIdx ? "#0047AB" : "#94a3b8",
+                      cursor: selectedFyIdx < maxFyIdx ? "pointer" : "default",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                </div>
+                {fyDateRangeLabel && (
+                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#64748b" }}>
+                    {fyDateRangeLabel}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* ── 1. VAT SECTION ── */}
           <div style={{ marginBottom: "32px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px", flexWrap: "wrap" }}>
@@ -2366,17 +2547,11 @@ export default function VATView({
                 <div>
                   <span style={{ color: "#64748b", fontWeight: 500 }}>VAT payment scheme: </span>
                   <span style={{ color: "#0f172a", fontWeight: 700 }}>{vatData.vatScheme}</span>
-                  {isSysAdmin && (
-                    <span style={{ color: "#94a3b8", fontSize: "11px", marginLeft: "5px" }}>(KeyInfo!B8)</span>
-                  )}
                 </div>
 
                 <div>
                   <span style={{ color: "#64748b", fontWeight: 500 }}>VAT quarters: </span>
                   <span style={{ color: "#0f172a", fontWeight: 700 }}>{vatData.vatQuarters}</span>
-                  {isSysAdmin && (
-                    <span style={{ color: "#94a3b8", fontSize: "11px", marginLeft: "5px" }}>(KeyInfo!B6)</span>
-                  )}
                 </div>
 
                 {fyDateRangeLabel && (
@@ -2389,7 +2564,7 @@ export default function VATView({
                 )}
               </div>
 
-              {vatData.otherScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
+              {canManageTaxes && vatData.otherScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
                 <label
                   style={{
                     display: "inline-flex",
@@ -2414,13 +2589,13 @@ export default function VATView({
             </div>
 
             {/* Active scheme VAT tables */}
-            {vatData.sections.map((section) => renderVatTable(section, "primary"))}
+            {visibleVatSections.map((section) => renderVatTable(section, "primary"))}
 
             {/* Actual VAT bills & payment schedule */}
-            {renderTaxBillsCard("vat")}
+            {canManageTaxes && renderTaxBillsCard("vat")}
 
-            {/* Other scheme VAT tables when checkbox checked */}
-            {showOtherVatScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
+            {/* Other scheme VAT tables when checkbox checked (Admin & Client Manager only) */}
+            {canManageTaxes && showOtherVatScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
               <div style={{ marginTop: "24px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "12px" }}>
                   <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#334155" }}>
@@ -2459,24 +2634,6 @@ export default function VATView({
                     </span>
                   )}
                 </div>
-                {isSysAdmin && Array.isArray(vatData.corpTax.sections) && vatData.corpTax.sections.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowLegacyCtDiagnostic((prev) => !prev)}
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: "5px",
-                      border: "1px solid #cbd5e1",
-                      background: "#ffffff",
-                      color: "#475569",
-                      fontSize: "11.5px",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {showLegacyCtDiagnostic ? "Hide legacy sheet rows" : "Show legacy sheet rows"}
-                  </button>
-                )}
               </div>
 
               {renderUnifiedCorpTaxCard()}
@@ -2487,28 +2644,17 @@ export default function VATView({
                   .filter((sec) => sec.key === "cashflow")
                   .map((section) => renderCorpTaxSection(section, "Monthly transfer set-aside (cashflow)"))}
 
-              {showLegacyCtDiagnostic &&
-                isSysAdmin &&
-                Array.isArray(vatData.corpTax.sections) &&
-                vatData.corpTax.sections
-                  .filter((sec) => !(vatData.isTransfersMode && sec.key === "cashflow"))
-                  .map((section) => renderCorpTaxSection(section))}
-
               {/* Actual corporation tax bills & payment schedule */}
-              {renderTaxBillsCard("corp_tax")}
+              {canManageTaxes && renderTaxBillsCard("corp_tax")}
             </div>
           )}
 
           {/* ── 3. TAX SAVINGS ACCOUNT SUMMARY & ANALYSIS ── */}
           {(() => {
-            const pot = vatData?.taxPotSummary;
-            const shouldShow = Boolean(
-              vatData?.isTransfersMode ||
-              pot?.hasSavedTaxReserveBalance ||
-              (Array.isArray(pot?.configuredTaxReserveAccounts) && pot.configuredTaxReserveAccounts.length > 0)
-            );
+            const shouldShow = Boolean(vatData?.isTransfersMode);
             if (!shouldShow) return null;
 
+            const pot = vatData?.taxPotSummary;
             const adequacy = pot?.adequacy || null;
             const accounts = Array.isArray(pot?.accounts) ? pot.accounts : [];
             const hasSavedBal = Boolean(pot?.hasSavedTaxReserveBalance);
@@ -2538,12 +2684,12 @@ export default function VATView({
                         fontWeight: 700,
                         padding: "2px 9px",
                         borderRadius: "999px",
-                        background: vatData.isTransfersMode ? "#fef3c7" : "#f1f5f9",
-                        color: vatData.isTransfersMode ? "#92400e" : "#475569",
-                        border: vatData.isTransfersMode ? "1px solid #fde68a" : "1px solid #e2e8f0",
+                        background: "#fef3c7",
+                        color: "#92400e",
+                        border: "1px solid #fde68a",
                       }}
                     >
-                      {vatData.isTransfersMode ? "Transfers mode" : "Standard mode"}
+                      Transfers mode
                     </span>
                     {pot?.asOfLabel && (
                       <span
@@ -2606,7 +2752,9 @@ export default function VATView({
                     </div>
                     <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px" }}>
                       {status === "awaiting"
-                        ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
+                        ? (canManageTaxes
+                            ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
+                            : "Awaiting recorded month-end balance")
                         : status === "shortfall"
                           ? `${coverPct}% of accrued tax covered`
                           : status === "clear"
@@ -2625,7 +2773,9 @@ export default function VATView({
                     </div>
                     {accounts.length === 0 ? (
                       <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
-                        No tax reserve accounts are configured yet. Add dedicated tax savings accounts in Client settings → Accounting → Bank accounts.
+                        {canManageTaxes
+                          ? "No tax reserve accounts are configured yet. Add dedicated tax savings accounts in Client settings → Accounting → Bank accounts."
+                          : "No tax reserve accounts are configured yet."}
                       </div>
                     ) : (
                       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
@@ -2723,12 +2873,6 @@ export default function VATView({
                     )}
                   </div>
                 </div>
-
-                {!vatData.isTransfersMode && (
-                  <p style={{ margin: "10px 0 0", fontSize: "12px", color: "#64748b" }}>
-                    Tax payment method is currently set to Standard. Switch to Transfers mode in Client settings to exclude tax reserve balances from operating cashflow and enable automatic shortfall alerts.
-                  </p>
-                )}
               </div>
             );
           })()}
@@ -2749,29 +2893,33 @@ export default function VATView({
         }}
       />
 
-      <ActualTaxBillModal
-        isOpen={Boolean(taxBillModalCtx)}
-        onClose={() => setTaxBillModalCtx(null)}
-        clientId={getClientId(selectedClient)}
-        clientName={selectedClient?.clientName || ""}
-        billContext={taxBillModalCtx}
-        taxPaymentMethod={vatData?.taxBills?.taxPaymentMethod || vatData?.taxPaymentMethod || "Standard"}
-        currencySymbol={currencySymbol}
-        thousandsSeparator={thousandsSeparator}
-        horizonMonths={vatData?.taxBills?.horizonMonths || []}
-        onSaved={(resJson) => handleTaxBillSaved(resJson, "Actual tax bill saved")}
-      />
+      {canManageTaxes && (
+        <>
+          <ActualTaxBillModal
+            isOpen={Boolean(taxBillModalCtx)}
+            onClose={() => setTaxBillModalCtx(null)}
+            clientId={getClientId(effectiveClient)}
+            clientName={effectiveClient?.clientName || ""}
+            billContext={taxBillModalCtx}
+            taxPaymentMethod={vatData?.taxBills?.taxPaymentMethod || vatData?.taxPaymentMethod || "Standard"}
+            currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
+            horizonMonths={vatData?.taxBills?.horizonMonths || []}
+            onSaved={(resJson) => handleTaxBillSaved(resJson, "Actual tax bill saved")}
+          />
 
-      <InitialTaxPaymentsModal
-        isOpen={showInitialTaxModal}
-        onClose={() => setShowInitialTaxModal(false)}
-        clientId={getClientId(selectedClient)}
-        clientName={selectedClient?.clientName || ""}
-        isAdmin={isSysAdmin}
-        onCompleted={() => {
-          if (selectedClient) fetchVatData(selectedClient, true, true);
-        }}
-      />
+          <InitialTaxPaymentsModal
+            isOpen={showInitialTaxModal}
+            onClose={() => setShowInitialTaxModal(false)}
+            clientId={getClientId(effectiveClient)}
+            clientName={effectiveClient?.clientName || ""}
+            isAdmin={isSysAdmin}
+            onCompleted={() => {
+              if (effectiveClient) fetchVatData(effectiveClient, true, true);
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

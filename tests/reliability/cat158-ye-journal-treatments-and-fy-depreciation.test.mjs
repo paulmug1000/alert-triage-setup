@@ -35,7 +35,9 @@ import {
   resolveMonthlyDepreciationForYm,
 } from "../../utils/depreciationTreatmentHelpers.js";
 import {
+  annotateYeJournalsWithRecommendations,
   buildCanonicalYeJournalLineKey,
+  buildPlActualsByAccountAndYm,
   classifyFyBoundaryMonth,
   computeEffectiveYeJournalDeltasByYm,
   computeSpreadFyMonthlyShares,
@@ -1096,5 +1098,293 @@ test("Cat158: YE manual journal treatments & per-FY depreciation", async () => {
     `Expected normal bill recategorisation to keep Moved to Subcontractors label, got: ${JSON.stringify(normalMoveLines)}`
   );
 
-  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check, YE alert auto-ack, checkPendingYeJournals_ filtering & journal diff labels).";
+  // 13. YeJournalReviewModal defaults unactioned (`pending` / empty) lines to `apply` ("Keep in month")
+  const yeModalSrc = fs.readFileSync(
+    path.join(process.cwd(), "components/expenses/YeJournalReviewModal.jsx"),
+    "utf8"
+  );
+  assert.ok(
+    yeModalSrc.includes('!ln.treatment || ln.treatment === "pending" ? "apply" : ln.treatment'),
+    "Expected YeJournalReviewModal loadData to default pending/empty treatments to apply"
+  );
+  assert.ok(
+    !yeModalSrc.includes('curChoice === "pending" ? "exclude"'),
+    "Expected YeJournalReviewModal select not to override pending to exclude"
+  );
+  const idxApplyOpt = yeModalSrc.indexOf('<option value="apply">Keep in month');
+  const idxSpreadOpt = yeModalSrc.indexOf('<option value="spread_fy">Spread 1/12 across');
+  const idxExcludeOpt = yeModalSrc.indexOf('<option value="exclude">Ignore line</option>');
+  assert.ok(
+    idxApplyOpt !== -1 && idxSpreadOpt !== -1 && idxExcludeOpt !== -1 && idxApplyOpt < idxSpreadOpt && idxSpreadOpt < idxExcludeOpt,
+    "Expected YeJournalReviewModal dropdown options ordered Keep in month, Spread 1/12 across, Ignore line"
+  );
+  assert.ok(
+    yeModalSrc.includes("showAllBoundaryMonths"),
+    "Expected YeJournalReviewModal to include alert-scoped showAllBoundaryMonths toggle"
+  );
+  assert.ok(
+    yeModalSrc.includes("Spread target FY:"),
+    "Expected YeJournalReviewModal card header to display explicit Spread target FY badge"
+  );
+  assert.ok(
+    yeModalSrc.includes("Apply suggested actions"),
+    "Expected YeJournalReviewModal to expose Apply suggested actions button"
+  );
+
+  // 14. Deterministic recommendation engine (`buildPlActualsByAccountAndYm` + `annotateYeJournalsWithRecommendations`)
+  const gbPlHeaders = [
+    "Description",
+    "Apr 2025", "May 2025", "Jun 2025", "Jul 2025", "Aug 2025", "Sep 2025",
+    "Oct 2025", "Nov 2025", "Dec 2025", "Jan 2026", "Feb 2026", "Mar 2026",
+  ];
+  const gbPlActuals = buildPlActualsByAccountAndYm({
+    plHeaders: gbPlHeaders,
+    plLines: [
+      {
+        source_tab: "PLFromApp",
+        account_name: "Depreciation Expense",
+        row_kind: "account",
+        monthly_amounts: [1605.12, 1611.14, 1625.28, 1640.89, 1650.7, 1673.8, 1728.15, 1728.16, 1728.16, 1732.56, 1746.43, 1746.51],
+      },
+      {
+        source_tab: "PLFromApp",
+        account_name: "Subscriptions",
+        row_kind: "account",
+        monthly_amounts: [2400, 2400, 2400, 2400, 2400, 2400, 2400, 2400, 2400, 2400, 2400, 2400],
+      },
+    ],
+  });
+  const gbAnnotated = annotateYeJournalsWithRecommendations(
+    [
+      {
+        periodYm: "2026-03",
+        periodRole: "fy_end",
+        fyStartYm: "2025-04",
+        fyRangeLabel: "Apr 2025 – Mar 2026",
+        docNumber: "0341893f",
+        narration: "TOGGL.COM prepayment 28/11/2025 - 28/11/2026",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "0341893f::subscriptions::0",
+            accountName: "Subscriptions",
+            normalizedAccount: "subscriptions",
+            lineDescription: "TOGGL.COM prepayment",
+            plBucket: "overheads",
+            signedNetAmount: 159.14,
+            isActionable: true,
+          },
+        ],
+      },
+      {
+        periodYm: "2026-03",
+        periodRole: "fy_end",
+        fyStartYm: "2025-04",
+        fyRangeLabel: "Apr 2025 – Mar 2026",
+        docNumber: "705761f3",
+        narration: "Astropol prepayment 01/06/2025 - 31/05/2026",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "705761f3::consulting::0",
+            accountName: "Consulting",
+            normalizedAccount: "consulting",
+            lineDescription: "Astropol prepayment",
+            plBucket: "overheads",
+            signedNetAmount: 812.5,
+            isActionable: true,
+          },
+        ],
+      },
+      {
+        periodYm: "2026-04",
+        periodRole: "fy_start_reverse",
+        fyStartYm: "2026-04",
+        fyRangeLabel: "Apr 2026 – Mar 2027",
+        docNumber: "1da9fd58",
+        narration: "Astropol prepayment 01/06/2025 - 31/05/2026",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "1da9fd58::consulting::0",
+            accountName: "Consulting",
+            normalizedAccount: "consulting",
+            lineDescription: "Astropol prepayment",
+            plBucket: "overheads",
+            signedNetAmount: 812.5,
+            isActionable: true,
+          },
+        ],
+      },
+      {
+        periodYm: "2026-03",
+        periodRole: "fy_end",
+        fyStartYm: "2025-04",
+        fyRangeLabel: "Apr 2025 – Mar 2026",
+        docNumber: "5e7d4c18",
+        narration: "Depreciation",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "5e7d4c18::depreciation expense::0",
+            accountName: "Depreciation Expense",
+            normalizedAccount: "depreciation expense",
+            lineDescription: "Depreciation",
+            plBucket: "depreciation",
+            signedNetAmount: 1746.51,
+            isActionable: true,
+          },
+        ],
+      },
+      {
+        periodYm: "2026-03",
+        periodRole: "fy_end",
+        fyStartYm: "2025-04",
+        fyRangeLabel: "Apr 2025 – Mar 2026",
+        docNumber: "333ad8eb",
+        narration: "iPhone scrapped",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "333ad8eb::profit or loss on disposal::0",
+            accountName: "Profit or loss on disposal",
+            normalizedAccount: "profit or loss on disposal",
+            lineDescription: "iPhone scrapped",
+            plBucket: "overheads",
+            signedNetAmount: 62.5,
+            isActionable: true,
+          },
+        ],
+      },
+    ],
+    {
+      manualJournalPeriodTxns: [
+        { period_ym: "2026-06", category: "Subscriptions", reference: "Manual Journal", net_amount: 159.14 },
+        { period_ym: "2026-07", category: "Subscriptions", reference: "Manual Journal", net_amount: 159.14 },
+        { period_ym: "2026-08", category: "Subscriptions", reference: "Manual Journal", net_amount: 159.14 },
+      ],
+      plActualsByAccount: gbPlActuals.byAccount,
+      plObservedYms: gbPlActuals.observedYms,
+      fyStartMonth1: 4,
+    }
+  );
+  for (const j of gbAnnotated) {
+    assert.equal(j.lines[0].recommendedTreatment, "apply", `Expected Get Better line ${j.lines[0].accountName} (${j.periodYm}) to recommend apply, got ${j.lines[0].recommendedTreatment}: ${j.lines[0].recommendationReason}`);
+  }
+
+  // Incredibble-style annual lump-sum depreciation & YE Adjustment journal -> spread_fy (minor £2.23 -> apply)
+  const incPlHeaders = [
+    "Description",
+    "Jul 2025", "Aug 2025", "Sep 2025", "Oct 2025", "Nov 2025", "Dec 2025",
+    "Jan 2026", "Feb 2026", "Mar 2026", "Apr 2026", "May 2026", "Jun 2026",
+  ];
+  const incPlActuals = buildPlActualsByAccountAndYm({
+    plHeaders: incPlHeaders,
+    plLines: [
+      {
+        source_tab: "PLFromApp",
+        account_name: "Depreciation",
+        row_kind: "account",
+        monthly_amounts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 760.83],
+      },
+    ],
+  });
+  const incAnnotated = annotateYeJournalsWithRecommendations(
+    [
+      {
+        periodYm: "2026-06",
+        periodRole: "fy_end",
+        fyStartYm: "2025-07",
+        fyRangeLabel: "Jul 2025 – Jun 2026",
+        docNumber: "YE Adjustment",
+        narration: "YE Adjustment journal",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "7654::depreciation::0",
+            accountName: "Depreciation",
+            normalizedAccount: "depreciation",
+            lineDescription: "YE Adjustment journal",
+            plBucket: "depreciation",
+            signedNetAmount: 760.83,
+            isActionable: true,
+          },
+          {
+            lineKey: "7654::motor running expenses::0",
+            accountName: "Motor running expenses",
+            normalizedAccount: "motor running expenses",
+            lineDescription: "YE Adjustment journal",
+            plBucket: "overheads",
+            signedNetAmount: 1065.41,
+            isActionable: true,
+          },
+          {
+            lineKey: "7654::bank interest - received::0",
+            accountName: "Bank interest - received",
+            normalizedAccount: "bank interest - received",
+            lineDescription: "YE Adjustment journal",
+            plBucket: "non_op_income",
+            signedNetAmount: 2.23,
+            isActionable: true,
+          },
+        ],
+      },
+      {
+        periodYm: "2026-07",
+        periodRole: "fy_start_reverse",
+        fyStartYm: "2026-07",
+        fyRangeLabel: "Jul 2026 – Jun 2027",
+        docNumber: "REV-7654",
+        narration: "Reversal of YE accrual",
+        isAdjusting: false,
+        lines: [
+          {
+            lineKey: "7655::insurance::0",
+            accountName: "Insurance",
+            normalizedAccount: "insurance",
+            lineDescription: "Reversal of YE accrual",
+            plBucket: "overheads",
+            signedNetAmount: 250.09,
+            isActionable: true,
+          },
+          {
+            lineKey: "7655::office expenses::0",
+            accountName: "Office expenses",
+            normalizedAccount: "office expenses",
+            lineDescription: "Reversal of ignored YE accrual",
+            plBucket: "overheads",
+            signedNetAmount: -1200,
+            isActionable: true,
+          },
+        ],
+      },
+    ],
+    {
+      manualJournalPeriodTxns: [],
+      plActualsByAccount: incPlActuals.byAccount,
+      plObservedYms: incPlActuals.observedYms,
+      existingTreatments: [
+        {
+          period_ym: "2026-06",
+          normalized_account: "insurance",
+          signed_net_amount: -250.09,
+          treatment: "spread_fy",
+        },
+        {
+          period_ym: "2026-06",
+          normalized_account: "office expenses",
+          signed_net_amount: 1200,
+          treatment: "exclude",
+        },
+      ],
+      fyStartMonth1: 7,
+    }
+  );
+  assert.equal(incAnnotated[0].lines[0].recommendedTreatment, "spread_fy");
+  assert.equal(incAnnotated[0].lines[1].recommendedTreatment, "spread_fy");
+  assert.equal(incAnnotated[0].lines[2].recommendedTreatment, "apply");
+  assert.equal(incAnnotated[1].lines[0].recommendedTreatment, "apply", "Reversal of a spread_fy Month 12 line must recommend apply (not exclude)");
+  assert.equal(incAnnotated[1].lines[1].recommendedTreatment, "exclude", "Reversal of an excluded Month 12 line must recommend exclude");
+
+  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check, YE alert auto-ack, checkPendingYeJournals_ filtering, journal diff labels, Keep-in-month default, alert scoping & recommendations).";
 });

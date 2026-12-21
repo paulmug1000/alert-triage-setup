@@ -53,6 +53,7 @@ export default function YeJournalReviewModal({
   const [depShortcutByKey, setDepShortcutByKey] = useState({});
   const [depShortcutFutureByKey, setDepShortcutFutureByKey] = useState({});
   const [expandedNonOpByJournal, setExpandedNonOpByJournal] = useState({});
+  const [showAllBoundaryMonths, setShowAllBoundaryMonths] = useState(false);
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
   const loadData = useCallback(async (scanLive = true) => {
@@ -79,8 +80,9 @@ export default function YeJournalReviewModal({
       for (const j of data.journals || []) {
         for (const ln of j.lines || []) {
           if (!ln.isActionable) continue;
-          // Default existing pending lines to `exclude` as a sensible editable starting choice only on user click
-          nextSel[`${j.periodYm}|${ln.lineKey}`] = ln.treatment || "apply";
+          // Default unactioned (`pending` / empty) lines to `apply` ("Keep in month"); preserve previously saved decisions
+          nextSel[`${j.periodYm}|${ln.lineKey}`] =
+            !ln.treatment || ln.treatment === "pending" ? "apply" : ln.treatment;
         }
       }
       setSelections(nextSel);
@@ -98,8 +100,9 @@ export default function YeJournalReviewModal({
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab(initialTab === "depreciation" ? "depreciation" : "journals");
+    setShowAllBoundaryMonths(false);
     loadData(true);
-  }, [isOpen, initialTab, loadData]);
+  }, [isOpen, initialTab, focusPeriodYm, openedFromAlert, loadData]);
 
   useModalEscape(Boolean(isOpen), onClose, {
     isSaving: saving,
@@ -155,11 +158,12 @@ export default function YeJournalReviewModal({
       const decisions = [];
       let nextDepCfg = null;
 
-      for (const j of journals) {
+      for (const j of displayedJournals) {
         for (const ln of j.lines || []) {
           if (!ln.isActionable) continue;
           const k = `${j.periodYm}|${ln.lineKey}`;
-          const chosen = selections[k] || ln.treatment || "apply";
+          const rawChosen = selections[k] || ln.treatment || "apply";
+          const chosen = rawChosen === "pending" ? "apply" : rawChosen;
           decisions.push({
             periodYm: j.periodYm,
             fyStartYm: j.fyStartYm,
@@ -175,7 +179,7 @@ export default function YeJournalReviewModal({
             signedNetAmount: ln.signedNetAmount,
             vatAmount: ln.vatAmount,
             isAdjusting: j.isAdjusting,
-            treatment: chosen === "pending" ? "apply" : chosen,
+            treatment: chosen,
           });
 
           if (depShortcutByKey[k] && ln.plBucket === "depreciation" && Number(ln.signedNetAmount) > 0) {
@@ -282,6 +286,85 @@ export default function YeJournalReviewModal({
   const visibleJournals = orderedJournals.filter((j) =>
     (j.lines || []).some((ln) => ln.isActionable)
   );
+  const isAlertScopedCapable = Boolean(
+    openedFromAlert &&
+    focusPeriodYm &&
+    visibleJournals.some((j) => j.periodYm === focusPeriodYm)
+  );
+  const otherBoundaryJournals = isAlertScopedCapable
+    ? visibleJournals.filter((j) => j.periodYm !== focusPeriodYm)
+    : [];
+  const displayedJournals = isAlertScopedCapable && !showAllBoundaryMonths
+    ? visibleJournals.filter((j) => j.periodYm === focusPeriodYm)
+    : visibleJournals;
+
+  const otherMonthLabels = [...new Set(otherBoundaryJournals.map((j) => formatYmShortLabel(j.periodYm)))];
+  const otherPendingCount = otherBoundaryJournals.reduce(
+    (sum, j) => sum + (j.lines || []).filter((ln) => ln.isActionable && ln.uiStatus === "pending").length,
+    0
+  );
+
+  // Recommendation summary across currently displayed journals
+  const recommendedCounts = { apply: 0, spread_fy: 0, exclude: 0 };
+  let totalRecommendedLines = 0;
+  let differFromRecommendedCount = 0;
+  for (const j of displayedJournals) {
+    for (const ln of j.lines || []) {
+      if (!ln.isActionable || !ln.recommendedTreatment) continue;
+      if (recommendedCounts[ln.recommendedTreatment] !== undefined) {
+        recommendedCounts[ln.recommendedTreatment]++;
+      }
+      totalRecommendedLines++;
+      const k = `${j.periodYm}|${ln.lineKey}`;
+      const rawChoice = selections[k] || ln.treatment || "apply";
+      const curChoice = rawChoice === "pending" ? "apply" : rawChoice;
+      if (curChoice !== ln.recommendedTreatment) {
+        differFromRecommendedCount++;
+      }
+    }
+  }
+
+  const applyRecommendedToDisplayed = () => {
+    setSelections((prev) => {
+      const next = { ...prev };
+      for (const j of displayedJournals) {
+        for (const ln of j.lines || []) {
+          if (ln.isActionable && ln.recommendedTreatment) {
+            next[`${j.periodYm}|${ln.lineKey}`] = ln.recommendedTreatment;
+          }
+        }
+      }
+      return next;
+    });
+    setHasUnsaved(true);
+  };
+
+  const buildRecommendationSummaryText = () => {
+    const parts = [];
+    if (recommendedCounts.spread_fy > 0) {
+      parts.push(`spread ${recommendedCounts.spread_fy} line${recommendedCounts.spread_fy === 1 ? "" : "s"} across FY`);
+    }
+    if (recommendedCounts.exclude > 0) {
+      parts.push(`ignore ${recommendedCounts.exclude} reversing line${recommendedCounts.exclude === 1 ? "" : "s"}`);
+    }
+    if (recommendedCounts.apply > 0) {
+      parts.push(
+        totalRecommendedLines === recommendedCounts.apply
+          ? `keep all ${recommendedCounts.apply} line${recommendedCounts.apply === 1 ? "" : "s"} in month`
+          : `keep ${recommendedCounts.apply} line${recommendedCounts.apply === 1 ? "" : "s"} in month`
+      );
+    }
+    if (parts.length === 0) return "";
+    const joined = parts.length === 1
+      ? parts[0]
+      : parts.length === 2
+        ? `${parts[0]} and ${parts[1]}`
+        : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+    const sentence = joined.charAt(0).toUpperCase() + joined.slice(1);
+    return totalRecommendedLines === recommendedCounts.apply
+      ? `Suggested action: ${sentence} — entries match recurring monthly releases or single-month items.`
+      : `Suggested action: ${sentence} based on journal history and monthly patterns.`;
+  };
 
   return createPortal(
     <div
@@ -365,7 +448,7 @@ export default function YeJournalReviewModal({
         >
           <div style={{ display: "flex", gap: "4px" }}>
             {[
-              { id: "journals", label: `Manual journals (${visibleJournals.length})` },
+              { id: "journals", label: `Manual journals (${displayedJournals.length})` },
               { id: "depreciation", label: "Depreciation treatment" },
             ].map((t) => {
               const active = activeTab === t.id;
@@ -445,12 +528,100 @@ export default function YeJournalReviewModal({
               defaultExpandedFyOverrides
               disabled={saving}
             />
-          ) : visibleJournals.length === 0 ? (
+          ) : displayedJournals.length === 0 ? (
             <div style={{ padding: "36px 20px", textAlign: "center", background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", color: "#475569", fontSize: "13px" }}>
               No manual journals affecting operating expenses were found in the final month or opening month of this client&apos;s financial years.
             </div>
           ) : (
-            visibleJournals.map((j) => {
+            <>
+              {isAlertScopedCapable && otherBoundaryJournals.length > 0 && (
+                <div
+                  style={{
+                    padding: "10px 14px",
+                    borderRadius: "8px",
+                    background: "#F8FAFC",
+                    border: "1px solid #CBD5E1",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    fontSize: "12px",
+                    color: "#334155",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span>
+                    {showAllBoundaryMonths
+                      ? "Showing all financial-year boundary months."
+                      : `Showing ${formatYmShortLabel(focusPeriodYm)} journals from this alert.${
+                          otherPendingCount > 0
+                            ? ` (${otherPendingCount} held line${otherPendingCount === 1 ? "" : "s"} also pending in ${otherMonthLabels.join(", ")}.)`
+                            : ""
+                        }`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllBoundaryMonths((prev) => !prev)}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #CBD5E1",
+                      background: "#FFFFFF",
+                      color: "#023f98",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {showAllBoundaryMonths
+                      ? `Show ${formatYmShortLabel(focusPeriodYm)} only`
+                      : `Show ${otherBoundaryJournals.length} journal${otherBoundaryJournals.length === 1 ? "" : "s"} in other boundary months (${otherMonthLabels.join(", ")})`}
+                  </button>
+                </div>
+              )}
+
+              {totalRecommendedLines > 0 && (
+                <div
+                  style={{
+                    padding: "10px 14px",
+                    borderRadius: "8px",
+                    background: "#EFF6FF",
+                    border: "1px solid #BFDBFE",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    fontSize: "12px",
+                    color: "#1E3A8A",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span>{buildRecommendationSummaryText()}</span>
+                  {differFromRecommendedCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={applyRecommendedToDisplayed}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #93C5FD",
+                        background: "#FFFFFF",
+                        color: "#1D4ED8",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: saving ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      Apply suggested actions
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {displayedJournals.map((j) => {
               const roleLabel = j.periodRole === "fy_start_reverse"
                 ? "Start of financial year (reversals)"
                 : "End of financial year";
@@ -463,7 +634,8 @@ export default function YeJournalReviewModal({
 
               const renderLineRow = (ln) => {
                 const k = `${j.periodYm}|${ln.lineKey}`;
-                const curChoice = selections[k] || ln.treatment || "apply";
+                const rawChoice = selections[k] || ln.treatment || "apply";
+                const curChoice = rawChoice === "pending" ? "apply" : rawChoice;
                 const badge = STATUS_BADGE[ln.uiStatus] || STATUS_BADGE.unreviewed;
                 const isPosDep = ln.plBucket === "depreciation" && Number(ln.signedNetAmount) > 0 && Boolean(nextFyStartYm);
                 const monthlyDepPreview = isPosDep ? (Math.round((Number(ln.signedNetAmount) / 12) * 100) / 100).toFixed(2) : "";
@@ -503,33 +675,101 @@ export default function YeJournalReviewModal({
                             {ln.lineDescription}
                           </div>
                         )}
+                        {ln.isActionable && ln.recommendedTreatment && (() => {
+                          const recBadge = ln.recommendedTreatment === "spread_fy"
+                            ? {
+                                label: `Suggested: Spread 1/12 across ${j.fyRangeLabel || "FY"}`,
+                                bg: "#DBEAFE",
+                                color: "#1E40AF",
+                                border: "#93C5FD",
+                              }
+                            : ln.recommendedTreatment === "exclude"
+                              ? {
+                                  label: "Suggested: Ignore line",
+                                  bg: "#FEE2E2",
+                                  color: "#991B1B",
+                                  border: "#FCA5A5",
+                                }
+                              : {
+                                  label: `Suggested: Keep in ${formatYmShortLabel(j.periodYm)}`,
+                                  bg: "#DCFCE7",
+                                  color: "#166534",
+                                  border: "#86EFAC",
+                                };
+                          return (
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "4px", fontSize: "11px", color: "#475569" }}>
+                              <span
+                                style={{
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  padding: "1px 6px",
+                                  borderRadius: "999px",
+                                  background: recBadge.bg,
+                                  color: recBadge.color,
+                                  border: `1px solid ${recBadge.border}`,
+                                }}
+                              >
+                                {recBadge.label}
+                              </span>
+                              {ln.recommendationReason && (
+                                <span>{ln.recommendationReason}</span>
+                              )}
+                              {curChoice !== ln.recommendedTreatment && (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => setLineTreatment(j.periodYm, ln.lineKey, ln.recommendedTreatment)}
+                                  style={{
+                                    border: "none",
+                                    background: "transparent",
+                                    padding: 0,
+                                    color: "#023f98",
+                                    fontSize: "11px",
+                                    fontWeight: 600,
+                                    textDecoration: "underline",
+                                    cursor: saving ? "not-allowed" : "pointer",
+                                  }}
+                                >
+                                  Use suggestion
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div style={{ fontSize: "13px", fontWeight: 700, color: Number(ln.signedNetAmount) < 0 ? "#047857" : "#0F172A", minWidth: "95px", textAlign: "right" }}>
                         {fmtSignedMoney(ln.signedNetAmount, currencySymbol)}
                       </div>
 
-                      <div style={{ minWidth: "205px", textAlign: "right" }}>
+                      <div style={{ minWidth: "255px", textAlign: "right" }}>
                         {ln.isActionable ? (
-                          <select
-                            disabled={saving}
-                            value={curChoice === "pending" ? "exclude" : curChoice}
-                            onChange={(e) => setLineTreatment(j.periodYm, ln.lineKey, e.target.value)}
-                            style={{
-                              width: "100%",
-                              padding: "5px 8px",
-                              borderRadius: "6px",
-                              border: "1px solid #CBD5E1",
-                              fontSize: "12px",
-                              fontWeight: 600,
-                              color: "#0F172A",
-                              background: "#FFFFFF",
-                            }}
-                          >
-                            <option value="exclude">Ignore line</option>
-                            <option value="spread_fy">Spread 1/12 across FY</option>
-                            <option value="apply">Keep in month</option>
-                          </select>
+                          <>
+                            <select
+                              disabled={saving}
+                              value={curChoice}
+                              onChange={(e) => setLineTreatment(j.periodYm, ln.lineKey, e.target.value)}
+                              style={{
+                                width: "100%",
+                                padding: "5px 8px",
+                                borderRadius: "6px",
+                                border: "1px solid #CBD5E1",
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                color: "#0F172A",
+                                background: "#FFFFFF",
+                              }}
+                            >
+                              <option value="apply">Keep in month ({formatYmShortLabel(j.periodYm)})</option>
+                              <option value="spread_fy">Spread 1/12 across {j.fyRangeLabel || "FY"}</option>
+                              <option value="exclude">Ignore line</option>
+                            </select>
+                            {curChoice === "spread_fy" && j.fyRangeLabel && (
+                              <div style={{ fontSize: "11px", color: "#1E40AF", marginTop: "3px" }}>
+                                Spreads {fmtSignedMoney(Math.round((Number(ln.signedNetAmount) / 12) * 100) / 100, currencySymbol)}/mo across {j.fyRangeLabel}
+                              </div>
+                            )}
+                          </>
                         ) : (
                           <span style={{ fontSize: "11px", color: "#64748B", fontStyle: "italic" }}>
                             Managed outside operating expenses
@@ -610,6 +850,11 @@ export default function YeJournalReviewModal({
                         <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#E2E8F0", color: "#334155" }}>
                           {roleLabel}
                         </span>
+                        {j.fyRangeLabel && (
+                          <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#EEF2FF", color: "#3730A3", border: "1px solid #C7D2FE" }}>
+                            Spread target FY: {j.fyRangeLabel}
+                          </span>
+                        )}
                         {j.isAdjusting && (
                           <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#FEF3C7", color: "#92400E" }}>
                             Adjusting journal
@@ -623,14 +868,15 @@ export default function YeJournalReviewModal({
 
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {[
-                        { val: "exclude", label: "Ignore all lines" },
-                        { val: "spread_fy", label: "Spread all across FY" },
                         { val: "apply", label: "Keep all in month" },
+                        { val: "spread_fy", label: "Spread all across FY" },
+                        { val: "exclude", label: "Ignore all lines" },
                       ].map((b) => (
                         <button
                           key={b.val}
                           type="button"
                           disabled={saving}
+                          title={b.val === "spread_fy" && j.fyRangeLabel ? `Spread 1/12 across ${j.fyRangeLabel}` : undefined}
                           onClick={() => applyBulkToJournal(j, b.val)}
                           style={{
                             padding: "4px 8px",
@@ -688,7 +934,8 @@ export default function YeJournalReviewModal({
                   </div>
                 </div>
               );
-            })
+            })}
+            </>
           )}
           </div>
         </div>
@@ -728,7 +975,7 @@ export default function YeJournalReviewModal({
             </button>
             <button
               type="button"
-              disabled={loading || saving || (activeTab === "journals" && visibleJournals.length === 0)}
+              disabled={loading || saving || (activeTab === "journals" && displayedJournals.length === 0)}
               onClick={activeTab === "depreciation" ? handleSaveDepreciation : handleSaveJournals}
               style={{
                 padding: "8px 18px",
@@ -738,8 +985,8 @@ export default function YeJournalReviewModal({
                 color: "#FFFFFF",
                 fontSize: "13px",
                 fontWeight: 700,
-                cursor: (loading || saving || (activeTab === "journals" && visibleJournals.length === 0)) ? "not-allowed" : "pointer",
-                opacity: (activeTab === "journals" && visibleJournals.length === 0) ? 0.6 : 1,
+                cursor: (loading || saving || (activeTab === "journals" && displayedJournals.length === 0)) ? "not-allowed" : "pointer",
+                opacity: (activeTab === "journals" && displayedJournals.length === 0) ? 0.6 : 1,
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "8px",

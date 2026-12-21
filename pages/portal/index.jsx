@@ -74,6 +74,9 @@ const PortalSalariesView = dynamic(() => import("../../components/portal/PortalS
 const PortalCommissionsView = dynamic(() => import("../../components/portal/PortalCommissionsView"), {
   loading: () => <PortalTableSkeleton title="Commissions" columns={6} />,
 });
+const PortalTaxesView = dynamic(() => import("../../components/portal/PortalTaxesView"), {
+  loading: () => <PortalTableSkeleton title="Taxes" columns={7} />,
+});
 const PortalNBToFindView = dynamic(() => import("../../components/portal/PortalNBToFindView"), {
   loading: () => <PortalTableSkeleton title="New business to find" columns={5} />,
 });
@@ -377,6 +380,7 @@ export default function PortalPage({
   const [commissionsActivatedLocal, setCommissionsActivatedLocal] = useState(false);
   const [jobModalTarget, setJobModalTarget] = useState(null);
   const [commissionsReloadTick, setCommissionsReloadTick] = useState(0);
+  const [taxesReloadTick, setTaxesReloadTick] = useState(0);
   const [loadingBudget, setLoadingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState(null);
 
@@ -1423,6 +1427,9 @@ export default function PortalPage({
     }
     if (currentView === "commissions" && shouldBypass) {
       setCommissionsReloadTick((t) => t + 1);
+    }
+    if (currentView === "taxes" && shouldBypass) {
+      setTaxesReloadTick((t) => t + 1);
     }
   }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis]);
 
@@ -3124,6 +3131,19 @@ export default function PortalPage({
                     if (selectedClient) fetchPayload(selectedClient, true);
                     emitPortalClientSync(selectedClient, ["all"]);
                   }}
+                />
+              )}
+
+              {activeView === "taxes" && (
+                <PortalTaxesView
+                  key={selectedClient?.clientId || "taxes"}
+                  clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  user={user}
+                  isReadOnly={isReadOnly}
+                  externalReloadTick={taxesReloadTick}
                 />
               )}
 

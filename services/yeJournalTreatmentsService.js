@@ -51,7 +51,9 @@ import {
 import {
   YE_JOURNAL_ACTIVE_BUCKETS,
   YE_JOURNAL_VALID_TREATMENTS,
+  annotateYeJournalsWithRecommendations,
   buildCanonicalYeJournalLineKey,
+  buildPlActualsByAccountAndYm,
   classifyFyBoundaryMonth,
   normalizeYeAccountKey,
 } from "../utils/yeJournalHelpers.js";
@@ -1074,7 +1076,7 @@ export async function getClientYeJournalsOverview(
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
     sb
       .from("accounting_pl_lines")
-      .select("account_name, row_kind")
+      .select("source_tab, account_name, row_kind, monthly_amounts, raw_row")
       .eq("client_id", ctx.clientId)
       .limit(1000)
       .then((r) => (r.error ? { data: [] } : r))
@@ -1110,20 +1112,23 @@ export async function getClientYeJournalsOverview(
     existingByYmKey.set(`${t.period_ym}|${t.line_key}`, t);
   }
 
-  // Also read stored period transactions for boundary months (fallback & legacy discovery)
+  // Read manual journal period transactions across all months (used both for recurring-pattern analysis and boundary fallback)
+  let allManualJournalPeriodTxns = [];
   let storedBoundaryTxns = [];
-  if (targetYms.length > 0) {
-    try {
-      const { data, error } = await sb
-        .from("pulse_outgoing_period_transactions")
-        .select("period_ym, txn_date, category, supplier_desc, reference, net_amount, vat_amount")
-        .eq("client_id", ctx.clientId)
-        .in("period_ym", targetYms)
-        .limit(1000);
-      if (!error && Array.isArray(data)) storedBoundaryTxns = data;
-    } catch {
-      // Non-fatal
+  const targetYmSet = new Set(targetYms);
+  try {
+    const { data, error } = await sb
+      .from("pulse_outgoing_period_transactions")
+      .select("period_ym, txn_date, category, supplier_desc, reference, net_amount, vat_amount")
+      .eq("client_id", ctx.clientId)
+      .ilike("reference", "Manual Journal%")
+      .limit(1000);
+    if (!error && Array.isArray(data)) {
+      allManualJournalPeriodTxns = data;
+      storedBoundaryTxns = data.filter((tx) => targetYmSet.has(String(tx?.period_ym || "").trim()));
     }
+  } catch {
+    // Non-fatal
   }
 
   // Build journal groups keyed by `periodYm|journalId`
@@ -1374,13 +1379,26 @@ export async function getClientYeJournalsOverview(
     }
   }
 
-  const journals = Array.from(journalsMap.values())
+  const rawJournals = Array.from(journalsMap.values())
     .filter((j) => (!fy1StartYm || j.periodYm >= fy1StartYm) && j.lines.some((ln) => ln.isActionable))
     .sort((a, b) => {
       const ymCmp = b.periodYm.localeCompare(a.periodYm);
       if (ymCmp !== 0) return ymCmp;
       return String(a.docNumber || "").localeCompare(String(b.docNumber || ""));
     });
+
+  const { byAccount: plActualsByAccount, observedYms: plObservedYms } = buildPlActualsByAccountAndYm({
+    plLines: plLinesRes?.data || [],
+    plHeaders: connCfg?.pl_headers || [],
+    year0PlHeaders: connCfg?.year0_pl_headers || [],
+  });
+  const journals = annotateYeJournalsWithRecommendations(rawJournals, {
+    manualJournalPeriodTxns: allManualJournalPeriodTxns,
+    plActualsByAccount,
+    plObservedYms,
+    existingTreatments,
+    fyStartMonth1,
+  });
 
   let pendingLineCount = 0;
   let unreviewedLineCount = 0;

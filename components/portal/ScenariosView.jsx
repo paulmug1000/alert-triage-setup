@@ -461,19 +461,36 @@ export default function ScenariosView({
     setUrlHydratedKey(hydrateKey);
   }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years]);
 
+  const visibleSavedScenarios = useMemo(
+    () => (canManagePrivacy ? savedScenarios : savedScenarios.filter((s) => !s?.is_private && !s?.isPrivate)),
+    [savedScenarios, canManagePrivacy]
+  );
+
+  useEffect(() => {
+    if (!canManagePrivacy) {
+      setIsPrivateScenario(false);
+      if (activeScenarioId) {
+        const activeRow = savedScenarios.find((s) => s.id === activeScenarioId);
+        if (activeRow?.is_private || activeRow?.isPrivate) {
+          handleResetScenarios();
+        }
+      }
+    }
+  }, [canManagePrivacy, activeScenarioId, savedScenarios, handleResetScenarios]);
+
   useEffect(() => {
     if (!scenariosFetched || scenarioHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const scId = sp.get("scenario");
     if (scId) {
-      if (savedScenarios.some((s) => s.id === scId)) {
+      if (visibleSavedScenarios.some((s) => s.id === scId)) {
         handleSelectSavedScenario(scId);
       }
     } else if (popstateTick > 0 && activeScenarioId) {
       handleResetScenarios();
     }
     setScenarioHydratedKey(hydrateKey);
-  }, [scenariosFetched, scenarioHydratedKey, hydrateKey, savedScenarios, popstateTick, activeScenarioId, handleSelectSavedScenario, handleResetScenarios]);
+  }, [scenariosFetched, scenarioHydratedKey, hydrateKey, visibleSavedScenarios, popstateTick, activeScenarioId, handleSelectSavedScenario, handleResetScenarios]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -1514,7 +1531,7 @@ export default function ScenariosView({
                 </div>
               )
             }
-            savedScenarios={savedScenarios}
+            savedScenarios={visibleSavedScenarios}
             loadingScenarios={loadingScenarios}
             activeScenarioId={activeScenarioId}
             scenarioName={scenarioName}

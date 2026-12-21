@@ -11,6 +11,9 @@ export default function SetupHoldingGate({
   clients = [],
   onSelectClient = null,
   user,
+  canViewAsClientUser = false,
+  isViewingAsClientUser = false,
+  onSetViewAsClientUser = null,
   setupStatus,
   onLogout,
   isPreview = false,
@@ -527,8 +530,9 @@ export default function SetupHoldingGate({
                 type="button"
                 onClick={() => setProfileDropdownOpen((v) => !v)}
                 style={{
-                  background: "rgba(255, 255, 255, 0.15)",
-                  border: "1px solid rgba(255, 255, 255, 0.25)",
+                  background: isViewingAsClientUser ? "#f59e0b" : "rgba(255, 255, 255, 0.15)",
+                  border: isViewingAsClientUser ? "1.5px solid #fde68a" : "1px solid rgba(255, 255, 255, 0.25)",
+                  boxShadow: isViewingAsClientUser ? "0 0 0 2px rgba(251, 191, 36, 0.28)" : "none",
                   color: "#ffffff",
                   width: "36px",
                   height: "36px",
@@ -539,11 +543,12 @@ export default function SetupHoldingGate({
                   justifyContent: "center",
                   fontWeight: 700,
                   fontSize: "14px",
-                  transition: "background 0.15s"
+                  transition: "background 0.15s, border-color 0.15s, box-shadow 0.15s"
                 }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.25)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)"; }}
-                title={user?.email || "Account"}
+                onMouseEnter={(e) => { e.currentTarget.style.background = isViewingAsClientUser ? "#d97706" : "rgba(255, 255, 255, 0.25)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = isViewingAsClientUser ? "#f59e0b" : "rgba(255, 255, 255, 0.15)"; }}
+                title={isViewingAsClientUser ? `${user?.email || "Account"} — Viewing as client user` : (user?.email || "Account")}
+                aria-label={isViewingAsClientUser ? "Account menu (viewing as client user)" : "Account menu"}
               >
                 {(user?.name || user?.email || "U")[0].toUpperCase()}
               </button>
@@ -581,6 +586,23 @@ export default function SetupHoldingGate({
                         Read-only (OTP login)
                       </div>
                     )}
+                    {isViewingAsClientUser && (
+                      <div
+                        style={{
+                          fontSize: "11px",
+                          color: "#92400e",
+                          background: "#fef3c7",
+                          border: "1px solid #fde68a",
+                          padding: "2px 8px",
+                          borderRadius: "4px",
+                          display: "inline-block",
+                          marginTop: "5px",
+                          fontWeight: 600
+                        }}
+                      >
+                        Viewing as client user
+                      </div>
+                    )}
                   </div>
 
 
@@ -606,6 +628,84 @@ export default function SetupHoldingGate({
                       <span>←</span>
                       <span>Pulse Management Area</span>
                     </Link>
+                  )}
+
+                  {canViewAsClientUser && !isViewingAsClientUser && typeof onSetViewAsClientUser === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileDropdownOpen(false);
+                        onSetViewAsClientUser(true);
+                      }}
+                      style={{
+                        ...dropdownItemStyle,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        color: "#0047AB",
+                        fontWeight: 600,
+                        borderBottom: "1px solid #e2e8f0"
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(0, 71, 171, 0.08)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        style={{ flexShrink: 0 }}
+                      >
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      <span>View as client user</span>
+                    </button>
+                  )}
+
+                  {canViewAsClientUser && isViewingAsClientUser && typeof onSetViewAsClientUser === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileDropdownOpen(false);
+                        onSetViewAsClientUser(false);
+                      }}
+                      style={{
+                        ...dropdownItemStyle,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        background: "#fffbeb",
+                        color: "#b45309",
+                        fontWeight: 600,
+                        borderBottom: "1px solid #fde68a"
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "#fef3c7"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "#fffbeb"; }}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        style={{ flexShrink: 0 }}
+                      >
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                        <line x1="1" y1="1" x2="23" y2="23" />
+                      </svg>
+                      <span>Exit &quot;view as client user&quot; mode</span>
+                    </button>
                   )}
 
                   <div

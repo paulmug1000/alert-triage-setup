@@ -129,10 +129,83 @@ export default function PortalPage({
     String(user?.role || "").toLowerCase().includes("senior")
   );
   const isReadOnly = Boolean(user?.isReadOnly);
-  const isAdminOrManager = Boolean(
+  const realIsAdminOrManager = Boolean(
     !isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager")
   );
+  const [isViewingAsClientUser, setIsViewingAsClientUser] = useState(false);
+
+  useEffect(() => {
+    if (!realIsAdminOrManager) {
+      setIsViewingAsClientUser(false);
+      return;
+    }
+    if (typeof window === "undefined") return;
+    try {
+      const saved = sessionStorage.getItem(
+        getScopedStorageKey("pulse_portal_view_as_client_user", user?.email)
+      );
+      setIsViewingAsClientUser(saved === "1");
+    } catch {
+      setIsViewingAsClientUser(false);
+    }
+  }, [realIsAdminOrManager, user?.email]);
+
+  const activeViewAsClientUser = Boolean(realIsAdminOrManager && isViewingAsClientUser);
+
+  const portalUser = useMemo(() => {
+    if (!user || !activeViewAsClientUser) return user;
+    return {
+      ...user,
+      role: "ClientUser",
+      isAdmin: false,
+      isClientUser: true,
+      isSenior: false,
+    };
+  }, [user, activeViewAsClientUser]);
+
+  const isAdminOrManager = Boolean(
+    !isReadOnly && (portalUser?.isAdmin || portalUser?.role === "Admin" || portalUser?.role === "ClientManager")
+  );
   const isClientUser = !isAdminOrManager;
+  const effectiveIsSysAdmin = Boolean(
+    !isReadOnly && (portalUser?.isAdmin || portalUser?.role === "Admin")
+  );
+
+  const handleSetViewAsClientUser = useCallback(
+    (nextVal) => {
+      const nextActive = Boolean(nextVal && realIsAdminOrManager);
+      setIsViewingAsClientUser(nextActive);
+      if (typeof window !== "undefined") {
+        try {
+          const storageKey = getScopedStorageKey("pulse_portal_view_as_client_user", user?.email);
+          if (nextActive) {
+            sessionStorage.setItem(storageKey, "1");
+          } else {
+            sessionStorage.removeItem(storageKey);
+          }
+        } catch { }
+      }
+      setJobModalTarget(null);
+      if (nextActive) {
+        setIsPreviewSetup(false);
+        if (typeof window !== "undefined") {
+          try {
+            const p = new URLSearchParams(window.location.search);
+            if (p.has("preview")) {
+              p.delete("preview");
+              const qs = p.toString();
+              window.history.replaceState(
+                window.history.state,
+                "",
+                `${window.location.pathname}${qs ? `?${qs}` : ""}`
+              );
+            }
+          } catch { }
+        }
+      }
+    },
+    [realIsAdminOrManager, user?.email]
+  );
 
   // Read instant client-side handoff from PMA NavShell (never present during SSR HTML hydration)
   const navHandoffRef = useRef(undefined);
@@ -558,7 +631,7 @@ export default function PortalPage({
     }
     // Skip dashboard payload fetch for ClientUser when client is in setup holding gate (setupMode && !pulseLive)
     const isClientOnly = Boolean(
-      user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
+      portalUser && !(!portalUser.isReadOnly && (portalUser.isAdmin || portalUser.role === "Admin" || portalUser.role === "ClientManager"))
     );
     const blockedBySetupGate =
       setupStatus?.setupMode !== undefined
@@ -612,7 +685,7 @@ export default function PortalPage({
         fetchPayload(selectedClient, false, true);
       }
     }
-  }, [selectedClient, fetchPayload, user, setupStatus?.setupMode, setupStatus?.pulseLive, initialPayload, performanceData, clearSwrFollowUpTimers, resetDatasetFetchedAt]);
+  }, [selectedClient, fetchPayload, portalUser, setupStatus?.setupMode, setupStatus?.pulseLive, initialPayload, performanceData, clearSwrFollowUpTimers, resetDatasetFetchedAt]);
 
   const fetchPerformance = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -1440,7 +1513,7 @@ export default function PortalPage({
   useEffect(() => {
     if (!selectedClient?.clientId) return;
     const isClientOnly = Boolean(
-      user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
+      portalUser && !(!portalUser.isReadOnly && (portalUser.isAdmin || portalUser.role === "Admin" || portalUser.role === "ClientManager"))
     );
     const blockedBySetupGate =
       setupStatus?.setupMode !== undefined
@@ -1482,7 +1555,7 @@ export default function PortalPage({
         window.removeEventListener("focus", handleFocusOrVisible);
       }
     };
-  }, [selectedClient, user, setupStatus?.setupMode, setupStatus?.pulseLive, triggerSilentRefreshForCurrentView]);
+  }, [selectedClient, portalUser, setupStatus?.setupMode, setupStatus?.pulseLive, triggerSilentRefreshForCurrentView]);
 
   // Cross-tab client mutation listener: marks cached datasets stale and refreshes active view immediately or on tab focus
   useEffect(() => {
@@ -1512,7 +1585,7 @@ export default function PortalPage({
     const client = selectedClientRef.current;
     if (!client?.clientId) return;
     const isClientOnly = Boolean(
-      user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
+      portalUser && !(!portalUser.isReadOnly && (portalUser.isAdmin || portalUser.role === "Admin" || portalUser.role === "ClientManager"))
     );
     const blockedBySetupGate =
       setupStatus?.setupMode !== undefined
@@ -1568,7 +1641,7 @@ export default function PortalPage({
   }, [
     activeView,
     selectedClient?.clientId,
-    user,
+    portalUser,
     setupStatus?.setupMode,
     setupStatus?.pulseLive,
     fetchPayload,
@@ -2021,7 +2094,12 @@ export default function PortalPage({
     setLoadingLeadSource(false);
     setLeadSourceError(null);
     setClients([]);
+    setIsViewingAsClientUser(false);
     if (typeof window !== "undefined") {
+      try {
+        sessionStorage.removeItem(getScopedStorageKey("pulse_portal_view_as_client_user", user?.email));
+        sessionStorage.removeItem("pulse_portal_view_as_client_user");
+      } catch { }
       localStorage.removeItem(getScopedStorageKey("pulse_portal_client", user?.email));
       localStorage.removeItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email));
       localStorage.removeItem(getScopedStorageKey("pulse_portal_clients_cache", user?.email));
@@ -2388,6 +2466,13 @@ export default function PortalPage({
     }
   }, [payload, hasTaxes, activeView, fallbackViewToMonth]);
 
+  // Guard commissions view when hidden from ClientUser or disabled
+  useEffect(() => {
+    if (payload && !hasCommissions && activeView === "commissions") {
+      fallbackViewToMonth();
+    }
+  }, [payload, hasCommissions, activeView, fallbackViewToMonth]);
+
   // Redirect legacy ?view=dividends links into Salaries (expanded & scrolled to Dividends)
   useEffect(() => {
     if (!isSeniorRestricted && activeView === "dividends") {
@@ -2480,7 +2565,10 @@ export default function PortalPage({
         clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
-        user={user}
+        user={portalUser}
+        canViewAsClientUser={realIsAdminOrManager}
+        isViewingAsClientUser={activeViewAsClientUser}
+        onSetViewAsClientUser={handleSetViewAsClientUser}
         setupStatus={null}
         isLoading={true}
         onLogout={handleLogout}
@@ -2502,7 +2590,8 @@ export default function PortalPage({
         <CompanyChooser
           clients={clients}
           onSelectClient={handleSelectClient}
-          user={user}
+          user={portalUser}
+          isViewingAsClientUser={activeViewAsClientUser}
           onLogout={handleLogout}
         />
       </>
@@ -2518,7 +2607,10 @@ export default function PortalPage({
         clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
-        user={user}
+        user={portalUser}
+        canViewAsClientUser={realIsAdminOrManager}
+        isViewingAsClientUser={activeViewAsClientUser}
+        onSetViewAsClientUser={handleSetViewAsClientUser}
         setupStatus={setupStatus}
         onLogout={handleLogout}
         oauthFeedback={oauthFeedback}
@@ -2535,7 +2627,10 @@ export default function PortalPage({
         clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
-        user={user}
+        user={portalUser}
+        canViewAsClientUser={realIsAdminOrManager}
+        isViewingAsClientUser={activeViewAsClientUser}
+        onSetViewAsClientUser={handleSetViewAsClientUser}
         setupStatus={setupStatus}
         onLogout={handleLogout}
         isPreview={true}
@@ -2559,7 +2654,7 @@ export default function PortalPage({
       <PulseNotesProvider
         clientName={resolvedHeaderClientName}
         clientId={selectedClient?.clientId || ""}
-        user={user}
+        user={portalUser}
         isReadOnly={isReadOnly}
         onNavigateToView={handleSelectView}
         initialNoteId={typeof router.query.noteId === "string" ? router.query.noteId : ""}
@@ -2603,7 +2698,10 @@ export default function PortalPage({
         onSelectClient={handleSelectClient}
         activeView={activeView}
         onSelectView={handleSelectView}
-        user={user}
+        user={portalUser}
+        canViewAsClientUser={realIsAdminOrManager}
+        isViewingAsClientUser={activeViewAsClientUser}
+        onSetViewAsClientUser={handleSetViewAsClientUser}
         onLogout={handleLogout}
         hasBudget={hasBudget}
         hasCash={hasCash}
@@ -2620,7 +2718,7 @@ export default function PortalPage({
         <ErrorBoundary
           key={`${selectedClient?.clientId || "none"}:${activeView}`}
           fallbackTitle="Unable to display this view"
-          isAdmin={Boolean(user?.isAdmin)}
+          isAdmin={effectiveIsSysAdmin}
           onReset={() => handleSelectView("month")}
         >
         <>
@@ -2746,7 +2844,7 @@ export default function PortalPage({
             };
             const failure = refreshStateByView[activeView];
             if (!failure || !failure.hasData || !failure.error || failure.isLoading) return null;
-            const cleanErr = user?.isAdmin ? String(failure.error) : sanitizeSpreadsheetTerms(String(failure.error));
+            const cleanErr = effectiveIsSysAdmin ? String(failure.error) : sanitizeSpreadsheetTerms(String(failure.error));
             return (
               <div
                 role="alert"
@@ -2868,7 +2966,7 @@ export default function PortalPage({
               {activeView === "cash" && hasCash && (
                 <CashflowView
                   key={selectedClient?.clientId || "cash"}
-                  user={user}
+                  user={portalUser}
                   clientId={selectedClient?.clientId || ""}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
@@ -2902,7 +3000,7 @@ export default function PortalPage({
               {activeView === "jobs" && (
                 <PortalJobsView
                   key={selectedClient?.clientId || "jobs"}
-                  user={user}
+                  user={portalUser}
                   clientName={selectedClient?.clientName || "Client"}
                   clientId={selectedClient?.clientId}
                   data={keyData}
@@ -2954,7 +3052,7 @@ export default function PortalPage({
                     setActiveView(targetView);
                   }}
                   isReadOnly={isReadOnly}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  isAdmin={effectiveIsSysAdmin}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -2995,8 +3093,8 @@ export default function PortalPage({
                     setActiveView("jobs");
                   }}
                   isReadOnly={isReadOnly}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
-                  user={user}
+                  isAdmin={effectiveIsSysAdmin}
+                  user={portalUser}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -3039,8 +3137,8 @@ export default function PortalPage({
                     setActiveView("jobs");
                   }}
                   isReadOnly={isReadOnly}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
-                  user={user}
+                  isAdmin={effectiveIsSysAdmin}
+                  user={portalUser}
                 />
               )}
 
@@ -3079,8 +3177,8 @@ export default function PortalPage({
                   }}
                   isPassThroughMode={isPassThroughMode}
                   isReadOnly={isReadOnly}
-                  user={user}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={portalUser}
+                  isAdmin={effectiveIsSysAdmin}
                 />
               )}
 
@@ -3097,8 +3195,8 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
-                  user={user}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={portalUser}
+                  isAdmin={effectiveIsSysAdmin}
                 />
               )}
 
@@ -3114,8 +3212,8 @@ export default function PortalPage({
                   error={keyDataError}
                   onRefresh={handleRefreshKeyData}
                   isReadOnly={isReadOnly}
-                  user={user}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={portalUser}
+                  isAdmin={effectiveIsSysAdmin}
                   isSeniorRestricted={isSeniorRestricted}
                   initialExpandDividends={salariesExpandDividendsNonce > 0}
                   initialExpandDividendsNonce={salariesExpandDividendsNonce}
@@ -3129,11 +3227,11 @@ export default function PortalPage({
                   clientId={selectedClient?.clientId}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
-                  user={user}
+                  user={portalUser}
                   isReadOnly={isReadOnly}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  isAdmin={effectiveIsSysAdmin}
                   isSeniorRestricted={isSeniorRestricted}
-                  isSysAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  isSysAdmin={effectiveIsSysAdmin}
                   externalReloadTick={commissionsReloadTick}
                   onNavigateToJob={(jobTarget = {}) => openJobModal(jobTarget)}
                   onCommissionsChanged={() => {
@@ -3152,7 +3250,7 @@ export default function PortalPage({
                   clientId={selectedClient?.clientId}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
-                  user={user}
+                  user={portalUser}
                   isReadOnly={isReadOnly}
                   isSeniorRestricted={isSeniorRestricted}
                   externalReloadTick={taxesReloadTick}
@@ -3180,8 +3278,8 @@ export default function PortalPage({
                     emitPortalClientSync(selectedClient, ["all"]);
                   }}
                   isReadOnly={isReadOnly}
-                  user={user}
-                  isAdmin={Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+                  user={portalUser}
+                  isAdmin={effectiveIsSysAdmin}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -3251,7 +3349,7 @@ export default function PortalPage({
                   }}
                   isSenior={isSeniorRestricted}
                   canManagePrivacy={isAdminOrManager}
-                  currentUserEmail={user?.email || ""}
+                  currentUserEmail={portalUser?.email || ""}
                   showExpansionBreakdowns={showExpansionBreakdowns}
                 />
               )}
@@ -3272,7 +3370,7 @@ export default function PortalPage({
                       refreshLoadedSiblingDatasets(activeClient, new Set(["leadSource"]));
                     }
                   }}
-                  isAdmin={Boolean(user?.isAdmin)}
+                  isAdmin={effectiveIsSysAdmin}
                 />
               )}
 
@@ -3330,7 +3428,8 @@ export default function PortalPage({
         {jobModalTarget && selectedClient && (
           <PortalJobsModalHost
             key={`jobModal:${selectedClient.clientId}`}
-            user={user}
+            user={portalUser}
+            isAdmin={effectiveIsSysAdmin}
             modalOnly={true}
             externalOpenJobTarget={jobModalTarget}
             onCloseExternalJobModal={() => setJobModalTarget(null)}

@@ -439,6 +439,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         Array.isArray(p.fyConfigs) &&
         Boolean(p.kpiSummary) &&
         Array.isArray(p.paymentSchedule) &&
+        p.paymentScheduleHorizonMonths === 18 &&
         typeof p.showTaxesInPortal === "boolean"
       ),
     fetchFreshFn: async () => {
@@ -985,7 +986,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
       const paymentSchedule = buildHmrcPaymentSchedule({
         taxBills: taxBillsPayload,
         isTransfersMode: isTransfersModeFlag,
-        monthsAhead: 12,
+        monthsAhead: 18,
       });
 
       return {
@@ -1003,6 +1004,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         taxPotSummary,
         kpiSummary,
         paymentSchedule,
+        paymentScheduleHorizonMonths: 18,
         currencySymbol,
         thousandsSeparator,
         fyConfigs: enrichedFyConfigs,

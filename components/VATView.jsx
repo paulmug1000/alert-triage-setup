@@ -74,7 +74,8 @@ function isCompleteTaxesPayload_(data) {
     data.corpTax.unifiedByFy &&
     Array.isArray(data.fyConfigs) &&
     Boolean(data.kpiSummary) &&
-    Array.isArray(data.paymentSchedule)
+    Array.isArray(data.paymentSchedule) &&
+    data.paymentScheduleHorizonMonths === 18
   );
 }
 
@@ -875,7 +876,7 @@ export default function VATView({
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-              {embedded ? "HMRC payment schedule (next 12 months)" : "Upcoming HMRC payments"}
+              {embedded ? "HMRC payment schedule (next 18 months)" : "Upcoming HMRC payments"}
             </h3>
             {isTransfers && (
               <span
@@ -902,7 +903,7 @@ export default function VATView({
 
         {schedule.length === 0 ? (
           <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
-            No upcoming VAT or corporation tax payments due in the next 12 months.
+            No upcoming VAT or corporation tax payments due in the next 18 months.
           </div>
         ) : (
           <>
@@ -1008,7 +1009,7 @@ export default function VATView({
                   })}
                   <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1" }}>
                     <td colSpan={4} style={{ padding: "8px 14px", fontWeight: 700, color: "#0f172a" }}>
-                      Total scheduled (next 12 months)
+                      Total scheduled (next 18 months)
                     </td>
                     <td
                       style={{
@@ -1097,7 +1098,7 @@ export default function VATView({
                   fontWeight: 700,
                 }}
               >
-                <span style={{ color: "#0f172a" }}>Total (next 12 months)</span>
+                <span style={{ color: "#0f172a" }}>Total (next 18 months)</span>
                 <span style={{ color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                   {formatMoney(totalNumeric)}{hasTbc ? " + TBC" : ""}
                 </span>
@@ -1129,7 +1130,7 @@ export default function VATView({
               border: "1px solid #bfdbfe",
             }}
           >
-            Next 12 months
+            Next 18 months
           </span>
         </div>
         {card}
@@ -3288,34 +3289,6 @@ export default function VATView({
                     <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
                       Tax savings account summary &amp; analysis
                     </h2>
-                    <span
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 700,
-                        padding: "2px 9px",
-                        borderRadius: "999px",
-                        background: "#fef3c7",
-                        color: "#92400e",
-                        border: "1px solid #fde68a",
-                      }}
-                    >
-                      Transfers mode
-                    </span>
-                    {pot?.asOfLabel && (
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          padding: "2px 9px",
-                          borderRadius: "999px",
-                          background: "#eff6ff",
-                          color: "#1d4ed8",
-                          border: "1px solid #bfdbfe",
-                        }}
-                      >
-                        As of {pot.asOfLabel}
-                      </span>
-                    )}
                   </div>
                 </div>
 
@@ -3952,7 +3925,7 @@ export default function VATView({
                   </div>
                 </div>
 
-                {/* Embedded HMRC payment schedule (next 12 months) */}
+                {/* Embedded HMRC payment schedule (next 18 months) */}
                 {renderHmrcPaymentScheduleCard({ embedded: true })}
               </div>
             );

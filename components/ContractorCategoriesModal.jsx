@@ -19,11 +19,12 @@ export default function ContractorCategoriesModal({
   categories = [],
   contractors = [],
   isReadOnly = false,
+  user: userProp = null,
   onClose,
   onChanged,
 }) {
   const auth = useAuth?.() || {};
-  const user = auth?.user || null;
+  const user = userProp || auth?.user || null;
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const effectiveReadOnly = Boolean(isReadOnly || user?.isReadOnly);
 

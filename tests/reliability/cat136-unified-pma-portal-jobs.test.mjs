@@ -145,12 +145,12 @@ test("Cat136.3: Pure role-based gating across Pulse & PMA + unified PMA containe
   const portalIndexSrc = readRel("pages/portal/index.jsx");
   assert.ok(
     portalIndexSrc.includes("<PortalJobsView\n") &&
-      / <PortalJobsView[\s\S]*?user=\{user\}/.test(portalIndexSrc),
-    "pages/portal/index.jsx must pass user={user} to PortalJobsView"
+      / <PortalJobsView[\s\S]*?user=\{portalUser\}/.test(portalIndexSrc),
+    "pages/portal/index.jsx must pass user={portalUser} to PortalJobsView"
   );
   assert.ok(
-    /<PortalJobsModalHost[\s\S]*?user=\{user\}/.test(portalIndexSrc),
-    "pages/portal/index.jsx must pass user={user} to PortalJobsModalHost"
+    /<PortalJobsModalHost[\s\S]*?user=\{portalUser\}/.test(portalIndexSrc),
+    "pages/portal/index.jsx must pass user={portalUser} to PortalJobsModalHost"
   );
 
   const keyDataSrc = readRel("pages/api/portal/key-data.js");

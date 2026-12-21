@@ -362,7 +362,7 @@ function findNextPayment_(bills, todayYm, { isTransfersMode = false } = {}) {
 
 /**
  * Builds the strictly client-safe, coordinate-free, note-free HMRC payment
- * schedule for the next `monthsAhead` months (default 12), combining unpaid
+ * schedule for the next `monthsAhead` months (default 18), combining unpaid
  * VAT and Corporation tax payments in chronological order with full statutory
  * UK due dates (falling back to month/year for moved or multi-instalment rows).
  */
@@ -370,13 +370,13 @@ export function buildHmrcPaymentSchedule({
   taxBills = null,
   isTransfersMode = false,
   todayYm = "",
-  monthsAhead = 12,
+  monthsAhead = 18,
 } = {}) {
   if (!taxBills || typeof taxBills !== "object") return [];
   const cleanTodayYm = YM_RE.test(String(todayYm || "").trim())
     ? String(todayYm).trim()
     : getCurrentLocalYm_();
-  const count = Math.max(1, Math.min(36, Math.floor(Number(monthsAhead) || 12)));
+  const count = Math.max(1, Math.min(36, Math.floor(Number(monthsAhead) || 18)));
   const windowEndYm = addMonthsToYm_(cleanTodayYm, count - 1);
   const transfersFlag = Boolean(isTransfersMode);
   const allBills = [

@@ -479,7 +479,18 @@ test("Cat165.7: Statutory UK HMRC full dates, 12-month payment schedule, and por
           ],
         },
       },
-      // Beyond 12-month window (todayYm = 2026-12 -> window ends 2027-11)
+      // Beyond 18-month window (todayYm = 2026-12 -> window ends 2028-05)
+      {
+        taxType: "vat",
+        periodKey: "2028-02..2028-04",
+        periodStartYm: "2028-02",
+        periodEndYm: "2028-04",
+        periodLabel: "Feb–Apr 28",
+        defaultDueYm: "2028-06",
+        modelledAmount: 13000,
+        existingBill: null,
+      },
+      // Within 18-month window (15 months ahead -> due Feb 2028)
       {
         taxType: "vat",
         periodKey: "2027-10..2027-12",
@@ -508,8 +519,14 @@ test("Cat165.7: Statutory UK HMRC full dates, 12-month payment schedule, and por
     ],
   };
 
-  const stdSchedule = buildHmrcPaymentSchedule({ taxBills, isTransfersMode: false, todayYm: "2026-12", monthsAhead: 12 });
-  assert.equal(stdSchedule.length, 4);
+  // Explicit 12-month horizon excludes 2028-02
+  const sched12 = buildHmrcPaymentSchedule({ taxBills, isTransfersMode: false, todayYm: "2026-12", monthsAhead: 12 });
+  assert.equal(sched12.length, 4);
+
+  // Default 18-month horizon includes 2028-02 and excludes 2028-06
+  const stdSchedule = buildHmrcPaymentSchedule({ taxBills, isTransfersMode: false, todayYm: "2026-12" });
+  assert.equal(stdSchedule.length, 5);
+  assert.equal(stdSchedule[4].dueLabel, "7 Feb 2028");
   assert.equal(stdSchedule[0].dueLabel, "1 Jan 2027");
   assert.equal(stdSchedule[0].taxType, "corp_tax");
   assert.equal(stdSchedule[0].amount, null);
@@ -663,6 +680,9 @@ test("Cat165.10: VATView renders HMRC payment schedule in both modes, Record tra
   const vatSrc = readRel("components/VATView.jsx");
   assert.ok(vatSrc.includes("renderHmrcPaymentScheduleCard({ embedded: false })"), "Standard mode must render standalone HMRC payment schedule");
   assert.ok(vatSrc.includes("renderHmrcPaymentScheduleCard({ embedded: true })"), "Transfers mode must embed HMRC payment schedule in Tax savings summary");
+  assert.ok(vatSrc.includes("HMRC payment schedule (next 18 months)") && vatSrc.includes("Next 18 months"));
+  assert.equal(vatSrc.includes("12 months"), false, "All HMRC payment schedule copy must reflect 18 months");
+  assert.equal(vatSrc.includes("As of {pot.asOfLabel}"), false, "As of Nov-26 pill must be removed from Tax savings summary heading");
   assert.ok(vatSrc.includes("Effective tax pot"), "Transfers summary must display Effective tax pot footer");
   assert.ok(vatSrc.includes("+ Record transfer"), "Managers must have Record transfer button");
   assert.ok(vatSrc.includes("handleRecordTaxTransfer") && vatSrc.includes("/api/pma/tax-transfers"));

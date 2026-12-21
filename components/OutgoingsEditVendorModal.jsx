@@ -14,10 +14,12 @@ export default function OutgoingsEditVendorModal({
   categories = [],
   surface = "pma",
   isReadOnly = false,
+  user: userProp = null,
   onClose,
   onUpdated
 }) {
-  const { user } = useAuth();
+  const auth = useAuth();
+  const user = userProp || auth?.user || null;
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const effectiveReadOnly = Boolean(isReadOnly || user?.isReadOnly);
   const [vendorName, setVendorName] = useState(contractor?.name || "");

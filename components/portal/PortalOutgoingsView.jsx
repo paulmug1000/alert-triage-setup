@@ -7767,6 +7767,7 @@ export default function PortalOutgoingsView({
           fyStartYm={activeFyStartYm}
           categories={contractorGrouping?.categories || outgoingsData?.contractorCategories || []}
           contractors={itemsList}
+          user={user}
           onClose={() => setShowCategoriesModal(false)}
           onChanged={() => {
             if (onRefresh) onRefresh();
@@ -7949,6 +7950,7 @@ export default function PortalOutgoingsView({
           }}
           surface="portal"
           isReadOnly={isReadOnly}
+          user={user}
           onClose={() => setEditingContractor(null)}
           onUpdated={(updated) => {
             if (updated) {

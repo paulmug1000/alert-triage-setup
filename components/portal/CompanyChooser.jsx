@@ -6,6 +6,7 @@ export default function CompanyChooser({
   clients = [],
   onSelectClient,
   user,
+  isViewingAsClientUser = false,
   onLogout,
   onCancel = null
 }) {
@@ -307,7 +308,8 @@ export default function CompanyChooser({
                 width: "32px",
                 height: "32px",
                 borderRadius: "50%",
-                background: "#0047AB",
+                background: isViewingAsClientUser ? "#f59e0b" : "#0047AB",
+                border: isViewingAsClientUser ? "1.5px solid #fde68a" : "none",
                 color: "#ffffff",
                 display: "flex",
                 alignItems: "center",

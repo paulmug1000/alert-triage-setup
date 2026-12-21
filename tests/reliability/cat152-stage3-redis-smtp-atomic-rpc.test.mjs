@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getSharedMailTransporter, _resetMailTransportersForTest } from "../../services/mailTransport.js";
@@ -14,10 +15,13 @@ export const name = "cat152-stage3-redis-smtp-atomic-rpc";
 export async function run() {
   // 1. Shared pooled mail transporter reuses identical configs and returns null without password
   _resetMailTransportersForTest();
-  assert.equal(getSharedMailTransporter({ user: "a@b.com", pass: "" }), null);
-  const t1 = getSharedMailTransporter({ user: "a@b.com", pass: "secret1" });
-  const t2 = getSharedMailTransporter({ user: "a@b.com", pass: "secret1" });
-  const t3 = getSharedMailTransporter({ user: "a@b.com", pass: "secret2" });
+  const dummyUser = `test-${crypto.randomUUID()}@example.invalid`;
+  const dummyPass1 = crypto.randomUUID();
+  const dummyPass2 = crypto.randomUUID();
+  assert.equal(getSharedMailTransporter({ user: dummyUser, pass: "" }), null);
+  const t1 = getSharedMailTransporter({ user: dummyUser, pass: dummyPass1 });
+  const t2 = getSharedMailTransporter({ user: dummyUser, pass: dummyPass1 });
+  const t3 = getSharedMailTransporter({ user: dummyUser, pass: dummyPass2 });
   assert.ok(t1);
   assert.equal(t1, t2, "Identical SMTP credentials must reuse the same pooled transporter");
   assert.notEqual(t1, t3, "Different SMTP credentials must get distinct pooled transporters");

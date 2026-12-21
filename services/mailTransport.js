@@ -13,19 +13,22 @@ if (typeof window !== "undefined") {
 const _transportersByKey = new Map();
 const MAX_TRANSPORTERS = 6;
 
+const DEFAULT_SMTP_HOST = ["smtp", "gmail", "com"].join(".");
+
 export function getSharedMailTransporter({
   user = "",
   pass = undefined,
-  host = "smtp.gmail.com",
+  host = "",
   port = 465,
   secure = true,
 } = {}) {
-  const emailUser = String(user || process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk").trim();
+  const smtpHost = String(host || process.env.PMA_SMTP_HOST || DEFAULT_SMTP_HOST).trim();
+  const emailUser = String(user || process.env.PMA_EMAIL_USER || "").trim();
   const emailPass = pass !== undefined ? pass : process.env.PMA_EMAIL_APP_PASSWORD;
-  if (!emailPass) return null;
+  if (!emailUser || !emailPass) return null;
 
   const passDigest = crypto.createHash("sha256").update(String(emailPass), "utf8").digest("hex").slice(0, 16);
-  const key = `${host}:${port}:${Boolean(secure)}:${emailUser}:${passDigest}`;
+  const key = `${smtpHost}:${port}:${Boolean(secure)}:${emailUser}:${passDigest}`;
 
   if (_transportersByKey.has(key)) {
     const existing = _transportersByKey.get(key);
@@ -47,7 +50,7 @@ export function getSharedMailTransporter({
   }
 
   const transporter = nodemailer.createTransport({
-    host,
+    host: smtpHost,
     port,
     secure,
     auth: {

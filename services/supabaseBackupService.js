@@ -614,7 +614,7 @@ export async function listClientSnapshots({ clientName = null } = {}) {
   const totalRawBytes = sorted.reduce((acc, s) => acc + (Number(s.rawBytes) || 0), 0);
   const poolEmails = getServiceAccountPoolEmails?.() || [];
   const serviceAccountEmail =
-    poolEmails[0] || "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
+    poolEmails[0] || String(process.env.SERVICE_ACCOUNT_EMAIL || "").trim();
 
   return {
     snapshots: filtered,

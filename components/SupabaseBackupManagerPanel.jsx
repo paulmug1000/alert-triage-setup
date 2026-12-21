@@ -636,8 +636,8 @@ export default function SupabaseBackupManagerPanel({
             </span>
           </div>
           <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
-            Share a locked Google Drive folder or Shared Drive with{" "}
-            {serviceAccountEmail ? <code>{serviceAccountEmail}</code> : "the Pulse service account"} as Editor / Content manager.
+            Create a folder inside a Google Workspace Shared Drive (required because service accounts have 0 GB personal My Drive quota) and share it with{" "}
+            {serviceAccountEmail ? <code>{serviceAccountEmail}</code> : "the Pulse service account"} as Content manager.
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: "1 1 280px" }}>
@@ -1002,6 +1002,22 @@ export default function SupabaseBackupManagerPanel({
                           }}
                         >
                           Drive
+                        </span>
+                      )}
+                      {!snap.driveFileId && snap.driveMirrorError && (
+                        <span
+                          title={`Google Drive mirror error: ${snap.driveMirrorError}`}
+                          style={{
+                            marginLeft: "6px",
+                            fontSize: "9px",
+                            fontWeight: "600",
+                            padding: "1px 5px",
+                            borderRadius: "4px",
+                            background: "#fef3c7",
+                            color: "#92400e",
+                          }}
+                        >
+                          Drive warning
                         </span>
                       )}
                     </td>

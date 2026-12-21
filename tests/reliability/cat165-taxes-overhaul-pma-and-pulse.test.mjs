@@ -775,3 +775,121 @@ test("Cat165.13: Desktop duplication fix, liability label, funding status thresh
   const portalTaxesApiSrc = readRel("pages/api/portal/taxes.js");
   assert.ok(portalTaxesApiSrc.includes("portal_feature_flags?.showTaxes"));
 });
+
+test("Cat165.14: Next month's forecast transfer includes rebalance adjustments, stays separate from effective pot, and subbar sits below KPI cards", () => {
+  const monthCols = Array.from({ length: 12 }, (_, idx) => {
+    const abs = 2025 * 12 + 3 + idx; // Apr 25 .. Mar 26
+    const y = Math.floor(abs / 12);
+    const m = abs % 12;
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return { colIdx: 6 + idx, label: `${names[m]} ${String(y).slice(-2)}`, year: y, monthIdx: m, absMonth: abs };
+  });
+
+  const makeRebalFixture = (rebalAmt) => ({
+    fyConfigs: [{ id: "fy1", label: "FY1", fyStartYm: "2025-04", monthCols }],
+    defaultFyIndex: 0,
+    vatScheme: "Accrual",
+    isTransfersMode: true,
+    sections: [
+      {
+        key: "confirmed",
+        rows: [
+          {
+            sheetRow: 8,
+            label: "VAT owed to HMRC",
+            isTotalRow: true,
+            fyData: { fy1: { months: monthCols.map((_, i) => ({ value: i === 3 ? 2400 : 1000, isError: false })) } },
+          },
+        ],
+      },
+    ],
+    corpTax: {
+      sections: [
+        {
+          key: "cashflow",
+          rows: [
+            {
+              sheetRow: 63,
+              label: "Corp tax excl pipeline",
+              fyData: { fy1: { months: monthCols.map((_, i) => ({ value: i === 3 ? 1100 : 500, isError: false })) } },
+            },
+          ],
+        },
+      ],
+      unifiedByFy: {
+        fy1: {
+          fyId: "fy1",
+          fyStartYm: "2025-04",
+          monthStatuses: ["Actual", "Actual", "Actual", "Forecast", ...new Array(8).fill("Forecast")],
+          modelledTaxMonths: new Array(12).fill(600),
+          modelledTaxTotal: 7200,
+          effectiveRatePct: 19,
+          rateBasis: "annualised_ytd",
+          hasActualBill: false,
+        },
+      },
+    },
+    taxBills: {
+      vatBills: [
+        {
+          taxType: "vat",
+          periodKey: "2025-04..2025-06",
+          periodStartYm: "2025-04",
+          periodEndYm: "2025-06",
+          periodLabel: "Apr–Jun 25",
+          defaultDueYm: "2025-08",
+          modelledAmount: 3000,
+          existingBill: {
+            status: "confirmed",
+            actualAmount: 3000 + rebalAmt,
+            cashflowMode: "transfers_rebalance",
+            rebalanceSchedule: [{ payment_ym: "2025-08", amount: rebalAmt }],
+          },
+        },
+      ],
+      corpTaxBills: [],
+    },
+    todayYm: "2025-07", // sourceYm = 2025-07 (idx 3), targetYm = 2025-08
+  });
+
+  // Positive rebalance top-up leg scheduled in next month
+  const posSummary = computeTaxesKpiSummary(makeRebalFixture(350));
+  assert.deepEqual(posSummary.nextMonthForecastTransfer, {
+    targetYm: "2025-08",
+    targetMonthLabel: "Aug 25",
+    sourceYm: "2025-07",
+    sourceMonthLabel: "Jul 25",
+    vatAmount: 2400,
+    corpTaxAmount: 1100,
+    rebalanceAmount: 350,
+    totalAmount: 3850,
+    hasData: true,
+  });
+
+  // Negative rebalance credit leg scheduled in next month
+  const negSummary = computeTaxesKpiSummary(makeRebalFixture(-200));
+  assert.equal(negSummary.nextMonthForecastTransfer.rebalanceAmount, -200);
+  assert.equal(negSummary.nextMonthForecastTransfer.totalAmount, 3300);
+
+  // Survives portal redaction intact with zero spreadsheet coordinates
+  const payload = { ...makeSampleTaxesPayload(true), kpiSummary: posSummary };
+  payload.taxPotSummary.nextMonthForecastTransfer = posSummary.nextMonthForecastTransfer;
+  const redacted = redactPortalTaxesPayloadForUser(payload, { email: "u@t.com", role: "ClientUser", isClientUser: true });
+  assert.deepEqual(redacted.kpiSummary.nextMonthForecastTransfer, posSummary.nextMonthForecastTransfer);
+  assert.deepEqual(redacted.taxPotSummary.nextMonthForecastTransfer, posSummary.nextMonthForecastTransfer);
+  assert.equal("sheetRow" in redacted.taxPotSummary.nextMonthForecastTransfer, false);
+
+  // UI contracts in VATView.jsx
+  const vatSrc = readRel("components/VATView.jsx");
+  assert.ok(vatSrc.includes("Next month&apos;s forecast transfer"), "VATView must render Next month's forecast transfer card");
+  assert.equal((vatSrc.match(/className="portal-kpi-grid"/g) || []).length, 1, "VATView must keep exactly 1 .portal-kpi-grid");
+
+  // Layout order: .portal-title-row < .portal-kpi-grid < .portal-subbar-row < VAT section
+  const titleIdx = vatSrc.indexOf('className="portal-title-row"');
+  const kpiIdx = vatSrc.indexOf('className="portal-kpi-grid"');
+  const subbarIdx = vatSrc.indexOf('className="portal-subbar-row"');
+  const vatSectionIdx = vatSrc.indexOf("── 1. VAT SECTION ──");
+  assert.ok(titleIdx > 0 && kpiIdx > titleIdx, ".portal-kpi-grid must follow .portal-title-row");
+  assert.ok(subbarIdx > kpiIdx, ".portal-subbar-row (FY selector + VAT/Quarters/Transfers pills) must sit BELOW .portal-kpi-grid");
+  assert.ok(vatSectionIdx > subbarIdx, ".portal-subbar-row must sit above the VAT section");
+});

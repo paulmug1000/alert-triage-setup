@@ -61,7 +61,7 @@ function formatBillScheduleSummary_(bill, horizonMonths = []) {
 }
 
 const NOOP_CACHE_GET = () => null;
-const NOOP_CACHE_FN = () => {};
+const NOOP_CACHE_FN = () => { };
 
 function isCompleteTaxesPayload_(data) {
   return Boolean(
@@ -74,6 +74,7 @@ function isCompleteTaxesPayload_(data) {
     data.corpTax.unifiedByFy &&
     Array.isArray(data.fyConfigs) &&
     Boolean(data.kpiSummary) &&
+    Boolean(data.kpiSummary.nextMonthForecastTransfer) &&
     Array.isArray(data.paymentSchedule) &&
     data.paymentScheduleHorizonMonths === 18
   );
@@ -1963,51 +1964,51 @@ export default function VATView({
       },
       ...(unified.hasNonOpIncome
         ? [
-            {
-              key: "non_op_income",
-              label: "Non-operating income",
-              months: unified.nonOpIncomeMonths || [],
-              total: unified.nonOpIncomeTotal || 0,
-              isPercent: false,
-              isHighlight: false,
-            },
-          ]
+          {
+            key: "non_op_income",
+            label: "Non-operating income",
+            months: unified.nonOpIncomeMonths || [],
+            total: unified.nonOpIncomeTotal || 0,
+            isPercent: false,
+            isHighlight: false,
+          },
+        ]
         : []),
       ...(unified.hasNonOpExpense
         ? [
-            {
-              key: "non_op_expense",
-              label: "Non-operating expenses",
-              months: (unified.nonOpExpenseMonths || []).map((v) => -(Number(v) || 0)),
-              total: -(Number(unified.nonOpExpenseTotal) || 0),
-              isPercent: false,
-              isHighlight: false,
-            },
-          ]
+          {
+            key: "non_op_expense",
+            label: "Non-operating expenses",
+            months: (unified.nonOpExpenseMonths || []).map((v) => -(Number(v) || 0)),
+            total: -(Number(unified.nonOpExpenseTotal) || 0),
+            isPercent: false,
+            isHighlight: false,
+          },
+        ]
         : []),
       ...(unified.hasDividendAdjustment && Array.isArray(unified.dividendsAsSalaryMonths)
         ? [
-            {
-              key: "div_add_back",
-              label: "Dividends as salary (non-deductible)",
-              months: unified.dividendsAsSalaryMonths || [],
-              total: unified.dividendsAsSalaryTotal || 0,
-              isPercent: false,
-              isHighlight: false,
-            },
-          ]
+          {
+            key: "div_add_back",
+            label: "Dividends as salary (non-deductible)",
+            months: unified.dividendsAsSalaryMonths || [],
+            total: unified.dividendsAsSalaryTotal || 0,
+            isPercent: false,
+            isHighlight: false,
+          },
+        ]
         : []),
       ...(Array.isArray(unified.taxableProfitMonths)
         ? [
-            {
-              key: "taxable_profit",
-              label: "Taxable profit",
-              months: unified.taxableProfitMonths || [],
-              total: unified.taxableProfitTotal || 0,
-              isPercent: false,
-              isHighlight: false,
-            },
-          ]
+          {
+            key: "taxable_profit",
+            label: "Taxable profit",
+            months: unified.taxableProfitMonths || [],
+            total: unified.taxableProfitTotal || 0,
+            isPercent: false,
+            isHighlight: false,
+          },
+        ]
         : []),
       {
         key: "ct_modelled",
@@ -2019,15 +2020,15 @@ export default function VATView({
       },
       ...(unified.hasActualBill && Array.isArray(unified.actualTaxMonths)
         ? [
-            {
-              key: "ct_actual",
-              label: "Corporation tax (actual)",
-              months: unified.actualTaxMonths || [],
-              total: unified.actualTaxTotal || 0,
-              isPercent: false,
-              isHighlight: true,
-            },
-          ]
+          {
+            key: "ct_actual",
+            label: "Corporation tax (actual)",
+            months: unified.actualTaxMonths || [],
+            total: unified.actualTaxTotal || 0,
+            isPercent: false,
+            isHighlight: true,
+          },
+        ]
         : []),
       {
         key: "post_tax_profit",
@@ -2293,11 +2294,11 @@ export default function VATView({
                           onKeyDown={
                             isDeepDiveRow
                               ? (e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: mIdx, periodLabel: m.label, taxKind });
-                                  }
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: mIdx, periodLabel: m.label, taxKind });
                                 }
+                              }
                               : undefined
                           }
                           style={{
@@ -2336,11 +2337,11 @@ export default function VATView({
                       onKeyDown={
                         isDeepDiveRow
                           ? (e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: -1, periodLabel: currentFy.totalHeaderLabel || currentFy.label, taxKind });
-                              }
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleOpenCorpTaxPopover(e, { bop: unified, monthIndex: -1, periodLabel: currentFy.totalHeaderLabel || currentFy.label, taxKind });
                             }
+                          }
                           : undefined
                       }
                       style={{
@@ -2564,10 +2565,10 @@ export default function VATView({
             <tbody>
               {(section.key === "cashflow"
                 ? (section.rows || []).filter((row, idx) =>
-                    row?.sheetRow !== undefined && row?.sheetRow !== null
-                      ? Number(row.sheetRow) === 57 || Number(row.sheetRow) === 58
-                      : idx < 2
-                  )
+                  row?.sheetRow !== undefined && row?.sheetRow !== null
+                    ? Number(row.sheetRow) === 57 || Number(row.sheetRow) === 58
+                    : idx < 2
+                )
                 : (section.rows || [])
               ).map((row, rIdx, renderedRows) => {
                 const fyRow = row.fyData?.[fyId] || { months: [], total: 0, isError: false };
@@ -2958,6 +2959,25 @@ export default function VATView({
       {/* ── MAIN TAXES CONTENT ── */}
       {effectiveClient && vatData && currentFy && (
         <>
+          {/* ── 4 PULSE KPI CARDS ── */}
+          {showKpis && kpiCards.length > 0 && (
+            <div className="taxes-kpi-section" style={{ marginBottom: isPortal ? "2px" : "16px" }}>
+              <div
+                className="portal-kpi-grid"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                  gap: "12px",
+                  width: "100%",
+                }}
+              >
+                {kpiCards.map((card) => (
+                  <PerformanceKpiCard key={card.key} card={card} />
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* ── FINANCIAL YEAR & SETTINGS SUBBAR ── */}
           {fyConfigs.length > 0 && (
             <div
@@ -3103,25 +3123,6 @@ export default function VATView({
             </div>
           )}
 
-          {/* ── 4 PULSE KPI CARDS ── */}
-          {showKpis && kpiCards.length > 0 && (
-            <div className="taxes-kpi-section" style={{ marginBottom: isPortal ? "4px" : "20px" }}>
-              <div
-                className="portal-kpi-grid"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-                  gap: "12px",
-                  width: "100%",
-                }}
-              >
-                {kpiCards.map((card) => (
-                  <PerformanceKpiCard key={card.key} card={card} />
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* ── 1. VAT SECTION ── */}
           <div style={{ marginBottom: "28px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
@@ -3240,6 +3241,7 @@ export default function VATView({
             const coverPct = Number.isFinite(Number(adequacy?.coverRatioPct)) ? Number(adequacy.coverRatioPct) : 0;
             const hasEffectiveReserve = hasSavedBal || postAsOfTransfersTotal > 0.005;
             const status = !hasEffectiveReserve ? "awaiting" : (adequacy?.status || "clear");
+            const nextTransfer = pot?.nextMonthForecastTransfer || vatData?.kpiSummary?.nextMonthForecastTransfer || null;
 
             const sourceBadgeLabel_ = (item) => {
               if (item?.source === "pending" || item?.isPendingTransfer) return "Transfer to be made";
@@ -3287,7 +3289,7 @@ export default function VATView({
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <h2 style={{ margin: 0, fontSize: "1.15rem", fontWeight: 700, color: "#0047AB" }}>
-                      Tax savings account summary &amp; analysis
+                      Tax transfers overview
                     </h2>
                   </div>
                 </div>
@@ -3304,11 +3306,11 @@ export default function VATView({
                     <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
                       {postAsOfTransfersTotal > 0.005 || paidAfterAsOfOutflow > 0.005
                         ? [
-                            pot?.asOfLabel ? `${pot.asOfLabel} closing ${formatMoney(closingReserveCash)}` : `Closing ${formatMoney(closingReserveCash)}`,
-                            actualTransfersTotal > 0.005 ? `+${formatMoney(actualTransfersTotal)} transferred` : null,
-                            pendingTransferTotal > 0.005 ? `+${formatMoney(pendingTransferTotal)} pending` : null,
-                            paidAfterAsOfOutflow > 0.005 ? `-${formatMoney(paidAfterAsOfOutflow)} paid` : null,
-                          ].filter(Boolean).join(" · ")
+                          pot?.asOfLabel ? `${pot.asOfLabel} closing ${formatMoney(closingReserveCash)}` : `Closing ${formatMoney(closingReserveCash)}`,
+                          actualTransfersTotal > 0.005 ? `+${formatMoney(actualTransfersTotal)} transferred` : null,
+                          pendingTransferTotal > 0.005 ? `+${formatMoney(pendingTransferTotal)} pending` : null,
+                          paidAfterAsOfOutflow > 0.005 ? `-${formatMoney(paidAfterAsOfOutflow)} paid` : null,
+                        ].filter(Boolean).join(" · ")
                         : accounts.length > 0
                           ? `${accounts.length} tax reserve ${accounts.length === 1 ? "account" : "accounts"} tracked`
                           : "No tax reserve accounts configured"}
@@ -3341,8 +3343,8 @@ export default function VATView({
                     <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
                         ? (canManageTaxes
-                            ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
-                            : "Awaiting recorded month-end balance")
+                          ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
+                          : "Awaiting recorded month-end balance")
                         : status === "clear"
                           ? "No unpaid VAT or corporation tax accrued"
                           : diff < -0.005
@@ -3350,6 +3352,58 @@ export default function VATView({
                             : diff > 0.005
                               ? `+${formatMoney(diff)} excess`
                               : "Exact match to accrued liability"}
+                    </div>
+                  </div>
+
+                  <div style={{ background: "#f8fbff", border: "1px solid #bfdbfe", borderRadius: "10px", padding: "12px 14px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e3a8a" }}>
+                        Next month&apos;s forecast transfer
+                      </span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                        {nextTransfer?.targetMonthLabel && (
+                          <span
+                            style={{
+                              fontSize: "10.5px",
+                              fontWeight: 700,
+                              padding: "1px 7px",
+                              borderRadius: "999px",
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              border: "1px solid #bfdbfe",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {nextTransfer.targetMonthLabel}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: "10.5px",
+                            fontWeight: 600,
+                            padding: "1px 7px",
+                            borderRadius: "999px",
+                            background: "#ffffff",
+                            color: "#475569",
+                            border: "1px solid #cbd5e1",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          Forecast
+                        </span>
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                      {nextTransfer?.hasData ? formatMoney(nextTransfer.totalAmount) : "—"}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+                      {nextTransfer?.hasData
+                        ? `VAT ${formatMoney(nextTransfer.vatAmount)} · Corp tax ${formatMoney(nextTransfer.corpTaxAmount)}${
+                          Math.abs(Number(nextTransfer.rebalanceAmount) || 0) >= 0.005
+                            ? ` · Rebal. ${Number(nextTransfer.rebalanceAmount) > 0 ? "+" : ""}${formatMoney(nextTransfer.rebalanceAmount)}`
+                            : ""
+                        }${nextTransfer.sourceMonthLabel ? ` (for ${nextTransfer.sourceMonthLabel})` : ""}`
+                        : "No forecast transfer for next month"}
                     </div>
                   </div>
                 </div>
@@ -3541,10 +3595,10 @@ export default function VATView({
                                     const isPending = Boolean(it.isPendingTransfer || it.source === "pending");
                                     const detailParts = isPending
                                       ? [
-                                          it.reference,
-                                          Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
-                                          Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
-                                        ].filter(Boolean)
+                                        it.reference,
+                                        Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
+                                        Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
+                                      ].filter(Boolean)
                                       : [it.accountName, it.reference].filter(Boolean);
                                     return (
                                       <tr key={`tx_${it.source}_${it.id}`} style={{ borderBottom: "1px solid #f1f5f9", background: isPending ? "#fffaf5" : "#fbfdff" }}>
@@ -3668,10 +3722,10 @@ export default function VATView({
                             const isPending = Boolean(it.isPendingTransfer || it.source === "pending");
                             const detailParts = isPending
                               ? [
-                                  it.reference,
-                                  Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
-                                  Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
-                                ].filter(Boolean)
+                                it.reference,
+                                Number(it.vatAmount) > 0.005 ? `VAT ${formatMoney(it.vatAmount)}` : null,
+                                Number(it.corpTaxAmount) > 0.005 ? `Corp tax ${formatMoney(it.corpTaxAmount)}` : null,
+                              ].filter(Boolean)
                               : [it.accountName, it.reference].filter(Boolean);
                             return (
                               <div

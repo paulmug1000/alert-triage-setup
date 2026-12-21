@@ -669,7 +669,16 @@ export function computeTaxesKpiSummary({
     ? String(todayYm).trim()
     : getCurrentLocalYm_();
   const prevYm = addMonthsToYm_(cleanTodayYm, -1);
+  const nextYm = addMonthsToYm_(cleanTodayYm, 1);
   const transfersFlag = Boolean(isTransfersMode);
+  const nextRaw = computeMonthlyTransfer_({
+    fyConfigs,
+    sections,
+    corpTax,
+    taxBills,
+    todayYm: nextYm,
+    prevYm: cleanTodayYm,
+  });
 
   return {
     asOfYm: cleanTodayYm,
@@ -703,6 +712,17 @@ export function computeTaxesKpiSummary({
       todayYm: cleanTodayYm,
       prevYm,
     }),
+    nextMonthForecastTransfer: {
+      targetYm: nextRaw.currentYm,
+      targetMonthLabel: nextRaw.currentMonthLabel,
+      sourceYm: nextRaw.sourceYm,
+      sourceMonthLabel: nextRaw.sourceMonthLabel,
+      vatAmount: nextRaw.vatAmount,
+      corpTaxAmount: nextRaw.corpTaxAmount,
+      rebalanceAmount: nextRaw.rebalanceAmount,
+      totalAmount: nextRaw.totalAmount,
+      hasData: nextRaw.hasData,
+    },
   };
 }
 

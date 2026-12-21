@@ -438,6 +438,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         typeof p.corpTax.unifiedByFy === "object" &&
         Array.isArray(p.fyConfigs) &&
         Boolean(p.kpiSummary) &&
+        Boolean(p.kpiSummary.nextMonthForecastTransfer) &&
         Array.isArray(p.paymentSchedule) &&
         p.paymentScheduleHorizonMonths === 18 &&
         typeof p.showTaxesInPortal === "boolean"
@@ -894,47 +895,56 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
         isTransfersMode: isTransfersModeFlag,
       });
 
-      // Compute expected current-month transfer from Cashflow forecast (Rows 19–22) with m-1 fallback
-      let expectedCurrentMonthTransfer = null;
-      if (isTransfersModeFlag) {
-        const mt = kpiSummary?.monthlyTransferThisMonth || null;
-        const targetYm = String(kpiSummary?.asOfYm || "").trim();
+      // Compute expected current-month and next-month forecast transfers from Cashflow forecast (Rows 19–22) with m-1 fallback
+      const toCashNum_ = (v) => {
+        const n = typeof v === "number" ? v : parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+        return Number.isFinite(n) ? n : 0;
+      };
+      const round2Cash_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      const readCashTransfersForYm_ = (targetYm) => {
+        if (!targetYm || !Array.isArray(cashHdrRow) || cashHdrRow.length === 0) return null;
+        if (!Array.isArray(cashTaxRows) || cashTaxRows.length < 4) return null;
         let cashColIdx = -1;
-        if (targetYm && Array.isArray(cashHdrRow) && cashHdrRow.length > 0) {
-          for (let c = 1; c < cashHdrRow.length; c++) {
-            const p = parseMonthYearHeader(String(cashHdrRow[c] || "").trim());
-            if (p) {
-              const cYm = `${p.year}-${String(p.monthIdx + 1).padStart(2, "0")}`;
-              if (cYm === targetYm) {
-                cashColIdx = c;
-                break;
-              }
+        for (let c = 1; c < cashHdrRow.length; c++) {
+          const p = parseMonthYearHeader(String(cashHdrRow[c] || "").trim());
+          if (p) {
+            const cYm = `${p.year}-${String(p.monthIdx + 1).padStart(2, "0")}`;
+            if (cYm === targetYm) {
+              cashColIdx = c;
+              break;
             }
           }
         }
-        if (cashColIdx >= 0 && Array.isArray(cashTaxRows) && cashTaxRows.length >= 4) {
-          const toN_ = (v) => {
-            const n = typeof v === "number" ? v : parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
-            return Number.isFinite(n) ? n : 0;
+        if (cashColIdx < 0) return null;
+        const r19 = toCashNum_(cashTaxRows[0]?.[cashColIdx]);
+        const r20 = toCashNum_(cashTaxRows[1]?.[cashColIdx]);
+        const r21 = toCashNum_(cashTaxRows[2]?.[cashColIdx]);
+        const r22 = toCashNum_(cashTaxRows[3]?.[cashColIdx]);
+        return {
+          baseCorpTax: round2Cash_(-r19),
+          baseVat: round2Cash_(-r21),
+          corpTaxWithRebalance: round2Cash_(-(r19 + r20)),
+          vatWithRebalance: round2Cash_(-(r21 + r22)),
+          rebalanceAmount: round2Cash_(-(r20 + r22)),
+          totalAmount: round2Cash_(-(r19 + r20 + r21 + r22)),
+        };
+      };
+
+      let expectedCurrentMonthTransfer = null;
+      let nextMonthForecastTransfer = kpiSummary?.nextMonthForecastTransfer || null;
+      if (isTransfersModeFlag) {
+        const mt = kpiSummary?.monthlyTransferThisMonth || null;
+        const targetYm = String(kpiSummary?.asOfYm || "").trim();
+        const cashCur = readCashTransfersForYm_(targetYm);
+        if (cashCur && cashCur.totalAmount > 0.005) {
+          expectedCurrentMonthTransfer = {
+            transferYm: targetYm,
+            sourceYm: mt?.sourceYm || "",
+            sourceMonthLabel: mt?.sourceMonthLabel || "",
+            amount: cashCur.totalAmount,
+            vatAmount: cashCur.vatWithRebalance,
+            corpTaxAmount: cashCur.corpTaxWithRebalance,
           };
-          const round2_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
-          const r19 = toN_(cashTaxRows[0]?.[cashColIdx]);
-          const r20 = toN_(cashTaxRows[1]?.[cashColIdx]);
-          const r21 = toN_(cashTaxRows[2]?.[cashColIdx]);
-          const r22 = toN_(cashTaxRows[3]?.[cashColIdx]);
-          const cashCorpTax = round2_(-(r19 + r20));
-          const cashVat = round2_(-(r21 + r22));
-          const cashTotal = round2_(cashVat + cashCorpTax);
-          if (cashTotal > 0.005) {
-            expectedCurrentMonthTransfer = {
-              transferYm: targetYm,
-              sourceYm: mt?.sourceYm || "",
-              sourceMonthLabel: mt?.sourceMonthLabel || "",
-              amount: cashTotal,
-              vatAmount: cashVat,
-              corpTaxAmount: cashCorpTax,
-            };
-          }
         }
         if (!expectedCurrentMonthTransfer && mt && Number(mt.totalAmount) > 0.005) {
           expectedCurrentMonthTransfer = {
@@ -945,6 +955,24 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             vatAmount: mt.vatAmount || 0,
             corpTaxAmount: mt.corpTaxAmount || 0,
           };
+        }
+
+        const kpiNext = kpiSummary?.nextMonthForecastTransfer || null;
+        const nextYm = String(kpiNext?.targetYm || "").trim();
+        const cashNext = readCashTransfersForYm_(nextYm);
+        if (cashNext && kpiNext) {
+          nextMonthForecastTransfer = {
+            targetYm: kpiNext.targetYm,
+            targetMonthLabel: kpiNext.targetMonthLabel || "",
+            sourceYm: kpiNext.sourceYm || "",
+            sourceMonthLabel: kpiNext.sourceMonthLabel || "",
+            vatAmount: cashNext.baseVat,
+            corpTaxAmount: cashNext.baseCorpTax,
+            rebalanceAmount: cashNext.rebalanceAmount,
+            totalAmount: cashNext.totalAmount,
+            hasData: true,
+          };
+          kpiSummary.nextMonthForecastTransfer = nextMonthForecastTransfer;
         }
       }
 
@@ -971,6 +999,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             hasSavedTaxReserveBalance,
             accounts: mergedTaxAccounts,
             currentMonthTransfers: taxPotTransfers,
+            nextMonthForecastTransfer: isTransfersModeFlag ? nextMonthForecastTransfer : null,
             adequacy: taxBillsData
               ? computeTaxPotAdequacySummary({
                   taxSchedule: taxBillsData,

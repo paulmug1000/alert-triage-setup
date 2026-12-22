@@ -203,7 +203,7 @@ export default function ProactiveJobQuickActions({
         }
         setTimeout(() => {
           onResolved?.(alert, data);
-        }, 700);
+        }, 220);
       } else {
         setStatusMsg({ type: "success", text: okMsg });
         onUpdated?.(alert, data);

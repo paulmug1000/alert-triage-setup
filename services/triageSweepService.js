@@ -2994,7 +2994,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
                 "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab", "jobUuid",
                 "isFixedRetainerPeriod", "isVariableRetainer", "periodIndex", "rowOffset", "periodYm", "periodLabel", "rechargedOnlyMismatch",
                 "baseMonthlyRevenue", "baseMonthlyDirectCosts", "recognitionSource", "recognisedRevenue", "recognisedDirectCosts",
-                "slot1NetFee", "slot1IsPlaceholder", "slot1IsDraft", "extraRealInvoiceFee", "extraPlaceholderInvoiceFee",
+                "slot1NetFee", "slot1IsPlaceholder", "slot1IsDraft", "placeholderOrDraftFee", "extraRealInvoiceFee", "extraPlaceholderInvoiceFee",
                 "spreadMonthMismatch", "recognizedSpreadMonths", "expectedPeriodMonths",
                 "directCosts", "unreceivedAmount", "placeholderCount", "placeholderTotal",
                 "manualPlaceholderCount", "manualPlaceholderTotal", "manualPlaceholderFee", "manualPlaceholderRecharged",

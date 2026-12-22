@@ -95,8 +95,8 @@ test("Cat188.1: resolveProactiveJobTypeLabel and resolveProactiveJobKind handle 
   assert.equal(resolveProactiveJobKind({ jobType: "Retainer" }), "fixed_retainer_single");
 });
 
-test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVectors.js verbatim", () => {
-  // 1) Partial real invoice in Slot 1 + placeholder in Slot 2
+test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVectors.js v5 multi-slot / credit-note logic", () => {
+  // 1) Partial real invoice in Slot 1 + placeholder in Slot 2 -> full £1,250 recognised (with £125 placeholder flagged)
   const snapPartial = computeFixedRetainerPeriodRecognitionSnapshot_({
     periodInvoices: [
       { slot_index: 0, amount: 1125, of_which_recharged: 0, invoice_ref: "INV-101", status: "Sent" },
@@ -110,9 +110,10 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
     baseMonthlyDirectCosts: 300,
     rowInterval: 1,
   });
-  assert.equal(snapPartial.recognitionSource, "primary_invoice");
-  assert.equal(snapPartial.recognisedRevenue, "1125.00");
+  assert.equal(snapPartial.recognitionSource, "period_invoices");
+  assert.equal(snapPartial.recognisedRevenue, "1250.00");
   assert.equal(snapPartial.recognisedDirectCosts, "250.00");
+  assert.equal(snapPartial.placeholderOrDraftFee, "125.00");
   assert.equal(snapPartial.slot1IsPlaceholder, false);
   assert.equal(snapPartial.slot1IsDraft, false);
   assert.equal(snapPartial.extraRealInvoiceFee, "0.00");
@@ -120,7 +121,7 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
   assert.equal(snapPartial.spreadMonthMismatch, false);
   assert.equal(snapPartial.recognizedSpreadMonths, 1);
 
-  // 2) Two real invoices in Slot 1 + Slot 2 (Slot 2 ignored in P&L revenue)
+  // 2) Two real invoices in Slot 1 + Slot 2 -> both count in P&L revenue (£1,500.00)
   const snapTwoReal = computeFixedRetainerPeriodRecognitionSnapshot_({
     periodInvoices: [
       { slot_index: 0, amount: 1000, of_which_recharged: 0, invoice_ref: "INV-201", status: "Paid" },
@@ -129,8 +130,8 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
     baseMonthlyRevenue: 1000,
     rowInterval: 1,
   });
-  assert.equal(snapTwoReal.recognitionSource, "primary_invoice");
-  assert.equal(snapTwoReal.recognisedRevenue, "1000.00");
+  assert.equal(snapTwoReal.recognitionSource, "period_invoices");
+  assert.equal(snapTwoReal.recognisedRevenue, "1500.00");
   assert.equal(snapTwoReal.extraRealInvoiceFee, "500.00");
 
   // 3) Draft in Slot 1 (still recognised in P&L!)
@@ -141,8 +142,9 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
     baseMonthlyRevenue: 1250,
     rowInterval: 1,
   });
-  assert.equal(snapDraft.recognitionSource, "primary_invoice");
+  assert.equal(snapDraft.recognitionSource, "period_invoices");
   assert.equal(snapDraft.slot1IsDraft, true);
+  assert.equal(snapDraft.placeholderOrDraftFee, "1250.00");
   assert.equal(snapDraft.recognisedRevenue, "1250.00");
 
   // 4) Placeholder in Slot 1
@@ -153,12 +155,13 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
     baseMonthlyRevenue: 1250,
     rowInterval: 1,
   });
-  assert.equal(snapPh.recognitionSource, "primary_invoice");
+  assert.equal(snapPh.recognitionSource, "period_invoices");
   assert.equal(snapPh.slot1IsPlaceholder, true);
+  assert.equal(snapPh.placeholderOrDraftFee, "1250.00");
   assert.equal(snapPh.recognisedRevenue, "1250.00");
 
-  // 5) Empty Slot 1 falls back to retainer_budget
-  const snapFallback = computeFixedRetainerPeriodRecognitionSnapshot_({
+  // 5) Real invoice only in Slot 2 is now recognised (not falling back to retainer_budget)
+  const snapSlot2Only = computeFixedRetainerPeriodRecognitionSnapshot_({
     periodInvoices: [
       { slot_index: 1, amount: 500, of_which_recharged: 0, invoice_ref: "INV-402", status: "Sent" },
     ],
@@ -166,9 +169,33 @@ test("Cat188.2: computeFixedRetainerPeriodRecognitionSnapshot_ mirrors jobVector
     baseMonthlyDirectCosts: 300,
     rowInterval: 1,
   });
+  assert.equal(snapSlot2Only.recognitionSource, "period_invoices");
+  assert.equal(snapSlot2Only.recognisedRevenue, "500.00");
+
+  // 5b) Empty period falls back to retainer_budget
+  const snapFallback = computeFixedRetainerPeriodRecognitionSnapshot_({
+    periodInvoices: [],
+    baseMonthlyRevenue: 1250,
+    baseMonthlyDirectCosts: 300,
+    rowInterval: 1,
+  });
   assert.equal(snapFallback.recognitionSource, "retainer_budget");
   assert.equal(snapFallback.recognisedRevenue, "1250.00");
   assert.equal(snapFallback.recognisedDirectCosts, "300.00");
+
+  // 5c) Slot 1 £1,800 + Slot 2 credit note -£450 -> net £1,350 recognised (1 month span)
+  const snapCredit = computeFixedRetainerPeriodRecognitionSnapshot_({
+    periodInvoices: [
+      { slot_index: 0, amount: 1800, of_which_recharged: 0, invoice_ref: "1542", status: "Paid" },
+      { slot_index: 1, amount: -450, of_which_recharged: 0, invoice_ref: "CN-1595", status: "Paid" },
+    ],
+    baseMonthlyRevenue: 1350,
+    rowInterval: 1,
+  });
+  assert.equal(snapCredit.recognitionSource, "period_invoices");
+  assert.equal(snapCredit.recognisedRevenue, "1350.00");
+  assert.equal(snapCredit.recognizedSpreadMonths, 1);
+  assert.equal(snapCredit.spreadMonthMismatch, false);
 
   // 6) Over-billed single invoice in Slot 1: <=149% stays 1 month; >=150% spreads across 2 months
   const snap140 = computeFixedRetainerPeriodRecognitionSnapshot_({
@@ -204,7 +231,7 @@ test("Cat188.3: buildProactiveFinancialImpactNote explains exact recognition imp
   assert.match(uninvProj.detail, /confirmed job revenue/i);
   assert.match(uninvProj.detail, /overstated/i);
 
-  // uninvoiced_revenue - fixed retainer period already matching invoiced (screenshot scenario!)
+  // uninvoiced_revenue - fixed retainer period already matching invoiced
   const uninvRetMatch = buildProactiveFinancialImpactNote({
     alertType: "uninvoiced_revenue",
     jobType: "Retainer",
@@ -213,9 +240,10 @@ test("Cat188.3: buildProactiveFinancialImpactNote explains exact recognition imp
     feeRevenue: "1250.00",
     feeInvoiced: "1125.00",
     uninvoicedAmount: "125.00",
-    recognitionSource: "primary_invoice",
+    recognitionSource: "period_invoices",
     recognisedRevenue: "1125.00",
-    extraPlaceholderInvoiceFee: "125.00",
+    placeholderOrDraftFee: "0.00",
+    extraPlaceholderInvoiceFee: "0.00",
     extraRealInvoiceFee: "0.00",
     slot1IsDraft: false,
     slot1IsPlaceholder: false,
@@ -224,10 +252,9 @@ test("Cat188.3: buildProactiveFinancialImpactNote explains exact recognition imp
   assertCleanImpactNote(uninvRetMatch, "uninvoiced_revenue fixed retainer matched");
   assert.equal(uninvRetMatch.severity, "info");
   assert.match(uninvRetMatch.headline, /already matches/i);
-  assert.match(uninvRetMatch.detail, /placeholder/i);
 
-  // uninvoiced_revenue - fixed retainer period with 2 real invoices
-  const uninvRetTwoReal = buildProactiveFinancialImpactNote({
+  // uninvoiced_revenue - fixed retainer period including placeholder invoice in Slot 2
+  const uninvRetWithPh = buildProactiveFinancialImpactNote({
     alertType: "uninvoiced_revenue",
     jobType: "Retainer",
     isRetainer: true,
@@ -235,13 +262,15 @@ test("Cat188.3: buildProactiveFinancialImpactNote explains exact recognition imp
     feeRevenue: "1250.00",
     feeInvoiced: "1125.00",
     uninvoicedAmount: "125.00",
-    recognitionSource: "primary_invoice",
-    recognisedRevenue: "800.00",
-    extraRealInvoiceFee: "325.00",
+    recognitionSource: "period_invoices",
+    recognisedRevenue: "1250.00",
+    placeholderOrDraftFee: "125.00",
+    extraPlaceholderInvoiceFee: "125.00",
+    extraRealInvoiceFee: "0.00",
   });
-  assertCleanImpactNote(uninvRetTwoReal, "uninvoiced_revenue fixed retainer two real");
-  assert.equal(uninvRetTwoReal.severity, "warning");
-  assert.match(uninvRetTwoReal.detail, /ignored/i);
+  assertCleanImpactNote(uninvRetWithPh, "uninvoiced_revenue fixed retainer with placeholder");
+  assert.equal(uninvRetWithPh.severity, "warning");
+  assert.match(uninvRetWithPh.headline, /placeholder/i);
 
   // revenue_mismatch - over-invoiced project (extra invoiced ignored)
   const revOverProj = buildProactiveFinancialImpactNote({
@@ -546,8 +575,8 @@ test("Cat188.4: Entity & grid producers emit identical jobType and recognition f
   }
   assert.equal(entUninv[0].jobType, "Project");
   assert.equal(entUninv[1].jobType, "Retainer");
-  assert.equal(entUninv[1].recognitionSource, "primary_invoice");
-  assert.equal(entUninv[1].recognisedRevenue, "1125.00");
+  assert.equal(entUninv[1].recognitionSource, "period_invoices");
+  assert.equal(entUninv[1].recognisedRevenue, "1250.00");
 
   const entRev = checkRevenueMismatchFromEntities_(CLIENT_NAME, entityData);
   const gridRev = await checkRevenueMismatch_(CLIENT_NAME, "s1", gridData);
@@ -564,8 +593,8 @@ test("Cat188.4: Entity & grid producers emit identical jobType and recognition f
   assert.equal(gridDc.length, 2);
   assert.equal(entDc[0].jobType, "Project");
   assert.equal(entDc[1].jobType, "Retainer");
-  assert.equal(entDc[1].recognitionSource, "primary_invoice");
-  assert.equal(gridDc[1].recognitionSource, "primary_invoice");
+  assert.equal(entDc[1].recognitionSource, "period_invoices");
+  assert.equal(gridDc[1].recognitionSource, "period_invoices");
 
   const entUnrec = checkUnreceivedExpensesFromEntities_(CLIENT_NAME, entityData);
   const gridUnrec = await checkUnreceivedExpenses_(CLIENT_NAME, "s1", gridData);
@@ -573,8 +602,8 @@ test("Cat188.4: Entity & grid producers emit identical jobType and recognition f
   assert.equal(gridUnrec.length, 2);
   assert.equal(entUnrec[0].jobType, "Project");
   assert.equal(entUnrec[1].jobType, "Retainer");
-  assert.equal(entUnrec[1].recognitionSource, "primary_invoice");
-  assert.equal(gridUnrec[1].recognitionSource, "primary_invoice");
+  assert.equal(entUnrec[1].recognitionSource, "period_invoices");
+  assert.equal(gridUnrec[1].recognitionSource, "period_invoices");
 });
 
 test("Cat188.5: hydrateRevenueMismatchPlaceholderInfo_ hydrates legacy cached uninvoiced_revenue & revenue_mismatch without mutating inputs", async () => {
@@ -622,8 +651,8 @@ test("Cat188.5: hydrateRevenueMismatchPlaceholderInfo_ hydrates legacy cached un
   assert.equal(JSON.stringify(legacyAlerts), origSnapshot, "Input alert objects must never be mutated");
   assert.equal(hydrated[0].jobType, "Retainer");
   assert.equal(hydrated[0].isFixedRetainerPeriod, true);
-  assert.equal(hydrated[0].recognitionSource, "primary_invoice");
-  assert.equal(hydrated[0].recognisedRevenue, "1125.00");
+  assert.equal(hydrated[0].recognitionSource, "period_invoices");
+  assert.equal(hydrated[0].recognisedRevenue, "1250.00");
   assert.equal(hydrated[0].metadata.extraPlaceholderInvoiceFee, "125.00");
   assert.equal(hydrated[1].jobType, "Project");
   assert.equal(hydrated[1].recognitionSource, "job_budget");

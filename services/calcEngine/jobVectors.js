@@ -602,6 +602,7 @@ export function computeJobVectors({
   tabType = "confirmed",
   asOfDate = null,
   allowPipelineOverflow = true,
+  useLegacyRetainerSlot1Only = false,
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
   const todaySerial = asOfDate !== null && asOfDate !== undefined
@@ -1027,7 +1028,7 @@ export function computeJobVectors({
       }
       childEntries.sort((a, b) => (a.off - b.off) || (a.sortIdx - b.sortIdx));
 
-      let runningPrevApNet = 0;
+      let runningPrevSpanFee = 0;
 
       for (const entry of childEntries) {
         const { off, periodRec, cInvs, cExps } = entry;
@@ -1052,23 +1053,67 @@ export function computeJobVectors({
           : 0;
         const cApNet = cAp - cAu;
 
+        let cPeriodNetFee = 0;
+        let cPeriodPositiveFee = 0;
+        for (const inv of cInvs || []) {
+          if (!inv) continue;
+          const invExact = inv?.semantic_formulas?._exact || {};
+          const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
+          const rech = resolveFullPrecisionAmount_(
+            inv.of_which_recharged,
+            inv.field_formulas?.of_which_recharged,
+            inv.raw_cells,
+            5,
+            0,
+            invExact.of_which_recharged
+          );
+          const net = gross - rech;
+          cPeriodNetFee += net;
+          if (net > 0) cPeriodPositiveFee += net;
+        }
+        const effNetFee = useLegacyRetainerSlot1Only ? cApNet : cPeriodNetFee;
+        const effPosFee = useLegacyRetainerSlot1Only ? (cApNet > 0 ? cApNet : 0) : cPeriodPositiveFee;
+        const cPeriodSpanFee = effNetFee > 1e-9 ? effNetFee : effPosFee;
+        const isRowActive = useLegacyRetainerSlot1Only
+          ? (cApNet > 0 && isRetainer)
+          : (isRetainer && (effPosFee > 1e-9 || Math.abs(effNetFee) > 1e-9));
+
         let cEq = null;
         let cEs = 0;
         let cEr = null;
         let cEt = 0;
         let cEu = 0;
 
-        if (cApNet > 0 && isRetainer) {
-          const prevM = revenue > 0 ? roundHalfAway_(runningPrevApNet / revenue, 0) : 0;
-          if (eqSerial !== null && eqSerial > 0) {
-            cEq = edateSerial(eqSerial, prevM);
+        if (isRowActive) {
+          const prevM = revenue > 0 ? roundHalfAway_(runningPrevSpanFee / revenue, 0) : 0;
+          if (effPosFee > 1e-9) {
+            if (eqSerial !== null && eqSerial > 0) {
+              cEq = edateSerial(eqSerial, prevM);
+            }
+          } else {
+            // Standalone negative-only credit-note child row: anchor to its invoice send_date month, or previous period
+            let sentSer = null;
+            for (const inv of cInvs || []) {
+              const s = inv?.send_date ? parseDateToExcelSerial(inv.send_date) : null;
+              if (s !== null && Number.isFinite(s) && s > 0) {
+                sentSer = s;
+                break;
+              }
+            }
+            if (sentSer !== null) {
+              cEq = monthStartSerial(sentSer);
+            } else if (eqSerial !== null && eqSerial > 0) {
+              cEq = edateSerial(eqSerial, Math.max(0, prevM - 1));
+            }
           }
           if (cEq !== null) {
-            cEs = revenue > 0 ? Math.max(1, roundHalfAway_(cApNet / revenue, 0)) : 1;
+            cEs = revenue > 0 && cPeriodSpanFee > 1e-9
+              ? Math.max(1, roundHalfAway_(cPeriodSpanFee / revenue, 0))
+              : 1;
             if (cEs > 0) {
               cEr = eomonthSerial(edateSerial(cEq, cEs - 1), 0);
             }
-            cEt = cApNet / Math.max(1, cEs);
+            cEt = effNetFee / Math.max(1, cEs);
             const totalChildExp = cExps.reduce(
               (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount),
               0
@@ -1077,8 +1122,8 @@ export function computeJobVectors({
           }
         }
 
-        // Accumulate sibling child net AP (`AP - N(AU)`) for subsequent children under the same parent
-        runningPrevApNet += cApNet;
+        // Accumulate sibling child net/span fee for subsequent children under the same parent
+        runningPrevSpanFee += (useLegacyRetainerSlot1Only ? cApNet : cPeriodSpanFee);
 
         const cEw = cEt - cEu;
         const cVector = {
@@ -1126,6 +1171,9 @@ export function computeJobVectors({
           foCostPmPct: 0,
           slot1InvAmount: cAp,
           slot1InvNetAmount: cApNet,
+          periodInvNetAmount: effNetFee,
+          periodInvSpanAmount: cPeriodSpanFee,
+          hasActiveChildInvoice: useLegacyRetainerSlot1Only ? (cAp > 0) : (cEs > 0),
           invoiceStreams: buildInvoiceStreams_(cInvs, childVatYes, false, 0),
           expenseStreams: buildExpenseStreams_(cExps, false, 0),
         };
@@ -1176,12 +1224,18 @@ function computeProjectMonthFraction_(r, mStart, mEnd, daysInM, spreadMethodKey)
   return r.ixOrigMonths > 0 ? 1 / r.ixOrigMonths : 0;
 }
 
+function isChildPeriodActive_(r) {
+  return r?.hasActiveChildInvoice !== undefined
+    ? Boolean(r.hasActiveChildInvoice)
+    : Number(r?.slot1InvAmount || 0) > 0;
+}
+
 function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSplitEnabled, plFilter = null, spreadMethodKey = "evenbymonth", daysInM = 30) {
-  // Child mask matches verbatim: AJ === "" && AP > 0 && ER >= mStart && EQ <= mEnd
+  // Child mask matches ES > 0 (v5 multi-slot/credit-note) or AP > 0 (legacy v4)
   const activeChildKeys = new Set();
   for (const r of vectors) {
     if (plFilter && r.plCode !== plFilter) continue;
-    if (r.isChildRow && r.slot1InvAmount > 0 && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
+    if (r.isChildRow && isChildPeriodActive_(r) && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
       activeChildKeys.add(r.customerJobKey);
     }
   }
@@ -1199,7 +1253,7 @@ function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unev
     if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
 
     if (r.isChildRow) {
-      if (r.slot1InvAmount > 0) {
+      if (isChildPeriodActive_(r)) {
         retRev += r.etRevPm;
         retCost += r.ewCostPm;
       }
@@ -1615,7 +1669,7 @@ export function computeJobPeriodRecognitions({
 
     const activeChildKeys = new Set();
     for (const r of confirmedVectors) {
-      if (r.isChildRow && r.slot1InvAmount > 0 && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
+      if (r.isChildRow && isChildPeriodActive_(r) && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
         activeChildKeys.add(r.customerJobKey);
       }
     }
@@ -1656,7 +1710,7 @@ export function computeJobPeriodRecognitions({
       const acc = getAcc(r.jobId, "confirmed", r.plCode, r.isRetainer || r.isChildRow);
       if (r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
         if (r.isChildRow) {
-          if (r.slot1InvAmount > 0) {
+          if (isChildPeriodActive_(r)) {
             acc.recognised_revenue += r.etRevPm;
             acc.recognised_direct_cost += r.ewCostPm;
             acc.recognised_net_income += r.etRevPm - r.ewCostPm;
@@ -2087,7 +2141,7 @@ export function computeMonthlyClientBreakdown({
 
     const activeChildKeys = new Set();
     for (const r of confirmedVectors) {
-      if (r.isChildRow && r.slot1InvAmount > 0 && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
+      if (r.isChildRow && isChildPeriodActive_(r) && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
         activeChildKeys.add(r.customerJobKey);
       }
     }
@@ -2099,7 +2153,7 @@ export function computeMonthlyClientBreakdown({
       let inc = 0;
       let cost = 0;
       if (r.isChildRow) {
-        if (r.slot1InvAmount <= 0) continue;
+        if (!isChildPeriodActive_(r)) continue;
         rev = r.etRevPm;
         inc = r.euIncPm;
         cost = r.ewCostPm;

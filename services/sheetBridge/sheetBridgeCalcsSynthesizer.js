@@ -324,16 +324,34 @@ export function synthesizeJobCalcsGrid({
         });
       }
     } else if (!isPipeline) {
-      // Confirmed blank/child row (`AJ === ""`): ConfCalcs!ET uses IFERROR(..., 0) returning 0
-      const apNet = toNum_(src[41], 0) - toNum_(src[46], 0);
+      // Confirmed blank/child row (`AJ === ""`): sum net fee across all 3 slots (AP/AU, AW/BB, BD/BI)
+      const s1 = toNum_(src[41], 0) - toNum_(src[46], 0);
+      const s2 = toNum_(src[48], 0) - toNum_(src[53], 0);
+      const s3 = toNum_(src[55], 0) - toNum_(src[60], 0);
+      const netFee = s1 + s2 + s3;
+      const posFee = Math.max(0, s1) + Math.max(0, s2) + Math.max(0, s3);
+      const spanFee = netFee > 1e-9 ? netFee : posFee;
+      const hasRowInv = posFee > 1e-9 || Math.abs(netFee) > 1e-9;
       const parent = lastRetainerParentByKey.get(custJobKey);
-      if (apNet > 0) {
+      if (hasRowInv) {
         if (parent && parent.eqSerial && parent.eqSerial > 0) {
           const prevM = parent.revenue > 0 ? roundHalfAway_(parent.cumApNet / parent.revenue, 0) : 0;
-          eqSerial = edateSerial(parent.eqSerial, prevM);
-          esMonths = parent.revenue > 0 ? Math.max(1, roundHalfAway_(apNet / parent.revenue, 0)) : 1;
+          if (posFee > 1e-9) {
+            eqSerial = edateSerial(parent.eqSerial, prevM);
+          } else {
+            const sentSer =
+              parseRawOrExcelSerial_(src[43]) ??
+              parseRawOrExcelSerial_(src[50]) ??
+              parseRawOrExcelSerial_(src[57]);
+            eqSerial = sentSer !== null && Number.isFinite(sentSer) && sentSer > 0
+              ? monthStartSerial(sentSer)
+              : edateSerial(parent.eqSerial, Math.max(0, prevM - 1));
+          }
+          esMonths = parent.revenue > 0 && spanFee > 1e-9
+            ? Math.max(1, roundHalfAway_(spanFee / parent.revenue, 0))
+            : 1;
           erSerial = eomonthSerial(edateSerial(eqSerial, esMonths - 1), 0);
-          etRevPm = apNet / Math.max(1, esMonths);
+          etRevPm = netFee / Math.max(1, esMonths);
           const exp3p = toNum_(src[76], 0) + toNum_(src[83], 0) + toNum_(src[90], 0);
           euIncPm = etRevPm - exp3p / Math.max(1, esMonths);
           ewCostPm = etRevPm - euIncPm;
@@ -347,7 +365,7 @@ export function synthesizeJobCalcsGrid({
         euIncPm = 0;
         ewCostPm = 0;
       }
-      if (parent) parent.cumApNet += apNet;
+      if (parent) parent.cumApNet += spanFee;
     } else {
       // PipeCalcs!ET/EU with AJ="": `=iferror(if(AJ="project", EO/ES, EO))` -> returns EO / EP directly
       etRevPm = eoRev;
@@ -483,7 +501,7 @@ export function synthesizeJobCalcsGrid({
     // Cols 223..226 (HP..HS Retainer vs Project Income/Rev pm) & 228..244 (HU..IK PL splits)
     const hpBaseInc = isPipeline ? euNum * pipeMult : euNum;
     const hrBaseRev = isPipeline ? etNum * pipeMult : etNum;
-    const childHasAp = !isPipeline && jtLower === "" && toNum_(src[41], 0) > 0;
+    const childHasAp = !isPipeline && jtLower === "" && Number(esMonths) > 0;
     const hp = isRetainer || childHasAp ? hpBaseInc : 0;
     const hq = !isRetainer ? hpBaseInc : 0;
     const hr = isRetainer || childHasAp ? hrBaseRev : 0;

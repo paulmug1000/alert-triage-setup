@@ -411,10 +411,12 @@ async function run() {
           if (storedDagV < DAG_VECTORS_VERSION) {
             const useLegacy3Slot = storedDagV < 3 && overflowJobs.length > 0;
             const useLegacyGpRow49 = storedDagV < 4;
+            const useLegacyRetainerSlot1 = storedDagV < 5;
             const resBaseline = runPureRelationalCalculation(inputs, {
               useStoredRollupDate: true,
               allowPipelineOverflow: !useLegacy3Slot,
               useLegacyGpByPlRow49: useLegacyGpRow49,
+              useLegacyRetainerSlot1Only: useLegacyRetainerSlot1,
             });
             const cmpBaseline = comparePureRelationalWithStored({
               inputs,
@@ -425,6 +427,7 @@ async function run() {
               useStoredRollupDate: true,
               allowPipelineOverflow: true,
               useLegacyGpByPlRow49: false,
+              useLegacyRetainerSlot1Only: false,
             });
             const deterministicFresh =
               JSON.stringify(result.vatResult?.rows) === JSON.stringify(resFreshPass2.vatResult?.rows) &&
@@ -438,6 +441,9 @@ async function run() {
               }
               if (useLegacyGpRow49) {
                 notes.push(`GPbyPL R19 ready for Decision #3 (R113) recalc`);
+              }
+              if (useLegacyRetainerSlot1) {
+                notes.push(`Fixed-retainer multi-slot/credit-note recognition ready for v5 recalc`);
               }
               console.log(
                 `   ℹ️ [L8] ${c.client_name}: pre-cutover stored snapshot (dv.v=${storedDagV}) matches legacy baseline (0 drift); ${cmp.diffCount} cell(s) (${notes.join("; ")}).`

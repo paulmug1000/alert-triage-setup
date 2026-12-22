@@ -132,7 +132,7 @@ function normalizeRecExp_(exp) {
 
 /**
  * Computes exact recognition state for a fixed-schedule retainer billing period,
- * mirroring `services/calcEngine/jobVectors.js` lines 1009-1052 verbatim.
+ * mirroring `services/calcEngine/jobVectors.js` v5 multi-slot / credit-note logic.
  */
 export function computeFixedRetainerPeriodRecognitionSnapshot_({
   periodInvoices = [],
@@ -167,40 +167,58 @@ export function computeFixedRetainerPeriodRecognitionSnapshot_({
 
   let extraRealInvoiceFee = 0;
   let extraPlaceholderInvoiceFee = 0;
+  let periodNetFee = 0;
+  let periodPositiveFee = 0;
+  let placeholderOrDraftFee = 0;
   for (const inv of invs) {
-    if (inv === slot0) continue;
     const fee = r2_(inv.gross - inv.recharged);
-    if (Math.abs(inv.gross) <= 0.005 && Math.abs(fee) <= 0.005) continue;
-    const stLow = inv.status.toLowerCase();
-    const isPh = isPlaceholderInvoice(inv.ref, inv.status);
-    const isDraftOrUnsent = !stLow || stLow.includes("draft") || stLow.includes("unsent");
-    const isRealSentOrPaid =
-      !isPh &&
-      !isDraftOrUnsent &&
-      (stLow === "sent" || /\bsent\b/.test(stLow) || stLow.includes("paid") || stLow.includes("overdue"));
-    if (isRealSentOrPaid) {
-      extraRealInvoiceFee += fee;
-    } else {
-      extraPlaceholderInvoiceFee += fee;
+    periodNetFee += fee;
+    if (fee > 0) periodPositiveFee += fee;
+
+    if (Math.abs(inv.gross) > 0.005 || Math.abs(fee) > 0.005) {
+      const stLow = inv.status.toLowerCase();
+      const isPh = isPlaceholderInvoice(inv.ref, inv.status);
+      const isDraftOrUnsent = !stLow || stLow.includes("draft") || stLow.includes("unsent");
+      const isSentOrPaid =
+        (stLow === "sent" || /\bsent\b/.test(stLow) || stLow.includes("paid") || stLow.includes("overdue")) &&
+        !stLow.includes("draft") &&
+        !stLow.includes("unsent");
+      const isPhOrDraft = (isPh && !isSentOrPaid) || (!isPh && isDraftInvoice(inv.ref, inv.status));
+      if (isPhOrDraft && fee > 0) {
+        placeholderOrDraftFee += fee;
+      }
+      if (inv !== slot0) {
+        const isRealSentOrPaid = !isPh && !isDraftOrUnsent && isSentOrPaid;
+        if (isRealSentOrPaid) {
+          extraRealInvoiceFee += fee;
+        } else {
+          extraPlaceholderInvoiceFee += fee;
+        }
+      }
     }
   }
+  periodNetFee = r2_(periodNetFee);
+  periodPositiveFee = r2_(periodPositiveFee);
+  placeholderOrDraftFee = r2_(placeholderOrDraftFee);
   extraRealInvoiceFee = r2_(extraRealInvoiceFee);
   extraPlaceholderInvoiceFee = r2_(extraPlaceholderInvoiceFee);
 
   const expectedPeriodMonths = Math.max(1, Number(rowInterval) || 1);
   const baseRevNum = toMoneyNum_(baseMonthlyRevenue);
   const baseDcNum = toMoneyNum_(baseMonthlyDirectCosts);
-  const slot1Active = slot1Gross > 0.005 && slot1NetFee > 0.005;
+  const periodActive = periodPositiveFee > 0.005 || Math.abs(periodNetFee) > 0.005;
 
-  if (slot1Active) {
+  if (periodActive) {
+    const spanFee = periodNetFee > 0.005 ? periodNetFee : periodPositiveFee;
     const recognizedSpreadMonths =
-      baseRevNum > 0 ? Math.max(1, roundHalfAway_(slot1NetFee / baseRevNum)) : 1;
+      baseRevNum > 0 && spanFee > 0.005 ? Math.max(1, roundHalfAway_(spanFee / baseRevNum)) : 1;
     const spreadMonthMismatch = recognizedSpreadMonths !== expectedPeriodMonths;
     const totalPeriodExp = r2_(exps.reduce((sum, e) => sum + normalizeRecExp_(e), 0));
     return {
-      recognitionSource: "primary_invoice",
-      recognisedRevenue: slot1NetFee.toFixed(2),
+      recognitionSource: "period_invoices",
+      recognisedRevenue: periodNetFee.toFixed(2),
       recognisedDirectCosts: totalPeriodExp.toFixed(2),
+      placeholderOrDraftFee: placeholderOrDraftFee.toFixed(2),
       slot1NetFee: slot1NetFee.toFixed(2),
       slot1IsPlaceholder,
       slot1IsDraft,
@@ -216,6 +234,7 @@ export function computeFixedRetainerPeriodRecognitionSnapshot_({
     recognitionSource: "retainer_budget",
     recognisedRevenue: r2_(baseRevNum * expectedPeriodMonths).toFixed(2),
     recognisedDirectCosts: r2_(baseDcNum * expectedPeriodMonths).toFixed(2),
+    placeholderOrDraftFee: placeholderOrDraftFee.toFixed(2),
     slot1NetFee: slot1NetFee.toFixed(2),
     slot1IsPlaceholder,
     slot1IsDraft,
@@ -274,44 +293,41 @@ export function buildProactiveFinancialImpactNote(alert) {
         : Math.max(0, r2_(rechBudget - rechInv));
 
     if (jobKind === "fixed_retainer_period") {
-      if (recognitionSource === "primary_invoice" && hasRecRev) {
+      if ((recognitionSource === "period_invoices" || recognitionSource === "primary_invoice") && hasRecRev) {
         const spreadWarning =
           spreadMonthMismatch && recognizedSpreadMonths > 0 && expectedPeriodMonths > 0
             ? ` Because this differs from the monthly retainer fee, Pulse is currently spreading it across ${recognizedSpreadMonths} months instead of ${expectedPeriodMonths}, which may shift later billing periods.`
             : "";
 
-        if (slot1IsPlaceholder || slot1IsDraft) {
-          return {
-            severity: "warning",
-            headline: `Revenue impact: ${fmtGbp_(recRev)} is currently being recognised from a draft or placeholder invoice`,
-            detail: `For fixed retainers, recognised revenue follows the billing period's primary invoice entry rather than sent status, so ${fmtGbp_(recRev)} is still counted in P&L revenue and cashflow even though only ${fmtGbp_(feeInv)} has been sent or paid.${spreadWarning}`,
-          };
-        }
+        const explicitPhOrDraft = getField_(alert, m, "placeholderOrDraftFee");
+        const phOrDraftAmt =
+          explicitPhOrDraft !== undefined
+            ? toMoneyNum_(explicitPhOrDraft)
+            : r2_(
+                (slot1IsPlaceholder || slot1IsDraft ? toMoneyNum_(getField_(alert, m, "slot1NetFee")) : 0) +
+                  Math.max(0, extraPlaceholderInvoiceFee)
+              );
 
-        if (extraRealInvoiceFee > 0.01) {
+        if (phOrDraftAmt > 0.01) {
           return {
             severity: "warning",
-            headline: `Revenue impact: only ${fmtGbp_(recRev)} of the ${fmtGbp_(feeInv)} invoiced is currently being recognised`,
-            detail: `For fixed retainers, only the billing period's primary invoice entry (${fmtGbp_(recRev)}) is counted in P&L revenue. The additional ${fmtGbp_(extraRealInvoiceFee)} on separate invoice(s) is ignored in recognised revenue (included in cashflow and VAT only), and the uninvoiced ${fmtGbp_(uninvTotal)} is not counted.${spreadWarning}`,
+            headline: `Revenue impact: ${fmtGbp_(recRev)} is currently being recognised (includes ${fmtGbp_(phOrDraftAmt)} in draft or placeholder invoice(s))`,
+            detail: `For fixed retainers, Pulse sums all attached invoice and credit-note entries (including placeholders and drafts) in P&L revenue until capped or removed. Only ${fmtGbp_(feeInv)} has been sent or paid so far.${spreadWarning}`,
           };
         }
 
         if (Math.abs(recRev - feeInv) <= 1.0) {
-          const phNote =
-            extraPlaceholderInvoiceFee > 0.01
-              ? `However, ${fmtGbp_(extraPlaceholderInvoiceFee)} in placeholder invoice(s) is still included in the cashflow forecast until you cap this period fee.`
-              : `The uninvoiced ${fmtGbp_(uninvTotal)} is not being counted in P&L revenue or cashflow.`;
           return {
             severity: spreadMonthMismatch ? "warning" : "info",
             headline: `Revenue impact: recognised revenue already matches the ${fmtGbp_(feeInv)} invoiced`,
-            detail: `Pulse is already recognising ${fmtGbp_(recRev)} from this billing period's primary invoice entry, so P&L revenue is not overstated by the uninvoiced ${fmtGbp_(uninvTotal)}. ${phNote}${spreadWarning}`,
+            detail: `Pulse sums all invoice and credit-note entries attached to this billing period, so P&L revenue already matches ${fmtGbp_(feeInv)} and the uninvoiced ${fmtGbp_(uninvTotal)} is not counted in P&L revenue or cashflow.${spreadWarning}`,
           };
         }
 
         return {
           severity: "warning",
           headline: `Revenue impact: ${fmtGbp_(recRev)} is currently being recognised for this period`,
-          detail: `Fixed retainer period revenue uses the primary invoice entry (${fmtGbp_(recRev)}), compared against an expected fee of ${fmtGbp_(feeRev)} and real sent/paid invoices of ${fmtGbp_(feeInv)}.${spreadWarning}`,
+          detail: `Fixed retainer period revenue sums all attached invoice and credit-note entries (${fmtGbp_(recRev)}), compared against an expected fee of ${fmtGbp_(feeRev)} and real sent/paid invoices of ${fmtGbp_(feeInv)}.${spreadWarning}`,
         };
       }
 
@@ -319,14 +335,14 @@ export function buildProactiveFinancialImpactNote(alert) {
         return {
           severity: "warning",
           headline: `Revenue impact: full ${fmtGbp_(recRev)} period budget is currently being recognised`,
-          detail: `Because this billing period has no active primary invoice entry, Pulse falls back to the retainer's base fee (${fmtGbp_(recRev)}) in P&L revenue. If no further invoice will be sent, recognised revenue is overstated by ${fmtGbp_(uninvTotal)}.`,
+          detail: `Because this billing period has no attached invoice or credit-note entries, Pulse falls back to the retainer's base fee (${fmtGbp_(recRev)}) in P&L revenue. If no further invoice will be sent, recognised revenue is overstated by ${fmtGbp_(uninvTotal)}.`,
         };
       }
 
       return {
         severity: "info",
-        headline: "Revenue impact: period revenue is driven by the primary invoice entry",
-        detail: "For fixed retainers, recognised P&L revenue follows each billing period's primary invoice entry rather than the base monthly budget. Additional invoices or placeholders only affect cashflow and VAT.",
+        headline: "Revenue impact: period revenue is driven by attached invoice and credit-note entries",
+        detail: "For fixed retainers, recognised P&L revenue sums all invoice and credit-note entries attached to each billing period rather than the base monthly budget.",
       };
     }
 
@@ -407,33 +423,24 @@ export function buildProactiveFinancialImpactNote(alert) {
           detail: `Because this invoice combines the regular retainer fee (${fmtGbp_(retAmt)}) with extra ad-hoc items (${fmtGbp_(extAmt)}), keeping it on the retainer can distort monthly revenue recognition and spread periods.${overflowNote} Split the extra items into a separate ad-hoc project to recognise each amount in the right month.`,
         };
       }
-      if (recognitionSource === "primary_invoice" && hasRecRev) {
-        const ignoredAmt = r2_(Math.max(0, feeInv - recRev));
-        if (ignoredAmt > 1.0) {
-          return {
-            severity: "warning",
-            headline: `Revenue impact: ${fmtGbp_(recRev)} is recognised; ${fmtGbp_(ignoredAmt)} on additional invoice(s) is ignored`,
-            detail: `For fixed retainers, P&L revenue for a billing period only counts the primary invoice entry (${fmtGbp_(recRev)}). The additional ${fmtGbp_(ignoredAmt)} on separate invoice(s) is not being counted in recognised revenue, though it is included in cashflow and VAT.${overflowNote}`,
-          };
-        }
+      if ((recognitionSource === "period_invoices" || recognitionSource === "primary_invoice") && hasRecRev) {
         if (spreadMonthMismatch && recognizedSpreadMonths > 0 && expectedPeriodMonths > 0) {
           return {
             severity: "warning",
             headline: `Revenue impact: ${fmtGbp_(recRev)} is counted, but spread across ${recognizedSpreadMonths} months instead of ${expectedPeriodMonths}`,
-            detail: `Because fixed retainer period revenue follows the primary invoice entry, the full ${fmtGbp_(recRev)} is recognised. However, Pulse divides it by the monthly retainer fee to infer duration, so it is spread across ${recognizedSpreadMonths} months and may shift later billing periods.${overflowNote}`,
+            detail: `Because fixed retainer period revenue sums all attached invoice and credit-note entries, the net ${fmtGbp_(recRev)} is recognised. However, Pulse divides it by the monthly retainer fee to infer duration, so it is spread across ${recognizedSpreadMonths} months and may shift later billing periods.${overflowNote}`,
           };
         }
-        const extraDiff = r2_(Math.abs(recRev - feeRev));
         return {
           severity: "info",
           headline: `Revenue impact: full ${fmtGbp_(recRev)} invoiced is already being recognised`,
-          detail: `Fixed retainer period revenue follows the primary invoice entry rather than the expected monthly fee (${fmtGbp_(feeRev)}), so the additional ${fmtGbp_(extraDiff)} is already counted in P&L revenue as well as cashflow and VAT.${overflowNote}`,
+          detail: `Fixed retainer period revenue sums all invoice and credit-note entries for the period rather than the expected monthly fee (${fmtGbp_(feeRev)}), so the difference is already counted in P&L revenue as well as cashflow and VAT.${overflowNote}`,
         };
       }
       return {
-        severity: "warning",
-        headline: "Revenue impact: depends on whether extra billing is on the primary invoice or a separate invoice",
-        detail: `For fixed retainers, P&L revenue for a billing period counts the primary invoice entry. Any extra amount placed on separate additional invoice(s) in the same period is ignored in recognised revenue and included in cashflow and VAT only.${overflowNote}`,
+        severity: "info",
+        headline: "Revenue impact: all invoice and credit-note entries for the period count in P&L revenue",
+        detail: `For fixed retainers, P&L revenue for a billing period sums all attached invoice and credit-note entries (net of recharged expenses) as well as cashflow and VAT.${overflowNote}`,
       };
     }
 
@@ -659,7 +666,6 @@ export function buildProactiveFinancialImpactNote(alert) {
   }
 
   if (alertType === "deleted_invoice") {
-    const slotNum = Number(getField_(alert, m, "slotNum") || 0);
     const hasExplicitIsRetainer =
       m.isRetainer !== undefined || alert.isRetainer !== undefined;
     const isFixedPeriod =
@@ -668,15 +674,15 @@ export function buildProactiveFinancialImpactNote(alert) {
       hasExplicitIsRetainer &&
       (isExplicitFalseFlag_(m.isRetainer) || isExplicitFalseFlag_(alert.isRetainer));
 
-    if (isFixedPeriod && slotNum === 1) {
+    if (isFixedPeriod) {
       return {
         severity: "warning",
         headline: "Revenue impact: still counted in both recognised P&L revenue and cashflow",
-        detail: "This is the primary invoice entry for a fixed retainer billing period, so it continues driving recognised P&L revenue as well as cashflow and VAT until removed or replaced.",
+        detail: "This invoice entry belongs to a fixed retainer billing period, so it continues driving recognised P&L revenue as well as cashflow and VAT until removed or replaced.",
       };
     }
 
-    if (isNonRetainer || (isFixedPeriod && slotNum > 1)) {
+    if (isNonRetainer) {
       return {
         severity: "warning",
         headline: "Cashflow impact: still included in cashflow and VAT; fee revenue is unaffected",
@@ -687,7 +693,7 @@ export function buildProactiveFinancialImpactNote(alert) {
     return {
       severity: "warning",
       headline: "Cashflow impact: still included in cashflow and VAT until removed",
-      detail: "This invoice remains in cashflow and VAT forecasts until deleted or updated. If it is the primary invoice entry for a fixed retainer billing period, it is also still counted in recognised P&L revenue.",
+      detail: "This invoice remains in cashflow and VAT forecasts until deleted or updated. If it belongs to a fixed retainer billing period, it is also still counted in recognised P&L revenue.",
     };
   }
 

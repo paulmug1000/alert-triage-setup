@@ -275,7 +275,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 4;
+export const DAG_VECTORS_VERSION = 5;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1731,9 +1731,12 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     options.allowPipelineOverflow !== undefined ? Boolean(options.allowPipelineOverflow) : true;
   const effectiveLegacyGpByPlRow49 =
     options.useLegacyGpByPlRow49 !== undefined ? Boolean(options.useLegacyGpByPlRow49) : false;
+  const effectiveLegacyRetainerSlot1Only =
+    options.useLegacyRetainerSlot1Only !== undefined ? Boolean(options.useLegacyRetainerSlot1Only) : false;
   const canHydrateDag = Boolean(
     effectiveAllowPipelineOverflow === true &&
       effectiveLegacyGpByPlRow49 === false &&
+      effectiveLegacyRetainerSlot1Only === false &&
       requestedClosure &&
       !requestedClosure.isFull &&
       dv &&
@@ -1772,6 +1775,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       retainerSeries,
       tenantKeyInfo,
       tabType: "confirmed",
+      useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
     });
   }
 
@@ -3579,6 +3583,7 @@ async function executeRecalculateClientPureRelational_({
   skipBudgetSalarySync = false,
   allowPipelineOverflow = true,
   useLegacyGpByPlRow49 = false,
+  useLegacyRetainerSlot1Only = false,
   readConcurrency = 8,
   writeConcurrency = 4,
 } = {}) {
@@ -3650,6 +3655,7 @@ async function executeRecalculateClientPureRelational_({
   const resolvedName = clientName || inputs.clientName;
   const effectiveAllowOverflow = persist ? true : Boolean(allowPipelineOverflow);
   const effectiveLegacyGpByPlRow49 = persist ? false : Boolean(useLegacyGpByPlRow49);
+  const effectiveLegacyRetainerSlot1Only = persist ? false : Boolean(useLegacyRetainerSlot1Only);
   const result = runPureRelationalCalculation(inputs, {
     asOfDate,
     useStoredRollupDate,
@@ -3659,6 +3665,7 @@ async function executeRecalculateClientPureRelational_({
     dirtyDomains: effectiveDirtyDomains,
     allowPipelineOverflow: effectiveAllowOverflow,
     useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
+    useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 

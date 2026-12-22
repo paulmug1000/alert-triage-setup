@@ -10,7 +10,6 @@ import ProactiveFinancialImpactNote from "./alerts/ProactiveFinancialImpactNote"
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import OutgoingsGapQuickActions from "./alerts/OutgoingsGapQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
-import AnimatedAlertExitWrapper from "./alerts/AnimatedAlertExitWrapper";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
@@ -19,12 +18,10 @@ import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActua
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
-import { toast } from "../utils/toastManager";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers";
 import { resolveProactiveJobTypeLabel } from "../utils/proactiveFinancialImpact";
 import { getDiscrepancyAlertIdentityKey, getProactiveAlertIdentityKey } from "../utils/alertIdentityKeys";
-import { collectAlertExitKeys, getAlertExitState } from "../utils/alertExitAnimation";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
@@ -66,10 +63,7 @@ export default function NonAdminAlertListView({
   onRemoveResolvedProactiveAlert,
   onUpdateProactiveAlert,
   acknowledgingKey,
-  exitingAlerts = null,
   exitingAlertKeys = new Set(),
-  updatedPulseKeys = new Set(),
-  onPulseUpdatedAlert,
   freqLabel,
   totalVisibleAlertsCount,
   onViewJob,
@@ -372,20 +366,10 @@ export default function NonAdminAlertListView({
       setClassificationMsg(prev => ({ ...prev, [alertKey]: "✓ Applied and synced!" }));
 
       setTimeout(() => {
-        if (typeof onRemoveResolvedProactiveAlert === "function") {
-          onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
-            kind: "actioned",
-            label: "Applied",
-            toastMessage: "P&L category mapped",
-          });
-        } else if (typeof acknowledgeProactiveAlert === "function") {
-          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex, {
-            kind: "actioned",
-            label: "Applied",
-            toastMessage: "P&L category mapped",
-          });
+        if (typeof acknowledgeProactiveAlert === "function") {
+          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
         }
-      }, 250);
+      }, 1000);
     } catch (err) {
       setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -437,11 +421,6 @@ export default function NonAdminAlertListView({
       }
 
       setPartPaidMsg(prev => ({ ...prev, [alertKey]: `✓ Updated to ${data.formattedNewDate}!` }));
-      onPulseUpdatedAlert?.(alert);
-      toast.success("Expected payment date updated", {
-        id: "alert-action-feedback",
-        duration: 3000,
-      });
     } catch (err) {
       setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -499,20 +478,10 @@ export default function NonAdminAlertListView({
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: successLabel }));
 
       setTimeout(() => {
-        if (typeof onRemoveResolvedProactiveAlert === "function") {
-          onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
-            kind: "actioned",
-            label: "Updated",
-            toastMessage: "Salary forecast updated",
-          });
-        } else if (typeof acknowledgeProactiveAlert === "function") {
-          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex, {
-            kind: "actioned",
-            label: "Updated",
-            toastMessage: "Salary forecast updated",
-          });
+        if (typeof acknowledgeProactiveAlert === "function") {
+          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
         }
-      }, 250);
+      }, 900);
     } catch (err) {
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -530,7 +499,7 @@ export default function NonAdminAlertListView({
             <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getGroupSectionHeader(type, groupAlerts)}
             </h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               {(() => {
                 const isInvoiceType = type === "invoiceDashboardDiscr";
                 if (isInvoiceType) {
@@ -545,39 +514,33 @@ export default function NonAdminAlertListView({
                       <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>
                         {label}
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
                         {alerts.map((alert, idx) => {
                           const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
-                          const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, selKey);
                           return (
-                            <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={10}>
-                              {({ badge, cardExitStyle, cardClassName }) => (
-                                <button
-                                  className={`triage-btn pma-alert-card ${cardClassName}`}
-                                  onClick={() => selectAlert(alert)}
-                                  style={{
-                                    ...styles.optionButton,
-                                    display: "block",
-                                    width: "100%",
-                                    boxSizing: "border-box",
-                                    textAlign: "left",
-                                    padding: "14px 16px",
-                                    border: "1px solid #cbd5e1",
-                                    borderRadius: "8px",
-                                    cursor: "pointer",
-                                    backgroundColor: "#fff",
-                                    fontSize: "13px",
-                                    transition: "all 0.2s",
-                                    ...cardExitStyle,
-                                  }}
-                                  onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
-                                  onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
-                                >
-                                  {renderAlertContent(alert)}
-                                  {badge}
-                                </button>
-                              )}
-                            </AnimatedAlertExitWrapper>
+                            <button
+                              className="triage-btn pma-alert-card"
+                              key={selKey}
+                              onClick={() => selectAlert(alert)}
+                              style={{
+                                ...styles.optionButton,
+                                display: "block",
+                                width: "100%",
+                                boxSizing: "border-box",
+                                textAlign: "left",
+                                padding: "14px 16px",
+                                border: "1px solid #cbd5e1",
+                                borderRadius: "8px",
+                                cursor: "pointer",
+                                backgroundColor: "#fff",
+                                fontSize: "13px",
+                                transition: "all 0.2s"
+                              }}
+                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}
+                            >
+                              {renderAlertContent(alert)}
+                            </button>
                           );
                         })}
                       </div>
@@ -608,36 +571,30 @@ export default function NonAdminAlertListView({
                   <>
                     {groupAlerts.map((alert, idx) => {
                       const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
-                      const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, selKey);
                       return (
-                        <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={8}>
-                          {({ badge, cardExitStyle, cardClassName }) => (
-                            <button
-                              className={`triage-btn pma-alert-card ${cardClassName}`}
-                              onClick={() => selectAlert(alert)}
-                              style={{
-                                ...styles.optionButton,
-                                display: "block",
-                                width: "100%",
-                                boxSizing: "border-box",
-                                textAlign: "left",
-                                padding: "14px 16px",
-                                border: "1px solid #cbd5e1",
-                                borderRadius: "8px",
-                                cursor: "pointer",
-                                backgroundColor: "#fff",
-                                fontSize: "13px",
-                                transition: "all 0.2s",
-                                ...cardExitStyle,
-                              }}
-                              onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
-                              onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
-                            >
-                              {renderAlertContent(alert)}
-                              {badge}
-                            </button>
-                          )}
-                        </AnimatedAlertExitWrapper>
+                        <button
+                          className="triage-btn pma-alert-card"
+                          key={selKey}
+                          onClick={() => selectAlert(alert)}
+                          style={{
+                            ...styles.optionButton,
+                            display: "block",
+                            width: "100%",
+                            boxSizing: "border-box",
+                            textAlign: "left",
+                            padding: "14px 16px",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "8px",
+                            cursor: "pointer",
+                            backgroundColor: "#fff",
+                            fontSize: "13px",
+                            transition: "all 0.2s"
+                          }}
+                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
+                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}
+                        >
+                          {renderAlertContent(alert)}
+                        </button>
                       );
                     })}
                     {isContractorExpenseGroup && selectedClient && (
@@ -698,7 +655,7 @@ export default function NonAdminAlertListView({
             <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getFlagName(type)}
             </h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               {groupAlerts.map(na => {
                 const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
                 const isResolved = resolvedNoActionFlags.has(alertId);
@@ -724,25 +681,34 @@ export default function NonAdminAlertListView({
                 const displayEndDate = rawDisplayEndDate ? formatJobEndDateDisplay(rawDisplayEndDate, rawDisplayEndDate) : "";
                 const cardTitle = getInfoCardTitle(na, parsed, getFlagName, false);
 
-                const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, na, alertId);
-                const isExiting = Boolean(exitState);
+                const isExiting = exitingAlertKeys.has(alertId);
                 return (
-                  <AnimatedAlertExitWrapper key={alertId} exitState={exitState} gapPx={10}>
-                    {({ badge, cardExitStyle, cardClassName }) => (
-                      <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{
+                  <div
+                    key={alertId}
+                    style={{
+                      display: "grid",
+                      gridTemplateRows: isExiting ? "0fr" : "1fr",
+                      opacity: isExiting ? 0 : 1,
+                      transform: isExiting ? "translateX(16px)" : "translateX(0)",
+                      marginTop: isExiting ? "-10px" : 0,
+                      transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
+                      pointerEvents: isExiting ? "none" : "auto",
+                      width: "100%",
+                    }}
+                  >
+                    <div style={{ minHeight: 0, overflow: "hidden" }}>
+                      <div className="non-admin-alert-card pma-alert-card" style={{
                         padding: "14px 16px",
                         borderRadius: "8px",
-                        border: "1px solid #cbd5e1",
-                        background: "#ffffff",
+                        border: isExiting ? "1px solid #86efac" : "1px solid #cbd5e1",
+                        background: isExiting ? "#f0fdf4" : "#ffffff",
                         display: "flex",
                         flexDirection: "column",
                         gap: "4px",
                         boxSizing: "border-box",
                         width: "100%",
                         transition: "background-color 200ms ease, border-color 200ms ease",
-                        ...cardExitStyle,
                       }}>
-                        {badge}
                         <div className="pma-alert-card-title" style={{
                           fontWeight: "600",
                           fontSize: "13.5px",
@@ -892,9 +858,8 @@ export default function NonAdminAlertListView({
                               sessionId={sessionId}
                               isReadOnly={Boolean(user?.isReadOnly)}
                               refreshTaskCount={refreshTaskCount}
-                              exitState={exitState}
-                              onSnoozed={(_a, data, preset) => {
-                                if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na, data, preset);
+                              onSnoozed={() => {
+                                if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na);
                               }}
                               onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(na, false, true)}
                               buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
@@ -949,16 +914,16 @@ export default function NonAdminAlertListView({
                                 fontSize: "12px",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                               }}
                             >
-                              {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
+                              {isExiting ? "Acknowledged" : "Acknowledge"}
                             </button>
                           </div>
                         </div>
                       </div>
-                    )}
-                  </AnimatedAlertExitWrapper>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -1014,20 +979,30 @@ export default function NonAdminAlertListView({
                 </button>
               )}
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               {groupAlerts.map((alert, idx) => {
                 const m = alert.metadata || {};
                 const cardKey = getProactiveAlertIdentityKey(alert, idx);
-                const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, cardKey);
-                const isExiting = Boolean(exitState);
-                const isPulseUpdated = updatedPulseKeys instanceof Set && collectAlertExitKeys(alert).some(k => updatedPulseKeys.has(k));
+                const activeKey = getProactiveAlertIdentityKey(alert, idx);
+                const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
                 const bulkKey = getProactiveAlertBulkKey(alert);
                 const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                 return (
-                  <AnimatedAlertExitWrapper key={cardKey} exitState={exitState} gapPx={12} pulseHighlight={isPulseUpdated}>
-                    {({ badge, cardExitStyle, cardClassName }) => (
-                      <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
-                        {badge}
+                  <div
+                    key={cardKey}
+                    style={{
+                      display: "grid",
+                      gridTemplateRows: isExiting ? "0fr" : "1fr",
+                      opacity: isExiting ? 0 : 1,
+                      transform: isExiting ? "translateX(16px)" : "translateX(0)",
+                      marginTop: isExiting ? "-12px" : 0,
+                      transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
+                      pointerEvents: isExiting ? "none" : "auto",
+                      width: "100%",
+                    }}
+                  >
+                    <div style={{ minHeight: 0, overflow: "hidden" }}>
+                      <div className="non-admin-alert-card pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : (proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"), boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
                         {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
                           <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
                             <input
@@ -2855,10 +2830,9 @@ export default function NonAdminAlertListView({
                               sessionId={sessionId}
                               isReadOnly={Boolean(user?.isReadOnly)}
                               refreshTaskCount={refreshTaskCount}
-                              exitState={exitState}
-                              onSnoozed={(_a, data, preset) => {
+                              onSnoozed={() => {
                                 if (typeof onSnoozeProactiveAlert === "function") {
-                                  onSnoozeProactiveAlert(alert, data, preset);
+                                  onSnoozeProactiveAlert(alert);
                                 } else if (typeof onRemoveResolvedProactiveAlert === "function") {
                                   onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
                                 }
@@ -2917,16 +2891,16 @@ export default function NonAdminAlertListView({
                                 fontSize: "12px",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                               }}
                             >
-                              {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
+                              {isExiting ? "Acknowledged" : "Acknowledge"}
                             </button>
                           </div>
                         </div>
                       </div>
-                    )}
-                  </AnimatedAlertExitWrapper>
+                    </div>
+                  </div>
                 );
               })}
             </div>

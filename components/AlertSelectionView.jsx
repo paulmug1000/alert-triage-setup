@@ -1649,6 +1649,7 @@ export default function AlertSelectionView({
         return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
       }));
 
+      setClientAlerts(updatedAlerts);
       setBulkSelected(new Set());
       setBulkMode(false);
       setShowBulkIgnoreModal(false);
@@ -1656,17 +1657,9 @@ export default function AlertSelectionView({
       setBulkReviewAfterDate("");
       setBulkAlsoIgnoreInInbox(false);
 
-      await animateAlertExit(alerts, {
-        kind: "ignored",
-        label: "Ignored",
-        toastMessage: `${alerts.length} alert${alerts.length === 1 ? "" : "s"} ignored`,
-        onComplete: () => {
-          setClientAlerts(updatedAlerts);
-          if (updatedAlerts.length === 0 && allNoActionResolved()) {
-            handlePostClear([], resolvedNoActionFlags);
-          }
-        },
-      });
+      if (updatedAlerts.length === 0 && allNoActionResolved()) {
+        handlePostClear([], resolvedNoActionFlags);
+      }
     } catch (err) {
       setAcceptError(`Bulk ignore error: ${err.message}`);
     } finally {
@@ -1736,7 +1729,7 @@ export default function AlertSelectionView({
       setSnoozedTaskCount(prev => prev + tasksAdded);
       refreshTaskCount?.(true);
 
-      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: alerts.length });
+      setClientAlerts(updatedAlerts);
       setBulkSelected(new Set());
       setBulkMode(false);
       setShowBulkTaskModal(false);
@@ -1744,17 +1737,9 @@ export default function AlertSelectionView({
       setBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setBulkTaskSnoozeTime("07:00");
 
-      await animateAlertExit(alerts, {
-        kind: "snoozed",
-        label: snoozeFb.badgeLabel,
-        toastMessage: snoozeFb.toastMessage,
-        onComplete: () => {
-          setClientAlerts(updatedAlerts);
-          if (updatedAlerts.length === 0 && allNoActionResolved()) {
-            handlePostClear([], resolvedNoActionFlags);
-          }
-        },
-      });
+      if (updatedAlerts.length === 0 && allNoActionResolved()) {
+        handlePostClear([], resolvedNoActionFlags);
+      }
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -1770,15 +1755,16 @@ export default function AlertSelectionView({
       if (typeof document !== "undefined" && document.activeElement) {
         document.activeElement.blur();
       }
-      const exitHandle = beginAlertExit(alerts, { kind: "acknowledged", label: "Acknowledged" });
-      toast.success(`${alerts.length} alert${alerts.length === 1 ? "" : "s"} acknowledged`, {
-        id: "alert-action-feedback",
-        duration: 2800,
+      const alertIds = alerts.map(a => a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`);
+      setExitingAlertKeys(prev => new Set([...prev, ...alertIds]));
+
+      await new Promise(r => setTimeout(r, 320));
+
+      setExitingAlertKeys(prev => {
+        const next = new Set(prev);
+        alertIds.forEach(id => next.delete(id));
+        return next;
       });
-
-      await new Promise(r => setTimeout(r, ALERT_EXIT_TOTAL_MS));
-
-      clearAlertExit(exitHandle.keys, exitHandle.token);
 
       const newResolved = new Set(resolvedNoActionFlags);
       alerts.forEach(a => newResolved.add(a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`));
@@ -1889,70 +1875,62 @@ export default function AlertSelectionView({
         recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
       }
 
-      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: successfulAlerts.length });
+      resolvedNoActionFlagsRef.current = newResolved;
+      setResolvedNoActionFlags(newResolved);
+      const typesToClear = new Set();
+
+      setClientsWithFlags(prev => prev.map(c => {
+        if (c.clientName !== selectedClient?.clientName) return c;
+        const updatedCounts = { ...c.alertCounts };
+        const updatedFlags = { ...c.flags };
+
+        successfulAlerts.forEach(na => {
+          if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+          const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
+          if (remainingOfType.length === 0) {
+            updatedFlags[na.flagType] = false;
+            typesToClear.add(na.flagType);
+          }
+        });
+        return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+      }));
+
+      if (sessionId && selectedClient && successfulAlerts.length > 0) {
+        const flagItems = successfulAlerts.map(na => {
+          const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+          return { flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId };
+        });
+
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "bulk_resolve_noaction_flags",
+            sessionId,
+            clientName: selectedClient.clientName,
+            flags: flagItems,
+            clearedFlagKeys: Array.from(typesToClear),
+            preserveTaskStatus: true,
+          }),
+        }).catch(err => console.error("Failed to bulk resolve flags:", err));
+      }
+
+      setSnoozedTaskCount(prev => prev + successCount);
+      refreshTaskCount?.(true);
+
+      const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
+      const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
+      const proactiveDone = remainingClientProactive.length === 0;
+      if (allResolved && proactiveDone && clientAlerts.length === 0) {
+        handlePostClear([], newResolved);
+      }
+
       setInfoBulkSelected(new Set());
       setInfoBulkMode(false);
       setShowInfoBulkTaskModal(false);
       setInfoBulkTaskNote("");
       setInfoBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setInfoBulkTaskSnoozeTime("07:00");
-
-      await animateAlertExit(successfulAlerts, {
-        kind: "snoozed",
-        label: snoozeFb.badgeLabel,
-        toastMessage: snoozeFb.toastMessage,
-        onComplete: () => {
-          resolvedNoActionFlagsRef.current = newResolved;
-          setResolvedNoActionFlags(newResolved);
-          const typesToClear = new Set();
-
-          setClientsWithFlags(prev => prev.map(c => {
-            if (c.clientName !== selectedClient?.clientName) return c;
-            const updatedCounts = { ...c.alertCounts };
-            const updatedFlags = { ...c.flags };
-
-            successfulAlerts.forEach(na => {
-              if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
-              const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
-              if (remainingOfType.length === 0) {
-                updatedFlags[na.flagType] = false;
-                typesToClear.add(na.flagType);
-              }
-            });
-            return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-          }));
-
-          if (sessionId && selectedClient && successfulAlerts.length > 0) {
-            const flagItems = successfulAlerts.map(na => {
-              const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-              return { flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId };
-            });
-
-            fetch("/api/triage", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "bulk_resolve_noaction_flags",
-                sessionId,
-                clientName: selectedClient.clientName,
-                flags: flagItems,
-                clearedFlagKeys: Array.from(typesToClear),
-                preserveTaskStatus: true,
-              }),
-            }).catch(err => console.error("Failed to bulk resolve flags:", err));
-          }
-
-          setSnoozedTaskCount(prev => prev + successCount);
-          refreshTaskCount?.(true);
-
-          const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
-          const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
-          const proactiveDone = remainingClientProactive.length === 0;
-          if (allResolved && proactiveDone && clientAlerts.length === 0) {
-            handlePostClear([], newResolved);
-          }
-        },
-      });
 
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
@@ -1965,14 +1943,14 @@ export default function AlertSelectionView({
     const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     const alertKeys = alerts.map(a => a.alertKey).filter(Boolean);
-    let exitHandle = null;
+    const activeKeys = alerts.map(a => a.alertKey || (a.rowIndex != null ? `row-${a.rowIndex}` : null)).filter(Boolean);
     try {
       setProactiveBulkSubmitting(true);
       if (typeof document !== "undefined" && document.activeElement) {
         document.activeElement.blur();
       }
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
-      exitHandle = beginAlertExit(alerts, { kind: "acknowledged", label: "Acknowledged" });
+      setExitingAlertKeys(prev => new Set([...prev, ...activeKeys]));
 
       const [res] = await Promise.all([
         fetch("/api/triage", {
@@ -1987,17 +1965,17 @@ export default function AlertSelectionView({
             sessionId,
           }),
         }),
-        new Promise(r => setTimeout(r, ALERT_EXIT_TOTAL_MS)),
+        new Promise(r => setTimeout(r, 320)),
       ]);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Could not acknowledge selected alerts. Please try again.");
       }
 
-      clearAlertExit(exitHandle.keys, exitHandle.token);
-      toast.success(`${alerts.length} alert${alerts.length === 1 ? "" : "s"} acknowledged`, {
-        id: "alert-action-feedback",
-        duration: 2800,
+      setExitingAlertKeys(prev => {
+        const next = new Set(prev);
+        activeKeys.forEach(k => next.delete(k));
+        return next;
       });
 
       const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
@@ -2026,7 +2004,11 @@ export default function AlertSelectionView({
       setProactiveBulkMode(false);
     } catch (err) {
       alerts.forEach(a => unmarkProactiveAlertDismissed?.(a, a.rowIndex));
-      exitHandle?.cancel();
+      setExitingAlertKeys(prev => {
+        const next = new Set(prev);
+        activeKeys.forEach(k => next.delete(k));
+        return next;
+      });
       const rawMsg = err?.message || "Could not acknowledge selected alerts. Please try again.";
       const displayMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
       toast.error(displayMsg);
@@ -2114,8 +2096,23 @@ export default function AlertSelectionView({
         if (a.fingerprintHash && successfulKeys.has(a.fingerprintHash)) return true;
         return false;
       };
-      const matchedAlerts = proactiveAlerts.filter(a => isSuccessfulMatch(a));
-      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: successCount });
+
+      const remaining = proactiveAlerts.filter(a => !isSuccessfulMatch(a));
+      const counts = {};
+      remaining.forEach(a => {
+        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+        if (cName) counts[cName] = (counts[cName] || 0) + 1;
+      });
+      setProactiveCountsByClient(counts);
+      setProactiveAlerts(remaining);
+      try {
+        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+      } catch { }
+      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+      const remainingProactiveCount = remainingClientProactive.length;
+
+      setSnoozedTaskCount(prev => prev + successCount);
+      refreshTaskCount?.(true);
 
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
@@ -2123,36 +2120,11 @@ export default function AlertSelectionView({
       setProactiveBulkTaskNote("");
       setProactiveBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setProactiveBulkTaskSnoozeTime("07:00");
-      setSnoozedTaskCount(prev => prev + successCount);
-      refreshTaskCount?.(true);
 
-      await animateAlertExit(matchedAlerts, {
-        kind: "snoozed",
-        label: snoozeFb.badgeLabel,
-        toastMessage: snoozeFb.toastMessage,
-        onComplete: () => {
-          setProactiveAlerts(prev => {
-            const remaining = prev.filter(a => !isSuccessfulMatch(a));
-            const counts = {};
-            remaining.forEach(a => {
-              const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-              if (cName) counts[cName] = (counts[cName] || 0) + 1;
-            });
-            setProactiveCountsByClient(counts);
-            try {
-              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-            } catch { }
-            const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-            const remainingProactiveCount = remainingClientProactive.length;
-
-            const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-            if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-              handlePostClear([], resolvedNoActionFlags);
-            }
-            return remaining;
-          });
-        },
-      });
+      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+      if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
+        handlePostClear([], resolvedNoActionFlags);
+      }
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -2217,24 +2189,33 @@ export default function AlertSelectionView({
     }));
   };
 
-  const handleInfoAlertSnoozed = (na, _data, preset) => {
+  const handleInfoAlertSnoozed = (na) => {
     if (!na) return;
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-    if (isAlertExiting(na, { fallbackKey: alertId })) return;
-
-    const snoozeFb = formatSnoozeFeedback({
-      snoozedUntil: preset?.iso,
-      presetLabel: preset?.label,
-    });
     const newResolved = new Set(resolvedNoActionFlagsRef.current);
     newResolved.add(alertId);
     if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
     if (na.id) newResolved.add(na.id);
     if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
     newResolved.add(na.flagType);
+    resolvedNoActionFlagsRef.current = newResolved;
+    setResolvedNoActionFlags(newResolved);
+
+    let clearedFlagType = false;
+    setClientsWithFlags(prev => prev.map(c => {
+      if (c.clientName !== selectedClient?.clientName) return c;
+      const updatedCounts = { ...(c.alertCounts || {}) };
+      const updatedFlags = { ...(c.flags || {}) };
+      if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+      const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
+      if (remainingOfType.length === 0) {
+        updatedFlags[na.flagType] = false;
+        clearedFlagType = true;
+      }
+      return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+    }));
 
     if (sessionId && selectedClient) {
-      const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2243,56 +2224,25 @@ export default function AlertSelectionView({
           sessionId,
           clientName: selectedClient.clientName,
           flags: [{ flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId }],
-          clearedFlagKeys: remainingOfType.length === 0 ? [na.flagType] : [],
+          clearedFlagKeys: clearedFlagType ? [na.flagType] : [],
           preserveTaskStatus: true,
         }),
       }).catch(() => {});
     }
 
     setSnoozedTaskCount(prev => prev + 1);
-
-    animateAlertExit(na, {
-      kind: "snoozed",
-      label: snoozeFb.badgeLabel,
-      toastMessage: snoozeFb.toastMessage,
-      onComplete: () => {
-        resolvedNoActionFlagsRef.current = newResolved;
-        setResolvedNoActionFlags(newResolved);
-
-        setClientsWithFlags(prev => prev.map(c => {
-          if (c.clientName !== selectedClient?.clientName) return c;
-          const updatedCounts = { ...(c.alertCounts || {}) };
-          const updatedFlags = { ...(c.flags || {}) };
-          if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
-          const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
-          if (remainingOfType.length === 0) {
-            updatedFlags[na.flagType] = false;
-          }
-          return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-        }));
-
-        const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
-        const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
-        if (allResolved && remainingClientProactive.length === 0 && clientAlerts.length === 0) {
-          handlePostClear([], newResolved);
-        }
-      },
-    });
+    const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
+    const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
+    if (allResolved && remainingClientProactive.length === 0 && clientAlerts.length === 0) {
+      handlePostClear([], newResolved);
+    }
   };
 
-  const handleProactiveAlertSnoozed = (targetAlert, _data, preset) => {
+  const handleProactiveAlertSnoozed = (targetAlert) => {
     if (!targetAlert) return;
-    if (isAlertExiting(targetAlert)) return;
-    const snoozeFb = formatSnoozeFeedback({
-      snoozedUntil: preset?.iso,
-      presetLabel: preset?.label,
-    });
+    markProactiveAlertDismissed?.(targetAlert, targetAlert.rowIndex);
     setSnoozedTaskCount(prev => prev + 1);
-    removeResolvedProactiveAlert(targetAlert.alertKey, targetAlert.rowIndex, {
-      kind: "snoozed",
-      label: snoozeFb.badgeLabel,
-      toastMessage: snoozeFb.toastMessage,
-    });
+    removeResolvedProactiveAlert(targetAlert.alertKey, targetAlert.rowIndex);
   };
 
   const proactiveBulkSnooze = async (preset) => {
@@ -2326,39 +2276,30 @@ export default function AlertSelectionView({
       const succeededResults = (Array.isArray(data.results) ? data.results : []).filter(r => r && !r.error);
       const countCreated = succeededResults.length || Number(data.tasksAdded || alerts.length);
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
-      const snoozeFb = formatSnoozeFeedback({ snoozedUntil: snoozedUntilIso, count: countCreated });
 
       const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
+      const remaining = proactiveAlerts.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
+      const counts = {};
+      remaining.forEach(a => {
+        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+        if (cName) counts[cName] = (counts[cName] || 0) + 1;
+      });
+      setProactiveCountsByClient(counts);
+      setProactiveAlerts(remaining);
+      try {
+        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+      } catch { }
+
       setSnoozedTaskCount(prev => prev + countCreated);
       refreshTaskCount?.(true);
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
 
-      await animateAlertExit(alerts, {
-        kind: "snoozed",
-        label: snoozeFb.badgeLabel,
-        toastMessage: snoozeFb.toastMessage,
-        onComplete: () => {
-          setProactiveAlerts(prev => {
-            const remaining = prev.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
-            const counts = {};
-            remaining.forEach(a => {
-              const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-              if (cName) counts[cName] = (counts[cName] || 0) + 1;
-            });
-            setProactiveCountsByClient(counts);
-            try {
-              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-            } catch { }
-            const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-            const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-            if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
-              handlePostClear([], resolvedNoActionFlagsRef.current);
-            }
-            return remaining;
-          });
-        },
-      });
+      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+      if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
+        handlePostClear([], resolvedNoActionFlagsRef.current);
+      }
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -3011,9 +2952,7 @@ export default function AlertSelectionView({
             onRemoveResolvedProactiveAlert={removeResolvedProactiveAlert}
             onUpdateProactiveAlert={applyQuickAdjustProactivePatch}
             acknowledgingKey={acknowledgingKey}
-            exitingAlerts={exitingAlerts}
-            updatedPulseKeys={updatedPulseKeys}
-            onPulseUpdatedAlert={pulseUpdatedAlerts}
+            exitingAlertKeys={exitingAlertKeys}
             onNavInvoices={onNavInvoices}
             onNavOutgoings={onNavOutgoings}
             onNavPassThrough={onNavPassThrough}
@@ -3069,7 +3008,7 @@ export default function AlertSelectionView({
                             </button>
                           )}
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                           {(() => {
                             const isInvoiceType = type === "invoiceDashboardDiscr";
                             if (isInvoiceType) {
@@ -3080,43 +3019,27 @@ export default function AlertSelectionView({
                               const renderGroup = (alerts, label, globalOffset) => alerts.length === 0 ? null : (
                                 <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
                                   <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
-                                  <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
                                       const selKey = getDiscrepancyAlertIdentityKey(alert, localIdx);
                                       const isChecked = bulkSelected.has(selKey);
-                                      const exitState = getAlertExitState(exitingAlerts, alert, selKey);
 
-                                      return (
-                                        <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={10}>
-                                          {({ badge, cardExitStyle, cardClassName }) =>
-                                            bulkMode ? (
-                                              <div
-                                                className={cardClassName}
-                                                onClick={() => {
-                                                  const newSel = new Set(bulkSelected);
-                                                  if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
-                                                  setBulkSelected(newSel);
-                                                }}
-                                                style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
-                                              >
-                                                <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                                <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
-                                                {badge}
-                                              </div>
-                                            ) : (
-                                              <button
-                                                className={`triage-btn pma-alert-card ${cardClassName}`}
-                                                onClick={() => selectAlert(alert)}
-                                                style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
-                                                onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
-                                                onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
-                                              >
-                                                {renderAlertContent(alert)}
-                                                {badge}
-                                              </button>
-                                            )
-                                          }
-                                        </AnimatedAlertExitWrapper>
+                                      return bulkMode ? (
+                                        <div key={selKey} onClick={() => {
+                                          const newSel = new Set(bulkSelected);
+                                          if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
+                                          setBulkSelected(newSel);
+                                        }} style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box" }}>
+                                          <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
+                                          <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                        </div>
+                                      ) : (
+                                        <button className="triage-btn pma-alert-card" key={selKey} onClick={() => selectAlert(alert)}
+                                          style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s" }}
+                                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
+                                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}>
+                                          {renderAlertContent(alert)}
+                                        </button>
                                       );
                                     })}
                                   </div>
@@ -3144,39 +3067,23 @@ export default function AlertSelectionView({
                             const alertBtns = groupAlerts.map((alert, idx) => {
                               const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                               const isChecked = bulkSelected.has(selKey);
-                              const exitState = getAlertExitState(exitingAlerts, alert, selKey);
 
-                              return (
-                                <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={8}>
-                                  {({ badge, cardExitStyle, cardClassName }) =>
-                                    bulkMode ? (
-                                      <div
-                                        className={cardClassName}
-                                        onClick={() => {
-                                          const newSel = new Set(bulkSelected);
-                                          if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
-                                          setBulkSelected(newSel);
-                                        }}
-                                        style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
-                                      >
-                                        <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                        <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
-                                        {badge}
-                                      </div>
-                                    ) : (
-                                      <button
-                                        className={`triage-btn pma-alert-card ${cardClassName}`}
-                                        onClick={() => selectAlert(alert)}
-                                        style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
-                                        onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
-                                        onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
-                                      >
-                                        {renderAlertContent(alert)}
-                                        {badge}
-                                      </button>
-                                    )
-                                  }
-                                </AnimatedAlertExitWrapper>
+                              return bulkMode ? (
+                                <div key={selKey} onClick={() => {
+                                  const newSel = new Set(bulkSelected);
+                                  if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
+                                  setBulkSelected(newSel);
+                                }} style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box" }}>
+                                  <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
+                                  <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                </div>
+                              ) : (
+                                <button className="triage-btn pma-alert-card" key={selKey} onClick={() => selectAlert(alert)}
+                                  style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s" }}
+                                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}>
+                                  {renderAlertContent(alert)}
+                                </button>
                               );
                             });
                             const isInvoiceGroup = type === "invoiceDashboardDiscr";
@@ -3272,7 +3179,7 @@ export default function AlertSelectionView({
                           <span>{getFlagName(type)}</span>
                           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                         </h3>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           {groupAlerts.map((na) => {
                             const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
                             const isResolved = resolvedNoActionFlags.has(alertId);
@@ -3302,25 +3209,34 @@ export default function AlertSelectionView({
 
                             const cardTitle = getInfoCardTitle(na, parsed, getFlagName, isAdmin);
 
-                            const exitState = getAlertExitState(exitingAlerts, na, alertId);
-                            const isExiting = Boolean(exitState);
+                            const isExiting = exitingAlertKeys.has(alertId);
                             return (
-                              <AnimatedAlertExitWrapper key={alertId} exitState={exitState} gapPx={12}>
-                                {({ badge, cardExitStyle, cardClassName }) => (
-                                  <div className={`pma-alert-card ${cardClassName}`} style={{
+                              <div
+                                key={alertId}
+                                style={{
+                                  display: "grid",
+                                  gridTemplateRows: isExiting ? "0fr" : "1fr",
+                                  opacity: isExiting ? 0 : 1,
+                                  transform: isExiting ? "translateX(16px)" : "translateX(0)",
+                                  marginTop: isExiting ? "-10px" : 0,
+                                  transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
+                                  pointerEvents: isExiting ? "none" : "auto",
+                                  width: "100%",
+                                }}
+                              >
+                                <div style={{ minHeight: 0, overflow: "hidden" }}>
+                                  <div className="pma-alert-card" style={{
                                     padding: "14px 16px",
                                     borderRadius: "8px",
-                                    border: infoBulkMode && isBulkSelected ? "1px solid #7c3aed" : "1px solid #cbd5e1",
-                                    background: infoBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff",
+                                    border: isExiting ? "1px solid #86efac" : (infoBulkMode && isBulkSelected ? "1px solid #7c3aed" : "1px solid #cbd5e1"),
+                                    background: isExiting ? "#f0fdf4" : (infoBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"),
                                     display: "flex",
                                     flexDirection: "column",
                                     gap: "4px",
                                     boxSizing: "border-box",
                                     width: "100%",
                                     transition: "background-color 200ms ease, border-color 200ms ease",
-                                    ...cardExitStyle,
                                   }}>
-                                    {badge}
                                     <div className="pma-alert-card-title" style={{
                                       fontWeight: "600",
                                       fontSize: "13.5px",
@@ -3492,8 +3408,7 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
-                                          exitState={exitState}
-                                          onSnoozed={(_a, data, preset) => handleInfoAlertSnoozed(na, data, preset)}
+                                          onSnoozed={() => handleInfoAlertSnoozed(na)}
                                           onCustomTask={() => handleOpenSnoozeModal(na, false, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
@@ -3505,16 +3420,16 @@ export default function AlertSelectionView({
                                             ...styles.buttonSecondary,
                                             fontSize: "12px",
                                             padding: "4px 12px",
-                                            ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                            ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
                                         >
-                                          {exitState?.kind === "acknowledged" ? "✓ Acknowledged" : "✓ Acknowledge"}
+                                          {isExiting ? "✓ Acknowledged" : "✓ Acknowledge"}
                                         </button>
                                       </div>
                                     </div>
                                   </div>
-                                )}
-                              </AnimatedAlertExitWrapper>
+                                </div>
+                              </div>
                             );
                           })}
                         </div>
@@ -3646,20 +3561,30 @@ export default function AlertSelectionView({
                             </button>
                           )}
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                           {groupAlerts.map((alert, idx) => {
                             const m = alert.metadata || {};
                             const cardKey = getProactiveAlertIdentityKey(alert, idx);
-                            const exitState = getAlertExitState(exitingAlerts, alert, cardKey);
-                            const isExiting = Boolean(exitState);
-                            const isPulseUpdated = collectAlertExitKeys(alert).some(k => updatedPulseKeys.has(k));
+                            const activeKey = getProactiveAlertIdentityKey(alert, idx);
+                            const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
                             const bulkKey = getProactiveAlertBulkKey(alert);
                             const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                             return (
-                              <AnimatedAlertExitWrapper key={cardKey} exitState={exitState} gapPx={12} pulseHighlight={isPulseUpdated}>
-                                {({ badge, cardExitStyle, cardClassName }) => (
-                                  <div className={`pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
-                                    {badge}
+                              <div
+                                key={cardKey}
+                                style={{
+                                  display: "grid",
+                                  gridTemplateRows: isExiting ? "0fr" : "1fr",
+                                  opacity: isExiting ? 0 : 1,
+                                  transform: isExiting ? "translateX(16px)" : "translateX(0)",
+                                  marginTop: isExiting ? "-12px" : 0,
+                                  transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
+                                  pointerEvents: isExiting ? "none" : "auto",
+                                  width: "100%",
+                                }}
+                              >
+                                <div style={{ minHeight: 0, overflow: "hidden" }}>
+                                  <div className="pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : (proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"), boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
                                     {proactiveBulkMode && (
                                       <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
                                         <input type="checkbox" checked={isBulkSelected} onChange={() => {
@@ -5611,8 +5536,7 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
-                                          exitState={exitState}
-                                          onSnoozed={(_a, data, preset) => handleProactiveAlertSnoozed(alert, data, preset)}
+                                          onSnoozed={() => handleProactiveAlertSnoozed(alert)}
                                           onCustomTask={() => handleOpenSnoozeModal(alert, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
@@ -5625,16 +5549,16 @@ export default function AlertSelectionView({
                                             ...styles.buttonSecondary,
                                             fontSize: "12px",
                                             padding: "4px 12px",
-                                            ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                            ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
                                         >
-                                          {exitState?.kind === "acknowledged" ? "✓ Acknowledged" : "✓ Acknowledge"}
+                                          {isExiting ? "✓ Acknowledged" : "✓ Acknowledge"}
                                         </button>
                                       </div>
                                     </div>
                                   </div>
-                                )}
-                              </AnimatedAlertExitWrapper>
+                                </div>
+                              </div>
                             );
                           })}
                         </div>
@@ -6029,10 +5953,9 @@ export default function AlertSelectionView({
                   .then((data) => {
                     if (!data?.success) return;
                     if (data.resolved) {
-                      removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex, {
-                        kind: "actioned",
-                        label: "Resolved",
-                        toastMessage: data.message || "Alert automatically cleared after saving job changes.",
+                      removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex);
+                      toast.success(data.message || "Alert automatically cleared after saving job changes.", {
+                        id: "alert-revalidated",
                       });
                     } else if (data.updatedAlert) {
                       setProactiveAlerts((prev) =>

@@ -202,14 +202,14 @@ test("Cat189.4: checkRetainerScheduleAnomaliesFromEntities_ handles duplicate mo
       {
         id: jobId,
         sheet_row_num: 10,
-        sheet_child_row_count: 2,
+        sheet_child_row_count: 4,
         customer_name: "Acme Ltd",
         job_name: "Monthly Retainer",
         project_code: "ACME-1",
         revenue: 1000,
         job_type: "Retainer",
         start_date: "01-Oct-26",
-        end_date: "31-Dec-26",
+        end_date: "31-Jan-27",
         raw_scalars: {},
       },
       {

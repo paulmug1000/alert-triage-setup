@@ -9,6 +9,7 @@ import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../contexts/PulseCompareContext";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 
 const CashEditView = dynamic(() => import("./CashEditView"), {
   ssr: false,
@@ -16,17 +17,16 @@ const CashEditView = dynamic(() => import("./CashEditView"), {
 });
 
 export function unwrapPortalKeyData(payload) {
-  if (
+  const unwrapped =
     payload &&
     typeof payload === "object" &&
     payload.data &&
     typeof payload.data === "object" &&
     !payload.outgoings &&
     !payload.salaries
-  ) {
-    return payload.data;
-  }
-  return payload;
+      ? payload.data
+      : payload;
+  return hydratePortalKeyDataPayload(unwrapped);
 }
 
 /**

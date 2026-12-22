@@ -21,7 +21,7 @@ const TWO_ROW_HEADER_VIEWS = [
   "components/portal/CashflowBreakdownView.jsx",
   "components/portal/PortalOutgoingsView.jsx",
   "components/portal/PortalNBToFindView.jsx",
-  "components/portal/BudgetView.jsx",
+  "components/BudgetView.jsx",
   "components/portal/BudgetVarianceView.jsx",
   "components/portal/ScenariosView.jsx",
   "components/portal/LeadSourceAnalysisView.jsx",

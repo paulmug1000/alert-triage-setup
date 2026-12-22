@@ -5,6 +5,11 @@ import {
   subscribeClientDataChanged,
   expandPmaInvalidationDataTypes,
 } from "../utils/clientDataSync";
+import {
+  hydratePortalKeyDataPayload,
+  hydratePortalInvoicesPayload,
+  hydratePortalDirectCostsPayload,
+} from "../utils/portalPayloadCompact";
 
 const AppGlobalsContext = createContext(null);
 
@@ -733,6 +738,12 @@ export function AppGlobalsProvider({ children }) {
         throw new Error(d?.error || `Failed to load jobs (HTTP ${res.status}).`);
       }
       const payload = d?.data && typeof d.data === "object" ? d.data : d;
+      if (payload?.jobs && !Array.isArray(payload.jobs.all)) {
+        payload.jobs = {
+          ...payload.jobs,
+          all: [...(payload.jobs.confirmed || []), ...(payload.jobs.pipeline || [])],
+        };
+      }
       if (!payload?.jobs) {
         throw new Error("Invalid jobs payload returned by server.");
       }
@@ -744,27 +755,7 @@ export function AppGlobalsProvider({ children }) {
       enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
     }
 
-    // ── PRIORITY 2: Unified PMA/Portal Core Views (Invoices, Direct Costs, Key Data)
-    enqueue(`portal_invoices_${cid}`, 2, "portal_invoices", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch(
-        `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
-      );
-      const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cid, "portal_invoices", d.data, fetchEpoch);
-      return d;
-    });
-
-    enqueue(`portal_direct_costs_${cid}`, 2, "portal_direct_costs", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch(
-        `/api/portal/direct-costs?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
-      );
-      const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cid, "portal_direct_costs", d.data, fetchEpoch);
-      return d;
-    });
-
+    // ── PRIORITY 2: Unified PMA/Portal Core Views (Key Data first, then Invoices & Direct Costs)
     enqueue(`portal_key_${cid}`, 2, "portal_key_data", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
@@ -772,11 +763,56 @@ export function AppGlobalsProvider({ children }) {
       );
       const d = await res.json();
       if (d.success && d.data) {
+        d.data = hydratePortalKeyDataPayload(d.data);
         setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
         const existingJobs = getCachedClientData(cid, "jobs_All");
         if (d.data?.jobs && (!existingJobs || existingJobs.isStale)) {
           setCachedClientData(cid, "jobs_All", d.data, fetchEpoch);
         }
+        if (d.data?.outgoings) {
+          setCachedClientData(cid, "portal_key_outgoings", d.data, fetchEpoch);
+        }
+        if (d.data?.nbtofind) {
+          setCachedClientData(cid, "portal_key_nbtofind", d.data, fetchEpoch);
+        }
+      }
+      return d;
+    });
+
+    enqueue(`portal_invoices_${cid}`, 2, "portal_invoices", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const cachedKd = getCachedClientData(cid, "portal_key_data")?.data || getCachedClientData(cid, "jobs_All")?.data;
+      const fallbackJobs = cachedKd?.jobs
+        ? [...(cachedKd.jobs.confirmed || []), ...(cachedKd.jobs.pipeline || [])]
+        : null;
+      const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
+      const res = await fetch(
+        `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}${omitMap ? "&omitJobsMap=1" : ""}`
+      );
+      const d = await res.json();
+      if (d.success && d.data) {
+        const hydrated = hydratePortalInvoicesPayload(d.data, { fallbackJobs });
+        setCachedClientData(cid, "portal_invoices", hydrated, fetchEpoch);
+        return { ...d, data: hydrated };
+      }
+      return d;
+    });
+
+    enqueue(`portal_direct_costs_${cid}`, 2, "portal_direct_costs", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const cachedKd = getCachedClientData(cid, "portal_key_data")?.data || getCachedClientData(cid, "jobs_All")?.data;
+      const fallbackJobs = cachedKd?.jobs
+        ? [...(cachedKd.jobs.confirmed || []), ...(cachedKd.jobs.pipeline || [])]
+        : null;
+      const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
+      const res = await fetch(
+        `/api/portal/direct-costs?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}${omitMap ? "&omitJobsMap=1" : ""}`
+      );
+      const d = await res.json();
+      if (d.success && d.data) {
+        const hydrated = hydratePortalDirectCostsPayload(d.data, { fallbackJobs });
+        setCachedClientData(cid, "portal_direct_costs", hydrated, fetchEpoch);
+        return { ...d, data: hydrated };
       }
       return d;
     });

@@ -1332,8 +1332,14 @@ export function invalidateTenantKeyInfoCache(clientName, clientId = null) {
   const normTarget = rawName && !UUID_REGEX.test(rawName) ? normalizeClientKeyLocal_(rawName) : "";
   const targetIdLower = (rawId || (UUID_REGEX.test(rawName) ? rawName : "")).toLowerCase();
 
-  if (normTarget) _tenantKeyInfoCache.delete(normTarget);
-  if (targetIdLower) _tenantKeyInfoCache.delete(`id:${targetIdLower}`);
+  if (normTarget) {
+    _tenantKeyInfoCache.delete(normTarget);
+    _tenantKeyInfoCache.delete(`${normTarget}::slim`);
+  }
+  if (targetIdLower) {
+    _tenantKeyInfoCache.delete(`id:${targetIdLower}`);
+    _tenantKeyInfoCache.delete(`id:${targetIdLower}::slim`);
+  }
 
   for (const [k, entry] of _tenantKeyInfoCache.entries()) {
     const val = entry?.value;
@@ -1351,17 +1357,27 @@ export function invalidateTenantKeyInfoCache(clientName, clientId = null) {
  * Pre-Migration-0030 safe: seamlessly hydrates expanded fields from
  * `pulse_financial_configs.client_key_info_grid` when columns or values are absent.
  */
-export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, supabase = null } = {}) {
+export async function loadTenantKeyInfo(
+  clientNameOrId,
+  { bypassCache = false, supabase = null, includeConnectorState = true } = {}
+) {
   const input = String(clientNameOrId || "").trim();
   if (!input) return null;
 
   const isUuid = UUID_REGEX.test(input);
   const cacheKey = isUuid ? `id:${input.toLowerCase()}` : normalizeClientKeyLocal_(input);
+  const slimCacheKey = `${cacheKey}::slim`;
   const now = Date.now();
   if (!bypassCache && !supabase) {
-    const cached = _tenantKeyInfoCache.get(cacheKey);
-    if (cached && now < cached.expiresAt) {
-      return safeCloneCacheValue(cached.value);
+    const cachedFull = _tenantKeyInfoCache.get(cacheKey);
+    if (cachedFull && now < cachedFull.expiresAt) {
+      return safeCloneCacheValue(cachedFull.value);
+    }
+    if (!includeConnectorState) {
+      const cachedSlim = _tenantKeyInfoCache.get(slimCacheKey);
+      if (cachedSlim && now < cachedSlim.expiresAt) {
+        return safeCloneCacheValue(cachedSlim.value);
+      }
     }
   }
 
@@ -1372,15 +1388,35 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
   }
   if (!sb) return null;
 
-  const status = await checkPhase9FoundationSchemaStatus({ supabase: sb });
-  let query = sb.from("tenant_key_info").select("*").limit(1);
+  const [status, horizonStatus] = await Promise.all([
+    checkPhase9FoundationSchemaStatus({ supabase: sb }),
+    !includeConnectorState ? checkHorizonSchemaStatus({ supabase: sb }) : Promise.resolve(null),
+  ]);
+  const slimSelectCols =
+    !includeConnectorState && status?.tenantKeyInfoExpandedReady && horizonStatus?.tenantKeyInfoHorizonReady
+      ? [
+          ...LEGACY_TENANT_KEY_INFO_COLUMNS,
+          ...EXPANDED_TENANT_KEY_INFO_COLUMNS,
+          ...HORIZON_TENANT_KEY_INFO_COLUMNS,
+        ]
+          .filter((c) => c !== "connector_state")
+          .join(", ")
+      : "*";
+
+  let query = sb.from("tenant_key_info").select(slimSelectCols).limit(1);
   if (isUuid) {
     query = query.eq("client_id", input);
   } else {
     query = query.eq("normalized_key", normalizeClientKeyLocal_(input));
   }
 
-  const { data: rows, error } = await query;
+  let { data: rows, error } = await query;
+  if (error && slimSelectCols !== "*") {
+    let retryQ = sb.from("tenant_key_info").select("*").limit(1);
+    if (isUuid) retryQ = retryQ.eq("client_id", input);
+    else retryQ = retryQ.eq("normalized_key", normalizeClientKeyLocal_(input));
+    ({ data: rows, error } = await retryQ);
+  }
   if (error) {
     throw new Error(`loadTenantKeyInfo query failed: ${error.message}`);
   }
@@ -1388,7 +1424,7 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
   if (!row && !isUuid) {
     const { data: fallbackRows } = await sb
       .from("tenant_key_info")
-      .select("*")
+      .select(slimSelectCols)
       .eq("client_name", input)
       .limit(1);
     row = fallbackRows?.[0] || null;
@@ -1425,12 +1461,13 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
   };
 
   if (!supabase) {
-    _tenantKeyInfoCache.set(normalizeClientKeyLocal_(fullRecord.client_name), {
+    const keySuffix = includeConnectorState ? "" : "::slim";
+    _tenantKeyInfoCache.set(`${normalizeClientKeyLocal_(fullRecord.client_name)}${keySuffix}`, {
       value: fullRecord,
       expiresAt: now + L1_KEY_INFO_TTL_MS,
     });
     if (fullRecord.client_id) {
-      _tenantKeyInfoCache.set(`id:${String(fullRecord.client_id).toLowerCase()}`, {
+      _tenantKeyInfoCache.set(`id:${String(fullRecord.client_id).toLowerCase()}${keySuffix}`, {
         value: fullRecord,
         expiresAt: now + L1_KEY_INFO_TTL_MS,
       });

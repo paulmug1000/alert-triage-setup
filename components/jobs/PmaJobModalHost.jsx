@@ -8,6 +8,7 @@ import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscap
 import { COMMISSION_DOWNSTREAM_CACHE_TYPES } from "../../hooks/useClientCommissions";
 import { buildJobDetailModalTarget } from "../../utils/jobItemsHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../../utils/portalPayloadCompact";
 
 const PortalJobsModalHost = dynamic(() => import("../portal/PortalJobsView"), {
   loading: () => null,
@@ -15,8 +16,8 @@ const PortalJobsModalHost = dynamic(() => import("../portal/PortalJobsView"), {
 
 const unwrapJobsPayload = (raw) => {
   if (!raw || typeof raw !== "object") return null;
-  if (raw.jobs && typeof raw.jobs === "object") return raw;
-  if (raw.data && typeof raw.data === "object" && raw.data.jobs) return raw.data;
+  if (raw.jobs && typeof raw.jobs === "object") return hydratePortalKeyDataPayload(raw);
+  if (raw.data && typeof raw.data === "object" && raw.data.jobs) return hydratePortalKeyDataPayload(raw.data);
   return null;
 };
 

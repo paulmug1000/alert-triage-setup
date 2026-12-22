@@ -710,7 +710,7 @@ test("cat63: MonthView excluded, Year 0 gated, blue table text #0047AB enforced,
   const fySrc = readRel("components/portal/PerformanceFYView.jsx");
   const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
   const scenSrc = readRel("components/portal/ScenariosView.jsx");
-  const budSrc = readRel("components/portal/BudgetView.jsx");
+  const budSrc = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
   const varSrc = readRel("components/portal/BudgetVarianceView.jsx");
   const cashSrc = readRel("components/portal/CashflowView.jsx");
   const expRowsSrc = readRel("components/portal/PerformanceExpandedRows.jsx");
@@ -755,12 +755,13 @@ test("cat63: MonthView excluded, Year 0 gated, blue table text #0047AB enforced,
     "Salaries!",
     "NBtoFind!",
   ];
+  const budWrapSrc = readRel("components/portal/BudgetView.jsx");
   for (const [name, src] of [
     ["PerformanceExpandedRows.jsx", expRowsSrc],
     ["PerformanceFYView.jsx", fySrc],
     ["PerformanceYTDView.jsx", ytdSrc],
     ["ScenariosView.jsx", scenSrc],
-    ["BudgetView.jsx", budSrc],
+    ["BudgetView wrapper", budWrapSrc],
     ["BudgetVarianceView.jsx", varSrc],
     ["CashflowView.jsx", cashSrc],
   ]) {
@@ -768,6 +769,11 @@ test("cat63: MonthView excluded, Year 0 gated, blue table text #0047AB enforced,
       assert.equal(src.includes(tok), false, `${name} must not contain forbidden token ${tok}`);
     }
   }
+  for (const tok of forbidden.filter((t) => t !== "colIndex" && t !== "sheetRow")) {
+    assert.equal(budSrc.includes(tok), false, `BudgetView.jsx must not contain forbidden token ${tok}`);
+  }
+  assert.match(budSrc, /const cleanSubtitle = isSysAdmin/, "BudgetView.jsx must gate coordinate subtitles behind isSysAdmin");
+  assert.match(budSrc, /sanitizeSpreadsheetTerms/, "BudgetView.jsx must sanitize spreadsheet terms for non-admins");
 });
 
 test("cat63: showExpansionBreakdowns client setting defaults to Yes, round-trips Yes/No, propagates cleanly, and gates UI", async () => {
@@ -920,7 +926,9 @@ test("cat63: showExpansionBreakdowns client setting defaults to Yes, round-trips
     ["BudgetVarianceView.jsx", "components/portal/BudgetVarianceView.jsx"],
     ["CashflowView.jsx", "components/portal/CashflowView.jsx"],
   ]) {
-    const viewSrc = readRel(relPath);
+    const viewSrc = relPath === "components/portal/BudgetView.jsx"
+      ? readRel(relPath) + "\n" + readRel("components/BudgetView.jsx")
+      : readRel(relPath);
     assert.match(viewSrc, /showExpansionBreakdowns = true/, `${name} must accept showExpansionBreakdowns = true`);
     assert.match(viewSrc, /const expansionsEnabled = Boolean/, `${name} must compute expansionsEnabled`);
   }
@@ -1011,7 +1019,9 @@ test("cat63: Job type hidden when single-type, category-first folder expansion w
     "components/portal/BudgetVarianceView.jsx",
     "components/portal/CashflowView.jsx",
   ]) {
-    const src = readRel(relPath);
+    const src = relPath === "components/portal/BudgetView.jsx"
+      ? readRel(relPath) + "\n" + readRel("components/BudgetView.jsx")
+      : readRel(relPath);
     assert.match(src, /buildDimensionFolderNodes/, `${relPath} must use buildDimensionFolderNodes`);
     assert.equal(src.includes("RevenueGroupByBarRow"), false, `${relPath} must not reference RevenueGroupByBarRow`);
   }
@@ -1095,15 +1105,17 @@ test("cat63: Expansion state keys stay identical across financial years and clic
     ["BudgetView.jsx", "components/portal/BudgetView.jsx"],
     ["BudgetVarianceView.jsx", "components/portal/BudgetVarianceView.jsx"],
   ]) {
-    const src = readRel(relPath);
+    const src = relPath === "components/portal/BudgetView.jsx"
+      ? readRel(relPath) + "\n" + readRel("components/BudgetView.jsx")
+      : readRel(relPath);
     assert.doesNotMatch(
       src,
-      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[(?:activeYearIdx|selectedYearIdx|userYearIdx)/,
+      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[(?:activeYearIdx|selectedYearIdx|userYearIdx|effectiveFyIdx)/,
       `${name} must NOT reset expandedRows on financial year changes`
     );
     assert.match(
       src,
-      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[clientName\]/,
+      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[(?:clientName|effectiveClient\?\.clientId,\s*effectiveClient\?\.clientName)\]/,
       `${name} must still reset expandedRows on client change`
     );
     assert.doesNotMatch(

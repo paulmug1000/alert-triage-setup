@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { useAppGlobals } from "./useAppGlobals";
+import { hydratePortalInvoicesPayload } from "../utils/portalPayloadCompact";
 
 export function useInvoices(assignedAppIds, initialClient = null) {
   const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
@@ -256,7 +257,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     const effectiveBypass = Boolean(bypassCache || cached?.isStale);
     const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     const doNetworkFetch = async () => {
-      const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${effectiveBypass ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const cachedKd = getCachedClientData(cid, "portal_key_data")?.data || getCachedClientData(cid, "jobs_All")?.data;
+      const fallbackJobs = cachedKd?.jobs
+        ? [...(cachedKd.jobs.confirmed || []), ...(cachedKd.jobs.pipeline || [])]
+        : null;
+      const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${omitMap ? "&omitJobsMap=1" : ""}${effectiveBypass ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       let data = null;
       try {
@@ -266,7 +272,9 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         throw jsonErr;
       }
       if (res.ok && data?.success && data?.data) {
-        setCachedClientData(cid, cacheKey, data.data, fetchEpoch);
+        const hydrated = hydratePortalInvoicesPayload(data.data, { fallbackJobs });
+        setCachedClientData(cid, cacheKey, hydrated, fetchEpoch);
+        data = { ...data, data: hydrated };
       } else if (!res.ok || data?.success === false) {
         throw new Error(data?.error || "Failed to load invoices");
       }

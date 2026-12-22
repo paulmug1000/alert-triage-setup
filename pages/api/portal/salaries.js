@@ -185,7 +185,7 @@ export default async function handler(req, res) {
         isReadOnly: isReadOnlySession(sessionUser),
         minBypassAgeMs: isSysAdmin ? 0 : 15000,
         l1TtlSecs: 60,
-        redisTtlSecs: 1800,
+        redisTtlSecs: 86400,
         isValidPayload: (p) => Boolean(p && Array.isArray(p.employees)),
         fetchFreshFn: async () => {
           const data = await getSalariesData({

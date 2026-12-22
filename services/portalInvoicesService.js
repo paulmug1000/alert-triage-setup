@@ -98,7 +98,7 @@ export async function buildPortalInvoicesPayload({
 
   if (sbCtx?.clientId) {
     const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes] = await Promise.all([
-      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
         : Promise.resolve(null),

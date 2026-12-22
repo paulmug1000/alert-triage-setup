@@ -314,7 +314,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           const hasSalHdr = Array.isArray(clientHeaders[0]) && clientHeaders[0].slice(11).some((v) => String(v || "").trim());
           const hasOutHdr = Array.isArray(outgoingsHeaders) && outgoingsHeaders.slice(6).some((v) => String(v || "").trim());
           if (!hasSalHdr || !hasOutHdr) {
-            const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            const tki = await loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null);
             const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
             if (!hasSalHdr && fyMonths.length > 0) {
               if (!Array.isArray(clientHeaders[0])) clientHeaders[0] = [];
@@ -755,6 +755,13 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const empEePenNum = toRawNum(pickEmpNum(4, eePension), eePension);
         const empErPenNum = toRawNum(pickEmpNum(5, erPension), erPension);
         const empPayeNum = toRawNum(pickEmpNum(6, paye), paye);
+        const hasAnyEmpVal =
+          emp.isPopulated ||
+          hasAct ||
+          hasAnyNetVal ||
+          Math.abs(empErNicNum) >= 0.0001 ||
+          Math.abs(empErPenNum) >= 0.0001;
+        if (!hasAnyEmpVal) continue;
         const empNetNum = hasAnyNetVal
           ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum)
           : 0;
@@ -1027,7 +1034,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
             .maybeSingle()
             .then((r) => r, () => ({ data: null }))
         : Promise.resolve({ data: null }),
-      sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : Promise.resolve(null),
+      sbCtx?.clientId ? loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null) : Promise.resolve(null),
       !usedRelReads && sbCtx?.clientId
         ? checkEmployeeAdjustmentsSchemaStatus(getSupabaseAdmin()).catch(() => ({ schemaReady: false }))
         : Promise.resolve({ schemaReady: true }),

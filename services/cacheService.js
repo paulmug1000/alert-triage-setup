@@ -110,10 +110,44 @@ if (!global._pulseMemoryCache) {
   global._pulseMemoryCache = memoryCache;
 }
 
+import zlib from "node:zlib";
+import { promisify } from "node:util";
 import { waitUntil } from "@vercel/functions";
 import { redisClient, ensureRedisConnected, scanRedisKeys } from "./redisClient.js";
 import { unwrapSheetId, isUuidString } from "./sheetTokenService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
+const REDIS_GZIP_PREFIX = "gz64:";
+const REDIS_GZIP_MIN_BYTES = 16384;
+const REDIS_GUNZIP_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Encodes a JS value for Redis storage, transparently gzip-compressing payloads >= 16 KB.
+ */
+export async function encodeRedisPayload(value) {
+  const json = JSON.stringify(value);
+  if (json.length < REDIS_GZIP_MIN_BYTES) {
+    return json;
+  }
+  const compressed = await gzipAsync(Buffer.from(json, "utf8"), { level: 1 });
+  return `${REDIS_GZIP_PREFIX}${compressed.toString("base64")}`;
+}
+
+/**
+ * Decodes a Redis string payload written by `encodeRedisPayload` or legacy plain JSON.
+ */
+export async function decodeRedisPayload(rawStr) {
+  if (typeof rawStr !== "string" || !rawStr) return null;
+  if (rawStr.startsWith(REDIS_GZIP_PREFIX)) {
+    const buf = await gunzipAsync(Buffer.from(rawStr.slice(REDIS_GZIP_PREFIX.length), "base64"), {
+      maxOutputLength: REDIS_GUNZIP_MAX_BYTES,
+    });
+    return JSON.parse(buf.toString("utf8"));
+  }
+  return JSON.parse(rawStr);
+}
 
 const CACHE_IDX_PREFIX = "pulse:cache_idx:";
 const CACHE_INV_TS_PREFIX = "pulse:cache_inv_ts:";
@@ -207,9 +241,11 @@ export async function get2TierCache(key) {
     if (redisClient?.isOpen) {
       const redisVal = await redisClient.get(key);
       if (redisVal) {
-        const parsed = JSON.parse(redisVal);
-        memoryCache.set(key, parsed, 60);
-        return parsed;
+        const parsed = await decodeRedisPayload(redisVal);
+        if (parsed !== null && parsed !== undefined) {
+          memoryCache.set(key, parsed, 60);
+          return parsed;
+        }
       }
     }
   } catch (err) {
@@ -227,8 +263,8 @@ export async function set2TierCache(key, value, ttlSeconds = 60) {
   memoryCache.set(key, value, ttl);
   try {
     if (redisClient?.isOpen) {
-      redisClient
-        .set(key, JSON.stringify(value), { EX: ttl })
+      encodeRedisPayload(value)
+        .then((encoded) => redisClient.set(key, encoded, { EX: ttl }))
         .then(() => trackRedisKeyForClient_(key))
         .catch((err) => console.warn(`[set2TierCache] Redis error for key ${key}:`, err?.message));
     }
@@ -296,30 +332,32 @@ export async function resolvePortalCache({
     memoryCache.set(cacheKey, data, l1TtlSecs, observedInvTs);
     try {
       if (redisClient?.isOpen) {
-        redisClient
-          .set(cacheKey, JSON.stringify(data), { EX: redisTtlSecs })
+        encodeRedisPayload(data)
+          .then((encoded) => redisClient.set(cacheKey, encoded, { EX: redisTtlSecs }))
           .then(() => trackRedisKeyForClient_(cacheKey))
           .catch((err) => console.warn(`[resolvePortalCache] Redis write warning for ${cacheKey}:`, err?.message));
       }
     } catch (_) { }
   };
 
-  if (!isAutoRefresh) {
-    if (rawTargetSheetId) {
+  const triggerBridgeRefresh_ = ({ background = true } = {}) => {
+    if (!rawTargetSheetId) return Promise.resolve();
+    return (async () => {
       try {
         const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
         const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: rawTargetSheetId });
         if (sbCtx?.sheetRole === "client" && sbCtx?.clientMode === "supabase" && sbCtx?.sheetBridgeMode === "live") {
           const { ensureClientSheetBridgeFreshOnRead } = await import("./clientSheetBridgeService.js");
-          await ensureClientSheetBridgeFreshOnRead(sbCtx, { background: !bypassCache });
+          await ensureClientSheetBridgeFreshOnRead(sbCtx, { background });
         }
       } catch (bridgeErr) {
         console.warn(`[resolvePortalCache] Bridge read check warning for ${cacheKey}:`, bridgeErr?.message);
       }
-    }
-  }
+    })();
+  };
 
-  // 1. Check L1 Memory Cache (when not bypassing), verifying against cross-instance invalidation timestamp
+  // 1. Check L1 Memory Cache first (before resolveSupabaseSheetContext) when not bypassing,
+  // verifying against cross-instance invalidation timestamp.
   if (!bypassCache) {
     const memEntry = memoryCache.getWithMeta(cacheKey);
     if (memEntry && checkValid(memEntry.value)) {
@@ -340,6 +378,14 @@ export async function resolvePortalCache({
         } catch (_) { }
       }
       if (l1StillValid) {
+        if (!isAutoRefresh && rawTargetSheetId) {
+          const bgBridge = triggerBridgeRefresh_({ background: true });
+          if (typeof waitUntil === "function") {
+            try {
+              waitUntil(bgBridge);
+            } catch (_) { }
+          }
+        }
         return {
           data: memEntry.value,
           fromCache: true,
@@ -350,6 +396,10 @@ export async function resolvePortalCache({
     }
   }
 
+  if (!isAutoRefresh && rawTargetSheetId) {
+    await triggerBridgeRefresh_({ background: !bypassCache });
+  }
+
   // 2. Check L2 Redis Cache
   try {
     if (!redisClient?.isOpen) {
@@ -358,7 +408,7 @@ export async function resolvePortalCache({
     if (redisClient?.isOpen) {
       const cachedRaw = await redisClient.get(cacheKey);
       if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw);
+        const parsed = await decodeRedisPayload(cachedRaw);
         if (checkValid(parsed)) {
           const cachedAtMs = parsed._cachedAt ? new Date(parsed._cachedAt).getTime() : 0;
           const ageMs = cachedAtMs ? Date.now() - cachedAtMs : Infinity;

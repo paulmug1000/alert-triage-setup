@@ -120,6 +120,7 @@ export function invalidateClientRelationalReconCache(clientName) {
     return;
   }
   _reconBundleCache.delete(key);
+  _reconBundleCache.delete(`${key}::pi`);
 }
 
 /**
@@ -1762,7 +1763,10 @@ export async function backfillAllClientsRecon() {
 // 5. RELATIONAL RECON BUNDLE LOADER & RECONSTRUCTOR
 // ============================================================================
 
-export async function preloadClientRelationalReconBundle(ctxOrClientName, { targetMonthKeys = null } = {}) {
+export async function preloadClientRelationalReconBundle(
+  ctxOrClientName,
+  { targetMonthKeys = null, periodsAndItemsOnly = false } = {}
+) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
       ? ctxOrClientName
@@ -1774,39 +1778,62 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
     : [];
   const isScoped = cleanTargets.length > 0;
 
-  const cacheKey = String(ctx.clientName || ctx.clientId).trim().toLowerCase();
-  const cached = _reconBundleCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.bundle;
+  const baseCacheKey = String(ctx.clientName || ctx.clientId).trim().toLowerCase();
+  const cachedFull = !isScoped ? _reconBundleCache.get(baseCacheKey) : null;
+  if (cachedFull && cachedFull.expiresAt > Date.now()) {
+    return cachedFull.bundle;
+  }
+  if (!isScoped && periodsAndItemsOnly) {
+    const cachedPi = _reconBundleCache.get(`${baseCacheKey}::pi`);
+    if (cachedPi && cachedPi.expiresAt > Date.now()) {
+      return cachedPi.bundle;
+    }
   }
 
   const supabase = getSupabaseAdmin();
 
   const [connCfg, periods, items, learningRows] = await Promise.all([
-    loadTenantConnectorConfig(ctx, { supabase, throwOnError: true }),
+    periodsAndItemsOnly
+      ? Promise.resolve(null)
+      : loadTenantConnectorConfig(ctx, { supabase, throwOnError: true }),
     isScoped
       ? fetchAllSelectByClientId_(supabase, "bank_recon_periods", "*", ctx.clientId, { month_key: cleanTargets })
       : fetchAllRowsByClientId_(supabase, "bank_recon_periods", ctx.clientId, "month_key"),
     isScoped
       ? fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, { month_key: cleanTargets })
       : fetchAllRowsByClientId_(supabase, "bank_recon_items", ctx.clientId, "row_index"),
-    fetchAllRowsByClientId_(supabase, "bank_recon_learning_map", ctx.clientId, "match_pattern"),
+    periodsAndItemsOnly
+      ? Promise.resolve([])
+      : fetchAllRowsByClientId_(supabase, "bank_recon_learning_map", ctx.clientId, "match_pattern"),
   ]);
   const reconMeta = connCfg?.recon_meta && typeof connCfg.recon_meta === "object" ? connCfg.recon_meta : {};
-  const cfgRes = {
-    data: {
-      client_id: ctx.clientId,
-      client_name: ctx.clientName,
-      template_meta: reconMeta.template_meta || {},
-      data_grid: Array.isArray(reconMeta.data_grid) ? reconMeta.data_grid : [],
-      tab_list: Array.isArray(reconMeta.tab_list) ? reconMeta.tab_list : [],
-      key_info_grid: Array.isArray(reconMeta.key_info_grid) ? reconMeta.key_info_grid : [],
-      pl_adds_grid: Array.isArray(reconMeta.pl_adds_grid) ? reconMeta.pl_adds_grid : [],
-      updated_at: connCfg?.updated_at || null,
-    },
-  };
+  const cfgRes = periodsAndItemsOnly
+    ? {
+        data: {
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          template_meta: {},
+          data_grid: [],
+          tab_list: periods.map((p) => ({ tab_name: p?.month_key })).filter((t) => Boolean(t.tab_name)),
+          key_info_grid: [],
+          pl_adds_grid: [],
+          updated_at: null,
+        },
+      }
+    : {
+        data: {
+          client_id: ctx.clientId,
+          client_name: ctx.clientName,
+          template_meta: reconMeta.template_meta || {},
+          data_grid: Array.isArray(reconMeta.data_grid) ? reconMeta.data_grid : [],
+          tab_list: Array.isArray(reconMeta.tab_list) ? reconMeta.tab_list : [],
+          key_info_grid: Array.isArray(reconMeta.key_info_grid) ? reconMeta.key_info_grid : [],
+          pl_adds_grid: Array.isArray(reconMeta.pl_adds_grid) ? reconMeta.pl_adds_grid : [],
+          updated_at: connCfg?.updated_at || null,
+        },
+      };
 
-  const s4Status = await checkStage4SchemaStatus({ supabase });
+  const s4Status = periodsAndItemsOnly ? null : await checkStage4SchemaStatus({ supabase });
 
   const loadPaginatedBreakdowns = async () => {
     if (!s4Status?.reconNormalizedReady) return [];
@@ -1829,14 +1856,15 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
     return out;
   };
 
-  const [breakdownRows, plAdjustmentRows] = s4Status?.reconNormalizedReady
-    ? await Promise.all([
-        loadPaginatedBreakdowns(),
-        isScoped
-          ? fetchAllSelectByClientId_(supabase, "pulse_pl_adjustments", "*", ctx.clientId, { month_key: cleanTargets })
-          : fetchAllRowsByClientId_(supabase, "pulse_pl_adjustments", ctx.clientId, "line_order"),
-      ])
-    : [[], []];
+  const [breakdownRows, plAdjustmentRows] =
+    !periodsAndItemsOnly && s4Status?.reconNormalizedReady
+      ? await Promise.all([
+          loadPaginatedBreakdowns(),
+          isScoped
+            ? fetchAllSelectByClientId_(supabase, "pulse_pl_adjustments", "*", ctx.clientId, { month_key: cleanTargets })
+            : fetchAllRowsByClientId_(supabase, "pulse_pl_adjustments", ctx.clientId, "line_order"),
+        ])
+      : [[], []];
 
   const breakdownsByMonth = new Map();
   for (const b of breakdownRows || []) {
@@ -1913,7 +1941,7 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
   };
 
   if (!isScoped) {
-    _reconBundleCache.set(cacheKey, {
+    _reconBundleCache.set(periodsAndItemsOnly ? `${baseCacheKey}::pi` : baseCacheKey, {
       bundle,
       expiresAt: Date.now() + RECON_BUNDLE_TTL_MS,
     });

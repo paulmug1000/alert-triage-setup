@@ -525,7 +525,11 @@ test("Cat146.8: SalariesView & ExpensesView unwrap /api/portal/key-data envelope
   ]) {
     assert.ok(src.includes("function unwrapPortalKeyData("), `${name} must define unwrapPortalKeyData`);
     assert.ok(src.includes("setKeyData(kdPayload)"), `${name} must set unwrapped kdPayload`);
-    assert.ok(src.includes('setCachedClientData(cid, "portal_key_data", kdPayload'), `${name} must cache unwrapped kdPayload`);
+    assert.ok(
+      src.includes('setCachedClientData(cid, "portal_key_data", kdPayload') ||
+        (name === "ExpensesView.jsx" && src.includes('setCachedClientData(cid, "portal_key_outgoings", kdPayload')),
+      `${name} must cache unwrapped kdPayload`
+    );
     assert.equal(src.includes('setCachedClientData(cid, "portal_key_data", kdJson)'), false, `${name} must not cache raw kdJson envelope`);
     assert.equal(src.includes('setCachedClientData(cid, "portal_key_data", json)'), false, `${name} must not cache raw json envelope`);
   }

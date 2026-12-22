@@ -5,6 +5,7 @@ import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { buildPortalInvoicesPayload } from "../../../services/portalInvoicesService.js";
+import { compactPortalInvoicesForWire } from "../../../utils/portalPayloadCompact.js";
 import { assertTrustedOrigin, getTodayLocalIsoDate, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const INVOICES_CACHE_TTL_SECS = 60;
@@ -93,6 +94,7 @@ export default async function handler(req, res) {
     const responseData = canManageIgnored
       ? result.data
       : { ...result.data, ignoredItems: [] };
+    const omitJobsById = req.query.omitJobsMap === "1" || req.body?.omitJobsMap === true;
 
     return res.status(200).json({
       success: true,
@@ -101,7 +103,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: responseData,
+      data: compactPortalInvoicesForWire(responseData, { omitJobsById }),
       cachedAt: result.cachedAt,
     });
   } catch (err) {

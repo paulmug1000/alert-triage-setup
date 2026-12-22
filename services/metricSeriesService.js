@@ -862,9 +862,20 @@ export async function loadClientContinuousMetricSeries(
   const workPromise = (async () => {
     try {
       const supabase = getSupabaseAdmin();
-      const [stage5Status, tki] = await Promise.all([
+      const [stage5Status, tki, initialSeriesDirty, initialDagRes] = await Promise.all([
         supabase ? checkStage5SchemaStatus({ supabase }).catch(() => ({ stage5Ready: false })) : Promise.resolve({ stage5Ready: false }),
-        loadTenantKeyInfo(clientId).catch(() => null),
+        loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null),
+        scenarioId === "base" ? isClientMetricSeriesDirty(clientId).catch(() => false) : Promise.resolve(false),
+        supabase
+          ? Promise.resolve(
+              supabase
+                .from("pulse_calc_dag_states")
+                .select(DAG_STATE_SELECT_COLS)
+                .eq("client_id", clientId)
+                .eq("scenario_id", scenarioId)
+                .maybeSingle()
+            ).catch(() => ({ data: null, error: { message: "pre_stage5" } }))
+          : Promise.resolve({ data: null, error: null }),
       ]);
       if (!tki?.fy_start_date) return null;
 
@@ -877,15 +888,10 @@ export async function loadClientContinuousMetricSeries(
           : computeFyCalendar(tki.fy_start_date, { fyCount: expectedFyCount });
       if (!fyCalendar?.months?.length) return null;
 
-      let seriesDirty = scenarioId === "base" ? await isClientMetricSeriesDirty(clientId).catch(() => false) : false;
+      let seriesDirty = initialSeriesDirty;
 
       if (supabase && stage5Status?.stage5Ready) {
-        let { data: dagRow, error: dagErr } = await supabase
-          .from("pulse_calc_dag_states")
-          .select(DAG_STATE_SELECT_COLS)
-          .eq("client_id", clientId)
-          .eq("scenario_id", scenarioId)
-          .maybeSingle();
+        let { data: dagRow, error: dagErr } = initialDagRes || { data: null, error: null };
 
         if (seriesDirty && bypassCache && scenarioId === "base") {
           try {

@@ -7,6 +7,7 @@ import PmaJobModalHost from "../jobs/PmaJobModalHost";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
 import { useAuth } from "../../hooks/useAuth";
+import { hydratePortalInvoicesPayload, hydratePortalDirectCostsPayload } from "../../utils/portalPayloadCompact";
 
 /**
  * Lightweight host mounted from the Alerts screen when clicking "Assign invoices",
@@ -107,8 +108,11 @@ export default function AlertUnassignedModalHost({
         const res = await fetch(`${endpoint}?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
         if (seq !== seqRef.current) return;
-        const unwrapped = json?.data && typeof json.data === "object" ? json.data : json;
-        if (res.ok && unwrapped && json?.success !== false) {
+        const unwrappedRaw = json?.data && typeof json.data === "object" ? json.data : json;
+        if (res.ok && unwrappedRaw && json?.success !== false) {
+          const unwrapped = mode === "invoices"
+            ? hydratePortalInvoicesPayload(unwrappedRaw)
+            : hydratePortalDirectCostsPayload(unwrappedRaw);
           setPayload(unwrapped);
           setCachedClientData?.(clientId, cacheType, unwrapped);
         }

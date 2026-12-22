@@ -24,6 +24,7 @@ import {
   normalizeComparisonMetric,
 } from "../services/figureComparisonHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 import { toast, dismissToast } from "../utils/toastManager";
 import {
   extractPayrollTaxTable,
@@ -579,8 +580,6 @@ export default function BudgetView({
     setExpHistory({ undoStack: [], redoStack: [] });
     setCosTargetError("");
     setActivePopover(null);
-    setExpandedRows({});
-    setExpandedSubNodes({});
     setSelectedTargetMIdx(null);
     setEditingTargetCell(null);
     setTargetFillDragState(null);
@@ -603,6 +602,8 @@ export default function BudgetView({
     setMobileManageExpOpen(false);
     setPortalUserYearIdx(null);
     autoScrolledKeyRef.current = "";
+    setExpandedRows({});
+    setExpandedSubNodes({});
   }, [effectiveClient?.clientId, effectiveClient?.clientName]);
 
   useEffect(() => {
@@ -713,8 +714,9 @@ export default function BudgetView({
           const kData = await keyRes.json();
           if (isStale()) return;
           if (kData.success && kData.data) {
-            setKeyData(kData.data);
-            setCachedClientData(cleanId, "portal_key_data", kData.data);
+            const hydratedKd = hydratePortalKeyDataPayload(kData.data);
+            setKeyData(hydratedKd);
+            setCachedClientData(cleanId, "portal_key_data", hydratedKd);
           }
         }
       } catch (err) {
@@ -2176,15 +2178,19 @@ export default function BudgetView({
     };
   }, [canManageBudget, data, hasTypedPortalBudget, portalRawVals, portalMathVals, effectiveFyIdx, effectiveIsRevMode, effectiveDirectCostsMode, keyData?.outgoingsMeta?.useGrossProfitMethod, allFYData?.years, thousandsSeparator, isSeniorRestricted, canViewSalaries]);
 
-  const activeOverviewModel = canManageBudget
-    ? (computedModel
-        ? {
-            ...computedModel,
-            isStaffRedacted: !canViewSalaries,
-            breakdownYearIndex: 0,
-          }
-        : null)
-    : portalOverviewModel;
+  const activeOverviewModel = useMemo(
+    () =>
+      canManageBudget
+        ? (computedModel
+            ? {
+                ...computedModel,
+                isStaffRedacted: !canViewSalaries,
+                breakdownYearIndex: 0,
+              }
+            : null)
+        : portalOverviewModel,
+    [canManageBudget, computedModel, canViewSalaries, portalOverviewModel]
+  );
 
   const isStaffRedactedOverview = Boolean(activeOverviewModel?.isStaffRedacted ?? !canViewSalaries);
   const expansionsEnabled = Boolean(
@@ -2991,7 +2997,7 @@ export default function BudgetView({
         }
       }
     },
-    [getClientId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData, selectedFyIdx, activeFyStartYm]
+    [getClientId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData, selectedFyIdx, activeFyStartYm, onMutated]
   );
 
   const queueBatchSave = useCallback(
@@ -3362,6 +3368,7 @@ export default function BudgetView({
       invalidateCachedClientData,
       isSysAdmin,
       fetchBudgetData,
+      onMutated,
     ]
   );
 
@@ -4162,7 +4169,7 @@ export default function BudgetView({
         toast.success(message, { id: "budget-save-success", duration: 3500 });
       }
     },
-    [getClientId, setCachedClientData, invalidateCachedClientData]
+    [getClientId, setCachedClientData, invalidateCachedClientData, onMutated]
   );
 
   const handleSetBudgetLockState = useCallback(
@@ -5894,7 +5901,7 @@ export default function BudgetView({
                   alignItems: "center",
                   justifyContent: "center",
                   color: "#0047AB",
-                  borderRadius: "50%",
+                  borderRadius: "9999px",
                 }}
               >
                 <svg
@@ -5929,7 +5936,7 @@ export default function BudgetView({
                     alignItems: "center",
                     justifyContent: "center",
                     color: "#0047AB",
-                    borderRadius: "50%",
+                    borderRadius: "9999px",
                   }}
                 >
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -6332,7 +6339,7 @@ export default function BudgetView({
                   alignItems: "center",
                   justifyContent: "center",
                   color: "#0047AB",
-                  borderRadius: "50%",
+                  borderRadius: "9999px",
                 }}
               >
                 <svg
@@ -6366,7 +6373,7 @@ export default function BudgetView({
                     alignItems: "center",
                     justifyContent: "center",
                     color: "#0047AB",
-                    borderRadius: "50%",
+                    borderRadius: "9999px",
                   }}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

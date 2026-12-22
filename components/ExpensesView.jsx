@@ -7,6 +7,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 import YeJournalReviewModal from "./expenses/YeJournalReviewModal";
 
 export {
@@ -28,17 +29,16 @@ export {
 } from "./expenses/expensesCopyHelpers";
 
 function unwrapPortalKeyData(payload) {
-  if (
+  const unwrapped =
     payload &&
     typeof payload === "object" &&
     payload.data &&
     typeof payload.data === "object" &&
     !payload.outgoings &&
     !payload.salaries
-  ) {
-    return payload.data;
-  }
-  return payload;
+      ? payload.data
+      : payload;
+  return hydratePortalKeyDataPayload(unwrapped);
 }
 
 /**
@@ -56,7 +56,7 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -145,11 +145,21 @@ export default function ExpensesView({
       if (!cid) return;
 
       if (!bypass) {
-        const cached = getCachedClientData(cid, "portal_key_data");
-        const cachedPayload = unwrapPortalKeyData(cached?.data);
-        if (cachedPayload?.outgoings && !cached?.isStale) {
+        const cachedFull = getCachedClientData(cid, "portal_key_data");
+        const cachedFullPayload = unwrapPortalKeyData(cachedFull?.data);
+        if (cachedFullPayload?.outgoings && !cachedFull?.isStale) {
           if (activeClientIdRef.current === cid) {
-            setKeyData(cachedPayload);
+            setKeyData(cachedFullPayload);
+            setLoading(false);
+            setError(null);
+          }
+          return;
+        }
+        const cachedSlice = getCachedClientData(cid, "portal_key_outgoings");
+        const cachedSlicePayload = unwrapPortalKeyData(cachedSlice?.data);
+        if (cachedSlicePayload?.outgoings && !cachedSlice?.isStale) {
+          if (activeClientIdRef.current === cid) {
+            setKeyData(cachedSlicePayload);
             setLoading(false);
             setError(null);
           }
@@ -165,6 +175,7 @@ export default function ExpensesView({
       const doNetworkFetch = async () => {
         const params = new URLSearchParams();
         params.set("clientId", cid);
+        params.set("type", "outgoings");
         if (client.clientName) params.set("clientName", client.clientName);
         if (bypass) params.set("bypassCache", "true");
         const res = await fetch(`/api/portal/key-data?${params.toString()}`);
@@ -173,18 +184,26 @@ export default function ExpensesView({
         if (!res.ok || json?.success === false || !kdPayload?.outgoings) {
           throw new Error(json?.error || "Failed to fetch expenses data.");
         }
-        setCachedClientData(cid, "portal_key_data", kdPayload, fetchEpoch);
+        setCachedClientData(cid, "portal_key_outgoings", kdPayload, fetchEpoch);
         return kdPayload;
       };
 
       const shouldPauseManual = !silent && (bypass || typeof safeFetchOnce !== "function");
       if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
+        const hasFullInFlight =
+          !bypass && typeof getInFlightPrefetch === "function" && Boolean(getInFlightPrefetch(`portal_key_${cid}`));
         const rawRes =
           !bypass && typeof safeFetchOnce === "function"
-            ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+            ? hasFullInFlight
+              ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+              : await safeFetchOnce(`portal_key_outgoings_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_outgoings" })
             : await doNetworkFetch();
-        const kdPayload = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data || rawRes);
+        const kdPayload = unwrapPortalKeyData(
+          getCachedClientData(cid, "portal_key_data")?.data ||
+          getCachedClientData(cid, "portal_key_outgoings")?.data ||
+          rawRes
+        );
         if (!kdPayload?.outgoings) {
           throw new Error("Failed to fetch expenses data.");
         }
@@ -204,7 +223,7 @@ export default function ExpensesView({
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
   );
 
   useEffect(() => {
@@ -223,8 +242,17 @@ export default function ExpensesView({
       setError(null);
       if (cached.isStale) fetchKeyData(selectedClient, true, false);
     } else {
-      setKeyData(null);
-      fetchKeyData(selectedClient, false, false);
+      const cachedSlice = getCachedClientData(cid, "portal_key_outgoings");
+      const cachedSlicePayload = unwrapPortalKeyData(cachedSlice?.data);
+      if (cachedSlicePayload?.outgoings) {
+        setKeyData(cachedSlicePayload);
+        setLoading(false);
+        setError(null);
+        if (cachedSlice.isStale) fetchKeyData(selectedClient, true, false);
+      } else {
+        setKeyData(null);
+        fetchKeyData(selectedClient, false, false);
+      }
     }
   }, [selectedClient, getClientId, getCachedClientData, fetchKeyData]);
 
@@ -239,6 +267,7 @@ export default function ExpensesView({
     const cid = getClientId(selectedClient);
     if (cid) {
       invalidateCachedClientData?.(cid, "portal_key_data");
+      invalidateCachedClientData?.(cid, "portal_key_outgoings");
       invalidateCachedClientData?.(cid, "expenses");
     }
     fetchKeyData(selectedClient, false, true);

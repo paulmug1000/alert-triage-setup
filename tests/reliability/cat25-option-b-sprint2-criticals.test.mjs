@@ -217,7 +217,7 @@ test("FE-P-C4 + FE-M-C1 + FE-M-C2: Portal budget empty state, StarterPlModal wiz
   assert.match(portalIndexSrc, /!cashflowData && !loadingCashflow && !cashError/);
   assert.match(portalIndexSrc, /!budgetData && !loadingBudget && !budgetError/);
 
-  const budgetSrc = readRel("components/portal/BudgetView.jsx");
+  const budgetSrc = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
   const bvSrc = readRel("components/portal/BudgetVarianceView.jsx");
   for (const src of [budgetSrc, bvSrc]) {
     const emptyIdx = src.indexOf("data.hasBudget === false");

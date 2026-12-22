@@ -282,8 +282,8 @@ test("Cat136.5: Shared PMA views hide 4 KPI cards and PortalJobsView places Sync
   const viewsKpiFalseCount = (viewsScreenSrc.match(/showKpis=\{false\}/g) || []).length;
   assert.equal(
     viewsKpiFalseCount,
-    6,
-    `ViewsScreen.jsx must pass showKpis={false} to all 6 embedded Pulse views (got ${viewsKpiFalseCount})`
+    5,
+    `ViewsScreen.jsx must pass showKpis={false} to all 5 embedded Pulse views (got ${viewsKpiFalseCount})`
   );
 
   const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));

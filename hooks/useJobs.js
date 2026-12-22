@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useAppGlobals } from "./useAppGlobals";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 
 const unwrapJobsPayload = (raw) => {
   if (!raw || typeof raw !== "object") return null;
-  if (raw.jobs && typeof raw.jobs === "object") return raw;
-  if (raw.data && typeof raw.data === "object" && raw.data.jobs) return raw.data;
+  if (raw.jobs && typeof raw.jobs === "object") return hydratePortalKeyDataPayload(raw);
+  if (raw.data && typeof raw.data === "object" && raw.data.jobs) return hydratePortalKeyDataPayload(raw.data);
   return null;
 };
 

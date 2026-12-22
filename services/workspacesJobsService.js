@@ -931,7 +931,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
       cacheKey,
       bypassCache: Boolean(bypassCache || isProbe),
       l1TtlSecs: 120,
-      redisTtlSecs: isProbe ? 10 : 1800,
+      redisTtlSecs: isProbe ? 10 : 86400,
       isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.splitEnabled !== undefined && c.externalSheetLinkingEnabled !== undefined,
       fetchFreshFn: async () => {
         const NOTE_COL_INDICES = [0, 41, 48, 55, 75, 82, 89];

@@ -13,6 +13,7 @@ import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../contexts/PulseCompareContext";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 
 const VIEWS_STALE_AFTER_MS = 45000;
 const SWR_FOLLOWUP_DELAY_MS = 1500;
@@ -461,16 +462,17 @@ export default function ViewsScreen({
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
-        cacheRef.current.keyData[cid] = data.data;
-        setCachedClientData(cid, "portal_key_data", data.data);
-        setKeyDataCache((prev) => ({ ...prev, [cid]: data.data }));
+        const hydratedKd = hydratePortalKeyDataPayload(data.data);
+        cacheRef.current.keyData[cid] = hydratedKd;
+        setCachedClientData(cid, "portal_key_data", hydratedKd);
+        setKeyDataCache((prev) => ({ ...prev, [cid]: hydratedKd }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.keyData[cid] = 0;
           scheduleViewsSwrFollowUp("keyData", cid, client, fetchKeyData);
         } else {
           cacheMetaRef.current.keyData[cid] = Date.now();
         }
-        return data.data;
+        return hydratedKd;
       } else if (!effectiveSilent) {
         throw new Error(data.error || "Failed to load key data");
       }

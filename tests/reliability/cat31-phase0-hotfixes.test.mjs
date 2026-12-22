@@ -192,7 +192,9 @@ test("P0-3, P0-8b/c/d, P0-9: Portal & PMA hotfixes invariants hold in source", (
   const budgetApiSrc = readRel("pages/api/portal/budget.js");
   assert.ok(budgetApiSrc.includes("data: {\n          hasBudget: false,") || budgetApiSrc.includes("data: {\r\n          hasBudget: false,"));
   for (const bv of ["components/portal/BudgetView.jsx", "components/portal/BudgetVarianceView.jsx"]) {
-    const src = readRel(bv);
+    const src = bv === "components/portal/BudgetView.jsx"
+      ? readRel(bv) + "\n" + readRel("components/BudgetView.jsx")
+      : readRel(bv);
     const emptyIdx = src.indexOf("data.hasBudget === false");
     const skelIdx = src.indexOf("return <BudgetSkeleton />;");
     assert.ok(emptyIdx > 0 && skelIdx > emptyIdx, `${bv} must check hasBudget === false before BudgetSkeleton`);

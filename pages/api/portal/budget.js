@@ -209,7 +209,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         ? loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null)
         : Promise.resolve(null),
       canTrySeries
-        ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
+        ? loadRelationalKeyInfoContext(sbCtx, { includeTabMeta: true }).catch(() => null)
         : Promise.resolve(null),
     ]);
     relBundleRef = relBundle;
@@ -219,7 +219,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     }
 
     if (series) {
-      const kiCtx = preloadedKiCtx || (await loadRelationalKeyInfoContext(sbCtx));
+      const kiCtx = preloadedKiCtx || (await loadRelationalKeyInfoContext(sbCtx, { includeTabMeta: true }));
       const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
       if (!isPureRel && hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
         return {

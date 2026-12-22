@@ -231,7 +231,7 @@ test("Stage 9B-2a: cashflowReconService & portal/key-data relational Recon contr
   assert.match(reconSrc, /loadPersistedOrEvaluateMasterComparisonTab\(sbCtx,\s*"PLComp"\)/);
   assert.match(reconSrc, /isNewRow0Set\.has\(r0\) \? RESOLVED_GREEN_RGB : null/);
   assert.match(kdSrc, /_forceReconReadMode = null/);
-  assert.match(kdSrc, /preloadClientRelationalReconBundle\(sbCtx,\s*\{\s*source:\s*"db"\s*\}\)/);
+  assert.match(kdSrc, /preloadClientRelationalReconBundle\(sbCtx,\s*\{\s*source:\s*"db"(?:,\s*periodsAndItemsOnly:\s*[^}]+)?\s*\}\)/);
 });
 
 test("Rollout Regression #1: cleared core Cash cell raw_value === '' preserves blank '' across computeCash", () => {

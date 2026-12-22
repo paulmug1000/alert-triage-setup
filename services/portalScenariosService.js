@@ -285,7 +285,7 @@ export async function listClientScenarios({
       bypassCache: Boolean(bypassCache && !sessionUser?.isReadOnly),
       isReadOnly: Boolean(sessionUser?.isReadOnly),
       l1TtlSecs: 60,
-      redisTtlSecs: 1800,
+      redisTtlSecs: 86400,
       isValidPayload: (p) => Boolean(p && Array.isArray(p.rows)),
       fetchFreshFn: async () => {
         const supabase = getSupabaseAdmin();

@@ -11,6 +11,8 @@ const ALL_PORTAL_CACHE_KEYS = [
   "portal_cash_weekly_senior",
   "portal_payment_stats",
   "portal_key_data",
+  "portal_key_outgoings",
+  "portal_key_nbtofind",
   "portal_invoices",
   "portal_direct_costs",
   "portal_budget",
@@ -100,6 +102,7 @@ export function expandPmaInvalidationDataTypes(dataType) {
     expanded.add("vat");
     expanded.add("portal_payload");
     expanded.add("portal_key_data");
+    expanded.add("portal_key_outgoings");
   }
 
   return [...expanded];

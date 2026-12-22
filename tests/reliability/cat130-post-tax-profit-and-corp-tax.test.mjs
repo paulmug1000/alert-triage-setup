@@ -443,7 +443,9 @@ test("Cat130-6: Static UI contracts verify collapsed-by-default toggle across al
     "components/portal/BudgetVarianceView.jsx",
   ];
   for (const rel of sevenViews) {
-    const src = fs.readFileSync(path.join(PMS_ROOT, rel), "utf8");
+    const src = rel === "components/portal/BudgetView.jsx"
+      ? fs.readFileSync(path.join(PMS_ROOT, rel), "utf8") + "\n" + fs.readFileSync(path.join(PMS_ROOT, "components/BudgetView.jsx"), "utf8")
+      : fs.readFileSync(path.join(PMS_ROOT, rel), "utf8");
     assert.ok(src.includes("BelowOperatingProfitToggle"), `${rel} must import & render BelowOperatingProfitToggle`);
     assert.match(src, /const \[showBelowOpProfit,\s*setShowBelowOpProfit\]\s*=\s*useState\(false\)/, `${rel} must collapse Below operating profit by default`);
   }

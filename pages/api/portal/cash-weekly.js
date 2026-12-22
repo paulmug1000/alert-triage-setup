@@ -83,7 +83,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser?.isReadOnly),
       minBypassAgeMs: isSysAdmin ? 0 : 15000,
       l1TtlSecs: 60,
-      redisTtlSecs: 1800,
+      redisTtlSecs: 86400,
       isValidPayload: (p) => Boolean(p && typeof p === "object"),
       fetchFreshFn: async () =>
         buildClientWeeklyCashflow(supabase, {

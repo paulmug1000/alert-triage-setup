@@ -241,7 +241,9 @@ test("Cat51.6: OAuth entry/callback routes and all 14 portal view components wir
     "components/portal/PortalHelpCentreView.jsx",
   ];
   for (const viewRel of portalViews) {
-    const src = readRel(viewRel);
+    const src = viewRel === "components/portal/BudgetView.jsx"
+      ? readRel(viewRel) + "\n" + readRel("components/BudgetView.jsx")
+      : readRel(viewRel);
     assert.ok(src.includes("readPortalSearchParams"), `${viewRel} must import and call readPortalSearchParams`);
     assert.ok(src.includes("syncPortalViewParams"), `${viewRel} must import and call syncPortalViewParams`);
     assert.ok(src.includes("usePortalPopstateTick"), `${viewRel} must import and call usePortalPopstateTick`);

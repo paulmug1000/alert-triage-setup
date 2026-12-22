@@ -37,6 +37,7 @@ import { loadClientCrmOverrides, serializeCrmOverridesForClient } from "../../..
 import { getClients } from "../../../services/workspaces.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { loadClientContinuousMetricSeries, extendPortalKeyDataFromSeries } from "../../../services/metricSeriesService.js";
+import { compactPortalKeyDataForWire } from "../../../utils/portalPayloadCompact.js";
 import {
   getClientRelationalJobsLookup,
   preloadClientRelationalJobsBundle,
@@ -368,7 +369,87 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
 
   const isJobsOnly = type === "jobs";
+  const isOutgoingsOnly = type === "outgoings";
+  const isNbToFindOnly = type === "nbtofind";
   const cacheKey = `pulse:portal:keydata:${clientSheetId}:${type}`;
+
+  const hydrateStaffView = (data) => {
+    if (!data || typeof data !== "object") return data;
+    if (isPulseOnlyUser(sessionUser)) {
+      if (
+        !Object.prototype.hasOwnProperty.call(data, "_staffCrmOverridesByCode") &&
+        !(data.jobs && (data.jobs.confirmed || []).some((j) => j && j._staffExternalSheetLinks))
+      ) {
+        return data;
+      }
+      const {
+        _staffCrmOverridesByCode: _sc,
+        _staffExistingClients: _ec,
+        _staffClientMode: _cm,
+        ...rest
+      } = data;
+      if (rest.jobs) {
+        const stripStaffLinks = (arr) =>
+          Array.isArray(arr)
+            ? arr.map((j) => {
+                if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
+                const { _staffExternalSheetLinks: _sl, ...jr } = j;
+                return jr;
+              })
+            : arr;
+        const cleanConf = stripStaffLinks(rest.jobs.confirmed);
+        const cleanPipe = stripStaffLinks(rest.jobs.pipeline);
+        rest.jobs = {
+          ...rest.jobs,
+          confirmed: cleanConf,
+          pipeline: cleanPipe,
+          all: [...(cleanConf || []), ...(cleanPipe || [])],
+        };
+      }
+      return rest;
+    }
+
+    const {
+      _staffCrmOverridesByCode,
+      _staffExistingClients,
+      _staffClientMode,
+      ...rest
+    } = data;
+    const promoteStaffLinks = (arr) =>
+      Array.isArray(arr)
+        ? arr.map((j) => {
+            if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
+            const { _staffExternalSheetLinks, ...jr } = j;
+            return _staffExternalSheetLinks && Object.keys(_staffExternalSheetLinks).length > 0
+              ? { ...jr, externalSheetLinks: _staffExternalSheetLinks }
+              : jr;
+          })
+        : arr;
+
+    const promotedJobs = rest.jobs
+      ? (() => {
+          const pc = promoteStaffLinks(rest.jobs.confirmed);
+          const pp = promoteStaffLinks(rest.jobs.pipeline);
+          return {
+            ...rest.jobs,
+            confirmed: pc,
+            pipeline: pp,
+            all: [...(pc || []), ...(pp || [])],
+          };
+        })()
+      : rest.jobs;
+
+    return {
+      ...rest,
+      clientMode: _staffClientMode || rest.clientMode || "sheet",
+      existingClients: Array.isArray(_staffExistingClients)
+        ? _staffExistingClients
+        : rest.existingClients,
+      crmOverridesByCode:
+        _staffCrmOverridesByCode !== undefined ? _staffCrmOverridesByCode : rest.crmOverridesByCode,
+      ...(promotedJobs ? { jobs: promotedJobs } : {}),
+    };
+  };
 
   try {
     const result = await resolvePortalCache({
@@ -381,16 +462,20 @@ export default async function handler(req, res) {
       isValidPayload: (p) =>
         isJobsOnly
           ? Boolean(p && p._jobsOnlyV === 1 && p.jobs && Array.isArray(p.jobs.all) && p.clientInfo)
-          : Boolean(
-              p &&
-              (p._horizonV === 3 || p._horizonV === 4) &&
-              p._salCashV === 2 &&
-              p._scenCommV === 3 &&
-              p.outgoingsMeta &&
-              (p.salaries === null ||
-                (Array.isArray(p.salaries?.salaryIncreaseRules) &&
-                  Array.isArray(p.salaries?.temporaryAdjustments)))
-            ),
+          : isOutgoingsOnly
+            ? Boolean(p && p._sliceType === "outgoings" && p.outgoings && p.outgoingsMeta && p.clientInfo)
+            : isNbToFindOnly
+              ? Boolean(p && p._sliceType === "nbtofind" && p.nbtofind && p.clientInfo)
+              : Boolean(
+                  p &&
+                  (p._horizonV === 3 || p._horizonV === 4) &&
+                  p._salCashV === 2 &&
+                  p._scenCommV === 3 &&
+                  p.outgoingsMeta &&
+                  (p.salaries === null ||
+                    (Array.isArray(p.salaries?.salaryIncreaseRules) &&
+                      Array.isArray(p.salaries?.temporaryAdjustments)))
+                ),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
           sheets,
@@ -401,8 +486,10 @@ export default async function handler(req, res) {
         }),
     });
 
-    let outData = sanitizeForUser(result.data);
+    let outData = hydrateStaffView(sanitizeForUser(result.data));
+    // Legacy cache entries built before pre-cache staff enrichment fall back safely
     if (!isPulseOnlyUser(sessionUser) && outData?.jobs) {
+      if (!Object.prototype.hasOwnProperty.call(result.data || {}, "_staffExistingClients")) {
       const sbCtxEnrich = await resolveSupabaseSheetContext({
         spreadsheetId: clientSheetId,
         clientName: auth.clientName || clientName,
@@ -459,6 +546,7 @@ export default async function handler(req, res) {
           all: [...enrichedConf, ...enrichedPipe],
         },
       };
+      }
     }
 
     return res.status(200).json({
@@ -468,7 +556,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: outData,
+      data: compactPortalKeyDataForWire(outData),
       cachedAt: result.cachedAt,
     });
   } catch (err) {
@@ -494,7 +582,10 @@ export async function buildPortalKeyDataPayload({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const isJobsOnlyMode = String(type || "all").toLowerCase().trim() === "jobs";
+  const normalizedType = String(type || "all").toLowerCase().trim();
+  const isJobsOnlyMode = normalizedType === "jobs";
+  const isOutgoingsOnlyMode = normalizedType === "outgoings";
+  const isNbToFindOnlyMode = normalizedType === "nbtofind";
   const sbCtx = await resolveSupabaseSheetContext({
     spreadsheetId: clientSheetId,
     clientName,
@@ -531,6 +622,124 @@ export async function buildPortalKeyDataPayload({
       ? Boolean(forceReconMode === "relational" && sbCtx?.clientId)
       : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
 
+  // Fast pure-relational slice for NB to find (skips jobs, recon, and metric series)
+  if (isNbToFindOnlyMode && useRelationalInputReads && sbCtx?.clientId) {
+    const [kiCtxNb, nbInputsBundle] = await Promise.all([
+      loadRelationalKeyInfoContext(sbCtx).catch(() => null),
+      preloadClientRelationalInputsBundle(sbCtx, { includeNbToFind: true }).catch(() => null),
+    ]);
+    if (kiCtxNb && nbInputsBundle) {
+      const nbState = reconstructRelationalTabFromBundle(nbInputsBundle, "NBtoFind");
+      const nbRows = sliceRelationalTabValues(nbState, "NBtoFind", {
+        startRow0: 0,
+        endRow0: 49,
+        startCol0: 0,
+        endCol0: 49,
+        formatted: true,
+      });
+      const nbCurrencySym = kiCtxNb.currencySymbol || "£";
+      const nbThouSep = kiCtxNb.thousandsSeparator || ",";
+      const nbVatRate = Number.isFinite(Number(kiCtxNb.vatRate)) ? Number(kiCtxNb.vatRate) : 0.2;
+      const nbMode = kiCtxNb.revenueFocus || "Revenue";
+      const nbDcMode = kiCtxNb.directCostsMode || "Contractors";
+      const nbFmtMoney = (v) => {
+        if (v === null || v === undefined || v === "" || v === 0 || v === "0") return `${nbCurrencySym}0`;
+        return formatMoney(parseMoney(v, nbThouSep), 0, nbCurrencySym, nbThouSep);
+      };
+      const nbHeadersY1 = (nbRows[0] || []).slice(6, 18).map((h) => String(h || "").trim());
+      const nbHeadersY2 = (nbRows[0] || []).slice(21, 33).map((h) => String(h || "").trim());
+      const nbHeadersY3 = (nbRows[0] || []).slice(36, 48).map((h) => String(h || "").trim());
+      const nbHdrToYm = (hdr) => {
+        const dt = parseMonthYear(hdr);
+        return dt ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}` : null;
+      };
+      const nbTargetRow =
+        nbRows[17] || nbRows.find((r) => String(r?.[0] || "").toLowerCase().includes("figure to use")) || [];
+      const nbDcRow =
+        nbRows[22] || nbRows.find((r) => String(r?.[0] || "").toLowerCase().includes("direct costs to use")) || [];
+      const nbY1 = nbTargetRow.length > 0 ? (nbTargetRow.slice(6, 18) || []).map(nbFmtMoney) : [];
+      const nbY2 = nbTargetRow.length > 0 ? (nbTargetRow.slice(21, 33) || []).map(nbFmtMoney) : [];
+      const nbY3 = nbTargetRow.length > 0 ? (nbTargetRow.slice(36, 48) || []).map(nbFmtMoney) : [];
+      const nbDcY1 = nbDcRow.length > 0 ? (nbDcRow.slice(6, 18) || []).map(nbFmtMoney) : [];
+      const nbDcY2 = nbDcRow.length > 0 ? (nbDcRow.slice(21, 33) || []).map(nbFmtMoney) : [];
+      const nbDcY3 = nbDcRow.length > 0 ? (nbDcRow.slice(36, 48) || []).map(nbFmtMoney) : [];
+      const sumNbArr = (arr) => (arr || []).reduce((acc, v) => acc + parseMoney(v, nbThouSep), 0);
+      const nbToday = new Date();
+      let nbCurrentYear = 1;
+      for (const [yr, hdrs] of [[1, nbHeadersY1], [2, nbHeadersY2], [3, nbHeadersY3]]) {
+        const first = hdrs[0] ? parseMonthYear(hdrs[0]) : null;
+        if (first) {
+          const end = new Date(first.getFullYear(), first.getMonth() + 12, 0, 23, 59, 59);
+          if (nbToday >= first && nbToday <= end) { nbCurrentYear = yr; break; }
+          if (nbToday > end) nbCurrentYear = yr;
+        }
+      }
+      const nbCommEnabled = Boolean(kiCtxNb.tki?.key_info_extra?.commissions?.enabled);
+      const nbHasAcct = ["xero", "quickbooks", "qb"].some((t) => String(kiCtxNb.accountingTool || "").toLowerCase().includes(t));
+      return {
+        _sliceType: "nbtofind",
+        _cachedAt: new Date().toISOString(),
+        clientMode: sbCtx?.clientMode || "sheet",
+        mode: nbMode,
+        directCostsMode: nbDcMode,
+        currencySymbol: nbCurrencySym,
+        thousandsSeparator: nbThouSep,
+        vatRate: nbVatRate,
+        accountingTool: kiCtxNb.accountingTool || "None",
+        crmTool: kiCtxNb.crmTool || "None",
+        crmDrives: kiCtxNb.crmDrives || "NA",
+        isJobCosting: isJobCostingStyle({ keyInfoD11: kiCtxNb.jobCostingStyle || "", headers: [] }),
+        jobCostingStyle: kiCtxNb.jobCostingStyle || "Standard",
+        commissionsEnabled: nbCommEnabled,
+        hasAccountingIntegration: nbHasAcct,
+        nbtofind: {
+          headers: { 1: nbHeadersY1, 2: nbHeadersY2, 3: nbHeadersY3 },
+          fyLabels: {
+            ...(String(nbRows[0]?.[19] || "").trim() ? { 1: String(nbRows[0]?.[19] || "").trim() } : {}),
+            ...(String(nbRows[0]?.[34] || "").trim() ? { 2: String(nbRows[0]?.[34] || "").trim() } : {}),
+            ...(String(nbRows[0]?.[49] || "").trim() ? { 3: String(nbRows[0]?.[49] || "").trim() } : {}),
+          },
+          monthYms: {
+            1: nbHeadersY1.map(nbHdrToYm),
+            2: nbHeadersY2.map(nbHdrToYm),
+            3: nbHeadersY3.map(nbHdrToYm),
+          },
+          currentYear: nbCurrentYear,
+          mode: nbMode,
+          directCostsMode: nbDcMode,
+          isRevenueMode: nbMode.toLowerCase() === "revenue",
+          allocations: { 1: nbY1, 2: nbY2, 3: nbY3 },
+          monthlyAllocations: nbCurrentYear === 2 ? nbY2 : (nbCurrentYear === 3 ? nbY3 : nbY1),
+          totalTargets: { 1: sumNbArr(nbY1), 2: sumNbArr(nbY2), 3: sumNbArr(nbY3) },
+          directCosts: { 1: nbDcY1, 2: nbDcY2, 3: nbDcY3 },
+          monthlyDirectCosts: nbCurrentYear === 2 ? nbDcY2 : (nbCurrentYear === 3 ? nbDcY3 : nbDcY1),
+          totalDirectCosts: { 1: sumNbArr(nbDcY1), 2: sumNbArr(nbDcY2), 3: sumNbArr(nbDcY3) },
+        },
+        clientInfo: {
+          currencySymbol: nbCurrencySym,
+          thousandsSeparator: nbThouSep,
+          vatRate: nbVatRate,
+          accountingTool: kiCtxNb.accountingTool || "None",
+          hasAccountingIntegration: nbHasAcct,
+          isJobCosting: isJobCostingStyle({ keyInfoD11: kiCtxNb.jobCostingStyle || "", headers: [] }),
+          jobCostingStyle: kiCtxNb.jobCostingStyle || "Standard",
+          commissionsEnabled: nbCommEnabled,
+        },
+      };
+    }
+  }
+
+  const canLoadSeriesEarly = Boolean(
+    !isJobsOnlyMode &&
+      !isNbToFindOnlyMode &&
+      (useRelationalInputReads || useRelFinReads) &&
+      sbCtx?.clientId &&
+      (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))
+  );
+  const earlySeriesPromise = canLoadSeriesEarly
+    ? loadClientContinuousMetricSeries(sbCtx, { includeInputs: true, bypassCache }).catch(() => null)
+    : Promise.resolve(null);
+
   let existingSheetTitles = null;
   let preloadedReconTitles = null;
   let preloadedReconBundle = null;
@@ -539,6 +748,8 @@ export async function buildPortalKeyDataPayload({
   let preloadedRelInputsBundle = null;
   let preloadedExtLinksMap = null;
 
+  // In outgoings-only mode we can safely skip loading 400+ jobs unless commissions breakdown needs them
+  const skipJobsForOutgoingsSlice = isOutgoingsOnlyMode;
   if (useRelationalJobReads && sbCtx?.clientId && (isJobsOnlyMode || (useRelationalInputReads && useRelFinReads))) {
     const canFetchReconSheetTitles =
       !isJobsOnlyMode && !useRelationalReconReads && initialReconSheetId && !String(initialReconSheetId).startsWith("sb-");
@@ -547,20 +758,27 @@ export async function buildPortalKeyDataPayload({
       isJobsOnlyMode
         ? Promise.resolve(null)
         : useRelationalReconReads
-          ? preloadClientRelationalReconBundle(sbCtx, { source: "db" }).catch(() => null)
+          ? preloadClientRelationalReconBundle(sbCtx, {
+              source: "db",
+              periodsAndItemsOnly: forceReconMode !== "grid",
+            }).catch(() => null)
           : canFetchReconSheetTitles
             ? ensureSheets().then((s) => getSheetTitles(s, initialReconSheetId)).catch(() => null)
             : Promise.resolve(null),
-      preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
+      skipJobsForOutgoingsSlice
+        ? Promise.resolve(null)
+        : preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null),
       isJobsOnlyMode
         ? Promise.resolve(null)
         : preloadClientRelationalInputsBundle(sbCtx, {
             includeSalaries: true,
             includeOutgoings: true,
             includeOutgNotes: true,
-            includeNbToFind: true,
+            includeNbToFind: !isOutgoingsOnlyMode,
           }).catch(() => null),
-      getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
+      skipJobsForOutgoingsSlice
+        ? Promise.resolve({ byJobId: {}, byTabRow: {} })
+        : getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
     ]);
     preloadedKiCtx = kiCtxRes;
     if (useRelationalReconReads) {
@@ -585,14 +803,16 @@ export async function buildPortalKeyDataPayload({
   let hasSalaries = false;
   let hasNBtoFind = false;
 
-  if (preloadedKiCtx && preloadedRelBundle && (isJobsOnlyMode || preloadedRelInputsBundle)) {
-    hasConfirmed = Boolean(preloadedRelBundle.tabHeaders?.Confirmed || (preloadedRelBundle.jobsByTab?.Confirmed || []).length > 0);
-    hasPipeline = Boolean(preloadedRelBundle.tabHeaders?.Pipeline || (preloadedRelBundle.jobsByTab?.Pipeline || []).length > 0);
+  if (preloadedKiCtx && (skipJobsForOutgoingsSlice || preloadedRelBundle) && (isJobsOnlyMode || preloadedRelInputsBundle)) {
+    if (!skipJobsForOutgoingsSlice && preloadedRelBundle) {
+      hasConfirmed = Boolean(preloadedRelBundle.tabHeaders?.Confirmed || (preloadedRelBundle.jobsByTab?.Confirmed || []).length > 0);
+      hasPipeline = Boolean(preloadedRelBundle.tabHeaders?.Pipeline || (preloadedRelBundle.jobsByTab?.Pipeline || []).length > 0);
+    }
     if (!isJobsOnlyMode && preloadedRelInputsBundle) {
       hasSalaries = Boolean(preloadedRelInputsBundle.rollups?._salariesRollups);
       hasOutgoings = Boolean(preloadedRelInputsBundle.rollups?._outgoingsRollups);
       hasOutgNotes = hasOutgoings || Boolean(preloadedRelInputsBundle.tabBlueprints?.OutgNotes);
-      hasNBtoFind = Boolean(preloadedRelInputsBundle.nbRecord?.reconciled_rollups?._nbMeta);
+      hasNBtoFind = !isOutgoingsOnlyMode && Boolean(preloadedRelInputsBundle.nbRecord?.reconciled_rollups?._nbMeta);
     }
   } else {
     const sheetsClient = await ensureSheets();
@@ -675,7 +895,7 @@ export async function buildPortalKeyDataPayload({
       : Promise.resolve(null),
     preloadedRelBundle
       ? Promise.resolve(preloadedRelBundle)
-      : useRelationalJobReads
+      : !skipJobsForOutgoingsSlice && useRelationalJobReads
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: hasConfirmed, includePipeline: hasPipeline }).catch(() => null)
         : Promise.resolve(null),
     isJobsOnlyMode
@@ -1065,14 +1285,41 @@ export async function buildPortalKeyDataPayload({
   const allJobs = [...confirmedJobs, ...pipelineJobs];
 
   if (isJobsOnlyMode) {
-    const [jobsCrmTki, jobsCrmOverridesMap] = sbCtx?.clientId
+    const [jobsCrmTki, jobsCrmOverridesMap, jobsExtLinkingEnabled] = sbCtx?.clientId
       ? await Promise.all([
-          preloadedKiCtx?.tki ? Promise.resolve(preloadedKiCtx.tki) : loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+          preloadedKiCtx?.tki ? Promise.resolve(preloadedKiCtx.tki) : loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
           hasActiveCrmIntegration(crmTool)
             ? loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map())
             : Promise.resolve(new Map()),
+          isClientExternalSheetLinkingEnabled({
+            clientId: sbCtx.clientId,
+            clientName: sbCtx?.clientName || clientName,
+            clientSheetId: isGridRetired || sbCtx?.phase9CalcMode === "pure_relational" ? "" : clientSheetId,
+            sheets: sheets || null,
+          }).catch(() => Boolean(preloadedKiCtx?.externalSheetLinkingEnabled)),
         ])
-      : [null, new Map()];
+      : [null, new Map(), Boolean(preloadedKiCtx?.externalSheetLinkingEnabled)];
+    const jobsConfStaff = (confirmedJobs || []).map((j) => {
+      if (!j || typeof j !== "object") return j;
+      const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Confirmed:${j.rowNumber}`] || null;
+      if (!raw) return j;
+      const fl = {};
+      if (raw.revenue) fl.revenue = { ...raw.revenue };
+      if (raw.directCosts) fl.directCosts = { ...raw.directCosts };
+      return Object.keys(fl).length > 0 ? { ...j, _staffExternalSheetLinks: fl } : j;
+    });
+    const jobsPipeStaff = (pipelineJobs || []).map((j) => {
+      if (!j || typeof j !== "object") return j;
+      const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Pipeline:${j.rowNumber}`] || null;
+      if (!raw) return j;
+      const fl = {};
+      if (raw.revenue) fl.revenue = { ...raw.revenue };
+      if (raw.directCosts) fl.directCosts = { ...raw.directCosts };
+      return Object.keys(fl).length > 0 ? { ...j, _staffExternalSheetLinks: fl } : j;
+    });
+    const existingClientsPrecomputed = Array.from(
+      new Set([...jobsConfStaff, ...jobsPipeStaff].map((j) => String(j?.client || "").trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
     const jobsCrmFieldLocks = resolveCrmFieldLocksForClient({
       crmTool,
       crmDrives,
@@ -1119,6 +1366,10 @@ export async function buildPortalKeyDataPayload({
       _jobsOnlyV: 1,
       _cachedAt: new Date().toISOString(),
       clientMode: sbCtx?.clientMode || "sheet",
+      _staffClientMode: sbCtx?.clientMode || "sheet",
+      _staffExistingClients: existingClientsPrecomputed,
+      _staffCrmOverridesByCode: serializeCrmOverridesForClient(jobsCrmOverridesMap, { isPortal: false }),
+      externalSheetLinkingEnabled: Boolean(jobsExtLinkingEnabled),
       todayYmd,
       fyStartDate: rawFyStartDate || fyStartYmd,
       fyStartYmd,
@@ -1145,9 +1396,9 @@ export async function buildPortalKeyDataPayload({
       crmOverridesByCode: jobsCrmOverridesByCode,
       hasAccountingIntegration,
       jobs: {
-        all: allJobs,
-        confirmed: confirmedJobs,
-        pipeline: pipelineJobs,
+        all: [...jobsConfStaff, ...jobsPipeStaff],
+        confirmed: jobsConfStaff,
+        pipeline: jobsPipeStaff,
         totalRevenue: totalConfirmedRev,
         pipelineRevenue: totalPipelineRev,
         weightedPipelineRevenue: weightedPipeRev,
@@ -2058,7 +2309,10 @@ export async function buildPortalKeyDataPayload({
     try {
       let reconBundle = preloadedReconBundle;
       if (canUseSqlRecon && !reconBundle) {
-        reconBundle = await preloadClientRelationalReconBundle(sbCtx, { source: "db" }).catch(() => null);
+        reconBundle = await preloadClientRelationalReconBundle(sbCtx, {
+          source: "db",
+          periodsAndItemsOnly: forceReconMode !== "grid",
+        }).catch(() => null);
       }
       const useSqlReconData = Boolean(canUseSqlRecon && reconBundle);
       const reconTitlesSet = useSqlReconData
@@ -2617,15 +2871,55 @@ export async function buildPortalKeyDataPayload({
       .trim()
       .toLowerCase() !== "no";
 
+  const enrichStaffJobExtLinks_ = (list, tabTitle) => {
+    const byId = extLinksMap?.byJobId || {};
+    const byTabRow = extLinksMap?.byTabRow || {};
+    return (list || []).map((j) => {
+      if (!j || typeof j !== "object") return j;
+      const raw = (j.jobUuid && byId[j.jobUuid]) || byTabRow[`${tabTitle}:${j.rowNumber}`] || null;
+      if (!raw) return j;
+      const fullLinks = {};
+      if (raw.revenue) fullLinks.revenue = { ...raw.revenue };
+      if (raw.directCosts) fullLinks.directCosts = { ...raw.directCosts };
+      return Object.keys(fullLinks).length > 0 ? { ...j, _staffExternalSheetLinks: fullLinks } : j;
+    });
+  };
+  const confirmedJobsWithStaffLinks = enrichStaffJobExtLinks_(confirmedJobs, "Confirmed");
+  const pipelineJobsWithStaffLinks = enrichStaffJobExtLinks_(pipelineJobs, "Pipeline");
+  const existingClientsPrecomputed = Array.from(
+    new Set(
+      [...confirmedJobsWithStaffLinks, ...pipelineJobsWithStaffLinks]
+        .map((j) => String(j?.client || "").trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+  const extLinkingEnabledPromise = sbCtx?.clientId
+    ? isClientExternalSheetLinkingEnabled({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx?.clientName || clientName,
+        clientSheetId: isGridRetired || sbCtx?.phase9CalcMode === "pure_relational" ? "" : clientSheetId,
+        sheets: sheets || null,
+      }).catch(() => Boolean(preloadedKiCtx?.externalSheetLinkingEnabled))
+    : Promise.resolve(Boolean(preloadedKiCtx?.externalSheetLinkingEnabled));
+
   const crmSyncMetaPromise =
     sbCtx?.clientId && hasActiveCrmIntegration(crmTool)
       ? Promise.all([
-          loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+          preloadedKiCtx?.tki
+            ? Promise.resolve(preloadedKiCtx.tki)
+            : loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
           loadClientCrmOverrides(sbCtx.clientId).catch(() => new Map()),
         ])
       : Promise.resolve([null, new Map()]);
-  const [crmTki, crmOverridesMap] = await crmSyncMetaPromise;
-  const portalSalTki = crmTki || (sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null);
+  const [[crmTki, crmOverridesMap], extLinkingEnabledPrecomputed] = await Promise.all([
+    crmSyncMetaPromise,
+    extLinkingEnabledPromise,
+  ]);
+  const staffCrmOverridesByCode = serializeCrmOverridesForClient(crmOverridesMap, { isPortal: false });
+  const portalSalTki =
+    crmTki ||
+    preloadedKiCtx?.tki ||
+    (sbCtx?.clientId ? await loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null) : null);
   const rawLiveSalRules = Array.isArray(relInputsBundle?.nbRecord?.salaries_rollups?.salaryIncreaseRules)
     ? relInputsBundle.nbRecord.salaries_rollups.salaryIncreaseRules
     : [];
@@ -2714,12 +3008,16 @@ export async function buildPortalKeyDataPayload({
     _scenCommV: 3,
     _cachedAt: new Date().toISOString(),
     showExpansionBreakdowns,
+    externalSheetLinkingEnabled: Boolean(extLinkingEnabledPrecomputed),
+    _staffClientMode: sbCtx?.clientMode || "sheet",
+    _staffExistingClients: existingClientsPrecomputed,
+    _staffCrmOverridesByCode: staffCrmOverridesByCode,
     taxMeta: fallbackTaxMeta,
     outgoingsMeta,
     jobs: {
-      all: allJobs,
-      confirmed: confirmedJobs,
-      pipeline: pipelineJobs,
+      all: [...confirmedJobsWithStaffLinks, ...pipelineJobsWithStaffLinks],
+      confirmed: confirmedJobsWithStaffLinks,
+      pipeline: pipelineJobsWithStaffLinks,
       totalRevenue: totalConfirmedRevenue,
       pipelineRevenue: totalPipelineRevenue,
       weightedPipelineRevenue,
@@ -2857,23 +3155,24 @@ export async function buildPortalKeyDataPayload({
     },
   };
 
-  const canLoadSeries = Boolean(
-    (useRelationalInputReads || useRelFinReads) &&
-      sbCtx?.clientId &&
-      (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))
-  );
-  const series = canLoadSeries
-    ? await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true, bypassCache }).catch(() => null)
-    : null;
+  const series = await earlySeriesPromise;
 
+  // Also ensure `OutgoingsView` / `ExpensesView` / `NBToFindView` use slim slices when full key-data isn't cached
+  const commEnabledForOutgoings =
+    preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled !== false &&
+    Boolean(preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled);
   const rawCommCfgEnabled =
     portalSalTki?.key_info_extra?.commissions?.enabled ??
     preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled ??
     series?.tenantKeyInfo?.key_info_extra?.commissions?.enabled;
+  const shouldLoadCommExpDetails =
+    rawCommCfgEnabled !== false &&
+    sbCtx?.clientId &&
+    (!isOutgoingsOnlyMode || commEnabledForOutgoings);
   const [scenarioCommissions, commissionExpenseDetails] =
-    rawCommCfgEnabled !== false && sbCtx?.clientId
+    shouldLoadCommExpDetails
       ? await Promise.all([
-          pipelineJobs.length > 0
+          !isOutgoingsOnlyMode && pipelineJobs.length > 0
             ? buildPortalScenarioCommissionsModel({
                 clientId: sbCtx.clientId,
                 clientName: sbCtx.clientName || clientName,
@@ -2903,19 +3202,43 @@ export async function buildPortalKeyDataPayload({
         pj.commissionSummary = sum;
       }
     }
+    for (const pj of pipelineJobsWithStaffLinks) {
+      const sum = scenarioCommissions.byJob[String(pj.id)]?.summary;
+      if (sum && sum.agreementCount > 0) {
+        pj.commissionSummary = sum;
+      }
+    }
   }
   keyDataPayload.scenarioCommissions = scenarioCommissions;
   if (keyDataPayload.outgoings && commissionExpenseDetails) {
     keyDataPayload.outgoings.commissionExpenseDetails = commissionExpenseDetails;
   }
 
-  if (series) {
-    return extendPortalKeyDataFromSeries(series, keyDataPayload, {
-      currencySymbol,
-      thousandsSeparator,
-      isSenior: false,
-    });
+  const finalPayload = series
+    ? extendPortalKeyDataFromSeries(series, keyDataPayload, {
+        currencySymbol,
+        thousandsSeparator,
+        isSenior: false,
+      })
+    : keyDataPayload;
+
+  if (isOutgoingsOnlyMode) {
+    const {
+      jobs: _omittedJobs,
+      salaries: _omittedSal,
+      nbtofind: _omittedNb,
+      scenarioCommissions: _omittedScenComm,
+      _staffExistingClients: _omittedEc,
+      ...outgoingsSlice
+    } = finalPayload;
+    return {
+      ...outgoingsSlice,
+      _sliceType: "outgoings",
+      jobs: null,
+      salaries: null,
+      nbtofind: null,
+    };
   }
 
-  return keyDataPayload;
+  return finalPayload;
 }

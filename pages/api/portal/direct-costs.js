@@ -5,6 +5,7 @@ import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { buildPortalDirectCostsPayload } from "../../../services/portalDirectCostsService.js";
+import { compactPortalDirectCostsForWire } from "../../../utils/portalPayloadCompact.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const DIRECT_COSTS_CACHE_TTL_SECS = 60;
@@ -92,6 +93,7 @@ export default async function handler(req, res) {
     const responseData = canManageIgnored
       ? result.data
       : { ...result.data, ignoredItems: [] };
+    const omitJobsById = req.query.omitJobsMap === "1" || req.body?.omitJobsMap === true;
 
     return res.status(200).json({
       success: true,
@@ -100,7 +102,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: responseData,
+      data: compactPortalDirectCostsForWire(responseData, { omitJobsById }),
       cachedAt: result.cachedAt,
     });
   } catch (err) {

@@ -571,7 +571,7 @@ export async function buildPortalDirectCostsPayload({
   if (sbCtx?.clientId) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes] = await Promise.all([
-      loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
+      loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
         : Promise.resolve(null),

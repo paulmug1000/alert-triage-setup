@@ -7,6 +7,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 
 export const parseSheetDate = (dStr) => {
   if (!dStr) return null;
@@ -59,17 +60,16 @@ export const parseSheetDate = (dStr) => {
 };
 
 function unwrapPortalKeyData(payload) {
-  if (
+  const unwrapped =
     payload &&
     typeof payload === "object" &&
     payload.data &&
     typeof payload.data === "object" &&
     !payload.salaries &&
     !payload.outgoings
-  ) {
-    return payload.data;
-  }
-  return payload;
+      ? payload.data
+      : payload;
+  return hydratePortalKeyDataPayload(unwrapped);
 }
 
 /**

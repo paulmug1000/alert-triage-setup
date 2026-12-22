@@ -11,7 +11,7 @@ import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from
 import BudgetPlannedBonusesModal from "./BudgetPlannedBonusesModal";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
 import ImportBudgetSpreadsheetModal from "./ImportBudgetSpreadsheetModal";
-import PortalMobileDrawer from "../portal/PortalMobileDrawer";
+import { PortalMobileDrawer } from "../portal/PortalMobileDrawer";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { scrollGridCellIntoView } from "../../utils/spreadsheetNav";
 import { parseFiniteTargetNumber } from "../../utils/clientTargetsHelper";

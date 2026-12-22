@@ -473,10 +473,21 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
       let cashTaxRows = [];
       let usedRel = false;
 
+      let taxBillsPromise = null;
+      let bankBdPromise = null;
+      let kiCtx = null;
+
       if (useRelReads && sbCtx?.clientId) {
+        taxBillsPromise = loadClientTaxBillsSchedule({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName || clientName || "",
+          clientSheetId: cleanClientId,
+          bypassSeriesCache: Boolean(bypassCache),
+        }).catch(() => null);
+        bankBdPromise = getClientCashBankBreakdowns(sbCtx.clientName || clientName || "").catch(() => null);
         const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["VAT", "Performance", "Cash"]);
         if ((tabs.VAT && tabs.Performance) || isPureRel) {
-          const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+          kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
           usedRel = true;
           if (tabs.Cash) {
             cashHdrRow = sliceFinancialTabValues(tabs.Cash, "Cash", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 36, formatted: true })[0] || [];
@@ -489,7 +500,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             ? sliceFinancialTabValues(tabs.VAT, "VAT", { startRow0: 3, endRow0: 28, startCol0: 6, endCol0: 49, formatted: false })
             : [];
           if (isPureRel && (!formattedRows[0] || !formattedRows[0].slice(6).some((v) => String(v || "").trim()))) {
-            const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            const tki = kiCtx?.tki || (await loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null));
             const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
             if (fyMonths.length > 0) {
               while (formattedRows.length < 29) formattedRows.push([]);
@@ -799,14 +810,17 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
 
       const [taxBillsData, tkiForPot, bankBd] = sbCtx?.clientId
         ? await Promise.all([
-            loadClientTaxBillsSchedule({
-              clientId: sbCtx.clientId,
-              clientName: sbCtx.clientName || clientName || "",
-              clientSheetId: cleanClientId,
-              bypassSeriesCache: Boolean(bypassCache),
-            }).catch(() => null),
-            loadTenantKeyInfo(sbCtx.clientId, { bypassCache: Boolean(bypassCache) }).catch(() => null),
-            getClientCashBankBreakdowns(sbCtx.clientName || clientName || "").catch(() => null),
+            taxBillsPromise ||
+              loadClientTaxBillsSchedule({
+                clientId: sbCtx.clientId,
+                clientName: sbCtx.clientName || clientName || "",
+                clientSheetId: cleanClientId,
+                bypassSeriesCache: Boolean(bypassCache),
+              }).catch(() => null),
+            kiCtx?.tki
+              ? Promise.resolve(kiCtx.tki)
+              : loadTenantKeyInfo(sbCtx.clientId, { bypassCache: Boolean(bypassCache), includeConnectorState: false }).catch(() => null),
+            bankBdPromise || getClientCashBankBreakdowns(sbCtx.clientName || clientName || "").catch(() => null),
           ])
         : [null, null, null];
 

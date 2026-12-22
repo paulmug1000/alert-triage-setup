@@ -84,15 +84,25 @@ export async function fetchPaginatedCashAdjustments(clientId) {
  */
 export async function loadRelationalKeyInfoContext(
   sbCtx,
-  { preloadedFinBundle = null, bypassCache = false } = {}
+  {
+    preloadedFinBundle = null,
+    bypassCache = false,
+    includeTabMeta = false,
+    includeConnectorState = false,
+  } = {}
 ) {
   if (!sbCtx?.clientId) return null;
 
-  const [tki, finBundle] = await Promise.all([
-    loadTenantKeyInfo(sbCtx.clientId, { bypassCache }).catch(() => null),
+  const [tki, finBundle, tabMetaOnly] = await Promise.all([
+    loadTenantKeyInfo(sbCtx.clientId, { bypassCache, includeConnectorState }).catch(() => null),
     preloadedFinBundle
       ? Promise.resolve(preloadedFinBundle)
-      : preloadClientRelationalFinancialsBundle(sbCtx, { source: "db", includeFormulas: false }).catch(() => null),
+      : Promise.resolve(null),
+    !preloadedFinBundle && includeTabMeta
+      ? import("./relationalFinancialsService.js")
+          .then(({ loadTenantFinancialTabMeta }) => loadTenantFinancialTabMeta(sbCtx))
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const revenueFocus = String(tki?.revenue_or_income_mode || "Revenue").trim();
@@ -184,7 +194,7 @@ export async function loadRelationalKeyInfoContext(
   return {
     tki,
     finBundle,
-    tabMeta: finBundle?.config?.tab_meta || {},
+    tabMeta: finBundle?.config?.tab_meta || tabMetaOnly?.tab_meta || {},
     version: String(tki?.key_info_extra?.templateVersion || "").trim(),
     revenueFocus,
     directCostsMode,

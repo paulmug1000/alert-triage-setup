@@ -1134,7 +1134,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
     bypassCache: Boolean(bypassCache),
     minBypassAgeMs: options?.minBypassAgeMs || 0,
     l1TtlSecs: 120,
-    redisTtlSecs: 3600,
+    redisTtlSecs: 86400,
     isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses) && Array.isArray(p.unnamedExpenses)),
     fetchFreshFn,
   });

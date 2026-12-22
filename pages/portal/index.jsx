@@ -28,6 +28,11 @@ import {
   ALL_VIEW_STATE_PARAM_KEYS,
 } from "../../utils/portalUrlState";
 import {
+  hydratePortalKeyDataPayload,
+  hydratePortalInvoicesPayload,
+  hydratePortalDirectCostsPayload,
+} from "../../utils/portalPayloadCompact";
+import {
   broadcastClientDataChanged,
   subscribeClientDataChanged,
   doesSyncEventMatchClient,
@@ -1070,9 +1075,10 @@ export default function PortalPage({
       if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== keyDataReqSeqRef.current) return;
       if (data.success && data.data) {
-        setKeyData(data.data);
+        const hydratedKd = { ...hydratePortalKeyDataPayload(data.data), _clientId: client.clientId };
+        setKeyData(hydratedKd);
         if (!activeViewAsClientUser && typeof setCachedClientData === "function") {
-          setCachedClientData(client.clientId, "portal_key_data", data.data);
+          setCachedClientData(client.clientId, "portal_key_data", hydratedKd);
         }
         if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
           datasetFetchedAtRef.current.keyData = 0;
@@ -1203,7 +1209,13 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
-      const url = `/api/portal/invoices?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const kd = dataStateRef.current?.keyData;
+      const kdMatchesClient = Boolean(kd && kd._clientId === client.clientId && kd.jobs);
+      const fallbackJobs = kdMatchesClient
+        ? [...(kd.jobs.confirmed || []), ...(kd.jobs.pipeline || [])]
+        : null;
+      const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
+      const url = `/api/portal/invoices?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${omitMap ? "&omitJobsMap=1" : ""}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -1215,9 +1227,10 @@ export default function PortalPage({
       if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== invoicesReqSeqRef.current) return;
       if (data.success && data.data) {
-        setInvoicesData(data.data);
+        const hydratedInv = hydratePortalInvoicesPayload(data.data, { fallbackJobs });
+        setInvoicesData(hydratedInv);
         if (!activeViewAsClientUser && typeof setCachedClientData === "function") {
-          setCachedClientData(client.clientId, "portal_invoices", data.data);
+          setCachedClientData(client.clientId, "portal_invoices", hydratedInv);
         }
         if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
           datasetFetchedAtRef.current.invoices = 0;
@@ -1304,7 +1317,13 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PORTAL_KEYDATA_TIMEOUT_MS);
     try {
-      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const kd = dataStateRef.current?.keyData;
+      const kdMatchesClient = Boolean(kd && kd._clientId === client.clientId && kd.jobs);
+      const fallbackJobs = kdMatchesClient
+        ? [...(kd.jobs.confirmed || []), ...(kd.jobs.pipeline || [])]
+        : null;
+      const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
+      const url = `/api/portal/direct-costs?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${omitMap ? "&omitJobsMap=1" : ""}${bypassCache ? `&bypassCache=true${options.allowCoalesce ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -1316,9 +1335,10 @@ export default function PortalPage({
       if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== directCostsReqSeqRef.current) return;
       if (data.success && data.data) {
-        setDirectCostsData(data.data);
+        const hydratedDc = hydratePortalDirectCostsPayload(data.data, { fallbackJobs });
+        setDirectCostsData(hydratedDc);
         if (!activeViewAsClientUser && typeof setCachedClientData === "function") {
-          setCachedClientData(client.clientId, "portal_direct_costs", data.data);
+          setCachedClientData(client.clientId, "portal_direct_costs", hydratedDc);
         }
         if (data.staleRevalidating && !bypassCache && !options.isSwrFollowUp) {
           datasetFetchedAtRef.current.directCosts = 0;

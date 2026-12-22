@@ -375,6 +375,11 @@ export default async function handler(req, res) {
           maxConcurrency: 3,
         });
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
+        if ((syncDispatchRes?.dispatched || 0) > 0) {
+          await warmAllClientsPortalHomeCache({ maxClientsPerRun: 25, minStaleAgeMs: 60 * 1000 }).catch((wErr) => {
+            console.warn("CRON (isolated master sync): Home cache re-warm warning:", wErr?.message || wErr);
+          });
+        }
       } catch (syncErr) {
         console.error("❌ CRON (isolated master sync) failed:", syncErr.message);
       } finally {
@@ -403,6 +408,11 @@ export default async function handler(req, res) {
         const bridgeRes = await runScheduledSheetBridgeSweep();
         if (bridgeRes?.checked > 0) {
           console.log(`CRON (isolated): Checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+        }
+        if ((bridgeRes?.synced || 0) > 0) {
+          await warmAllClientsPortalHomeCache({ maxClientsPerRun: 25, minStaleAgeMs: 60 * 1000 }).catch((wErr) => {
+            console.warn("CRON (isolated sheet bridge): Home cache re-warm warning:", wErr?.message || wErr);
+          });
         }
       } catch (bridgeErr) {
         console.warn("⚠️ CRON (isolated sheet bridge) warning:", bridgeErr.message);

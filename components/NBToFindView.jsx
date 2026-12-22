@@ -7,9 +7,10 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 
 function unwrapPortalKeyData(payload) {
-  if (
+  const unwrapped =
     payload &&
     typeof payload === "object" &&
     payload.data &&
@@ -17,10 +18,9 @@ function unwrapPortalKeyData(payload) {
     !payload.nbtofind &&
     !payload.outgoings &&
     !payload.salaries
-  ) {
-    return payload.data;
-  }
-  return payload;
+      ? payload.data
+      : payload;
+  return hydratePortalKeyDataPayload(unwrapped);
 }
 
 /**
@@ -195,20 +195,31 @@ export default function NBToFindView({
         if (bypass && !isReadOnly) params.set("bypassCache", "true");
         const qStr = params.toString();
 
-        const fetchKd = () => fetch(`/api/portal/key-data?${qStr}`).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
+        const sliceParams = new URLSearchParams(params);
+        sliceParams.set("type", "nbtofind");
+        const sliceQStr = sliceParams.toString();
+
+        const cachedSliceNb = !bypass ? unwrapPortalKeyData(getCachedClientData(cid, "portal_key_nbtofind")?.data) : null;
+        const fetchKd = () => fetch(`/api/portal/key-data?${sliceQStr}`).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
         const [kdWrap, nbRes] = await Promise.all([
           postPrefetchKey?.nbtofind
             ? Promise.resolve({ ok: true, json: { success: true, data: postPrefetchKey } })
-            : !bypass && typeof safeFetchOnce === "function"
-              ? safeFetchOnce(`portal_key_${cid}`, fetchKd, !silent, { clientId: cid, dataType: "portal_key_data" })
-              : fetchKd(),
+            : cachedSliceNb?.nbtofind
+              ? Promise.resolve({ ok: true, json: { success: true, data: cachedSliceNb } })
+              : !bypass && typeof safeFetchOnce === "function"
+                ? safeFetchOnce(`portal_key_nbtofind_${cid}`, fetchKd, !silent, { clientId: cid, dataType: "portal_key_nbtofind" })
+                : fetchKd(),
           postPrefetchNb?.sections?.confirmedAndPipeline
             ? Promise.resolve(null)
             : fetch(`/api/portal/nbtofind?${qStr}`),
         ]);
         const kdJson = kdWrap?.json || kdWrap;
         const nbJson = nbRes ? await nbRes.json().catch(() => ({})) : postPrefetchNb;
-        const kdPayload = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data || kdJson);
+        const kdPayload = unwrapPortalKeyData(
+          getCachedClientData(cid, "portal_key_data")?.data ||
+          getCachedClientData(cid, "portal_key_nbtofind")?.data ||
+          kdJson
+        );
         if (kdWrap?.ok === false || kdJson?.success === false) {
           throw new Error(kdJson?.error || "Failed to fetch new business key data.");
         }
@@ -216,7 +227,7 @@ export default function NBToFindView({
           throw new Error(nbJson?.error || "Failed to fetch new business to find data.");
         }
         if (kdPayload?.nbtofind) {
-          setCachedClientData(cid, "portal_key_data", kdPayload, fetchEpoch);
+          setCachedClientData(cid, "portal_key_nbtofind", kdPayload, fetchEpoch);
         }
         setCachedClientData(cid, "nbtofind", nbJson, fetchEpoch);
         if (activeClientIdRef.current === cid && reqSeq === fetchReqSeqRef.current) {
@@ -248,8 +259,11 @@ export default function NBToFindView({
       return;
     }
     if (!cid) return;
-    const cachedKd = getCachedClientData(cid, "portal_key_data");
-    const cachedKdPayload = unwrapPortalKeyData(cachedKd?.data);
+    const cachedKdFull = getCachedClientData(cid, "portal_key_data");
+    const cachedKdFullPayload = unwrapPortalKeyData(cachedKdFull?.data);
+    const cachedKdSlice = !cachedKdFullPayload?.nbtofind ? getCachedClientData(cid, "portal_key_nbtofind") : null;
+    const cachedKd = cachedKdFullPayload?.nbtofind ? cachedKdFull : cachedKdSlice;
+    const cachedKdPayload = cachedKdFullPayload?.nbtofind ? cachedKdFullPayload : unwrapPortalKeyData(cachedKdSlice?.data);
     const cachedNb = getCachedClientData(cid, "nbtofind");
     const hasNb = Boolean(cachedNb?.data?.sections?.confirmedAndPipeline);
     if (cachedKdPayload?.nbtofind) setKeyData(cachedKdPayload);
@@ -257,7 +271,7 @@ export default function NBToFindView({
     if (cachedKdPayload?.nbtofind && hasNb) {
       setLoading(false);
       setError(null);
-      if (cachedKd.isStale || cachedNb.isStale) fetchNBData(selectedClient, true, false);
+      if (cachedKd?.isStale || cachedNb?.isStale) fetchNBData(selectedClient, true, false);
     } else {
       if (!hasNb) setNbData(null);
       fetchNBData(selectedClient, false, false);
@@ -276,6 +290,7 @@ export default function NBToFindView({
     if (cid) {
       invalidateCachedClientData?.(cid, [
         "portal_key_data",
+        "portal_key_nbtofind",
         "nbtofind",
         "budget",
         "views",

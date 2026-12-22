@@ -6,14 +6,14 @@ import path from "node:path";
 const ROOT = process.cwd();
 const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-test("Cat193.1: Portal BudgetView wrapper delegates cleanly to unified BudgetView", () => {
+test("Cat194.1: Portal BudgetView wrapper delegates cleanly to unified BudgetView", () => {
   const wrapperSrc = readRel("components/portal/BudgetView.jsx");
-  assert.match(wrapperSrc, /import UnifiedBudgetView from "\.\.\/BudgetView"/);
+  assert.match(wrapperSrc, /import BudgetViewBase from "\.\.\/BudgetView"/);
   assert.match(wrapperSrc, /surface="portal"/);
   assert.ok(wrapperSrc.split(/\r?\n/).length < 100, "Portal wrapper should remain thin (<100 lines)");
 });
 
-test("Cat193.2: Unified BudgetView handles dynamic title and strict client-user API isolation", () => {
+test("Cat194.2: Unified BudgetView handles dynamic title and strict client-user API isolation", () => {
   const src = readRel("components/BudgetView.jsx");
   assert.match(src, /const pageTitle = canManageBudget \? "Budget" : "Budget overview";/);
   assert.match(src, /if \(!canManageBudget\) return;/);
@@ -27,7 +27,7 @@ test("Cat193.2: Unified BudgetView handles dynamic title and strict client-user 
   assert.equal(src.includes("⚠️"), false, "BudgetView must not use decorative warning emojis");
 });
 
-test("Cat193.3: PMA Views menu removes budgetOverview and triage redirects legacy deep links", () => {
+test("Cat194.3: PMA Views menu removes budgetOverview and triage redirects legacy deep links", () => {
   const navSrc = readRel("components/NavShell.jsx");
   const viewsSrc = readRel("components/ViewsScreen.jsx");
   const titleSrc = readRel("utils/pmaPageTitle.js");
@@ -42,7 +42,7 @@ test("Cat193.3: PMA Views menu removes budgetOverview and triage redirects legac
   assert.match(triageSrc, /activeNav\s*=\s*"budget"|setActiveNav\("budget"\)/);
 });
 
-test("Cat193.4: Portal page wires unified authoring props and role-gated hidden budgets", () => {
+test("Cat194.4: Portal page wires unified authoring props and role-gated hidden budgets", () => {
   const portalSrc = readRel("pages/portal/index.jsx");
   assert.match(portalSrc, /const clientHasBudgetFlag = payload \? Boolean\(payload\.clientInfo\?\.hasBudget \?\? payload\.hasBudget\) : true;/);
   assert.match(portalSrc, /const hasBudget = Boolean\(isAdminOrManager \|\| clientHasBudgetFlag\);/);
@@ -54,7 +54,7 @@ test("Cat193.4: Portal page wires unified authoring props and role-gated hidden 
   assert.match(portalSrc, /tab:\s*"budget"/);
 });
 
-test("Cat193.5: Unified Budget and all modals implement mobile portrait UX without 16px overrides", () => {
+test("Cat194.5: Unified Budget and all modals implement mobile portrait UX without 16px overrides", () => {
   const budgetSrc = readRel("components/BudgetView.jsx");
   const assumptionsSrc = readRel("components/budget/BudgetAssumptionsBar.jsx");
   const lowerSrc = readRel("components/budget/BudgetLowerSectionsAndModals.jsx");

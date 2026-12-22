@@ -456,61 +456,22 @@ export async function fetchPaginatedMetricSeriesByScopes(
     return Array.isArray(data) ? data : [];
   };
 
-  const countResults = await Promise.all(
-    cleanScopes.map(async (scope) => {
-      // bounded-select-ok: head count query
-      let cq = supabase
-        .from("pulse_metric_series")
-        .select("id", { count: "exact", head: true })
-        .eq("client_id", clientId)
-        .eq("scenario_id", scenarioId)
-        .eq("statement_scope", scope);
-      if (typeof extraFilterFn === "function") cq = extraFilterFn(cq, scope);
-      const { count, error } = await cq;
-      if (error) throw new Error(`pulse_metric_series count failed: ${error.message}`);
-      return { scope, count };
-    })
-  );
-
   const scopeBuckets = new Map();
-  const tasks = [];
-  for (const { scope, count } of countResults) {
-    if (count === null || count === undefined) {
-      tasks.push(async () => {
-        const seqRows = [];
-        for (let from = 0; ; from += PAGE_SIZE) {
-          const page = await fetchScopePage_(scope, from);
-          if (page.length === 0) break;
-          seqRows.push(...page);
-          if (page.length < PAGE_SIZE) break;
-        }
-        scopeBuckets.set(scope, [seqRows]);
-      });
-      continue;
+  const tasks = cleanScopes.map((scope) => async () => {
+    const firstPage = await fetchScopePage_(scope, 0);
+    if (firstPage.length < PAGE_SIZE) {
+      scopeBuckets.set(scope, [firstPage]);
+      return;
     }
-    const numericCount = Number(count) || 0;
-    if (numericCount <= 0) {
-      scopeBuckets.set(scope, []);
-      continue;
+    const pages = [firstPage];
+    for (let from = PAGE_SIZE; ; from += PAGE_SIZE) {
+      const page = await fetchScopePage_(scope, from);
+      if (page.length === 0) break;
+      pages.push(page);
+      if (page.length < PAGE_SIZE) break;
     }
-    const pageCount = Math.ceil(numericCount / PAGE_SIZE);
-    const pages = new Array(pageCount);
     scopeBuckets.set(scope, pages);
-    for (let pageIdx = 0; pageIdx < pageCount; pageIdx++) {
-      tasks.push(async () => {
-        const rows = await fetchScopePage_(scope, pageIdx * PAGE_SIZE);
-        pages[pageIdx] = rows;
-        if (pageIdx === pageCount - 1 && rows.length === PAGE_SIZE) {
-          for (let from = pageCount * PAGE_SIZE; ; from += PAGE_SIZE) {
-            const tail = await fetchScopePage_(scope, from);
-            if (tail.length === 0) break;
-            pages.push(tail);
-            if (tail.length < PAGE_SIZE) break;
-          }
-        }
-      });
-    }
-  }
+  });
 
   if (tasks.length > 0) {
     const workerCount = Math.max(1, Math.min(Math.max(1, Number(concurrency) || 8), tasks.length));

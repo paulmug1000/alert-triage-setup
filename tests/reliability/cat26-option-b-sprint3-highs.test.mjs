@@ -179,7 +179,7 @@ test("FE-P-H1 & FE-P-H3 (Budget & Variance views): pass isSenior, display '—' 
   const portalIdx = readRel("pages/portal/index.jsx");
   assert.ok(portalIdx.includes("isSenior={isSeniorRestricted}"), "portal/index.jsx passes isSenior");
 
-  const budView = readRel("components/portal/BudgetView.jsx");
+  const budView = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
   assert.ok(budView.includes("isStaffRedacted") && budView.includes("isSenior = false"), "Portal BudgetView checks isStaffRedacted");
   assert.ok(budView.includes('r.isRedacted ? "—"') || budView.includes('if (r.isRedacted)'), "Portal BudgetView renders/exports '—'");
 

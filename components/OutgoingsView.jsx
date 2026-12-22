@@ -11,28 +11,29 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { hydratePortalKeyDataPayload, hydratePortalDirectCostsPayload } from "../utils/portalPayloadCompact";
 
 function unwrapPortalKeyData(payload) {
-  if (
+  const unwrapped =
     payload &&
     typeof payload === "object" &&
     payload.data &&
     typeof payload.data === "object" &&
     !payload.outgoings &&
     !payload.salaries
-  ) {
-    return payload.data;
-  }
-  return payload;
+      ? payload.data
+      : payload;
+  return hydratePortalKeyDataPayload(unwrapped);
 }
 
-function unwrapPortalDirectCosts(payload) {
+function unwrapPortalDirectCosts(payload, fallbackJobs = null) {
   if (!payload || typeof payload !== "object") return null;
-  if (Array.isArray(payload.items)) return payload;
-  if (payload.data && typeof payload.data === "object" && Array.isArray(payload.data.items)) {
-    return payload.data;
-  }
-  return payload;
+  const unwrapped = Array.isArray(payload.items)
+    ? payload
+    : payload.data && typeof payload.data === "object" && Array.isArray(payload.data.items)
+      ? payload.data
+      : payload;
+  return hydratePortalDirectCostsPayload(unwrapped, { fallbackJobs });
 }
 
 /**
@@ -66,6 +67,7 @@ export default function OutgoingsView({
     getCachedClientData,
     setCachedClientData,
     invalidateCachedClientData,
+    getInFlightPrefetch,
     safeFetchOnce,
     pauseBackgroundPreload,
     resumeBackgroundPreload,
@@ -221,13 +223,22 @@ export default function OutgoingsView({
       const reqEpoch = getCacheEpoch ? getCacheEpoch(cid) : 0;
 
       if (!bypassCache) {
-        const cached = getCachedClientData?.(cid, "portal_key_data");
-        const unwrapped = unwrapPortalKeyData(cached?.data);
-        if (unwrapped) {
-          setKeyDataState({ cid, data: unwrapped });
+        const cachedFull = getCachedClientData?.(cid, "portal_key_data");
+        const unwrappedFull = unwrapPortalKeyData(cachedFull?.data);
+        if (unwrappedFull?.outgoings) {
+          setKeyDataState({ cid, data: unwrappedFull });
           setKeyError(null);
-          if (!cached.isStale) return;
+          if (!cachedFull.isStale) return;
           silent = true;
+        } else {
+          const cachedSlice = getCachedClientData?.(cid, "portal_key_outgoings");
+          const unwrappedSlice = unwrapPortalKeyData(cachedSlice?.data);
+          if (unwrappedSlice?.outgoings) {
+            setKeyDataState({ cid, data: unwrappedSlice });
+            setKeyError(null);
+            if (!cachedSlice.isStale) return;
+            silent = true;
+          }
         }
       }
 
@@ -237,7 +248,7 @@ export default function OutgoingsView({
       }
 
       const doNetworkFetch = async () => {
-        const q = new URLSearchParams({ clientId: cid });
+        const q = new URLSearchParams({ clientId: cid, type: "outgoings" });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (bypassCache) q.set("refresh", "1");
         const res = await fetch(`/api/portal/key-data?${q.toString()}`);
@@ -247,7 +258,7 @@ export default function OutgoingsView({
           throw new Error(json?.error || "Failed to load contractors data.");
         }
         if ((getCacheEpoch ? getCacheEpoch(cid) : 0) === reqEpoch) {
-          setCachedClientData?.(cid, "portal_key_data", payload);
+          setCachedClientData?.(cid, "portal_key_outgoings", payload);
         }
         return payload;
       };
@@ -255,12 +266,20 @@ export default function OutgoingsView({
       const shouldPauseManual = !silent && (bypassCache || typeof safeFetchOnce !== "function");
       if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
+        const hasFullInFlight =
+          !bypassCache && typeof getInFlightPrefetch === "function" && Boolean(getInFlightPrefetch(`portal_key_${cid}`));
         const rawRes =
           !bypassCache && typeof safeFetchOnce === "function"
-            ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+            ? hasFullInFlight
+              ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+              : await safeFetchOnce(`portal_key_outgoings_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_outgoings" })
             : await doNetworkFetch();
         if (seq !== keyFetchSeqRef.current) return;
-        const payload = unwrapPortalKeyData(getCachedClientData?.(cid, "portal_key_data")?.data || rawRes);
+        const payload = unwrapPortalKeyData(
+          getCachedClientData?.(cid, "portal_key_data")?.data ||
+          getCachedClientData?.(cid, "portal_key_outgoings")?.data ||
+          rawRes
+        );
         if (!payload) {
           throw new Error("Failed to load contractors data.");
         }
@@ -279,7 +298,7 @@ export default function OutgoingsView({
         }
       }
     },
-    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
+    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
   );
 
   const fetchDirectCosts = useCallback(
@@ -306,12 +325,18 @@ export default function OutgoingsView({
       }
 
       const doNetworkFetch = async () => {
+        const cachedKd = getCachedClientData?.(cid, "portal_key_data")?.data || getCachedClientData?.(cid, "jobs_All")?.data;
+        const fallbackJobs = cachedKd?.jobs
+          ? [...(cachedKd.jobs.confirmed || []), ...(cachedKd.jobs.pipeline || [])]
+          : null;
+        const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
+        if (omitMap) q.set("omitJobsMap", "1");
         if (bypassCache) q.set("refresh", "1");
         const res = await fetch(`/api/portal/direct-costs?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
-        const payload = unwrapPortalDirectCosts(json);
+        const payload = unwrapPortalDirectCosts(json, fallbackJobs);
         if (!res.ok || !payload || json?.success === false) {
           throw new Error(json?.error || "Failed to load direct costs data.");
         }

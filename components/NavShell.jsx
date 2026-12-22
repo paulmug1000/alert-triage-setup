@@ -63,8 +63,25 @@ const GLOBAL_STYLES = `
     font-family: var(--font-pulse-sans);
   }
   @media (max-width: 768px) {
-    .pma-page-container {
-      padding: 16px 16px 48px !important;
+    .pma-page-container,
+    .pma-salaries-page-container,
+    .pma-expenses-page-container,
+    .pma-commissions-page-container,
+    .pma-cash-page-container,
+    .pma-taxes-page-container {
+      padding: 12px 12px 88px !important;
+    }
+    .pma-host-header-card {
+      padding: 10px 12px !important;
+      gap: 8px 10px !important;
+      margin-bottom: 12px !important;
+    }
+    .pma-host-header-card h1 {
+      font-size: 17px !important;
+      line-height: 1.2 !important;
+    }
+    .pma-desktop-only-header-btn {
+      display: none !important;
     }
   }
   @media (max-width: 640px) {

@@ -442,8 +442,8 @@ export function AppGlobalsProvider({ children }) {
     }
   }, [resolveClientCacheKey]);
 
-  // ── BOUNDED-CONCURRENCY BACKGROUND QUEUE RUNNER (MAX 2, 180MS GAP) ─────────
-  const MAX_BG_CONCURRENCY = 2;
+  // ── SEQUENTIAL BACKGROUND QUEUE RUNNER (MAX 1, 350MS GAP) ───────────────────
+  const MAX_BG_CONCURRENCY = 1;
 
   const runNextQueueTask = useCallback(() => {
     if (isPortalSurfacePath()) {
@@ -489,6 +489,12 @@ export function AppGlobalsProvider({ children }) {
         const cached = getCachedClientData(task.clientId, task.dataType);
         if (cached && !cached.isStale) return false;
       }
+      if (task.dataType === "jobs_All") {
+        const fullKey = getCachedClientData(task.clientId, "portal_key_data");
+        if ((fullKey && !fullKey.isStale) || inFlightPrefetchesRef.current.has(`portal_key_${task.clientId}`)) {
+          return false;
+        }
+      }
       if (inFlightPrefetchesRef.current.has(task.key)) return false;
 
       activeBgCountRef.current += 1;
@@ -503,7 +509,7 @@ export function AppGlobalsProvider({ children }) {
           activeBgCountRef.current = Math.max(0, activeBgCountRef.current - 1);
           if (queueRef.current.length > 0 && activeClientIdRef.current && activeBgCountRef.current < MAX_BG_CONCURRENCY) {
             if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
-            const delayMs = activeClientIdRef.current === currentClientId ? 180 : 50;
+            const delayMs = activeClientIdRef.current === currentClientId ? 350 : 50;
             queueTimerRef.current = setTimeout(() => {
               runNextQueueTask();
             }, delayMs);
@@ -542,7 +548,7 @@ export function AppGlobalsProvider({ children }) {
   const resumeBackgroundPreload = useCallback(() => {
     foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
     if (foregroundActiveCountRef.current === 0 && queueRef.current.length > 0 && activeClientIdRef.current) {
-      scheduleNextQueueTask(250);
+      scheduleNextQueueTask(400);
     }
   }, [scheduleNextQueueTask]);
 
@@ -552,7 +558,22 @@ export function AppGlobalsProvider({ children }) {
   const getInFlightPrefetch = useCallback((key) => {
     // 1. Is it currently in flight right now?
     if (inFlightPrefetchesRef.current.has(key)) {
-      return inFlightPrefetchesRef.current.get(key);
+      const existing = inFlightPrefetchesRef.current.get(key);
+      if (existing && !existing._fgTracked) {
+        existing._fgTracked = true;
+        foregroundActiveCountRef.current += 1;
+        if (queueTimerRef.current) {
+          clearTimeout(queueTimerRef.current);
+          queueTimerRef.current = null;
+        }
+        existing.finally(() => {
+          foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
+          if (foregroundActiveCountRef.current === 0 && queueRef.current.length > 0 && activeClientIdRef.current) {
+            scheduleNextQueueTask(400);
+          }
+        });
+      }
+      return existing;
     }
 
     // 2. Is it waiting in the background queue? Promote and execute NOW!
@@ -561,7 +582,11 @@ export function AppGlobalsProvider({ children }) {
       queuedTaskMapRef.current.delete(key);
       queueRef.current = queueRef.current.filter((t) => t.key !== key);
 
-      foregroundActiveCountRef.current++;
+      foregroundActiveCountRef.current += 1;
+      if (queueTimerRef.current) {
+        clearTimeout(queueTimerRef.current);
+        queueTimerRef.current = null;
+      }
       const promise = (async () => {
         try {
           return await queuedTask.fetcher();
@@ -572,11 +597,14 @@ export function AppGlobalsProvider({ children }) {
           inFlightPrefetchesRef.current.delete(key);
           inFlightMetaRef.current.delete(key);
           foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
-          // Resume remaining background tasks after foreground fetch completes
-          scheduleNextQueueTask();
+          // Resume remaining background tasks after foreground fetch completes and paints
+          if (foregroundActiveCountRef.current === 0 && queueRef.current.length > 0 && activeClientIdRef.current) {
+            scheduleNextQueueTask(400);
+          }
         }
       })();
 
+      promise._fgTracked = true;
       inFlightMetaRef.current.set(key, { clientId: queuedTask.clientId, dataType: queuedTask.dataType });
       inFlightPrefetchesRef.current.set(key, promise);
       return promise;
@@ -585,8 +613,11 @@ export function AppGlobalsProvider({ children }) {
     return null;
   }, [scheduleNextQueueTask]);
 
-  const safeFetchOnce = useCallback((key, fetcher, isPriority = false) => {
-    if (inFlightPrefetchesRef.current.has(key)) {
+  const safeFetchOnce = useCallback((key, fetcher, isPriority = false, meta = null) => {
+    if (isPriority) {
+      const promoted = getInFlightPrefetch(key);
+      if (promoted) return promoted;
+    } else if (inFlightPrefetchesRef.current.has(key)) {
       return inFlightPrefetchesRef.current.get(key);
     }
 
@@ -596,7 +627,11 @@ export function AppGlobalsProvider({ children }) {
     }
 
     if (isPriority) {
-      foregroundActiveCountRef.current++;
+      foregroundActiveCountRef.current += 1;
+      if (queueTimerRef.current) {
+        clearTimeout(queueTimerRef.current);
+        queueTimerRef.current = null;
+      }
     }
 
     const p = (async () => {
@@ -607,16 +642,23 @@ export function AppGlobalsProvider({ children }) {
         throw err;
       } finally {
         inFlightPrefetchesRef.current.delete(key);
+        inFlightMetaRef.current.delete(key);
         if (isPriority) {
           foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
-          scheduleNextQueueTask();
+          if (foregroundActiveCountRef.current === 0 && queueRef.current.length > 0 && activeClientIdRef.current) {
+            scheduleNextQueueTask(400);
+          }
         }
       }
     })();
 
+    p._fgTracked = Boolean(isPriority);
+    if (meta && typeof meta === "object") {
+      inFlightMetaRef.current.set(key, meta);
+    }
     inFlightPrefetchesRef.current.set(key, p);
     return p;
-  }, [scheduleNextQueueTask]);
+  }, [getInFlightPrefetch, scheduleNextQueueTask]);
 
   const prioritizeFetch = useCallback(async (key, fetcher, targetClientId = null, dataType = null) => {
     if (targetClientId && dataType) {
@@ -673,7 +715,7 @@ export function AppGlobalsProvider({ children }) {
       queuedTaskMapRef.current.set(key, task);
     };
 
-    // ── PRIORITY 1: Jobs
+    // ── PRIORITY 1: Jobs (skip when full portal_key_data is already fresh or in flight)
     const jobsKey = `jobs_${cid}`;
     const jobsFetcher = async () => {
       const fetchEpoch = getCacheEpoch();
@@ -697,7 +739,10 @@ export function AppGlobalsProvider({ children }) {
       if (d?.success) setCachedClientData(cid, "jobs_All", payload, fetchEpoch);
       return payload;
     };
-    enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
+    const existingFullKey = getCachedClientData(cid, "portal_key_data");
+    if ((!existingFullKey || existingFullKey.isStale) && !inFlightPrefetchesRef.current.has(`portal_key_${cid}`)) {
+      enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
+    }
 
     // ── PRIORITY 2: Unified PMA/Portal Core Views (Invoices, Direct Costs, Key Data)
     enqueue(`portal_invoices_${cid}`, 2, "portal_invoices", async () => {
@@ -726,7 +771,13 @@ export function AppGlobalsProvider({ children }) {
         `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
+      if (d.success && d.data) {
+        setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
+        const existingJobs = getCachedClientData(cid, "jobs_All");
+        if (d.data?.jobs && (!existingJobs || existingJobs.isStale)) {
+          setCachedClientData(cid, "jobs_All", d.data, fetchEpoch);
+        }
+      }
       return d;
     });
 
@@ -894,9 +945,9 @@ export function AppGlobalsProvider({ children }) {
       return d;
     });
 
-    // Start paced queue processing after initial PMA page load has settled (1.2s)
+    // Start sequential processing loop after initial PMA page load has settled (1.5s)
     // so PMA Home Page alert counts and active user requests get 100% uncontested priority.
-    scheduleNextQueueTask(1200);
+    scheduleNextQueueTask(1500);
   }, [resolveClientCacheKey, getCacheEpoch, getCachedClientData, setCachedClientData, scheduleNextQueueTask]);
 
   // Automatically trigger background preloading whenever managedClient changes (never on /pulse or /portal)

@@ -672,7 +672,7 @@ export default function BudgetVarianceView({
   const effectiveShowMonthVars = Boolean(showMonthVariances && viewMode !== "month");
   const isSummaryOnlyLayout = Boolean(
     viewMode === "month" ||
-    (isMobile && surface !== "pma" && !mobileShowMonthlyBreakdown && !showMonthVariances)
+    (isMobile && !mobileShowMonthlyBreakdown && !showMonthVariances)
   );
   const isMultiColMonthVars = Boolean(effectiveShowMonthVars && monthVarMode === "columns");
   const isStackedMonthVars = Boolean(effectiveShowMonthVars && monthVarMode !== "columns");
@@ -681,7 +681,7 @@ export default function BudgetVarianceView({
 
   const colPercents = (() => {
     if (isSummaryOnlyLayout) {
-      if (isMobile && surface !== "pma") {
+      if (isMobile) {
         return {
           colA: "35%",
           act: "17%",
@@ -1290,7 +1290,7 @@ export default function BudgetVarianceView({
 
           {/* Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
               <PulseCompareTrigger variant="toolbar" />
             </span>
 
@@ -1355,7 +1355,7 @@ export default function BudgetVarianceView({
               </svg>
             </button>
 
-            <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
               <button
                 type="button"
                 onClick={handleDownloadCSV}
@@ -1379,9 +1379,7 @@ export default function BudgetVarianceView({
                 </svg>
               </button>
             </span>
-            {surface !== "pma" && (
-              <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
-            )}
+            <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
           </div>
         </div>
 
@@ -1485,7 +1483,7 @@ export default function BudgetVarianceView({
             </div>
           )}
 
-          {viewMode !== "month" && surface !== "pma" && (
+          {viewMode !== "month" && (
             <button
               type="button"
               className="bv-mobile-monthly-toggle"
@@ -1511,7 +1509,7 @@ export default function BudgetVarianceView({
           {viewMode !== "month" && (
             <div
               className={
-                surface !== "pma" && !mobileShowMonthlyBreakdown && !showMonthVariances
+                !mobileShowMonthlyBreakdown && !showMonthVariances
                   ? "bv-desktop-month-vars bv-month-vars-hidden-mobile"
                   : "bv-desktop-month-vars"
               }
@@ -1616,20 +1614,20 @@ export default function BudgetVarianceView({
           <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
             <table
               style={{
-                width: (isSummaryOnlyLayout && isMobile && surface !== "pma")
+                width: (isSummaryOnlyLayout && isMobile)
                   ? "100%"
                   : (viewMode === "fy" && !isMultiColMonthVars ? "100%" : "max-content"),
                 maxWidth: isSummaryOnlyLayout
-                  ? (isMobile && surface !== "pma" ? "100%" : "680px")
+                  ? (isMobile ? "100%" : "680px")
                   : "100%",
-                margin: isSummaryOnlyLayout && !(isMobile && surface !== "pma") ? "0 auto" : "0",
+                margin: isSummaryOnlyLayout && !isMobile ? "0 auto" : "0",
                 minWidth: isSummaryOnlyLayout
-                  ? (isMobile && surface !== "pma" ? "100%" : "480px")
+                  ? (isMobile ? "100%" : "480px")
                   : isMultiColMonthVars ? "900px" : (viewMode === "ytd" ? "790px" : "1050px"),
                 borderCollapse: "separate",
                 borderSpacing: 0,
                 tableLayout: "fixed",
-                fontSize: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "11px" : isMultiColMonthVars ? "11.5px" : viewMode === "fy" ? "11px" : "12px",
+                fontSize: (isSummaryOnlyLayout && isMobile) ? "11px" : isMultiColMonthVars ? "11.5px" : viewMode === "fy" ? "11px" : "12px",
                 fontFamily: "var(--font-pulse-sans)",
               }}
             >
@@ -1840,7 +1838,7 @@ export default function BudgetVarianceView({
                 <tr style={{ background: "#0047AB", color: "#ffffff", height: "31px" }}>
                   <th
                     style={{
-                      padding: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "6px 6px" : viewMode === "fy" ? "6px 6px" : "6px 12px",
+                      padding: (isSummaryOnlyLayout && isMobile) ? "6px 6px" : viewMode === "fy" ? "6px 6px" : "6px 12px",
                       textAlign: "left",
                       fontWeight: 700,
                       width: colPercents.colA,
@@ -1848,7 +1846,7 @@ export default function BudgetVarianceView({
                       left: 0,
                       background: "#0047AB",
                       zIndex: 3,
-                      fontSize: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "11.5px" : viewMode === "fy" ? "12px" : "13px",
+                      fontSize: (isSummaryOnlyLayout && isMobile) ? "11.5px" : viewMode === "fy" ? "12px" : "13px",
                       whiteSpace: "nowrap",
                     }}
                   >
@@ -1857,18 +1855,18 @@ export default function BudgetVarianceView({
 
                   {isSummaryOnlyLayout ? (
                     <>
-                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", width: colPercents.act, background: "#0047AB" }}>
+                      <th style={{ padding: isMobile ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: isMobile ? "10.5px" : "13px", width: colPercents.act, background: "#0047AB" }}>
                         {viewMode === "month" ? "Actual" : (viewMode === "ytd" ? (isMobile ? "Actual" : "YTD actual") : (Array.from({ length: 12 }).every((_, mIdx) => getMonthIsAct(mIdx)) ? (isMobile ? "Actual" : "FY actual") : (isMobile ? "Forecast" : "FY forecast")))}
                       </th>
                       <th style={{ width: colPercents.gap1, background: "#0047AB", padding: 0 }} />
-                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.bud, background: "#0047AB" }}>
+                      <th style={{ padding: isMobile ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: isMobile ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.bud, background: "#0047AB" }}>
                         Budget
                       </th>
                       <th style={{ width: colPercents.gap2, background: "#0047AB", padding: 0 }} />
-                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varAmt, background: "#0047AB" }}>
+                      <th style={{ padding: isMobile ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: isMobile ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varAmt, background: "#0047AB" }}>
                         Var ({currencySymbol})
                       </th>
-                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varPct, background: "#0047AB" }}>
+                      <th style={{ padding: isMobile ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: isMobile ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varPct, background: "#0047AB" }}>
                         Var %
                       </th>
                     </>
@@ -2119,7 +2117,7 @@ export default function BudgetVarianceView({
 
                   if (isSummaryOnlyLayout) {
                     const isSingleMo = viewMode === "month";
-                    const isCompactMob = Boolean(isMobile && surface !== "pma");
+                    const isCompactMob = Boolean(isMobile);
                     const cellBg = isSingleMo ? rowDisp.actMarginBg : rowDisp.actTotalMarginBg;
                     const actValDisplay = isSingleMo ? rowDisp.actDisplay : rowDisp.actSumDisplay;
                     const budValDisplay = isSingleMo ? rowDisp.budDisplay : rowDisp.budSumDisplay;

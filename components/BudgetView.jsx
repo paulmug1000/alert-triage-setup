@@ -43,7 +43,7 @@ export default function BudgetView({
     if (user.isSenior || String(user.role || "").toLowerCase().includes("senior")) return false;
     return true;
   }, [user]);
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -448,6 +448,8 @@ export default function BudgetView({
     }
     if (isStale()) return;
     if (!silent) setError(null);
+    const shouldPauseManual = !silent;
+    if (shouldPauseManual) pauseBackgroundPreload?.();
     try {
       const [res, keyRes] = await Promise.all([
         fetch("/api/triage", {
@@ -497,9 +499,10 @@ export default function BudgetView({
       console.error("fetchBudgetData error:", err);
       if (!silent) setError(err.message || "Failed to load budget data");
     } finally {
+      if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, pauseBackgroundPreload, resumeBackgroundPreload]);
 
   useEffect(() => {
     if (selectedClient) {

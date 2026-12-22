@@ -41,7 +41,7 @@ export default function ViewsScreen({
 }) {
   const { user } = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -228,6 +228,12 @@ export default function ViewsScreen({
         cacheRef.current.payload[cid] = data.payload;
         setCachedClientData(cid, "portal_payload", data.payload);
         setPayloadCache((prev) => ({ ...prev, [cid]: data.payload }));
+        if (data.performanceData) {
+          cacheRef.current.perf[cid] = data.performanceData;
+          cacheMetaRef.current.perf[cid] = Date.now();
+          setCachedClientData(cid, "portal_perf", data.performanceData);
+          setPerfCache((prev) => ({ ...prev, [cid]: data.performanceData }));
+        }
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.payload[cid] = 0;
           scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
@@ -632,6 +638,18 @@ export default function ViewsScreen({
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
+  // Pause PMA background preloader while any foreground Views tab dataset is loading
+  const isForegroundTabLoading = Boolean(
+    loadingPayload || loadingPerf || loadingCash || loadingKeyData || loadingBudget || loadingLeadSource
+  );
+  useEffect(() => {
+    if (!isForegroundTabLoading) return undefined;
+    pauseBackgroundPreload?.();
+    return () => {
+      resumeBackgroundPreload?.();
+    };
+  }, [isForegroundTabLoading, pauseBackgroundPreload, resumeBackgroundPreload]);
+
   // Load needed data based on active tab and selected client
   useEffect(() => {
     if (!getClientId(selectedClient)) return;
@@ -802,6 +820,7 @@ export default function ViewsScreen({
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Top Header & Client Chooser Bar */}
       <div
+        className="pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -881,6 +900,7 @@ export default function ViewsScreen({
           clientId={cid}
           user={user}
           isReadOnly={Boolean(user?.isReadOnly)}
+          deferInitialLoad={isForegroundTabLoading}
         >
           <PulseCompareProvider
             clientName={selectedClient.clientName || ""}
@@ -893,7 +913,7 @@ export default function ViewsScreen({
             currencySymbol={currencySymbol}
             thousandsSeparator={thousandsSeparator}
           >
-            <div style={{ background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "visible" }}>
+            <div className="pma-views-outer-card" style={{ background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "visible" }}>
               {/* View Content Display */}
               <div className="pma-views-content-inner">
                 {(() => {
@@ -1084,6 +1104,17 @@ export default function ViewsScreen({
         @media (max-width: 768px) and (orientation: portrait) {
           .pma-views-content-inner {
             padding: 14px;
+          }
+        }
+        @media (max-width: 640px) {
+          .pma-views-outer-card {
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+          }
+          .pma-views-content-inner {
+            padding: 0 !important;
           }
         }
       `}</style>

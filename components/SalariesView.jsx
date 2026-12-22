@@ -94,6 +94,9 @@ export default function SalariesView({
     resolveClientCacheKey,
     getCacheEpoch,
     getInFlightPrefetch,
+    safeFetchOnce,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
   } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
@@ -214,6 +217,8 @@ export default function SalariesView({
       const reqSeq = ++fetchSalariesSeqRef.current;
       const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
 
+      const shouldPauseManual = !silent;
+      if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
         const inFlightKd =
           !bypass && typeof getInFlightPrefetch === "function" ? getInFlightPrefetch(`portal_key_${cid}`) : null;
@@ -222,31 +227,43 @@ export default function SalariesView({
         }
         const postPrefetchKey = !bypass ? unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data) : null;
 
+        const inFlightSal =
+          !bypass && typeof getInFlightPrefetch === "function" ? getInFlightPrefetch(`salaries_${cid}`) : null;
+        if (inFlightSal) {
+          await inFlightSal.catch(() => null);
+        }
+        const postPrefetchSal = !bypass ? getCachedClientData(cid, "salaries")?.data : null;
+
         const params = new URLSearchParams();
         params.set("clientId", cid);
         if (client.clientName) params.set("clientName", client.clientName);
         if (bypass && !isReadOnly) params.set("bypassCache", "true");
         const qStr = params.toString();
 
-        const [kdRes, salRes] = await Promise.all([
-          postPrefetchKey?.salaries ? Promise.resolve(null) : fetch(`/api/portal/key-data?${qStr}`),
-          fetch(`/api/portal/salaries?${qStr}`),
+        const fetchKd = () => fetch(`/api/portal/key-data?${qStr}`).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
+        const [kdWrap, salRes] = await Promise.all([
+          postPrefetchKey?.salaries
+            ? Promise.resolve({ ok: true, json: { success: true, data: postPrefetchKey } })
+            : !bypass && typeof safeFetchOnce === "function"
+              ? safeFetchOnce(`portal_key_${cid}`, fetchKd, !silent, { clientId: cid, dataType: "portal_key_data" })
+              : fetchKd(),
+          postPrefetchSal?.months
+            ? Promise.resolve(null)
+            : fetch(`/api/portal/salaries?${qStr}`),
         ]);
-        const [kdJson, salJson] = await Promise.all([
-          kdRes ? kdRes.json().catch(() => ({})) : Promise.resolve({ success: true, data: postPrefetchKey }),
-          salRes.json().catch(() => ({})),
-        ]);
-        const kdPayload = unwrapPortalKeyData(kdJson);
-        if ((kdRes && (!kdRes.ok || kdJson?.success === false)) || !kdPayload?.salaries) {
+        const kdJson = kdWrap?.json || kdWrap;
+        const salJson = salRes ? await salRes.json().catch(() => ({})) : postPrefetchSal;
+        const kdPayload = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data || kdJson);
+        if ((kdWrap?.ok === false || kdJson?.success === false) || !kdPayload?.salaries) {
           throw new Error(kdJson?.error || "Failed to load salaries data.");
         }
         setCachedClientData(cid, "portal_key_data", kdPayload, fetchEpoch);
-        if (salRes.ok && salJson?.success) {
+        if ((salRes ? salRes.ok : true) && salJson?.success) {
           setCachedClientData(cid, "salaries", salJson, fetchEpoch);
         }
         if (activeClientIdRef.current === cid && reqSeq === fetchSalariesSeqRef.current) {
           setKeyData(kdPayload);
-          if (salRes.ok && salJson?.success) {
+          if ((salRes ? salRes.ok : true) && salJson?.success) {
             setSalariesData(salJson);
           }
         }
@@ -257,12 +274,13 @@ export default function SalariesView({
           setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       } finally {
+        if (shouldPauseManual) resumeBackgroundPreload?.();
         if (activeClientIdRef.current === cid && reqSeq === fetchSalariesSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, isReadOnly, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isReadOnly, isSysAdmin]
   );
 
   useEffect(() => {
@@ -333,6 +351,7 @@ export default function SalariesView({
   return (
     <div className="pma-salaries-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
       <div
+        className="pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",

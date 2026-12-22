@@ -276,7 +276,7 @@ export default function InvoicesView({
       )}
 
       <div
-        className="pma-page-container"
+        className={!isModalOverlay ? "pma-page-container" : undefined}
         data-passthrough-client={isPassThroughClient ? "true" : "false"}
         style={{
           width: "100%",
@@ -288,6 +288,7 @@ export default function InvoicesView({
       >
         {!isModalOverlay && (
           <div
+            className="pma-host-header-card"
             style={{
               display: "flex",
               justifyContent: "space-between",
@@ -381,6 +382,7 @@ export default function InvoicesView({
               clientId={invoicesClient.clientId}
               user={auth.user}
               isReadOnly={isReadOnly}
+              deferInitialLoad={Boolean(portalInvoicesLoading && !portalInvoicesData)}
               onNavigateToView={null}
             >
               <PortalInvoicesView

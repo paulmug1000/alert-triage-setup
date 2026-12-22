@@ -37,6 +37,7 @@ export function useClientCommissions({
   const getCachedClientData = appGlobals?.getCachedClientData;
   const setCachedClientData = appGlobals?.setCachedClientData;
   const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
+  const safeFetchOnce = appGlobals?.safeFetchOnce;
 
   const cleanClientId = String(clientId || "").trim();
   const cleanClientName = String(clientName || "").trim();
@@ -123,7 +124,7 @@ export function useClientCommissions({
           }
         }
 
-        const runFetch = (async () => {
+        const runFetchFn = async () => {
           let res;
           const bypassQs = bypassCache ? `&bypassCache=true&_t=${Date.now()}` : "";
           if (surface === "portal") {
@@ -149,7 +150,12 @@ export function useClientCommissions({
             setCachedClientData(cleanClientId, cacheType, json);
           }
           return json;
-        })();
+        };
+
+        const runFetch =
+          surface === "pma" && !bypassCache && typeof safeFetchOnce === "function"
+            ? safeFetchOnce(prefetchKey, runFetchFn, !effectiveSilent, { clientId: cleanClientId, dataType: cacheType })
+            : runFetchFn();
 
         _inFlightCommissions.set(prefetchKey, runFetch);
         let json;
@@ -185,6 +191,7 @@ export function useClientCommissions({
       getCachedClientData,
       setCachedClientData,
       getInFlightPrefetch,
+      safeFetchOnce,
     ]
   );
 

@@ -202,7 +202,7 @@ export default function JobsView({
     >
       {/* Top Header Card */}
       <div
-        className="pma-jobs-header-card"
+        className="pma-jobs-header-card pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -283,7 +283,7 @@ export default function JobsView({
           }}
         >
           {jobsClient && jobsLastUpdatedAt && (
-            <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+            <span className="pma-desktop-only-header-btn" style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
               Updated {new Date(jobsLastUpdatedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
             </span>
           )}

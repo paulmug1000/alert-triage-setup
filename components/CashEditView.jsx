@@ -92,7 +92,7 @@ export default function CashEditView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -270,30 +270,46 @@ export default function CashEditView({
       setError(null);
     }
 
-    try {
+    const doNetworkFetch = async () => {
       const url = `/api/pma/cash?clientId=${encodeURIComponent(cleanId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? "&bypassCache=true" : ""}`;
       const res = await fetch(url);
       const json = await res.json();
-      if (isStale()) return;
-
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load cash data");
+      }
+      if (!silent || (pendingUpdatesRef.current.size === 0 && pendingNotesRef.current.size === 0)) {
+        setCachedClientData(cleanId, "cash", json);
+      }
+      return json;
+    };
+
+    const shouldPauseManual = !silent && (bypassCache || typeof safeFetchOnce !== "function");
+    if (shouldPauseManual) pauseBackgroundPreload?.();
+    try {
+      const json =
+        !bypassCache && typeof safeFetchOnce === "function"
+          ? await safeFetchOnce(`cash_${cleanId}`, doNetworkFetch, !silent, { clientId: cleanId, dataType: "cash" })
+          : await doNetworkFetch();
+      if (isStale()) return;
+
+      if (!json || !json.success) {
+        throw new Error(json?.error || "Failed to load cash data");
       }
 
       if (silent && (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0)) {
         return;
       }
 
-      setCachedClientData(cleanId, "cash", json);
-      initDataState(json, silent);
+      initDataState(getCachedClientData(cleanId, "cash")?.data || json, silent);
     } catch (err) {
       if (isStale()) return;
       console.error("loadCashData error:", err);
       if (!silent) setError(err.message || "Failed to load cash data");
     } finally {
+      if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload]);
 
   // Initialize Matrix and Rows from API payload
   const initDataState = (payload, preserveViewState = false) => {

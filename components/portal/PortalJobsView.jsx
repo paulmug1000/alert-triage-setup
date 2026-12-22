@@ -4290,7 +4290,7 @@ export default function PortalJobsView({
         </svg>
       </button>
 
-      <span className={!embedded && surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className={!modalOnly ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCSV}
@@ -4321,14 +4321,14 @@ export default function PortalJobsView({
         onClick={() => openAllNotes({ entityType: "job" })}
       />
 
-      {!embedded && surface !== "pma" && (
+      {!modalOnly && (
         <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCSV} />
       )}
     </div>
   );
 
   const toolbarUtilityControls = !modalOnly ? renderToolbarUtilityControls() : null;
-  const isPortalJobsSurface = !embedded && surface !== "pma";
+  const isPortalJobsSurface = !modalOnly;
   const activeMobileJobsFilterCount =
     (periodPreset !== "all" ? 1 : 0) +
     (jobTypeFilter !== "all" ? 1 : 0) +

@@ -36,6 +36,19 @@ import {
   findFyIndexByParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
+
+function renderResponsiveFinLabel(label) {
+  const concise = formatConciseMobileFinLabel(label);
+  if (!concise || concise === label) return label;
+  return (
+    <>
+      <span className="perf-lbl-desktop">{label}</span>
+      <span className="perf-lbl-mobile">{concise}</span>
+    </>
+  );
+}
 
 export default function BudgetView({
   clientName,
@@ -867,6 +880,7 @@ export default function BudgetView({
 
   return (
     <div
+      className="bud-ov-view-root"
       style={{
         width: "100%",
         display: "flex",
@@ -910,7 +924,9 @@ export default function BudgetView({
 
           {/* Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <PulseCompareTrigger variant="toolbar" />
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <PulseCompareTrigger variant="toolbar" />
+            </span>
             {(() => {
               const noteKey = buildScreenNoteKey("budget", activeFyLabel);
               const noteSum = getEntitySummary(noteKey);
@@ -971,28 +987,31 @@ export default function BudgetView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleDownloadCSV}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
           </div>
         </div>
 
@@ -1058,7 +1077,7 @@ export default function BudgetView({
       <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
       {/* Main Budget Table */}
-      <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
+      <div className="bud-ov-matrix-scope" style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1087,6 +1106,7 @@ export default function BudgetView({
               <thead>
                 <tr style={{ background: "#0047AB", color: "#ffffff", height: "31px" }}>
                   <th
+                    className="fy-col-first"
                     style={{
                       padding: "6px 10px",
                       textAlign: "left",
@@ -1104,6 +1124,7 @@ export default function BudgetView({
                   {monthHeaders.map((mLabel, idx) => (
                     <th
                       key={idx}
+                      className="fy-col-month"
                       style={{
                         padding: "6px 4px",
                         textAlign: "right",
@@ -1118,6 +1139,7 @@ export default function BudgetView({
                   ))}
                   {/* Total Column */}
                   <th
+                    className="fy-col-total"
                     style={{
                       padding: "6px 10px",
                       textAlign: "right",
@@ -1183,7 +1205,7 @@ export default function BudgetView({
                             boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                           }}
                         >
-                          {r.label}
+                          {renderResponsiveFinLabel(r.label)}
                         </td>
                         {Array.from({ length: 12 }).map((_, cIdx) => (
                           <td key={cIdx} style={{ padding: 0, background: "#ffffff", border: "none" }} />
@@ -1260,7 +1282,7 @@ export default function BudgetView({
                             label={r.label}
                           />
                         )}
-                        {r.label}
+                        {renderResponsiveFinLabel(r.label)}
                       </td>
 
                       {/* 12 Month values */}
@@ -1601,19 +1623,67 @@ export default function BudgetView({
       .portal-table-scroll-hint {
         display: none;
       }
+      .bud-ov-view-root :global(.perf-lbl-mobile) {
+        display: none;
+      }
       @media (max-width: 768px) {
         .portal-table-scroll-hint {
-          display: block;
-          font-size: 11.5px;
-          color: #64748b;
-          font-weight: 500;
-          margin-bottom: -6px;
+          display: none !important;
         }
       }
       @media (max-width: 640px) {
         .portal-title-row h2 {
           font-size: 1.25rem !important;
           line-height: 1.25 !important;
+        }
+        .bud-ov-view-root :global(.perf-lbl-desktop) {
+          display: none !important;
+        }
+        .bud-ov-view-root :global(.perf-lbl-mobile) {
+          display: inline !important;
+        }
+        .bud-ov-matrix-scope {
+          container-type: inline-size;
+        }
+        .bud-ov-matrix-scope > * {
+          --bud-sticky-w: 135px;
+          --bud-month-w: calc((100vw - 34px - 135px) / 3);
+          --bud-total-w: calc((100vw - 34px - 135px) / 3);
+        }
+        @supports (width: 100cqi) {
+          .bud-ov-matrix-scope > * {
+            --bud-month-w: calc((100cqi - 2px - 135px) / 3);
+            --bud-total-w: calc((100cqi - 2px - 135px) / 3);
+          }
+        }
+        .bud-ov-view-root :global(.fy-main-table) {
+          width: calc(var(--bud-sticky-w, 135px) + 12 * var(--bud-month-w, 76px) + var(--bud-total-w, 76px)) !important;
+          min-width: calc(var(--bud-sticky-w, 135px) + 12 * var(--bud-month-w, 76px) + var(--bud-total-w, 76px)) !important;
+          max-width: calc(var(--bud-sticky-w, 135px) + 12 * var(--bud-month-w, 76px) + var(--bud-total-w, 76px)) !important;
+        }
+        .bud-ov-view-root :global(.fy-col-first),
+        .bud-ov-view-root :global(.fy-main-table tr > th:first-child),
+        .bud-ov-view-root :global(.fy-main-table tr > td:first-child) {
+          width: var(--bud-sticky-w, 135px) !important;
+          min-width: var(--bud-sticky-w, 135px) !important;
+          max-width: var(--bud-sticky-w, 135px) !important;
+          white-space: normal !important;
+          line-height: 1.2 !important;
+          overflow: visible !important;
+          text-overflow: clip !important;
+        }
+        .bud-ov-view-root :global(.fy-col-month),
+        .bud-ov-view-root :global(.fy-main-table tr > td:not(:first-child):not(:last-child)) {
+          width: var(--bud-month-w, 76px) !important;
+          min-width: var(--bud-month-w, 76px) !important;
+          max-width: var(--bud-month-w, 76px) !important;
+        }
+        .bud-ov-view-root :global(.fy-col-total),
+        .bud-ov-view-root :global(.fy-main-table tr > th:last-child),
+        .bud-ov-view-root :global(.fy-main-table tr > td:last-child) {
+          width: var(--bud-total-w, 76px) !important;
+          min-width: var(--bud-total-w, 76px) !important;
+          max-width: var(--bud-total-w, 76px) !important;
         }
       }
       @media (orientation: landscape) and (max-height: 600px) {

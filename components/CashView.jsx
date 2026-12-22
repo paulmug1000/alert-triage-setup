@@ -54,6 +54,8 @@ export default function CashView({
     getCachedClientData,
     setCachedClientData,
     invalidateCachedClientData,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
     resolveClientCacheKey,
   } = useAppGlobals();
 
@@ -172,6 +174,7 @@ export default function CashView({
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError("");
+      pauseBackgroundPreload?.();
       try {
         const qs = new URLSearchParams();
         if (targetId) qs.set("clientId", targetId);
@@ -208,12 +211,13 @@ export default function CashView({
         const msg = err?.message || "Failed to load cashflow forecast.";
         setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       } finally {
+        resumeBackgroundPreload?.();
         if (seq === reqSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
   );
 
   useEffect(() => {
@@ -332,6 +336,7 @@ export default function CashView({
       }}
     >
       <div
+        className="pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -383,6 +388,7 @@ export default function CashView({
           {isSysAdmin && activeClient && (
             <button
               type="button"
+              className="pma-desktop-only-header-btn"
               onClick={() => setShowGridDiagnostics(true)}
               style={{
                 padding: "6px 11px",
@@ -437,6 +443,17 @@ export default function CashView({
               showKpis={true}
               surface="pma"
               pmaHeaderActionsEl={pmaHeaderActionsEl}
+              extraMobileOverflowItems={
+                isSysAdmin
+                  ? [
+                      {
+                        key: "grid-diagnostics",
+                        label: "Grid diagnostics",
+                        onClick: () => setShowGridDiagnostics(true),
+                      },
+                    ]
+                  : []
+              }
             />
           </PulseCompareProvider>
         </PulseNotesProvider>

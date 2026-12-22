@@ -113,9 +113,10 @@ export default function CommissionsView({
   const thousandsSeparator = selectedClient?.thousandsSeparator || ",";
 
   return (
-    <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
+    <div className="pma-commissions-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
       {/* Header Bar */}
       <div
+        className="pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",

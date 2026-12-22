@@ -97,8 +97,8 @@ test("Cat192.2: Child views (Taxes, Commissions, Cashflow, Scenarios, Outgoings)
   assert.ok(scenSrc.includes("useOptionalAppGlobals"), "ScenariosView must use AppGlobals cache");
 
   const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
-  assert.ok(outSrc.includes('appGlobals.getCachedClientData(clientId, "expenses")'));
-  assert.ok(outSrc.includes('appGlobals.setCachedClientData(clientId, "expenses", json)'));
+  assert.ok(outSrc.includes('getCachedClientData(clientId, "expenses")'));
+  assert.ok(outSrc.includes('setCachedClientData(clientId, "expenses", json)'));
 });
 
 test("Cat192.3: PMA preloader skips /pulse & /portal, aligns with unified views, clears on user change, and wires prefetch promotion", () => {
@@ -113,12 +113,56 @@ test("Cat192.3: PMA preloader skips /pulse & /portal, aligns with unified views,
   assert.ok(!globalsSrc.includes('action: "get_invoices_inbox"'), "Legacy get_invoices_inbox prefetch must be removed from PMA queue");
 
   // Prefetch promotion wired into unified PMA views
-  assert.ok(readRel("hooks/useInvoices.js").includes("getInFlightPrefetch(`portal_invoices_${cid}`)"));
-  assert.ok(readRel("components/OutgoingsView.jsx").includes("getInFlightPrefetch(`portal_direct_costs_${cid}`)"));
-  assert.ok(readRel("components/OutgoingsView.jsx").includes("getInFlightPrefetch(`portal_key_${cid}`)"));
-  assert.ok(readRel("components/ExpensesView.jsx").includes("getInFlightPrefetch(`portal_key_${cid}`)"));
+  assert.ok(readRel("hooks/useInvoices.js").includes("safeFetchOnce(`portal_invoices_${cid}`"));
+  assert.ok(readRel("components/OutgoingsView.jsx").includes("safeFetchOnce(`portal_direct_costs_${cid}`"));
+  assert.ok(readRel("components/OutgoingsView.jsx").includes("safeFetchOnce(`portal_key_${cid}`"));
+  assert.ok(readRel("components/ExpensesView.jsx").includes("safeFetchOnce(`portal_key_${cid}`"));
   assert.ok(readRel("components/ViewsScreen.jsx").includes("getInFlightPrefetch(`portal_lead_source_${cid}`)"));
   assert.ok(readRel("components/inbox/AlertUnassignedModalHost.jsx").includes("getInFlightPrefetch(prefetchKey)"));
+});
+
+test("Cat192.5: PMA background queue stays sequential, deduplicates jobs_All vs portal_key_data, and yields to foreground loads", () => {
+  const globalsSrc = readRel("hooks/useAppGlobals.js");
+  assert.ok(globalsSrc.includes("const MAX_BG_CONCURRENCY = 1;"), "PMA background queue must stay sequential (MAX_BG_CONCURRENCY = 1)");
+  assert.ok(globalsSrc.includes("existing._fgTracked = true;"), "getInFlightPrefetch must pause queue when joining an in-flight background fetch");
+  assert.ok(
+    globalsSrc.includes('if (task.dataType === "jobs_All")') &&
+      globalsSrc.includes('inFlightPrefetchesRef.current.has(`portal_key_${task.clientId}`)'),
+    "PMA background queue must skip redundant jobs_All fetch when portal_key_data is already fresh or in flight"
+  );
+  assert.ok(
+    globalsSrc.includes('setCachedClientData(cid, "jobs_All", d.data, fetchEpoch)'),
+    "portal_key_data preloader must seed jobs_All when d.data.jobs is present"
+  );
+
+  // Active PMA screens must register foreground fetches via safeFetchOnce(..., !silent, ...) and defer notes
+  assert.ok(
+    readRel("components/OutgoingsView.jsx").includes("deferInitialLoad={Boolean((!isPassThroughScreen && keyLoading && !effectiveKeyData) || (dcLoading && !effectiveDcData))}"),
+    "OutgoingsView must defer PulseNotesProvider initial load while Contractors/Pass-through data loads"
+  );
+  assert.ok(
+    readRel("components/InvoicesView.jsx").includes("deferInitialLoad={Boolean(portalInvoicesLoading && !portalInvoicesData)}"),
+    "InvoicesView must defer PulseNotesProvider initial load while invoices load"
+  );
+  assert.ok(
+    readRel("components/ViewsScreen.jsx").includes("deferInitialLoad={isForegroundTabLoading}"),
+    "ViewsScreen must defer PulseNotesProvider initial load while tab datasets load"
+  );
+  assert.ok(
+    readRel("components/NBToFindView.jsx").includes("deferInitialLoad={Boolean(loading && !nbData && !keyData)}"),
+    "NBToFindView must defer PulseNotesProvider initial load while targets load"
+  );
+
+  // PortalOutgoingsView loadPmaExpenses must depend on stable callbacks, not the full appGlobals object
+  const portalOutSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(
+    !portalOutSrc.includes("[canManageExpenses, category, clientId, clientName, pmaExpensesData, appGlobals]"),
+    "PortalOutgoingsView loadPmaExpenses must not depend on the un-memoized appGlobals object"
+  );
+  assert.ok(
+    portalOutSrc.includes("[canManageExpenses, category, clientId, clientName, pmaExpensesData, getCachedClientData, setCachedClientData, getInFlightPrefetch]"),
+    "PortalOutgoingsView loadPmaExpenses must depend on stable destructured callbacks"
+  );
 });
 
 test("Cat192.4: Backend SWR caching (resolvePortalCache), invalidation keys, and clone-before-redact RBAC safety", async () => {

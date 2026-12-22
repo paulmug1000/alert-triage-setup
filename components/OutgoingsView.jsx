@@ -66,7 +66,9 @@ export default function OutgoingsView({
     getCachedClientData,
     setCachedClientData,
     invalidateCachedClientData,
-    getInFlightPrefetch,
+    safeFetchOnce,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
     resolveClientCacheKey,
     getCacheEpoch,
   } = useAppGlobals();
@@ -234,34 +236,33 @@ export default function OutgoingsView({
         setKeyError(null);
       }
 
-      try {
-        if (!bypassCache && typeof getInFlightPrefetch === "function") {
-          const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
-          if (inFlight) {
-            try {
-              await inFlight;
-              if (seq !== keyFetchSeqRef.current) return;
-              const fresh = unwrapPortalKeyData(getCachedClientData?.(cid, "portal_key_data")?.data);
-              if (fresh) {
-                setKeyDataState({ cid, data: fresh });
-                setKeyError(null);
-                return;
-              }
-            } catch {}
-          }
-        }
+      const doNetworkFetch = async () => {
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (bypassCache) q.set("refresh", "1");
         const res = await fetch(`/api/portal/key-data?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
-        if (seq !== keyFetchSeqRef.current) return;
         const payload = unwrapPortalKeyData(json);
         if (!res.ok || !payload || json?.success === false) {
           throw new Error(json?.error || "Failed to load contractors data.");
         }
         if ((getCacheEpoch ? getCacheEpoch(cid) : 0) === reqEpoch) {
           setCachedClientData?.(cid, "portal_key_data", payload);
+        }
+        return payload;
+      };
+
+      const shouldPauseManual = !silent && (bypassCache || typeof safeFetchOnce !== "function");
+      if (shouldPauseManual) pauseBackgroundPreload?.();
+      try {
+        const rawRes =
+          !bypassCache && typeof safeFetchOnce === "function"
+            ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+            : await doNetworkFetch();
+        if (seq !== keyFetchSeqRef.current) return;
+        const payload = unwrapPortalKeyData(getCachedClientData?.(cid, "portal_key_data")?.data || rawRes);
+        if (!payload) {
+          throw new Error("Failed to load contractors data.");
         }
         setKeyDataState({ cid, data: payload });
         setKeyError(null);
@@ -272,12 +273,13 @@ export default function OutgoingsView({
           setKeyError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       } finally {
+        if (shouldPauseManual) resumeBackgroundPreload?.();
         if (seq === keyFetchSeqRef.current) {
           setKeyLoading(false);
         }
       }
     },
-    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, isAdmin]
+    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
   );
 
   const fetchDirectCosts = useCallback(
@@ -303,34 +305,33 @@ export default function OutgoingsView({
         setDcError(null);
       }
 
-      try {
-        if (!bypassCache && typeof getInFlightPrefetch === "function") {
-          const inFlight = getInFlightPrefetch(`portal_direct_costs_${cid}`);
-          if (inFlight) {
-            try {
-              await inFlight;
-              if (seq !== dcFetchSeqRef.current) return;
-              const fresh = unwrapPortalDirectCosts(getCachedClientData?.(cid, "portal_direct_costs")?.data);
-              if (fresh) {
-                setDcDataState({ cid, data: fresh });
-                setDcError(null);
-                return;
-              }
-            } catch {}
-          }
-        }
+      const doNetworkFetch = async () => {
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (bypassCache) q.set("refresh", "1");
         const res = await fetch(`/api/portal/direct-costs?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
-        if (seq !== dcFetchSeqRef.current) return;
         const payload = unwrapPortalDirectCosts(json);
         if (!res.ok || !payload || json?.success === false) {
           throw new Error(json?.error || "Failed to load direct costs data.");
         }
         if ((getCacheEpoch ? getCacheEpoch(cid) : 0) === reqEpoch) {
           setCachedClientData?.(cid, "portal_direct_costs", payload);
+        }
+        return payload;
+      };
+
+      const shouldPauseManual = !silent && (bypassCache || typeof safeFetchOnce !== "function");
+      if (shouldPauseManual) pauseBackgroundPreload?.();
+      try {
+        const rawRes =
+          !bypassCache && typeof safeFetchOnce === "function"
+            ? await safeFetchOnce(`portal_direct_costs_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_direct_costs" })
+            : await doNetworkFetch();
+        if (seq !== dcFetchSeqRef.current) return;
+        const payload = unwrapPortalDirectCosts(getCachedClientData?.(cid, "portal_direct_costs")?.data || rawRes);
+        if (!payload) {
+          throw new Error("Failed to load direct costs data.");
         }
         setDcDataState({ cid, data: payload });
         setDcError(null);
@@ -341,12 +342,13 @@ export default function OutgoingsView({
           setDcError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       } finally {
+        if (shouldPauseManual) resumeBackgroundPreload?.();
         if (seq === dcFetchSeqRef.current) {
           setDcLoading(false);
         }
       }
     },
-    [getClientId, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, isAdmin]
+    [getClientId, getCacheEpoch, getCachedClientData, setCachedClientData, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
   );
 
   useEffect(() => {
@@ -503,7 +505,7 @@ export default function OutgoingsView({
       )}
 
       <div
-        className="pma-page-container"
+        className={!isModalOverlay ? "pma-page-container" : undefined}
         style={{
           width: "100%",
           maxWidth: "100%",
@@ -514,6 +516,7 @@ export default function OutgoingsView({
       >
         {!isModalOverlay && (
           <div
+            className="pma-host-header-card"
             style={{
               display: "flex",
               justifyContent: "space-between",
@@ -612,6 +615,7 @@ export default function OutgoingsView({
               clientId={resolvedRenderClientId}
               user={auth?.user}
               isReadOnly={isReadOnly}
+              deferInitialLoad={Boolean((!isPassThroughScreen && keyLoading && !effectiveKeyData) || (dcLoading && !effectiveDcData))}
               onNavigateToView={null}
             >
               {isPassThroughScreen ? (

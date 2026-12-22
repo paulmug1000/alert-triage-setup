@@ -2273,7 +2273,7 @@ export default function PortalSalariesView({
         </svg>
       </button>
 
-      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCSV}
@@ -2297,9 +2297,7 @@ export default function PortalSalariesView({
           </svg>
         </button>
       </span>
-      {surface !== "pma" && (
-        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCSV} />
-      )}
+      <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCSV} />
     </div>
   );
 
@@ -2308,7 +2306,7 @@ export default function PortalSalariesView({
   return (
     <div
       ref={quickSumScopeRef}
-      className={surface !== "pma" ? "is-portal-salaries" : undefined}
+      className="is-portal-salaries"
       style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
     >
       {pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
@@ -2695,8 +2693,7 @@ export default function PortalSalariesView({
               )}
             </label>
 
-            {surface !== "pma" && (
-              <div className="portal-salaries-mobile-btns">
+            <div className="portal-salaries-mobile-btns">
                 <button
                   type="button"
                   onClick={() => setMobileFiltersOpen(true)}
@@ -2755,7 +2752,6 @@ export default function PortalSalariesView({
                   </button>
                 )}
               </div>
-            )}
 
             {hasActiveFilter && (
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -2950,7 +2946,7 @@ export default function PortalSalariesView({
               showFormer={showFormer}
               canManagePayroll={canManagePayroll}
               isReadOnly={isReadOnly}
-              hideMobileManageActions={surface !== "pma"}
+              hideMobileManageActions={true}
               metric={monthlyMetric}
               onChangeMetric={setMonthlyMetric}
               controlledSelectedFyIdx={Math.max(0, selectedYear - 1)}
@@ -4293,9 +4289,8 @@ export default function PortalSalariesView({
       />
 
       {/* Mobile Filters Bottom Drawer */}
-      {surface !== "pma" && (
-        <PortalMobileDrawer
-          isOpen={mobileFiltersOpen}
+      <PortalMobileDrawer
+        isOpen={mobileFiltersOpen}
           onClose={() => setMobileFiltersOpen(false)}
           title="Filter employees"
           footer={
@@ -4407,10 +4402,9 @@ export default function PortalSalariesView({
             )}
           </label>
         </PortalMobileDrawer>
-      )}
 
       {/* Mobile Manage Payroll Bottom Drawer */}
-      {surface !== "pma" && !isReadOnly && (
+      {!isReadOnly && (
         <PortalMobileDrawer
           isOpen={mobileManageOpen}
           onClose={() => setMobileManageOpen(false)}

@@ -157,6 +157,9 @@ export default function VATView({
   const setCachedClientData = appGlobals?.setCachedClientData || NOOP_CACHE_FN;
   const invalidateCachedClientData = appGlobals?.invalidateCachedClientData || NOOP_CACHE_FN;
   const getInFlightPrefetch = appGlobals?.getInFlightPrefetch || null;
+  const safeFetchOnce = appGlobals?.safeFetchOnce || null;
+  const pauseBackgroundPreload = appGlobals?.pauseBackgroundPreload || null;
+  const resumeBackgroundPreload = appGlobals?.resumeBackgroundPreload || null;
   const resolveClientCacheKey = appGlobals?.resolveClientCacheKey || null;
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
   const taxesCacheType = isPortal
@@ -458,27 +461,42 @@ export default function VATView({
 
     if (isStale()) return;
     if (!silent) setError(null);
-    try {
+    const doNetworkFetch = async () => {
       const qs = `clientName=${encodeURIComponent(client.clientName || "")}&clientId=${encodeURIComponent(cid)}${bypassCache && !isReadOnly ? "&bypassCache=true" : ""}`;
       const res = await fetch(isPortal ? `/api/portal/taxes?${qs}` : `/api/pma/vat?${qs}`);
       const data = await res.json();
-      if (isStale()) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load taxes data");
+      }
+      setCachedClientData(cid, taxesCacheType, data);
+      return data;
+    };
+
+    const useSafeOnce = !isPortal && !bypassCache && typeof safeFetchOnce === "function";
+    const shouldPauseManual = !isPortal && !silent && !useSafeOnce;
+    if (shouldPauseManual) pauseBackgroundPreload?.();
+    try {
+      const rawData = useSafeOnce
+        ? await safeFetchOnce(`${taxesCacheType}_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: taxesCacheType })
+        : await doNetworkFetch();
+      if (isStale()) return;
+      const data = getCachedClientData(cid, taxesCacheType)?.data || rawData;
+      if (!data || data.success === false) {
+        throw new Error(data?.error || "Failed to load taxes data");
       }
       setVatData(data);
       if (!silent) {
         setSelectedFyIdx(data.defaultFyIndex ?? 0);
       }
-      setCachedClientData(cid, taxesCacheType, data);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
       if (!silent) setError(err.message || "Failed to load taxes data");
     } finally {
+      if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, taxesCacheType]);
+  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, taxesCacheType]);
 
   useEffect(() => {
     if (effectiveClient) {
@@ -606,7 +624,7 @@ export default function VATView({
   );
 
   useEffect(() => {
-    if (!isPortal || typeof window === "undefined" || window.innerWidth > 768) return;
+    if (typeof window === "undefined" || window.innerWidth > 768) return;
     if (!taxesRootRef.current || !Array.isArray(currentFy?.monthCols) || currentFy.monthCols.length === 0) return;
     const targetIdx = findAutoScrollMonthIndex(
       currentFy.monthCols.map((m) => m.label),
@@ -2142,7 +2160,7 @@ export default function VATView({
                 const isTotal = Boolean(row.isTotalRow);
                 const rowBg = isTotal ? "#f8fafc" : "#ffffff";
                 const rawDisplayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
-                const displayLabel = isPortal && isMobileLabels ? formatConciseMobileTaxLabel(rawDisplayLabel) : rawDisplayLabel;
+                const displayLabel = isMobileLabels ? formatConciseMobileTaxLabel(rawDisplayLabel) : rawDisplayLabel;
 
                 return (
                   <tr
@@ -2742,7 +2760,7 @@ export default function VATView({
                         borderRight: "1px solid #e2e8f0",
                       }}
                     >
-                      {isPortal && isMobileLabels ? formatConciseMobileTaxLabel(row.label) : row.label}
+                      {isMobileLabels ? formatConciseMobileTaxLabel(row.label) : row.label}
                     </td>
                     {currentFy.monthCols.map((m, mIdx) => {
                       const val = Number(row.months?.[mIdx]) || 0;
@@ -3097,7 +3115,7 @@ export default function VATView({
                         lineHeight: 1.3,
                       }}
                     >
-                      <span>{isPortal && isMobileLabels ? formatConciseMobileTaxLabel(displayLabel) : displayLabel}</span>
+                      <span>{isMobileLabels ? formatConciseMobileTaxLabel(displayLabel) : displayLabel}</span>
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
@@ -3233,7 +3251,7 @@ export default function VATView({
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
         </svg>
       </button>
-      <span className={isPortal ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCsv}
@@ -3259,16 +3277,14 @@ export default function VATView({
           </svg>
         </button>
       </span>
-      {isPortal && (
-        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={!vatData || !currentFy} />
-      )}
+      <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={!vatData || !currentFy} />
     </div>
   ) : null;
 
   return (
     <div
       ref={taxesRootRef}
-      className={isPortal ? "taxes-view-root is-portal-taxes" : "taxes-view-root pma-taxes-page-container"}
+      className={isPortal ? "taxes-view-root is-portal-taxes" : "taxes-view-root is-portal-taxes pma-taxes-page-container"}
       style={
         isPortal
           ? { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }
@@ -3305,6 +3321,7 @@ export default function VATView({
         </div>
       ) : (
         <div
+          className="pma-host-header-card"
           style={{
             display: "flex",
             justifyContent: "space-between",

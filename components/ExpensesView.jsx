@@ -56,7 +56,7 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -162,21 +162,7 @@ export default function ExpensesView({
       const reqSeq = ++keyDataReqSeqRef.current;
       const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
 
-      try {
-        if (!bypass && typeof getInFlightPrefetch === "function") {
-          const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
-          if (inFlight) {
-            try {
-              await inFlight;
-              const fresh = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data);
-              if (fresh?.outgoings && activeClientIdRef.current === cid && reqSeq === keyDataReqSeqRef.current) {
-                setKeyData(fresh);
-                setError(null);
-                return;
-              }
-            } catch {}
-          }
-        }
+      const doNetworkFetch = async () => {
         const params = new URLSearchParams();
         params.set("clientId", cid);
         if (client.clientName) params.set("clientName", client.clientName);
@@ -188,6 +174,20 @@ export default function ExpensesView({
           throw new Error(json?.error || "Failed to fetch expenses data.");
         }
         setCachedClientData(cid, "portal_key_data", kdPayload, fetchEpoch);
+        return kdPayload;
+      };
+
+      const shouldPauseManual = !silent && (bypass || typeof safeFetchOnce !== "function");
+      if (shouldPauseManual) pauseBackgroundPreload?.();
+      try {
+        const rawRes =
+          !bypass && typeof safeFetchOnce === "function"
+            ? await safeFetchOnce(`portal_key_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: "portal_key_data" })
+            : await doNetworkFetch();
+        const kdPayload = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data || rawRes);
+        if (!kdPayload?.outgoings) {
+          throw new Error("Failed to fetch expenses data.");
+        }
         if (activeClientIdRef.current === cid && reqSeq === keyDataReqSeqRef.current) {
           setKeyData(kdPayload);
         }
@@ -198,12 +198,13 @@ export default function ExpensesView({
           setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       } finally {
+        if (shouldPauseManual) resumeBackgroundPreload?.();
         if (activeClientIdRef.current === cid && reqSeq === keyDataReqSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
   );
 
   useEffect(() => {
@@ -299,6 +300,7 @@ export default function ExpensesView({
   return (
     <div className="pma-expenses-page-container" style={{ maxWidth: "1400px", margin: "0 auto", padding: "20px 16px 110px" }}>
       <div
+        className="pma-host-header-card"
         style={{
           display: "flex",
           justifyContent: "space-between",
@@ -359,6 +361,7 @@ export default function ExpensesView({
             <>
               <button
                 type="button"
+                className="pma-desktop-only-header-btn"
                 onClick={() => {
                   setYeModalInitialTab("journals");
                   setYeModalOpen(true);
@@ -398,6 +401,7 @@ export default function ExpensesView({
               </button>
               <button
                 type="button"
+                className="pma-desktop-only-header-btn"
                 onClick={() => {
                   setYeModalInitialTab("depreciation");
                   setYeModalOpen(true);
@@ -501,6 +505,36 @@ export default function ExpensesView({
             showQuickSumBar={false}
             surface="pma"
             pmaHeaderActionsEl={headerActionsEl}
+            extraMobileManageItems={
+              !isReadOnly
+                ? [
+                    {
+                      key: "ye-journals",
+                      label: "Year-end journals",
+                      badge:
+                        yeJournalSummary.pendingCount > 0
+                          ? `${yeJournalSummary.pendingCount} held`
+                          : yeJournalSummary.unreviewedCount > 0
+                            ? `${yeJournalSummary.unreviewedCount} unreviewed`
+                            : null,
+                      badgeBg: yeJournalSummary.pendingCount > 0 ? "#F59E0B" : "#E2E8F0",
+                      badgeColor: yeJournalSummary.pendingCount > 0 ? "#FFFFFF" : "#334155",
+                      onClick: () => {
+                        setYeModalInitialTab("journals");
+                        setYeModalOpen(true);
+                      },
+                    },
+                    {
+                      key: "depreciation",
+                      label: "Depreciation",
+                      onClick: () => {
+                        setYeModalInitialTab("depreciation");
+                        setYeModalOpen(true);
+                      },
+                    },
+                  ]
+                : []
+            }
           />
         </PulseNotesProvider>
       ))}

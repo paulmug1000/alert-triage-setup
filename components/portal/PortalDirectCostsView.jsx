@@ -638,7 +638,7 @@ export default function PortalDirectCostsView({
         </button>
       )}
 
-      <span className={!embedded ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className={!isModalOverlay ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCsv}
@@ -663,7 +663,7 @@ export default function PortalDirectCostsView({
           </svg>
         </button>
       </span>
-      {!embedded && (
+      {!isModalOverlay && (
         <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={filteredItems.length === 0} />
       )}
 
@@ -706,9 +706,11 @@ export default function PortalDirectCostsView({
     }
   };
 
+  const enableMobileLayout = !isModalOverlay;
+
   return (
     <div
-      className={!embedded ? "is-portal-dc" : undefined}
+      className={enableMobileLayout ? "is-portal-dc" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -1376,7 +1378,7 @@ export default function PortalDirectCostsView({
                 maxWidth: "360px",
               }}
             />
-            {!embedded && (
+            {enableMobileLayout && (
               <div className="portal-dc-mobile-bar-btns">
                 <button
                   type="button"
@@ -2460,7 +2462,7 @@ export default function PortalDirectCostsView({
       )}
 
       <PortalMobileDrawer
-        isOpen={!embedded && mobileFiltersOpen}
+        isOpen={enableMobileLayout && mobileFiltersOpen}
         onClose={() => setMobileFiltersOpen(false)}
         title="Filters & sort"
         footer={

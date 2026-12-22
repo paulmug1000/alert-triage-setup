@@ -302,6 +302,7 @@ export default function PortalOutgoingsView({
   initialSubMode = "",
   initialSubModeSeq = 0,
   pmaHeaderActionsEl = null,
+  extraMobileManageItems = [],
 }) {
   const data =
     rawDataProp &&
@@ -316,6 +317,9 @@ export default function PortalOutgoingsView({
   const canManageExpenses = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
   const canManageContractors = canManageExpenses;
   const appGlobals = useOptionalAppGlobals();
+  const getCachedClientData = appGlobals?.getCachedClientData;
+  const setCachedClientData = appGlobals?.setCachedClientData;
+  const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
   const triageCtx = useTriage();
   const shouldRenderQuickSumBar = showQuickSumBar !== undefined ? Boolean(showQuickSumBar) : !embedded;
   const disableUrlSync = Boolean(embedded || surface === "pma");
@@ -397,10 +401,11 @@ export default function PortalOutgoingsView({
   // Modals for adding items in edit mode
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
   const [mobileManageOpen, setMobileManageOpen] = useState(false);
-  const isPortalSurface = !embedded && surface !== "pma";
+  const isMobileMatrixSurface = !isModalOverlay;
+  const isStandaloneMobileSurface = !embedded && !isModalOverlay;
   const isMobileViewport = useIsMobileViewport(768);
   const isMobileMatrix = useIsMobileViewport(640);
-  const mobileCols = useMobileMatrixColSizes(quickSumScopeRef, isPortalSurface && isMobileMatrix, {
+  const mobileCols = useMobileMatrixColSizes(quickSumScopeRef, isMobileMatrixSurface && isMobileMatrix, {
     baseStickyW: 140,
     visibleCols: 3,
     childSelector: '[data-portal-scroll-wrap="true"]',
@@ -1199,8 +1204,8 @@ export default function PortalOutgoingsView({
       if (!bypass && pmaExpFetchedForClientRef.current === cidKey && pmaExpensesData) {
         return pmaExpensesData;
       }
-      if (!bypass && clientId && typeof appGlobals?.getCachedClientData === "function") {
-        const cached = appGlobals.getCachedClientData(clientId, "expenses");
+      if (!bypass && clientId && typeof getCachedClientData === "function") {
+        const cached = getCachedClientData(clientId, "expenses");
         if (cached?.data) {
           const normalized = normalizeExpensesPayload(cached.data);
           setPmaExpensesData(normalized);
@@ -1210,12 +1215,12 @@ export default function PortalOutgoingsView({
       }
       pmaExpFetchedForClientRef.current = cidKey;
       try {
-        if (!bypass && clientId && typeof appGlobals?.getInFlightPrefetch === "function") {
-          const inFlight = appGlobals.getInFlightPrefetch(`expenses_${clientId}`);
+        if (!bypass && clientId && typeof getInFlightPrefetch === "function") {
+          const inFlight = getInFlightPrefetch(`expenses_${clientId}`);
           if (inFlight) {
             try {
               await inFlight;
-              const fresh = appGlobals.getCachedClientData?.(clientId, "expenses")?.data;
+              const fresh = getCachedClientData?.(clientId, "expenses")?.data;
               if (fresh) {
                 const normalized = normalizeExpensesPayload(fresh);
                 setPmaExpensesData(normalized);
@@ -1231,8 +1236,8 @@ export default function PortalOutgoingsView({
         const res = await fetch(`/api/pma/expenses?${params.toString()}`);
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json?.success) return null;
-        if (clientId && typeof appGlobals?.setCachedClientData === "function") {
-          appGlobals.setCachedClientData(clientId, "expenses", json);
+        if (clientId && typeof setCachedClientData === "function") {
+          setCachedClientData(clientId, "expenses", json);
         }
         const normalized = normalizeExpensesPayload(json);
         setPmaExpensesData(normalized);
@@ -1242,7 +1247,7 @@ export default function PortalOutgoingsView({
         return null;
       }
     },
-    [canManageExpenses, category, clientId, clientName, pmaExpensesData, appGlobals]
+    [canManageExpenses, category, clientId, clientName, pmaExpensesData, getCachedClientData, setCachedClientData, getInFlightPrefetch]
   );
 
   const loadBudgetExpensesForCopy = useCallback(
@@ -3025,7 +3030,7 @@ export default function PortalOutgoingsView({
     category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
 
   useEffect(() => {
-    if (!isPortalSurface || !isMobileMatrix || !quickSumScopeRef.current) return;
+    if (!isMobileMatrixSurface || !isMobileMatrix || !quickSumScopeRef.current) return;
     if (!Array.isArray(monthHeaders) || monthHeaders.length === 0) return;
     if (category === "contractors" && effectiveContractorsSubMode === "jobs") return;
     const colW = mobileCols.monthColW || 0;
@@ -3049,7 +3054,7 @@ export default function PortalOutgoingsView({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [isPortalSurface, isMobileMatrix, mobileCols.monthColW, clientId, category, selectedYear, effectiveContractorsSubMode, monthHeaders, outgoingsData?.reconciledMonths]);
+  }, [isMobileMatrixSurface, isMobileMatrix, mobileCols.monthColW, clientId, category, selectedYear, effectiveContractorsSubMode, monthHeaders, outgoingsData?.reconciledMonths]);
 
   const availableContractorMonthsForModal = useMemo(() => {
     if (category !== "contractors" || !outgoingsData) return [];
@@ -6651,14 +6656,14 @@ export default function PortalOutgoingsView({
   return (
     <div
       ref={quickSumScopeRef}
-      className={isPortalSurface ? "is-portal-outgoings" : undefined}
+      className={isMobileMatrixSurface ? "is-portal-outgoings" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
         gap: "1rem",
         width: "100%",
         fontFamily: "var(--font-pulse-sans)",
-        ...(isPortalSurface
+        ...(isMobileMatrixSurface
           ? {
               "--out-sticky-w": `${mobileCols.stickyW || 140}px`,
               "--out-month-w": `${mobileCols.monthColW || 74}px`,
@@ -6882,7 +6887,7 @@ export default function PortalOutgoingsView({
 
             {(showMonthlyContractorsSection || (category === "contractors" && effectiveContractorsSubMode === "jobs" && hasJobBasedContractors)) && (
               <>
-                <span className={isPortalSurface ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+                <span className={isStandaloneMobileSurface ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
                   <button
                     type="button"
                     onClick={() => {
@@ -6912,7 +6917,7 @@ export default function PortalOutgoingsView({
                     </svg>
                   </button>
                 </span>
-                {isPortalSurface && (
+                {isStandaloneMobileSurface && (
                   <PortalHeaderMobileOverflow
                     onDownloadCsv={() => {
                       if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
@@ -7296,7 +7301,7 @@ export default function PortalOutgoingsView({
                       </div>
                     )}
                     {renderShowUnusedPill()}
-                    {isPortalSurface && !isReadOnly && (
+                    {isStandaloneMobileSurface && (!isReadOnly || (Array.isArray(extraMobileManageItems) && extraMobileManageItems.length > 0)) && (
                       <div className="outgoings-mobile-actions">
                         {canManageExpenses ? (
                           <button
@@ -7817,7 +7822,7 @@ export default function PortalOutgoingsView({
                           <span>{allCategoriesCollapsed ? "Expand all categories" : "Collapse all categories"}</span>
                         </button>
                       )}
-                      {isPortalSurface && (!isReadOnly || contractorGrouping?.hasCategories || (canManageContractors && ignoredContractorBills.length > 0)) && (
+                      {isStandaloneMobileSurface && (!isReadOnly || contractorGrouping?.hasCategories || (canManageContractors && ignoredContractorBills.length > 0) || (Array.isArray(extraMobileManageItems) && extraMobileManageItems.length > 0)) && (
                         <div className="outgoings-mobile-actions">
                           <button
                             type="button"
@@ -8409,7 +8414,7 @@ export default function PortalOutgoingsView({
       `}</style>
 
       <PortalMobileDrawer
-        isOpen={isPortalSurface && mobileManageOpen}
+        isOpen={isStandaloneMobileSurface && mobileManageOpen}
         onClose={() => setMobileManageOpen(false)}
         title={category === "contractors" ? "Manage contractors" : "Manage expenses"}
         footer={
@@ -8504,6 +8509,39 @@ export default function PortalOutgoingsView({
                 </button>
               </>
             )}
+            {Array.isArray(extraMobileManageItems) && extraMobileManageItems.filter(Boolean).map((mi) => (
+              <button
+                key={mi.key || mi.label}
+                type="button"
+                onClick={() => {
+                  setMobileManageOpen(false);
+                  mi.onClick?.();
+                }}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  textAlign: "left",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <span>{mi.label}</span>
+                {mi.badge ? (
+                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: mi.badgeBg || "#e2e8f0", color: mi.badgeColor || "#334155" }}>
+                    {mi.badge}
+                  </span>
+                ) : null}
+              </button>
+            ))}
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>

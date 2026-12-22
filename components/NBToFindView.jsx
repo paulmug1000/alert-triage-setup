@@ -45,6 +45,9 @@ export default function NBToFindView({
     resolveClientCacheKey,
     getCacheEpoch,
     getInFlightPrefetch,
+    safeFetchOnce,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
   } = useAppGlobals();
 
   const getClientId = useCallback(
@@ -169,6 +172,8 @@ export default function NBToFindView({
       const reqSeq = ++fetchReqSeqRef.current;
       const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
 
+      const shouldPauseManual = !silent;
+      if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
         const inFlightKd =
           !bypass && typeof getInFlightPrefetch === "function" ? getInFlightPrefetch(`portal_key_${cid}`) : null;
@@ -177,25 +182,37 @@ export default function NBToFindView({
         }
         const postPrefetchKey = !bypass ? unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data) : null;
 
+        const inFlightNb =
+          !bypass && typeof getInFlightPrefetch === "function" ? getInFlightPrefetch(`nbtofind_${cid}`) : null;
+        if (inFlightNb) {
+          await inFlightNb.catch(() => null);
+        }
+        const postPrefetchNb = !bypass ? getCachedClientData(cid, "nbtofind")?.data : null;
+
         const params = new URLSearchParams();
         params.set("clientId", cid);
         if (client.clientName) params.set("clientName", client.clientName);
         if (bypass && !isReadOnly) params.set("bypassCache", "true");
         const qStr = params.toString();
 
-        const [kdRes, nbRes] = await Promise.all([
-          postPrefetchKey?.nbtofind ? Promise.resolve(null) : fetch(`/api/portal/key-data?${qStr}`),
-          fetch(`/api/portal/nbtofind?${qStr}`),
+        const fetchKd = () => fetch(`/api/portal/key-data?${qStr}`).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
+        const [kdWrap, nbRes] = await Promise.all([
+          postPrefetchKey?.nbtofind
+            ? Promise.resolve({ ok: true, json: { success: true, data: postPrefetchKey } })
+            : !bypass && typeof safeFetchOnce === "function"
+              ? safeFetchOnce(`portal_key_${cid}`, fetchKd, !silent, { clientId: cid, dataType: "portal_key_data" })
+              : fetchKd(),
+          postPrefetchNb?.sections?.confirmedAndPipeline
+            ? Promise.resolve(null)
+            : fetch(`/api/portal/nbtofind?${qStr}`),
         ]);
-        const [kdJson, nbJson] = await Promise.all([
-          kdRes ? kdRes.json().catch(() => ({})) : Promise.resolve({ success: true, data: postPrefetchKey }),
-          nbRes.json().catch(() => ({})),
-        ]);
-        const kdPayload = unwrapPortalKeyData(kdJson);
-        if (kdRes && (!kdRes.ok || kdJson?.success === false)) {
+        const kdJson = kdWrap?.json || kdWrap;
+        const nbJson = nbRes ? await nbRes.json().catch(() => ({})) : postPrefetchNb;
+        const kdPayload = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data || kdJson);
+        if (kdWrap?.ok === false || kdJson?.success === false) {
           throw new Error(kdJson?.error || "Failed to fetch new business key data.");
         }
-        if (!nbRes.ok || nbJson?.success === false) {
+        if ((nbRes && !nbRes.ok) || nbJson?.success === false) {
           throw new Error(nbJson?.error || "Failed to fetch new business to find data.");
         }
         if (kdPayload?.nbtofind) {
@@ -213,12 +230,13 @@ export default function NBToFindView({
           setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       } finally {
+        if (shouldPauseManual) resumeBackgroundPreload?.();
         if (activeClientIdRef.current === cid && reqSeq === fetchReqSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, isReadOnly, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isReadOnly, isSysAdmin]
   );
 
   useEffect(() => {
@@ -379,6 +397,7 @@ export default function NBToFindView({
           isReadOnly={isReadOnly}
           enabled={Boolean(activeClientId)}
           canWrite={!isReadOnly}
+          deferInitialLoad={Boolean(loading && !nbData && !keyData)}
           onNavigateToView={null}
         >
           <PortalNBToFindView

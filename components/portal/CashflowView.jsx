@@ -77,6 +77,7 @@ export default function CashflowView({
   showKpis = true,
   surface = "portal",
   pmaHeaderActionsEl = null,
+  extraMobileOverflowItems = [],
 }) {
   const canManageCash = Boolean(
     user &&
@@ -607,7 +608,7 @@ export default function CashflowView({
 
   const renderUtilityIcons = (canExportCsv = true) => (
     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
         <PulseCompareTrigger variant="toolbar" />
       </span>
       {(() => {
@@ -669,7 +670,7 @@ export default function CashflowView({
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
         </svg>
       </button>
-      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={() => downloadCsvRef.current?.()}
@@ -695,13 +696,12 @@ export default function CashflowView({
           </svg>
         </button>
       </span>
-      {surface !== "pma" && (
-        <PortalHeaderMobileOverflow
-          showCompare={true}
-          onDownloadCsv={() => downloadCsvRef.current?.()}
-          csvDisabled={!canExportCsv}
-        />
-      )}
+      <PortalHeaderMobileOverflow
+        showCompare={true}
+        onDownloadCsv={() => downloadCsvRef.current?.()}
+        csvDisabled={!canExportCsv}
+        extraItems={extraMobileOverflowItems}
+      />
     </div>
   );
 
@@ -2007,7 +2007,7 @@ export default function CashflowView({
   return (
     <div
       data-surface={surface}
-      className={surface !== "pma" ? "is-portal-cashflow" : undefined}
+      className="is-portal-cashflow"
       style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
     >
       {pmaToolbarPortal}
@@ -2297,6 +2297,11 @@ export default function CashflowView({
             Cashflow forecast
           </h2>
           {renderUtilityIcons()}
+        </div>
+      )}
+      {surface === "pma" && !pmaHeaderActionsEl && (
+        <div style={{ display: "flex", justifyContent: "flex-end", width: "100%", marginBottom: "-8px" }}>
+          {renderUtilityIcons(Boolean(data))}
         </div>
       )}
 
@@ -2857,8 +2862,7 @@ export default function CashflowView({
           </div>
         </div>
 
-        {surface !== "pma" && (
-          <div className="cf-mobile-btns">
+        <div className="cf-mobile-btns">
             <button
               type="button"
               onClick={() => setMobileOptionsOpen(true)}
@@ -2910,7 +2914,6 @@ export default function CashflowView({
               </button>
             )}
           </div>
-        )}
 
         {(!showManagerActionsRow || subTab === "monthly") && (
           <div className="cf-desktop-inline-only" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
@@ -4646,9 +4649,8 @@ export default function CashflowView({
       )}
 
       {/* Mobile Options & Manage Bottom Drawers */}
-      {surface !== "pma" && (
-        <PortalMobileDrawer
-          isOpen={mobileOptionsOpen}
+      <PortalMobileDrawer
+        isOpen={mobileOptionsOpen}
           onClose={() => setMobileOptionsOpen(false)}
           title="Forecast view options"
           footer={
@@ -4770,9 +4772,8 @@ export default function CashflowView({
             </div>
           )}
         </PortalMobileDrawer>
-      )}
 
-      {surface !== "pma" && showManagerActionsRow && (
+      {showManagerActionsRow && (
         <PortalMobileDrawer
           isOpen={mobileManageOpen}
           onClose={() => setMobileManageOpen(false)}

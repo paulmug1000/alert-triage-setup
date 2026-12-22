@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useInvoices(assignedAppIds, initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
   const getClientKey = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   const [invoicesClient, setInvoicesClient] = useState(initialClient);
@@ -255,23 +255,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
 
     const effectiveBypass = Boolean(bypassCache || cached?.isStale);
     const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
-    try {
-      if (!bypassCache && !silent && typeof getInFlightPrefetch === "function") {
-        const inFlight = getInFlightPrefetch(`portal_invoices_${cid}`);
-        if (inFlight) {
-          try {
-            await inFlight;
-            if (latestPortalInvoicesReqIdRef.current !== reqId) return;
-            const fresh = getCachedClientData(cid, cacheKey);
-            if (fresh?.data?._schemaV === 6 && Array.isArray(fresh.data.invoices)) {
-              setPortalInvoicesData(fresh.data);
-              setPortalInvoicesError(null);
-              setPortalInvoicesLoading(false);
-              return;
-            }
-          } catch {}
-        }
-      }
+    const doNetworkFetch = async () => {
       const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${effectiveBypass ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       let data = null;
@@ -281,13 +265,28 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (latestPortalInvoicesReqIdRef.current !== reqId) return;
       if (res.ok && data?.success && data?.data) {
         setCachedClientData(cid, cacheKey, data.data, fetchEpoch);
-        setPortalInvoicesData(data.data);
+      } else if (!res.ok || data?.success === false) {
+        throw new Error(data?.error || "Failed to load invoices");
+      }
+      return data;
+    };
+
+    const shouldPauseManual = !silent && (effectiveBypass || typeof safeFetchOnce !== "function");
+    if (shouldPauseManual) pauseBackgroundPreload?.();
+    try {
+      const rawRes =
+        !effectiveBypass && typeof safeFetchOnce === "function"
+          ? await safeFetchOnce(`portal_invoices_${cid}`, doNetworkFetch, !silent, { clientId: cid, dataType: cacheKey })
+          : await doNetworkFetch();
+      if (latestPortalInvoicesReqIdRef.current !== reqId) return;
+      const freshData = getCachedClientData(cid, cacheKey)?.data || rawRes?.data || rawRes;
+      if (freshData && (Array.isArray(freshData.invoices) || rawRes?.success)) {
+        setPortalInvoicesData(freshData);
         setPortalInvoicesError(null);
       } else if (!silent) {
-        setPortalInvoicesError(data?.error || "Failed to load invoices");
+        setPortalInvoicesError(rawRes?.error || "Failed to load invoices");
       }
     } catch (e) {
       if (latestPortalInvoicesReqIdRef.current !== reqId) return;
@@ -296,11 +295,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         setPortalInvoicesError(e?.message || "Failed to load invoices");
       }
     } finally {
+      if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && latestPortalInvoicesReqIdRef.current === reqId) {
         setPortalInvoicesLoading(false);
       }
     }
-  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
+  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload]);
 
   return {
     invoicesClient, setInvoicesClient,

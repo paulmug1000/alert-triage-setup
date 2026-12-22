@@ -772,7 +772,7 @@ export default function PortalInvoicesView({
         </svg>
       </button>
 
-      <span className={!embedded ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className={!isModalOverlay ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCsv}
@@ -796,7 +796,7 @@ export default function PortalInvoicesView({
           </svg>
         </button>
       </span>
-      {!embedded && (
+      {!isModalOverlay && (
         <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={exportInvoices.length === 0} />
       )}
 
@@ -814,9 +814,11 @@ export default function PortalInvoicesView({
     (showPaidInvoices ? 1 : 0) +
     (sortBy !== "sendDateAsc" ? 1 : 0);
 
+  const enableMobileLayout = !isModalOverlay;
+
   return (
     <div
-      className={!embedded ? "is-portal-invoices" : undefined}
+      className={enableMobileLayout ? "is-portal-invoices" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -1478,7 +1480,7 @@ export default function PortalInvoicesView({
                 maxWidth: "360px",
               }}
             />
-            {!embedded && (
+            {enableMobileLayout && (
               <div className="portal-inv-mobile-bar-btns">
                 <button
                   type="button"
@@ -2734,7 +2736,7 @@ export default function PortalInvoicesView({
       )}
 
       <PortalMobileDrawer
-        isOpen={!embedded && mobileFiltersOpen}
+        isOpen={enableMobileLayout && mobileFiltersOpen}
         onClose={() => setMobileFiltersOpen(false)}
         title="Filters & sort"
         footer={

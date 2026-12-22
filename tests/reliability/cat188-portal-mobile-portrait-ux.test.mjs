@@ -14,11 +14,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.060", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.061", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.060,
-    `Expected SYSTEM_VERSION >= 3.060, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.061,
+    `Expected SYSTEM_VERSION >= 3.061, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -392,5 +392,113 @@ test("Cat188.8: Wave 3 & 4 pure-CSS zero-reflow matrix sizing, HTML trajectory o
       outSrc.includes(".is-portal-outgoings :global(.portal-contractors-switcher)") &&
       !outSrc.includes('.is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child span)'),
     "PortalOutgoingsView must hide inline category + Add on mobile, avoid mid-word span wrapping, and scope mobile switcher via :global()"
+  );
+});
+
+test("Cat188.9: Wave 6 applies mobile portrait layouts across all shared PMA screens without adding ViewsScreen tabs", () => {
+  const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
+  assert.ok(
+    invSrc.includes("const enableMobileLayout = !isModalOverlay;") &&
+      invSrc.includes('className={enableMobileLayout ? "is-portal-invoices" : undefined}'),
+    "PortalInvoicesView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const dcSrc = readRel("components/portal/PortalDirectCostsView.jsx");
+  assert.ok(
+    dcSrc.includes("const enableMobileLayout = !isModalOverlay;") &&
+      dcSrc.includes('className={enableMobileLayout ? "is-portal-dc" : undefined}'),
+    "PortalDirectCostsView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(
+    outSrc.includes("const isMobileMatrixSurface = !isModalOverlay;") &&
+      outSrc.includes("const isStandaloneMobileSurface = !embedded && !isModalOverlay;") &&
+      outSrc.includes("extraMobileManageItems"),
+    "PortalOutgoingsView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const jobsSrc = readRel("components/portal/PortalJobsView.jsx");
+  assert.ok(
+    jobsSrc.includes("const isPortalJobsSurface = !modalOnly;"),
+    "PortalJobsView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const salSrc = readRel("components/portal/PortalSalariesView.jsx");
+  assert.ok(
+    salSrc.includes('className="is-portal-salaries"') &&
+      salSrc.includes("hideMobileManageActions={true}"),
+    "PortalSalariesView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const commSrc = readRel("components/portal/PortalCommissionsView.jsx");
+  assert.ok(
+    commSrc.includes('className="is-portal-commissions"') &&
+      commSrc.includes('effectiveSurface !== "pma" ? ('),
+    "PortalCommissionsView must enable mobile portrait layout on both Portal and PMA while hiding duplicate title"
+  );
+
+  const cfSrc = readRel("components/portal/CashflowView.jsx");
+  assert.ok(
+    cfSrc.includes('className="is-portal-cashflow"') &&
+      cfSrc.includes("extraMobileOverflowItems") &&
+      cfSrc.includes('surface === "pma" && !pmaHeaderActionsEl'),
+    "CashflowView must enable mobile portrait layout on both Portal and PMA"
+  );
+
+  const bvSrc = readRel("components/portal/BudgetVarianceView.jsx");
+  assert.equal(
+    bvSrc.includes('isMobile && surface !== "pma"'),
+    false,
+    "BudgetVarianceView must apply mobile portrait layout on both Portal and PMA"
+  );
+
+  const vatSrc = readRel("components/VATView.jsx");
+  assert.ok(
+    vatSrc.includes("taxes-view-root is-portal-taxes pma-taxes-page-container") &&
+      vatSrc.includes("pma-host-header-card") &&
+      !vatSrc.includes("isPortal && isMobileLabels"),
+    "VATView must apply mobile portrait layout on both Portal and PMA"
+  );
+
+  const budOvSrc = readRel("components/portal/BudgetView.jsx");
+  assert.ok(
+    budOvSrc.includes("bud-ov-view-root") &&
+      budOvSrc.includes("bud-ov-matrix-scope") &&
+      budOvSrc.includes("PortalHeaderMobileOverflow") &&
+      budOvSrc.includes("container-type: inline-size;"),
+    "BudgetView (Budget overview) must apply pure-CSS mobile portrait layout and overflow menu"
+  );
+
+  const navSrc = readRel("components/NavShell.jsx");
+  assert.ok(
+    navSrc.includes(".pma-host-header-card") &&
+      navSrc.includes(".pma-desktop-only-header-btn"),
+    "NavShell global styles must compact PMA host header cards on mobile"
+  );
+
+  for (const rel of [
+    "components/InvoicesView.jsx",
+    "components/OutgoingsView.jsx",
+    "components/ExpensesView.jsx",
+    "components/JobsView.jsx",
+    "components/SalariesView.jsx",
+    "components/CommissionsView.jsx",
+    "components/CashView.jsx",
+    "components/ViewsScreen.jsx",
+  ]) {
+    assert.ok(
+      readRel(rel).includes("pma-host-header-card"),
+      `${rel} must apply pma-host-header-card for compact mobile headers`
+    );
+  }
+
+  const viewsSrc = readRel("components/ViewsScreen.jsx");
+  assert.ok(
+    viewsSrc.includes("pma-views-outer-card") &&
+      !viewsSrc.includes('id: "ytdPerformance"') &&
+      !viewsSrc.includes('id: "perfBreakdown"') &&
+      !viewsSrc.includes('id: "cashBreakdown"'),
+    "ViewsScreen must flatten outer card on mobile and keep its existing 6 tabs unchanged"
   );
 });

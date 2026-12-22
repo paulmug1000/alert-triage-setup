@@ -492,7 +492,7 @@ export default function PortalCommissionsView({
         </svg>
       </button>
 
-      <span className={effectiveSurface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+      <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
         <button
           type="button"
           onClick={handleDownloadCsv}
@@ -517,7 +517,7 @@ export default function PortalCommissionsView({
           </svg>
         </button>
       </span>
-      {effectiveSurface !== "pma" && !isReadOnly && (
+      {!isReadOnly && (
         <button
           type="button"
           className="comm-mobile-add-btn"
@@ -541,15 +541,13 @@ export default function PortalCommissionsView({
           + Add
         </button>
       )}
-      {effectiveSurface !== "pma" && (
-        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={filteredInstalments.length === 0} />
-      )}
+      <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={filteredInstalments.length === 0} />
     </div>
   );
 
   return (
     <div
-      className={effectiveSurface !== "pma" ? "is-portal-commissions" : undefined}
+      className="is-portal-commissions"
       style={{ display: "flex", flexDirection: "column", gap: "14px" }}
     >
       {!hideHeader && pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}

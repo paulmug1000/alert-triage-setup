@@ -187,6 +187,9 @@ function TriageSystemContent({
       if (initialQuery.nav === "alerts" && (initialQuery.tab === "overdue" || initialQuery.tab === "stale")) {
         return "home";
       }
+      if (initialQuery.nav === "views" && initialQuery.tab === "budgetOverview") {
+        return "budget";
+      }
       if (initialQuery.nav) return normalizeNav(initialQuery.nav);
       return "home";
     }
@@ -198,6 +201,9 @@ function TriageSystemContent({
       const path = window.location.pathname.toLowerCase();
       if ((navParam === "alerts" || path.includes("/alerts")) && (tabParam === "overdue" || tabParam === "stale")) {
         return "home";
+      }
+      if (navParam === "views" && tabParam === "budgetOverview") {
+        return "budget";
       }
       if (navParam) return normalizeNav(navParam);
       if (path.includes("/alerts")) return "alerts";
@@ -363,6 +369,9 @@ function TriageSystemContent({
       } else if (query.nav === "alerts" && (query.tab === "overdue" || query.tab === "stale")) {
         setActiveNav("home");
         setAlertsTab("alerts");
+      } else if (query.nav === "views" && query.tab === "budgetOverview") {
+        setActiveNav("budget");
+        setActiveViewTab("fyPerformance");
       } else if (query.nav === "retainers") {
         setActiveNav("jobs");
         setJobsDeepLink({
@@ -429,7 +438,7 @@ function TriageSystemContent({
       setNotesInitialId(query.noteId);
     }
     if (query.tab && typeof query.tab === "string" && query.nav === "views") {
-      setActiveViewTab(query.tab);
+      setActiveViewTab(query.tab === "budgetOverview" ? "fyPerformance" : query.tab);
     }
     if (query.subview && typeof query.subview === "string" && VALID_PMA_EOM_SUBVIEWS.has(query.subview)) {
       setEomSubView(query.subview);
@@ -509,11 +518,12 @@ function TriageSystemContent({
   });
   const [activeViewTab, setActiveViewTab] = useState(() => {
     if (initialQuery && typeof initialQuery === "object") {
-      return initialQuery.tab || "fyPerformance";
+      return initialQuery.tab === "budgetOverview" ? "fyPerformance" : (initialQuery.tab || "fyPerformance");
     }
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
-      return p.get("tab") || "fyPerformance";
+      const t = p.get("tab") || "fyPerformance";
+      return t === "budgetOverview" ? "fyPerformance" : t;
     }
     return "fyPerformance";
   });
@@ -1715,6 +1725,9 @@ function TriageSystemContent({
           } else {
             setAlertsTab(tabParam && VALID_ALERTS_TABS.has(tabParam) ? tabParam : "alerts");
           }
+        } else if (navFromState === "views" && tabParam === "budgetOverview") {
+          setActiveNav("budget");
+          setActiveViewTab("fyPerformance");
         } else if (tabParam) {
           setActiveViewTab(tabParam);
         }

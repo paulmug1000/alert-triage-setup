@@ -11,6 +11,8 @@ import { CopyBudgetSectionModal, PullEmployeesModal, SalaryIncreasesModal } from
 import BudgetPlannedBonusesModal from "./BudgetPlannedBonusesModal";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
 import ImportBudgetSpreadsheetModal from "./ImportBudgetSpreadsheetModal";
+import PortalMobileDrawer from "../portal/PortalMobileDrawer";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { scrollGridCellIntoView } from "../../utils/spreadsheetNav";
 import { parseFiniteTargetNumber } from "../../utils/clientTargetsHelper";
 import { computeBudgetExpenseBulkCopyPlan, PullCurrentExpensesModal, PullPrevFyActualsModal } from "./BudgetExpensesModals";
@@ -69,6 +71,8 @@ export function BudgetLowerSections({ ctx }) {
     isRevMode,
     isSysAdmin,
     matrix,
+    mobileManageExpOpen,
+    setMobileManageExpOpen,
     monthHeaders,
     newContractorDelPct,
     newContractorName,
@@ -320,8 +324,9 @@ export function BudgetLowerSections({ ctx }) {
             </div>
 
             {/* Content Table */}
-            <div ref={expTableWrapperRef} style={{ overflowX: "auto" }}>
+            <div ref={expTableWrapperRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
               <table
+                className="budget-contractors-table"
                 data-sum-currency={currencySymbol}
                 data-sum-thousands={thousandsSeparator}
                 style={{
@@ -410,7 +415,7 @@ export function BudgetLowerSections({ ctx }) {
 
                     return (
                       <tr
-                        key={sheetRow}
+                        key={rowMeta?.id || row[activeMetaCols.nameCol]?.id || sheetRow}
                         style={{
                           borderBottom: "1px solid #f1f5f9",
                           background: hasContent ? "#ffffff" : "#fafafa",
@@ -724,6 +729,7 @@ export function BudgetLowerSections({ ctx }) {
               {/* Inline Add Contractor Bar */}
               {isAdmin && (
                 <form
+                  className="budget-inline-add-form"
                   onSubmit={handleAddContractor}
                   style={{
                     display: "flex",
@@ -869,6 +875,7 @@ export function BudgetLowerSections({ ctx }) {
 
                 {isAdmin && (
                   <>
+                    <div className="budget-exp-desktop-actions" style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                     <div style={{ display: "inline-flex", gap: "4px" }}>
                       <button
                         type="button"
@@ -973,6 +980,26 @@ export function BudgetLowerSections({ ctx }) {
                           : "Copy from another FY"}
                       </button>
                     )}
+                    </div>
+                    <button
+                      type="button"
+                      className="budget-mobile-manage-btn"
+                      onClick={() => setMobileManageExpOpen?.(true)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#1e293b",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <span>Manage expenses</span>
+                    </button>
                   </>
                 )}
 
@@ -1024,7 +1051,7 @@ export function BudgetLowerSections({ ctx }) {
             )}
 
             {/* Content Table */}
-            <div ref={expTableWrapperRef} style={{ overflowX: "auto" }}>
+            <div ref={expTableWrapperRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
               <table
                 className="budget-expenses-table"
                 data-sum-currency={currencySymbol}
@@ -1042,6 +1069,7 @@ export function BudgetLowerSections({ ctx }) {
                   <tr style={{ background: "#334155", color: "#ffffff" }}>
                     {isAdmin && (
                       <th
+                        className="budget-drag-grip-col"
                         aria-label="Reorder"
                         style={{ width: "var(--exp-grip-w, 22px)", padding: "7px 2px" }}
                       />
@@ -1180,7 +1208,7 @@ export function BudgetLowerSections({ ctx }) {
 
                         return (
                           <tr
-                            key={sheetRow}
+                            key={rowMeta?.id || row[activeMetaCols.nameCol]?.id || sheetRow}
                             draggable={canDragExpRow}
                             onDragStart={(e) => {
                               if (!canDragExpRow || fillDragRef.current || expDragArmedRowRef.current !== sheetRow) {
@@ -1238,6 +1266,7 @@ export function BudgetLowerSections({ ctx }) {
                           >
                             {isAdmin && (
                               <td
+                                className="budget-drag-grip-col"
                                 data-testid={`budget-exp-grip-${sheetRow}`}
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
@@ -1682,6 +1711,7 @@ export function BudgetLowerSections({ ctx }) {
                 {/* Inline Add Expense Category Bar */}
                 {isAdmin && (
                   <form
+                    className="budget-inline-add-form"
                     onSubmit={handleAddExpenseCategory}
                     style={{
                       display: "flex",
@@ -1762,6 +1792,7 @@ export function BudgetLowerSections({ ctx }) {
             monthHeaders={monthHeaders}
             fyConfigs={fyConfigs}
             isAdmin={isAdmin}
+            isSysAdmin={isSysAdmin}
             nonOperatingConfig={activeFyStartYm ? budgetData?.nonOperatingByFy?.[activeFyStartYm] || null : null}
             allNonOperatingByFy={budgetData?.nonOperatingByFy || null}
             formatMoney={formatMoney}
@@ -1899,8 +1930,8 @@ export function BudgetLowerSections({ ctx }) {
               </div>
             </div>
 
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+            <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+              <table className="budget-targets-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                 <thead>
                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "8px 12px", textAlign: "left", color: "#475569", fontWeight: 700, minWidth: "210px" }}>
@@ -2126,7 +2157,7 @@ export function BudgetLowerSections({ ctx }) {
                   </tr>
 
                   {/* Quarterly Target Summary Row */}
-                  <tr style={{ background: "#f8fafc", color: "#475569" }}>
+                  <tr className="budget-targets-desktop-qtr-row" style={{ background: "#f8fafc", color: "#475569" }}>
                     <td style={{ padding: "7px 12px", fontWeight: 600, fontSize: "11.5px", textAlign: "left" }}>
                       Quarterly targets
                     </td>
@@ -2168,7 +2199,145 @@ export function BudgetLowerSections({ ctx }) {
                 </tbody>
               </table>
             </div>
+            <div className="budget-targets-mobile-qtr-grid">
+              {activeQuarterlyTargets.map((qSum, qIdx) => (
+                <div
+                  key={qIdx}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #e2e8f0",
+                    background: "#f8fafc",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: "12px",
+                  }}
+                >
+                  <span style={{ color: "#64748b", fontWeight: 600 }}>Q{qIdx + 1}</span>
+                  <span style={{ color: "#1e293b", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatMoney(qSum)}</span>
+                </div>
+              ))}
+            </div>
           </div>
+
+          {isAdmin && (
+            <PortalMobileDrawer
+              isOpen={Boolean(mobileManageExpOpen)}
+              onClose={() => setMobileManageExpOpen?.(false)}
+              title="Manage budget expenses"
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageExpOpen?.(false);
+                    setPullCurrentExpensesTarget(null);
+                    setPullCurrentExpensesOpen(true);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "9px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #93c5fd",
+                    background: "#eff6ff",
+                    color: "#1d4ed8",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Copy from actual expenses
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageExpOpen?.(false);
+                    setPullPrevFyOpen(true);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "9px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid #0f766e",
+                    background: "#f0fdfa",
+                    color: "#115e59",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Pull previous FY actuals
+                </button>
+                {fyConfigs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileManageExpOpen?.(false);
+                      setCopySectionModal({ isOpen: true, section: "expense" });
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#334155",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {selectedFyIdx > 0
+                      ? `Copy from ${formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}`
+                      : "Copy from another FY"}
+                  </button>
+                )}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                  <button
+                    type="button"
+                    disabled={expHistory.undoStack.length === 0}
+                    onClick={() => {
+                      setMobileManageExpOpen?.(false);
+                      handleExpUndo();
+                    }}
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: expHistory.undoStack.length > 0 ? "#1e293b" : "#94a3b8",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor: expHistory.undoStack.length > 0 ? "pointer" : "not-allowed",
+                    }}
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    disabled={expHistory.redoStack.length === 0}
+                    onClick={() => {
+                      setMobileManageExpOpen?.(false);
+                      handleExpRedo();
+                    }}
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: expHistory.redoStack.length > 0 ? "#1e293b" : "#94a3b8",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor: expHistory.redoStack.length > 0 ? "pointer" : "not-allowed",
+                    }}
+                  >
+                    Redo
+                  </button>
+                </div>
+              </div>
+            </PortalMobileDrawer>
+          )}
 
       <style jsx>{`
         .budget-expenses-table {
@@ -2223,6 +2392,86 @@ export function BudgetLowerSections({ ctx }) {
             --exp-month-w: 55px;
             --exp-total-w: 64px;
             --exp-actions-w: 22px;
+          }
+        }
+        .budget-mobile-manage-btn,
+        .budget-targets-mobile-qtr-grid {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .budget-exp-desktop-actions {
+            display: none !important;
+          }
+          .budget-mobile-manage-btn {
+            display: inline-flex !important;
+          }
+          .budget-contractors-table :global(th:first-child),
+          .budget-contractors-table :global(td:first-child),
+          .budget-targets-table :global(th:first-child),
+          .budget-targets-table :global(td:first-child) {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+          }
+          .budget-contractors-table :global(thead th:first-child) {
+            background: #0e7490;
+            z-index: 3;
+          }
+          .budget-contractors-table :global(tbody td:first-child) {
+            background: #ffffff;
+          }
+          .budget-expenses-table :global(th:nth-child(2)),
+          .budget-expenses-table :global(td:nth-child(2)) {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+          }
+          .budget-expenses-table :global(thead th:nth-child(2)) {
+            background: #334155;
+            z-index: 3;
+          }
+          .budget-expenses-table :global(tbody td:nth-child(2)) {
+            background: #ffffff;
+          }
+          .budget-targets-table :global(thead th:first-child),
+          .budget-targets-table :global(tbody td:first-child) {
+            background: #f8fafc;
+            z-index: 3;
+          }
+        }
+        @media (max-width: 640px) {
+          .budget-drag-grip-col {
+            display: none !important;
+          }
+          .budget-expenses-table :global(th:first-child),
+          .budget-expenses-table :global(td:first-child) {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+          }
+          .budget-targets-desktop-qtr-row {
+            display: none !important;
+          }
+          .budget-targets-mobile-qtr-grid {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            padding: 10px 12px 12px;
+            border-top: 1px solid #e2e8f0;
+          }
+          .budget-inline-add-form {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 8px !important;
+            padding: 12px !important;
+          }
+          .budget-inline-add-form > span:first-child,
+          .budget-inline-add-form > input[type="text"],
+          .budget-inline-add-form > button[type="submit"] {
+            grid-column: 1 / -1;
+            width: 100% !important;
+            min-width: 0 !important;
+            box-sizing: border-box;
           }
         }
       `}</style>
@@ -2325,6 +2574,16 @@ export function BudgetModalsAndMenus({ ctx }) {
     unlockModalOpen,
   } = ctx;
 
+  const anyInlineModalOpen = Boolean(
+    spreadModal?.isOpen ||
+      unlockModalOpen ||
+      (canViewSalaries && deleteEmpPrompt) ||
+      deleteBudgetRowPrompt ||
+      noteModalData ||
+      formulaOverridePrompt
+  );
+  const mobileViewport = useMobileVisualViewport(anyInlineModalOpen);
+
   return (
     <>
       {/* ───────────────────────────────────────────────────────────────────── */}
@@ -2334,16 +2593,17 @@ export function BudgetModalsAndMenus({ ctx }) {
         <div
           style={{
             position: "fixed",
-            top: 0,
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
             left: 0,
             right: 0,
-            bottom: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "16px",
+            padding: mobileViewport ? "6px" : "16px",
           }}
           onClick={() =>
             !savingSpread &&
@@ -2365,7 +2625,7 @@ export function BudgetModalsAndMenus({ ctx }) {
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               width: "100%",
               maxWidth: spreadModal.spreadType === "stepped" ? "560px" : "480px",
-              maxHeight: "90vh",
+              maxHeight: mobileViewport ? "100%" : "90vh",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
@@ -2414,7 +2674,10 @@ export function BudgetModalsAndMenus({ ctx }) {
             </div>
 
             {/* Modal Body */}
-            <div style={{ padding: "20px", overflowY: "auto" }}>
+            <div
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+              style={{ padding: "20px", overflowY: "auto", overscrollBehavior: "contain" }}
+            >
               {(spreadModal.sheetRow === 5 || spreadModal.mode === "targets") && (
                 <div
                   style={{
@@ -3060,6 +3323,8 @@ export function BudgetModalsAndMenus({ ctx }) {
         onClose={() => setActivePopover(null)}
         isLoading={Boolean(activePopover?.isLoading)}
         noteTarget={null}
+        compareSnapshot={activePopover?.compareSnapshot || null}
+        disableJobLinks={true}
       />
 
       {canViewSalaries && (
@@ -3169,13 +3434,17 @@ export function BudgetModalsAndMenus({ ctx }) {
               onClick={() => !lockActionBusy && setUnlockModalOpen(false)}
               style={{
                 position: "fixed",
-                inset: 0,
+                top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+                left: 0,
+                right: 0,
+                bottom: mobileViewport ? "auto" : 0,
+                height: mobileViewport ? `${mobileViewport.height}px` : undefined,
                 background: "rgba(15, 23, 42, 0.55)",
                 display: "flex",
-                alignItems: "center",
+                alignItems: mobileViewport ? "stretch" : "center",
                 justifyContent: "center",
                 zIndex: 9999,
-                padding: "16px",
+                padding: mobileViewport ? "6px" : "16px",
               }}
             >
               <div
@@ -3186,6 +3455,9 @@ export function BudgetModalsAndMenus({ ctx }) {
                   boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
                   width: "100%",
                   maxWidth: "480px",
+                  maxHeight: mobileViewport ? "100%" : "90vh",
+                  display: "flex",
+                  flexDirection: "column",
                   overflow: "hidden",
                   border: "1px solid #cbd5e1",
                 }}
@@ -3287,13 +3559,17 @@ export function BudgetModalsAndMenus({ ctx }) {
               onClick={() => !deletingEmp && setDeleteEmpPrompt(null)}
               style={{
                 position: "fixed",
-                inset: 0,
+                top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+                left: 0,
+                right: 0,
+                bottom: mobileViewport ? "auto" : 0,
+                height: mobileViewport ? `${mobileViewport.height}px` : undefined,
                 background: "rgba(15, 23, 42, 0.55)",
                 display: "flex",
-                alignItems: "center",
+                alignItems: mobileViewport ? "stretch" : "center",
                 justifyContent: "center",
                 zIndex: 9999,
-                padding: "16px",
+                padding: mobileViewport ? "6px" : "16px",
               }}
             >
               <div
@@ -3304,6 +3580,9 @@ export function BudgetModalsAndMenus({ ctx }) {
                   boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
                   width: "100%",
                   maxWidth: "420px",
+                  maxHeight: mobileViewport ? "100%" : "90vh",
+                  display: "flex",
+                  flexDirection: "column",
                   overflow: "hidden",
                   border: "1px solid #cbd5e1",
                 }}
@@ -3453,13 +3732,17 @@ export function BudgetModalsAndMenus({ ctx }) {
           onClick={() => !deletingBudgetRow && setDeleteBudgetRowPrompt(null)}
           style={{
             position: "fixed",
-            inset: 0,
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "16px",
+            padding: mobileViewport ? "6px" : "16px",
           }}
         >
           <div
@@ -3470,6 +3753,9 @@ export function BudgetModalsAndMenus({ ctx }) {
               boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
               width: "100%",
               maxWidth: "440px",
+              maxHeight: mobileViewport ? "100%" : "90vh",
+              display: "flex",
+              flexDirection: "column",
               overflow: "hidden",
               border: "1px solid #cbd5e1",
             }}

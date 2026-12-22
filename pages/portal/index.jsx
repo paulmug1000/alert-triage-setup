@@ -1906,7 +1906,9 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if (clientHasBudget && !s.budgetData && !s.loadingBudget) return fetchBudget(client, false, true);
+            if ((clientHasBudget || (isAdminOrManager && !activeViewAsClientUser)) && !s.budgetData && !s.loadingBudget) {
+              return fetchBudget(client, false, true);
+            }
             return null;
           },
           () => {
@@ -1973,6 +1975,36 @@ export default function PortalPage({
             isAdminOrManager && !activeViewAsClientUser
               ? prefetchIntoGlobals("expenses", `/api/pma/expenses?${qsBase}`, (j) => (j?.success ? j : null))
               : null,
+          () => {
+            if (!isAdminOrManager || activeViewAsClientUser) return null;
+            if (typeof getCachedClientData === "function") {
+              const existing = getCachedClientData(cid, "budget");
+              if (existing?.data && !existing.isStale) return null;
+            }
+            return fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "get_client_view_data",
+                clientId: cid,
+                clientName: cname,
+                tab: "budget",
+              }),
+            })
+              .then((res) => (res.ok ? res.json().catch(() => null) : null))
+              .then((json) => {
+                if (
+                  json?.success &&
+                  json?.data &&
+                  !cancelled &&
+                  activeClientIdRef.current === currentClientId &&
+                  typeof setCachedClientData === "function"
+                ) {
+                  setCachedClientData(cid, "budget", json.data);
+                }
+              })
+              .catch(() => {});
+          },
         ],
       ];
 
@@ -2124,6 +2156,9 @@ export default function PortalPage({
   const handleRefreshBudget = () => {
     const activeClient = selectedClientRef.current || selectedClient;
     if (activeClient) {
+      if (activeClient.clientId && typeof invalidateCachedClientData === "function") {
+        invalidateCachedClientData(activeClient.clientId, ["budget", "portal_budget"]);
+      }
       fetchBudget(activeClient, true);
       fetchPerformance(activeClient, true);
       fetchKeyData(activeClient, true);
@@ -3067,7 +3102,8 @@ export default function PortalPage({
     return () => { isMounted = false; };
   }, [selectedClient?.clientName, selectedClient?.clientId, selectedClient?.setupMode, selectedClient?.pulseLive, selectedClient?.setupStatus, isPreviewSetup, isPrimaryViewReady]);
 
-  const hasBudget = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
+  const clientHasBudgetFlag = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
+  const hasBudget = Boolean(isAdminOrManager || clientHasBudgetFlag);
   const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
@@ -4049,8 +4085,12 @@ export default function PortalPage({
 
               {activeView === "viewBudget" && hasBudget && (
                 <BudgetView
-                  key={selectedClient?.clientId || "viewBudget"}
+                  key={`${selectedClient?.clientId || "viewBudget"}_${isAdminOrManager ? "mgr" : "client"}`}
                   clientName={selectedClient?.clientName || "Client"}
+                  clientId={selectedClient?.clientId || ""}
+                  user={portalUser}
+                  isReadOnly={isReadOnly}
+                  syncUrl={true}
                   data={budgetData}
                   allFYData={performanceData}
                   keyData={keyData}
@@ -4059,6 +4099,18 @@ export default function PortalPage({
                   isLoading={loadingBudget || loadingPerformance}
                   error={budgetError || perfError}
                   onRefresh={handleRefreshBudget}
+                  onMutated={() => {
+                    if (selectedClient) {
+                      fetchBudget(selectedClient, true, true);
+                      emitPortalClientSync(selectedClient, ["budget", "all"]);
+                    }
+                  }}
+                  onVisibilityChanged={() => {
+                    if (selectedClient) {
+                      fetchPayload(selectedClient, true);
+                      emitPortalClientSync(selectedClient, ["all"]);
+                    }
+                  }}
                   isSenior={isSeniorRestricted}
                   showExpansionBreakdowns={showExpansionBreakdowns}
                 />
@@ -4170,7 +4222,7 @@ export default function PortalPage({
                     </svg>
                   </div>
                   <h3 style={{ margin: "0 0 6px 0", fontSize: "1.25rem", fontWeight: 700, color: "#1e293b" }}>
-                    {getViewTitle(activeView)}
+                    {getViewTitle(activeView, isAdminOrManager)}
                   </h3>
                   <p style={{ margin: 0, color: "#64748b", fontSize: "0.95rem" }}>
                     View unavailable for <strong>{selectedClient?.clientName}</strong>.
@@ -4269,7 +4321,7 @@ export default function PortalPage({
   );
 }
 
-function getViewTitle(key) {
+function getViewTitle(key, canEditBudget = false) {
   const titles = {
     month: "Current month",
     dashboard: "Financial year performance",
@@ -4289,7 +4341,7 @@ function getViewTitle(key) {
     taxes: "Taxes",
     scenarios: "Scenario planning",
     leadSourceAnalysis: "Bookings & pipeline",
-    viewBudget: "Budget overview",
+    viewBudget: canEditBudget ? "Budget" : "Budget overview",
     budgetVariance: "Budget variance analysis",
     help: "Help centre"
   };

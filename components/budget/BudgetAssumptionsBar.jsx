@@ -218,11 +218,7 @@ export default function BudgetAssumptionsBar({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginBottom: "22px" }}>
       <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: showCommCard ? "repeat(auto-fit, minmax(340px, 1fr))" : "1fr",
-          gap: "14px",
-        }}
+        className={showCommCard ? "budget-assumptions-grid has-two" : "budget-assumptions-grid"}
       >
         {/* 1. Assumed Direct Costs % Card */}
         <div
@@ -294,7 +290,11 @@ export default function BudgetAssumptionsBar({
           </div>
 
           {dcOpen && isAdmin && (
-            <form onSubmit={handleSaveDirectCosts} style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
+            <form
+              onSubmit={handleSaveDirectCosts}
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+              style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}
+            >
               {dcError && (
                 <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
                   {dcError}
@@ -320,7 +320,6 @@ export default function BudgetAssumptionsBar({
                     step="0.1"
                     disabled={!dcEnabled}
                     value={dcPct}
-                    onFocus={scrollFieldIntoViewOnMobile}
                     onChange={(e) => setDcPct(e.target.value)}
                     style={{
                       width: "74px",
@@ -372,7 +371,6 @@ export default function BudgetAssumptionsBar({
                             step="0.1"
                             placeholder={`${dcPct || 0}`}
                             value={val}
-                            onFocus={scrollFieldIntoViewOnMobile}
                             onChange={(e) =>
                               setDcMonthlyOv((prev) => ({
                                 ...prev,
@@ -530,7 +528,11 @@ export default function BudgetAssumptionsBar({
             )}
 
             {commOpen && isAdmin && (
-              <form onSubmit={handleSaveCommissions} style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
+              <form
+                onSubmit={handleSaveCommissions}
+                onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+                style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}
+              >
                 {commError && (
                   <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
                     {commError}
@@ -611,7 +613,6 @@ export default function BudgetAssumptionsBar({
                       step="0.5"
                       disabled={!commEnabled}
                       value={commRevPct}
-                      onFocus={scrollFieldIntoViewOnMobile}
                       onChange={(e) => setCommRevPct(e.target.value)}
                       style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                     />
@@ -626,7 +627,6 @@ export default function BudgetAssumptionsBar({
                       step="0.25"
                       disabled={!commEnabled}
                       value={commRatePct}
-                      onFocus={scrollFieldIntoViewOnMobile}
                       onChange={(e) => setCommRatePct(e.target.value)}
                       style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                     />
@@ -641,7 +641,6 @@ export default function BudgetAssumptionsBar({
                       step="1"
                       disabled={!commEnabled}
                       value={commEmpSharePct}
-                      onFocus={scrollFieldIntoViewOnMobile}
                       onChange={(e) => setCommEmpSharePct(e.target.value)}
                       style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                     />
@@ -660,7 +659,6 @@ export default function BudgetAssumptionsBar({
                         step="5"
                         disabled={!commEnabled}
                         value={commDelPct}
-                        onFocus={scrollFieldIntoViewOnMobile}
                         onChange={(e) => setCommDelPct(e.target.value)}
                         style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
                       />
@@ -717,7 +715,6 @@ export default function BudgetAssumptionsBar({
                               step="0.5"
                               placeholder={`Rev ${commRevPct || 0}%`}
                               value={mObj.pctRevenueWithCommission ?? ""}
-                              onFocus={scrollFieldIntoViewOnMobile}
                               onChange={(e) =>
                                 setCommMonthlyOv((prev) => ({
                                   ...prev,
@@ -736,7 +733,6 @@ export default function BudgetAssumptionsBar({
                               step="0.25"
                               placeholder={`Rate ${commRatePct || 0}%`}
                               value={mObj.commissionRatePct ?? ""}
-                              onFocus={scrollFieldIntoViewOnMobile}
                               onChange={(e) =>
                                 setCommMonthlyOv((prev) => ({
                                   ...prev,
@@ -799,6 +795,22 @@ export default function BudgetAssumptionsBar({
           </div>
         )}
       </div>
+      <style jsx>{`
+        .budget-assumptions-grid {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 14px;
+        }
+        .budget-assumptions-grid.has-two {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        @media (max-width: 768px) {
+          .budget-assumptions-grid,
+          .budget-assumptions-grid.has-two {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

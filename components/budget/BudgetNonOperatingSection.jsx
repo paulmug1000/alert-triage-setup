@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
@@ -23,6 +24,7 @@ export default function BudgetNonOperatingSection({
   monthHeaders = [],
   fyConfigs = [],
   isAdmin = false,
+  isSysAdmin = false,
   nonOperatingConfig = null,
   allNonOperatingByFy = null,
   formatMoney,
@@ -109,7 +111,8 @@ export default function BudgetNonOperatingSection({
       }
       onSaved?.(json, `Saved non-operating items for ${activeFyLabel}`);
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to save non-operating items");
+      const msg = err?.message || "Failed to save non-operating items";
+      setErrorMsg(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -138,7 +141,8 @@ export default function BudgetNonOperatingSection({
       }
       onSaved?.(json, `Copied non-operating items to ${activeFyLabel}`);
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to copy non-operating items");
+      const msg = err?.message || "Failed to copy non-operating items";
+      setErrorMsg(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -402,8 +406,8 @@ export default function BudgetNonOperatingSection({
             </div>
           )}
 
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: "960px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "12px" }}>
+          <div className="budget-nonop-scroll" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <table className="budget-nonop-table" style={{ width: "100%", minWidth: "960px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "12px" }}>
               <thead>
                 <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
                   <th style={{ width: "18%", padding: "7px 10px", textAlign: "left", color: "#475569", fontWeight: 700 }}>
@@ -492,6 +496,30 @@ export default function BudgetNonOperatingSection({
           </div>
         </div>
       )}
+      <style jsx>{`
+        @media (max-width: 768px) {
+          .budget-nonop-table :global(th:first-child),
+          .budget-nonop-table :global(td:first-child) {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+          }
+          .budget-nonop-table :global(thead th:first-child) {
+            background: #f1f5f9;
+            z-index: 3;
+          }
+          .budget-nonop-table :global(tbody td:first-child) {
+            background: #ffffff;
+          }
+        }
+        @media (max-width: 640px) {
+          .budget-nonop-table :global(th:first-child),
+          .budget-nonop-table :global(td:first-child) {
+            width: 140px !important;
+            min-width: 140px !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

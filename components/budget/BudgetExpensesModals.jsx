@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import {
   getBudgetFyMetaCols,
   normalizeBudgetCategoryName,
@@ -340,6 +341,7 @@ export function PullCurrentExpensesModal({
   const [rechargedTargetName, setRechargedTargetName] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const baselineRef = useRef(null);
+  const mobileViewport = useMobileVisualViewport(isOpen);
 
   useEffect(() => {
     if (!isOpen || !selectedClient) {
@@ -627,13 +629,17 @@ export function PullCurrentExpensesModal({
       onClick={() => !applying && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -642,9 +648,9 @@ export function PullCurrentExpensesModal({
           background: "#ffffff",
           borderRadius: "10px",
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
-          width: "96vw",
+          width: mobileViewport ? "100%" : "96vw",
           maxWidth: "1260px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -672,7 +678,10 @@ export function PullCurrentExpensesModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
+        >
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
               <Spinner size={18} color="#334155" />
@@ -1148,6 +1157,7 @@ export function PullPrevFyActualsModal({
   const [rechargedTargetName, setRechargedTargetName] = useState("");
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [manualAmounts, setManualAmounts] = useState({}); // { [name]: string }
+  const mobileViewport = useMobileVisualViewport(isOpen);
   const baselineRef = useRef(null);
 
   useEffect(() => {
@@ -1408,13 +1418,17 @@ export function PullPrevFyActualsModal({
       onClick={() => !applying && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -1425,7 +1439,7 @@ export function PullPrevFyActualsModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "860px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1451,7 +1465,10 @@ export function PullPrevFyActualsModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
+        >
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
               <Spinner size={18} color="#334155" />

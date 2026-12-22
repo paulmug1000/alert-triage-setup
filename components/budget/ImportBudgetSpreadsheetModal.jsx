@@ -7,6 +7,7 @@ import {
 } from "../../utils/budgetSpreadsheetImport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -38,6 +39,7 @@ export default function ImportBudgetSpreadsheetModal({
   const [items, setItems] = useState([]);
   const [importMode, setImportMode] = useState("replace"); // "replace" | "overwrite" | "fill_zeros_only"
   const [clearUnlisted, setClearUnlisted] = useState(false);
+  const mobileViewport = useMobileVisualViewport(isOpen);
 
   useEffect(() => {
     if (!isOpen) {
@@ -287,13 +289,17 @@ export default function ImportBudgetSpreadsheetModal({
       onClick={() => !importing && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -302,9 +308,9 @@ export default function ImportBudgetSpreadsheetModal({
           background: "#ffffff",
           borderRadius: "10px",
           boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
-          width: items.length > 0 ? "96vw" : "100%",
+          width: items.length > 0 && !mobileViewport ? "96vw" : "100%",
           maxWidth: items.length > 0 ? "1440px" : "860px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -348,7 +354,10 @@ export default function ImportBudgetSpreadsheetModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}
+        >
           {/* File selection + Template download */}
           <div
             style={{

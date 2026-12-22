@@ -261,24 +261,28 @@ export default function BudgetPlannedBonusesModal({
       onClick={() => !saving && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: mobileViewport?.isMobile ? "flex-end" : "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport?.isMobile ? "0" : "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           background: "#ffffff",
-          borderRadius: mobileViewport?.isMobile ? "14px 14px 0 0" : "10px",
+          borderRadius: "10px",
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "820px",
-          maxHeight: mobileViewport?.maxHeight ? `${mobileViewport.maxHeight}px` : "88vh",
+          maxHeight: mobileViewport ? "100%" : "88vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -314,7 +318,10 @@ export default function BudgetPlannedBonusesModal({
           </button>
         </div>
 
-        <div style={{ padding: "14px 18px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "14px 18px", overflowY: "auto", overscrollBehavior: "contain", display: "flex", flexDirection: "column", gap: "12px" }}
+        >
           {error && (
             <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
               {error}
@@ -323,6 +330,7 @@ export default function BudgetPlannedBonusesModal({
 
           {/* Add bonus form */}
           <form
+            className="budget-bonuses-add-form"
             onSubmit={handleAddBonus}
             style={{
               background: "#f8fafc",
@@ -340,7 +348,6 @@ export default function BudgetPlannedBonusesModal({
               <select
                 value={selectedEmpKey}
                 onChange={(e) => setSelectedEmpKey(e.target.value)}
-                onFocus={scrollFieldIntoViewOnMobile}
                 style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
               >
                 {employeeOptions.map((o) => (
@@ -356,7 +363,6 @@ export default function BudgetPlannedBonusesModal({
               <select
                 value={periodYm}
                 onChange={(e) => setPeriodYm(e.target.value)}
-                onFocus={scrollFieldIntoViewOnMobile}
                 style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
               >
                 {(monthYms || []).map((ym, idx) => (
@@ -375,7 +381,6 @@ export default function BudgetPlannedBonusesModal({
                 step="0.01"
                 placeholder="e.g. 2500"
                 value={amountInput}
-                onFocus={scrollFieldIntoViewOnMobile}
                 onChange={(e) => setAmountInput(e.target.value)}
                 style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
               />
@@ -388,7 +393,6 @@ export default function BudgetPlannedBonusesModal({
                 maxLength={120}
                 placeholder="Annual bonus"
                 value={labelInput}
-                onFocus={scrollFieldIntoViewOnMobile}
                 onChange={(e) => setLabelInput(e.target.value)}
                 style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
               />
@@ -548,6 +552,18 @@ export default function BudgetPlannedBonusesModal({
           </div>
         </div>
       </div>
+      <style jsx>{`
+        @media (max-width: 640px) {
+          .budget-bonuses-add-form {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          }
+          .budget-bonuses-add-form > label:first-child,
+          .budget-bonuses-add-form > button[type="submit"] {
+            grid-column: 1 / -1;
+            width: 100%;
+          }
+        }
+      `}</style>
     </div>
   );
 }

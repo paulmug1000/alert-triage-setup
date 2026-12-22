@@ -402,8 +402,8 @@ test("Cat53.4: Security, cache version, and UI contracts for Pulse & PMA Budget 
   assert.match(budgetApiSrc, /p\._horizonV\s*===\s*3/);
   assert.match(budgetApiSrc, /responseData\.breakdown\s*=\s*\{[\s\S]*salaries:\s*\[\][\s\S]*dividends:\s*null/);
 
-  const portalBudgetSrc = readRel("components/portal/BudgetView.jsx");
-  assert.match(portalBudgetSrc, /import DeepDivePopover from "\.\/DeepDivePopover"/);
+  const portalBudgetSrc = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
+  assert.match(portalBudgetSrc, /import DeepDivePopover from "\.\/(portal\/)?DeepDivePopover"/);
   assert.match(portalBudgetSrc, /buildBudgetDeepDiveData/);
   const portalDdMatches = [...portalBudgetSrc.matchAll(/addDataRow\([^;]+?"(staffDel|expDel|staffNonDel|expNonDel)"/g)].map(
     (m) => m[1]

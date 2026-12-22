@@ -8,7 +8,6 @@ import PerformanceFYView from "./portal/PerformanceFYView";
 import CashflowView from "./portal/CashflowView";
 import ScenariosView from "./portal/ScenariosView";
 import LeadSourceAnalysisView from "./portal/LeadSourceAnalysisView";
-import BudgetView from "./portal/BudgetView";
 import BudgetVarianceView from "./portal/BudgetVarianceView";
 import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../contexts/PulseCompareContext";
@@ -23,7 +22,6 @@ const TABS = [
   { id: "cashflow", label: "Cashflow forecast" },
   { id: "scenarios", label: "Scenarios" },
   { id: "leadSourceAnalysis", label: "Bookings & pipeline" },
-  { id: "budgetOverview", label: "Budget overview" },
   { id: "budgetVariance", label: "Budget variance analysis" },
 ];
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
@@ -669,7 +667,7 @@ export default function ViewsScreen({
       fetchCashflow(selectedClient);
     } else if (activeTab === "leadSourceAnalysis") {
       fetchLeadSourceAnalysis(selectedClient);
-    } else if (activeTab === "budgetOverview" || activeTab === "budgetVariance") {
+    } else if (activeTab === "budgetVariance") {
       fetchBudget(selectedClient);
       fetchPerformance(selectedClient);
       fetchKeyData(selectedClient);
@@ -717,7 +715,7 @@ export default function ViewsScreen({
         );
       } else if (tab === "leadSourceAnalysis") {
         tasks.push(fetchLeadSourceAnalysis(client, serverBypass, silent, fetchOpts));
-      } else if (tab === "budgetOverview" || tab === "budgetVariance") {
+      } else if (tab === "budgetVariance") {
         tasks.push(
           fetchBudget(client, serverBypass, silent, fetchOpts),
           fetchPerformance(client, serverBypass, silent, fetchOpts),
@@ -922,7 +920,6 @@ export default function ViewsScreen({
                     cashflow: { hasData: Boolean(cashData), isLoading: loadingCash || loadingKeyData || isRefreshing, error: cashError || keyDataError },
                     scenarios: { hasData: Boolean(perfData), isLoading: loadingPerf || loadingKeyData || isRefreshing, error: perfError || keyDataError || cashError },
                     leadSourceAnalysis: { hasData: Boolean(leadSourceData), isLoading: loadingLeadSource || isRefreshing, error: leadSourceError },
-                    budgetOverview: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
                     budgetVariance: { hasData: Boolean(budgetData), isLoading: loadingBudget || loadingPerf || isRefreshing, error: budgetError || perfError },
                   }[activeTab];
                   if (!tabRefreshFailure || !tabRefreshFailure.hasData || !tabRefreshFailure.error || tabRefreshFailure.isLoading) {
@@ -1047,23 +1044,6 @@ export default function ViewsScreen({
                     error={leadSourceError}
                     onRefresh={() => handleRefreshCurrentView("leadSourceAnalysis")}
                     isAdmin={Boolean(isAdmin)}
-                    showKpis={false}
-                  />
-                )}
-
-                {activeTab === "budgetOverview" && (
-                  <BudgetView
-                    key={cid || "budgetOverview"}
-                    clientName={selectedClient.clientName || "Client"}
-                    data={budgetData}
-                    allFYData={perfData}
-                    keyData={keyData}
-                    currencySymbol={currencySymbol}
-                    thousandsSeparator={thousandsSeparator}
-                    isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
-                    error={budgetError || perfError}
-                    onRefresh={() => handleRefreshCurrentView("budgetOverview")}
-                    showExpansionBreakdowns={showExpansionBreakdowns}
                     showKpis={false}
                   />
                 )}

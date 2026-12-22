@@ -68,7 +68,10 @@ test("getPmaPageTitle resolves Data screens, Views tabs, and EoM sub-views", () 
   assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "salaries" }), "PMA - Salaries");
   assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "dividends" }), "PMA - Dividends");
   assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "nbToFind" }), "PMA - New business to find");
-  assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "budgetOverview" }), "PMA - Budget overview");
+  assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "scenarios" }), "PMA - Scenarios");
+  assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "leadSourceAnalysis" }), "PMA - Bookings & pipeline");
+  assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "budgetVariance" }), "PMA - Budget variance analysis");
+  assert.equal(getPmaPageTitle({ activeNav: "views", activeViewTab: "budgetOverview" }), "PMA - Client views");
 
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "overview" }), "PMA - EoM");
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "payroll" }), "PMA - Payroll import");

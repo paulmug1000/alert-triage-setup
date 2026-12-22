@@ -461,7 +461,7 @@ test("Cat188.9: Wave 6 applies mobile portrait layouts across all shared PMA scr
     "VATView must apply mobile portrait layout on both Portal and PMA"
   );
 
-  const budOvSrc = readRel("components/portal/BudgetView.jsx");
+  const budOvSrc = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
   assert.ok(
     budOvSrc.includes("bud-ov-view-root") &&
       budOvSrc.includes("bud-ov-matrix-scope") &&

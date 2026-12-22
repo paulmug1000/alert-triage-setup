@@ -68,7 +68,8 @@ const GLOBAL_STYLES = `
     .pma-expenses-page-container,
     .pma-commissions-page-container,
     .pma-cash-page-container,
-    .pma-taxes-page-container {
+    .pma-taxes-page-container,
+    .pma-budget-page-container {
       padding: 12px 12px 88px !important;
     }
     .pma-host-header-card {
@@ -672,7 +673,6 @@ export default function NavShell({
         { key: "view_cashflow", tabId: "cashflow", navKey: "views", label: "Cashflow forecast", handler: () => handleSelectViewOption("cashflow") },
         { key: "view_scenarios", tabId: "scenarios", navKey: "views", label: "Scenarios", handler: () => handleSelectViewOption("scenarios") },
         { key: "view_leadSourceAnalysis", tabId: "leadSourceAnalysis", navKey: "views", label: "Bookings & pipeline", handler: () => handleSelectViewOption("leadSourceAnalysis") },
-        { key: "view_budgetOverview", tabId: "budgetOverview", navKey: "views", label: "Budget overview", handler: () => handleSelectViewOption("budgetOverview") },
         { key: "view_budgetVariance", tabId: "budgetVariance", navKey: "views", label: "Budget variance analysis", handler: () => handleSelectViewOption("budgetVariance") },
       ],
     },

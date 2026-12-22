@@ -22,7 +22,9 @@ export const PMA_VIEW_TAB_LABELS = new Map([
   ["salaries", "Salaries"],
   ["dividends", "Dividends"],
   ["nbToFind", "New business to find"],
-  ["budgetOverview", "Budget overview"],
+  ["scenarios", "Scenarios"],
+  ["leadSourceAnalysis", "Bookings & pipeline"],
+  ["budgetVariance", "Budget variance analysis"],
 ]);
 
 export const PMA_EOM_SUBVIEW_LABELS = new Map([

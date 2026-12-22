@@ -3,6 +3,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import {
   computeBudgetSectionCopyPlan,
   computeEmployerMonthlyCost,
@@ -39,6 +40,7 @@ export function PullEmployeesModal({
   const [selectedAdditionIds, setSelectedAdditionIds] = useState(new Set());
   const [removeBudgetRows, setRemoveBudgetRows] = useState(new Set());
   const baselineRef = useRef(null);
+  const mobileViewport = useMobileVisualViewport(isOpen);
 
   useEffect(() => {
     if (!isOpen || !selectedClient) {
@@ -290,13 +292,17 @@ export function PullEmployeesModal({
       onClick={() => !applying && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -307,7 +313,7 @@ export function PullEmployeesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "820px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -342,7 +348,10 @@ export function PullEmployeesModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
+        >
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
               <Spinner size={18} color="#312e81" />
@@ -966,6 +975,7 @@ export function SalaryIncreasesModal({
   const isLiveMode = mode === "live";
   const useFteSalary = isLiveMode || Boolean(isSalaryParityFy);
   const isPortalSurface = surface === "portal";
+  const mobileViewport = useMobileVisualViewport(isOpen);
   const [localRules, setLocalRules] = useState([]);
   const [editingRuleId, setEditingRuleId] = useState(null);
   const [scope, setScope] = useState("all"); // "all" | "employee"
@@ -1462,13 +1472,17 @@ export function SalaryIncreasesModal({
       onClick={() => !saving && onClose()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -1479,7 +1493,7 @@ export function SalaryIncreasesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "740px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1518,7 +1532,10 @@ export function SalaryIncreasesModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "18px" }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1, display: "flex", flexDirection: "column", gap: "18px" }}
+        >
           {error && (
             <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
               {error}
@@ -2160,6 +2177,7 @@ export function CopyBudgetSectionModal({
   onCopied,
   isSysAdmin = false,
 }) {
+  const mobileViewport = useMobileVisualViewport(isOpen);
   const sourceOptions = useMemo(() => {
     const arr = [];
     const totalFys = Array.isArray(fyConfigs) && fyConfigs.length > 0 ? fyConfigs.length : 3;
@@ -2461,13 +2479,17 @@ export function CopyBudgetSectionModal({
       onClick={() => !copying && onClose?.()}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: mobileViewport ? "6px" : "16px",
       }}
     >
       <div
@@ -2478,7 +2500,7 @@ export function CopyBudgetSectionModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "780px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "90vh",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -2514,7 +2536,10 @@ export function CopyBudgetSectionModal({
           </button>
         </div>
 
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}
+        >
           {error && (
             <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
               {error}

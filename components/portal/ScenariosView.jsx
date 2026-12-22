@@ -54,6 +54,7 @@ import {
   matchCaseInsensitiveOption,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 
 export default function ScenariosView({
   clientName,
@@ -163,9 +164,27 @@ export default function ScenariosView({
   });
   const [precompiledStaffDeltaByYm, setPrecompiledStaffDeltaByYm] = useState(null);
 
-  const [savedScenarios, setSavedScenarios] = useState([]);
+  const appGlobals = useOptionalAppGlobals();
+  const getCachedClientData = appGlobals?.getCachedClientData;
+  const setCachedClientData = appGlobals?.setCachedClientData;
+  const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
+  const scenariosCacheType = isSenior ? "portal_scenarios_senior" : "portal_scenarios";
+
+  const [savedScenarios, setSavedScenarios] = useState(() => {
+    const cached =
+      clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, scenariosCacheType)?.data
+        : null;
+    return Array.isArray(cached) ? cached : [];
+  });
   const [loadingScenarios, setLoadingScenarios] = useState(false);
-  const [scenariosFetched, setScenariosFetched] = useState(false);
+  const [scenariosFetched, setScenariosFetched] = useState(() => {
+    const cached =
+      clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, scenariosCacheType)?.data
+        : null;
+    return Array.isArray(cached);
+  });
   const [activeScenarioId, setActiveScenarioId] = useState("");
   const [scenarioName, setScenarioName] = useState("");
   const [scenarioDesc, setScenarioDesc] = useState("");
@@ -200,22 +219,54 @@ export default function ScenariosView({
     [rawAdjInputsByYear, activeYearIdx]
   );
 
-  const loadSavedScenarios = useCallback(async () => {
+  const loadSavedScenarios = useCallback(async (opts = {}) => {
     if (!clientId) return;
-    setLoadingScenarios(true);
+    const bypassCache = Boolean(opts?.bypassCache);
+    const silent = Boolean(opts?.silent);
+    const cachedEntry =
+      !bypassCache && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, scenariosCacheType)
+        : null;
+    if (Array.isArray(cachedEntry?.data)) {
+      setSavedScenarios(cachedEntry.data);
+      setScenariosFetched(true);
+      setLoadingScenarios(false);
+      if (!cachedEntry.isStale && !silent) return;
+    }
+
+    const effectiveSilent = Boolean(silent || Array.isArray(cachedEntry?.data));
+    if (!effectiveSilent) setLoadingScenarios(true);
     try {
+      if (!bypassCache && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`${scenariosCacheType}_${clientId}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            const fresh = getCachedClientData?.(clientId, scenariosCacheType)?.data;
+            if (Array.isArray(fresh)) {
+              setSavedScenarios(fresh);
+              setScenariosFetched(true);
+              return;
+            }
+          } catch {}
+        }
+      }
       const qs = new URLSearchParams({ clientId, clientName: clientName || "" });
+      if (bypassCache) qs.set("bypassCache", "true");
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`);
       const json = await res.json();
       if (res.ok && json?.success && Array.isArray(json.scenarios)) {
+        if (typeof setCachedClientData === "function") {
+          setCachedClientData(clientId, scenariosCacheType, json.scenarios);
+        }
         setSavedScenarios(json.scenarios);
       }
     } catch (_) {
     } finally {
-      setLoadingScenarios(false);
+      if (!effectiveSilent) setLoadingScenarios(false);
       setScenariosFetched(true);
     }
-  }, [clientId, clientName]);
+  }, [clientId, clientName, scenariosCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     loadSavedScenarios();
@@ -556,7 +607,7 @@ export default function ScenariosView({
         setActiveScenarioId(json.scenario.id);
       }
       toast.success(`Saved scenario "${json.scenario?.name || cleanName}".`, { id: "portal-scenarios" });
-      await loadSavedScenarios();
+      await loadSavedScenarios({ bypassCache: true });
       return true;
     } catch (err) {
       setScenarioError(err?.message || "Unable to save scenario.");
@@ -582,7 +633,7 @@ export default function ScenariosView({
         handleResetScenarios();
       }
       toast.success("Scenario deleted.", { id: "portal-scenarios" });
-      await loadSavedScenarios();
+      await loadSavedScenarios({ bypassCache: true });
     } catch (err) {
       setScenarioError(err?.message || "Unable to delete scenario.");
     } finally {

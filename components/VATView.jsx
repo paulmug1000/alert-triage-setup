@@ -110,6 +110,12 @@ function isCompleteTaxesPayload_(data) {
   );
 }
 
+export function resolvePortalTaxesCacheType({ canManageTaxes = false, isSeniorRestricted = false } = {}) {
+  if (canManageTaxes) return "portal_taxes_mgr";
+  if (isSeniorRestricted) return "portal_taxes_sr";
+  return "portal_taxes_std";
+}
+
 export default function VATView({
   allOutgoingsClients = [],
   styles: _styles = {},
@@ -153,6 +159,16 @@ export default function VATView({
   const getInFlightPrefetch = appGlobals?.getInFlightPrefetch || null;
   const resolveClientCacheKey = appGlobals?.resolveClientCacheKey || null;
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
+  const taxesCacheType = isPortal
+    ? resolvePortalTaxesCacheType({ canManageTaxes, isSeniorRestricted })
+    : "vat";
+  const invalidateAllTaxesCaches = useCallback(
+    (cid) => {
+      if (!cid || typeof invalidateCachedClientData !== "function") return;
+      invalidateCachedClientData(cid, ["vat", "portal_taxes_mgr", "portal_taxes_sr", "portal_taxes_std"]);
+    },
+    [invalidateCachedClientData]
+  );
 
   const portalClientObj = useMemo(() => {
     if (!isPortal || (!portalClientId && !portalClientName)) return null;
@@ -192,17 +208,16 @@ export default function VATView({
   const effectiveClient = portalClientObj || selectedClient;
 
   const [vatData, setVatData] = useState(() => {
-    if (isPortal) return null;
-    const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
+    const target = isPortal ? portalClientObj : (managedClient || (typeof initialClient === "object" ? initialClient : null));
     const cid = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
     if (cid) {
-      const cached = getCachedClientData(cid, "vat");
+      const cached = getCachedClientData(cid, taxesCacheType);
       if (isCompleteTaxesPayload_(cached?.data)) return cached.data;
     }
     return null;
   });
 
-  const [loading, setLoading] = useState(() => Boolean(isPortal && (portalClientId || portalClientName)));
+  const [loading, setLoading] = useState(() => Boolean(isPortal && (portalClientId || portalClientName) && !vatData));
   const [error, setError] = useState(null);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => vatData?.defaultFyIndex ?? 0);
   const taxesRootRef = useRef(null);
@@ -391,46 +406,54 @@ export default function VATView({
     }
   };
 
+  useEffect(() => {
+    if (!isPortal || !effectiveClient) return;
+    const cid = getClientId(effectiveClient);
+    if (!cid) return;
+    const cached = getCachedClientData(cid, taxesCacheType);
+    if (isCompleteTaxesPayload_(cached?.data)) {
+      setVatData(cached.data);
+      setSelectedFyIdx((prev) => (prev === undefined || prev === null ? (cached.data.defaultFyIndex ?? 0) : prev));
+      setLoading(false);
+    }
+  }, [isPortal, effectiveClient, getClientId, getCachedClientData, taxesCacheType]);
+
   const fetchVatData = useCallback(async (client, bypassCache = false, silent = false) => {
     const cid = getClientId(client);
     if (!client || !cid) return;
     const reqSeq = ++fetchReqSeqRef.current;
     const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
-    if (!isPortal) {
-      const cached = !bypassCache ? getCachedClientData(cid, "vat") : null;
-      if (isCompleteTaxesPayload_(cached?.data)) {
-        if (isStale()) return;
-        setVatData(cached.data);
-        if (!silent) {
-          setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
-          setLoading(false);
-        }
-        if (!cached.isStale) return;
-      } else if (!silent) {
-        setLoading(true);
+    const cached = !bypassCache ? getCachedClientData(cid, taxesCacheType) : null;
+    if (isCompleteTaxesPayload_(cached?.data)) {
+      if (isStale()) return;
+      setVatData(cached.data);
+      if (!silent) {
+        setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
+        setLoading(false);
       }
-
-      if (!bypassCache && typeof getInFlightPrefetch === "function") {
-        const inFlight = getInFlightPrefetch(`vat_${cid}`);
-        if (inFlight) {
-          try {
-            await inFlight;
-            if (isStale()) return;
-            const fresh = getCachedClientData(cid, "vat");
-            if (isCompleteTaxesPayload_(fresh?.data)) {
-              setVatData(fresh.data);
-              if (!silent) {
-                setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
-                setLoading(false);
-              }
-              return;
-            }
-          } catch { }
-        }
-      }
+      if (!cached.isStale) return;
     } else if (!silent) {
       setLoading(true);
+    }
+
+    if (!bypassCache && typeof getInFlightPrefetch === "function") {
+      const inFlight = getInFlightPrefetch(`${taxesCacheType}_${cid}`);
+      if (inFlight) {
+        try {
+          await inFlight;
+          if (isStale()) return;
+          const fresh = getCachedClientData(cid, taxesCacheType);
+          if (isCompleteTaxesPayload_(fresh?.data)) {
+            setVatData(fresh.data);
+            if (!silent) {
+              setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
+              setLoading(false);
+            }
+            return;
+          }
+        } catch { }
+      }
     }
 
     if (isStale()) return;
@@ -447,9 +470,7 @@ export default function VATView({
       if (!silent) {
         setSelectedFyIdx(data.defaultFyIndex ?? 0);
       }
-      if (!isPortal) {
-        setCachedClientData(cid, "vat", data);
-      }
+      setCachedClientData(cid, taxesCacheType, data);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
@@ -457,7 +478,7 @@ export default function VATView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, taxesCacheType]);
 
   useEffect(() => {
     if (effectiveClient) {
@@ -732,7 +753,8 @@ export default function VATView({
       }
       if (resData.data) {
         setVatData(resData.data);
-        setCachedClientData(cid, "vat", resData.data);
+        invalidateAllTaxesCaches(cid);
+        setCachedClientData(cid, taxesCacheType, resData.data);
       }
       setSaveFeedback((prev) => ({
         ...prev,
@@ -800,6 +822,7 @@ export default function VATView({
         throw new Error(resData.error || "Failed to save corporation tax settings");
       }
       if (typeof invalidateCachedClientData === "function") {
+        invalidateAllTaxesCaches(cid);
         invalidateCachedClientData(cid, "views");
         invalidateCachedClientData(cid, "dashboard");
         invalidateCachedClientData(cid, "budget");
@@ -807,7 +830,7 @@ export default function VATView({
       }
       if (resData.data) {
         setVatData(resData.data);
-        setCachedClientData(cid, "vat", resData.data);
+        setCachedClientData(cid, taxesCacheType, resData.data);
       }
       setCtConfigFeedback({ type: "success", message: "Saved" });
       setTimeout(() => {
@@ -823,13 +846,14 @@ export default function VATView({
   const handleTaxBillSaved = useCallback(async (resJson, actionLabel = "Saved actual tax bill") => {
     const cid = getClientId(effectiveClient);
     if (cid && typeof invalidateCachedClientData === "function") {
+      invalidateAllTaxesCaches(cid);
       invalidateCachedClientData(cid, "cash");
       invalidateCachedClientData(cid, "views");
       invalidateCachedClientData(cid, "dashboard");
     }
     if (resJson?.data) {
       setVatData(resJson.data);
-      if (cid) setCachedClientData(cid, "vat", resJson.data);
+      if (cid) setCachedClientData(cid, taxesCacheType, resJson.data);
     } else if (effectiveClient) {
       await fetchVatData(effectiveClient, true, true);
     }
@@ -842,7 +866,7 @@ export default function VATView({
     } else {
       toast.success(message, { id: "vat-tax-bill", duration: 5000 });
     }
-  }, [getClientId, effectiveClient, invalidateCachedClientData, setCachedClientData, fetchVatData]);
+  }, [getClientId, effectiveClient, invalidateCachedClientData, invalidateAllTaxesCaches, setCachedClientData, taxesCacheType, fetchVatData]);
 
   const handleReapplyTaxBills = async (taxType) => {
     const cid = getClientId(effectiveClient);
@@ -920,7 +944,8 @@ export default function VATView({
       }
       if (resData.data) {
         setVatData(resData.data);
-        if (!isPortal) setCachedClientData(cid, "vat", resData.data);
+        invalidateAllTaxesCaches(cid);
+        setCachedClientData(cid, taxesCacheType, resData.data);
       } else if (effectiveClient) {
         await fetchVatData(effectiveClient, true, true);
       }
@@ -953,7 +978,8 @@ export default function VATView({
       }
       if (resData.data) {
         setVatData(resData.data);
-        if (!isPortal) setCachedClientData(cid, "vat", resData.data);
+        invalidateAllTaxesCaches(cid);
+        setCachedClientData(cid, taxesCacheType, resData.data);
       } else if (effectiveClient) {
         await fetchVatData(effectiveClient, true, true);
       }
@@ -3330,7 +3356,10 @@ export default function VATView({
                         if (!prev) return prev;
                         const next = { ...prev, showTaxesInPortal: true };
                         const cid = getClientId(effectiveClient);
-                        if (cid) setCachedClientData(cid, "vat", next);
+                        if (cid) {
+                          invalidateAllTaxesCaches(cid);
+                          setCachedClientData(cid, taxesCacheType, next);
+                        }
                         return next;
                       });
                     }}

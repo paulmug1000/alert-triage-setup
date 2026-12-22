@@ -591,6 +591,22 @@ export default function ViewsScreen({
     }
 
     try {
+      if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`portal_lead_source_${cid}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            const fresh = getCachedClientData(cid, "portal_lead_source", VIEWS_STALE_AFTER_MS);
+            if (fresh && !fresh.isStale) {
+              cacheRef.current.leadSource[cid] = fresh.data;
+              cacheMetaRef.current.leadSource[cid] = fresh.timestamp || Date.now();
+              setLeadSourceCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
+              if (!effectiveSilent) setLoadingLeadSource(false);
+              return fresh.data;
+            }
+          } catch {}
+        }
+      }
       const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
@@ -614,7 +630,7 @@ export default function ViewsScreen({
     } finally {
       if (!effectiveSilent) setLoadingLeadSource(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
   // Load needed data based on active tab and selected client
   useEffect(() => {

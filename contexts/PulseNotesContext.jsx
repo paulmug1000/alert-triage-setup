@@ -64,6 +64,7 @@ export function PulseNotesProvider({
   onNavigateToView = null,
   initialNoteId = "",
   onInitialNoteHandled = null,
+  deferInitialLoad = false,
   children,
 }) {
   const [summary, setSummary] = useState(EMPTY_SUMMARY);
@@ -81,6 +82,7 @@ export function PulseNotesProvider({
   const currentClientKey = `${clientName}::${clientId}`;
   activeClientRef.current = currentClientKey;
   const handledInitialNoteRef = useRef("");
+  const loadedSummaryClientRef = useRef("");
   const notesCacheRef = useRef(new Map());
   const notesCacheClientRef = useRef("");
 
@@ -160,11 +162,18 @@ export function PulseNotesProvider({
   useEffect(() => {
     setSummary(EMPTY_SUMMARY);
     setSummaryLoaded(false);
+    loadedSummaryClientRef.current = "";
     setDrawerState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
-    if (clientId && clientName) {
-      refreshSummary();
-    }
-  }, [clientName, clientId, refreshSummary]);
+  }, [clientName, clientId]);
+
+  useEffect(() => {
+    if (!clientId || !clientName) return;
+    const reqKey = `${clientName}::${clientId}`;
+    if (loadedSummaryClientRef.current === reqKey) return;
+    if (deferInitialLoad && !initialNoteId && !drawerState.isOpen) return;
+    loadedSummaryClientRef.current = reqKey;
+    refreshSummary();
+  }, [clientName, clientId, deferInitialLoad, initialNoteId, drawerState.isOpen, refreshSummary]);
 
   const getCachedNotes = useCallback(
     (cacheKey) => {

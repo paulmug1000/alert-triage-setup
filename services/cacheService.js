@@ -490,6 +490,12 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     exactKeys.add(`pulse:portal:leadsource:${id}`);
     exactKeys.add(`pulse:portal:invoices:${id}`);
     exactKeys.add(`pulse:portal:directcosts:${id}`);
+    exactKeys.add(`pulse:portal:salaries:${id}`);
+    exactKeys.add(`pulse:portal:commissions:${id}:full`);
+    exactKeys.add(`pulse:portal:commissions:${id}:totals`);
+    exactKeys.add(`pulse:portal:cashweekly:${id}:full`);
+    exactKeys.add(`pulse:portal:cashweekly:${id}:senior`);
+    exactKeys.add(`pulse:portal:scenarios:${id}`);
     exactKeys.add(`portal_cash_${id}`);
     exactKeys.add(`pulse:portal:keydata:${id}`);
     exactKeys.add(`pulse:portal:key-data:${id}`);
@@ -552,6 +558,9 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`pma_nbtofind_${cleanClientId}`);
       exactKeys.add(`pma_vat_${cleanClientId}`);
       addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
       addViewKeys(cleanClientId);
     }
     if (hasAnyScope("invoices")) {
@@ -571,13 +580,18 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       addJobsExactKeys(cleanClientId);
       exactKeys.add(`pma_vat_${cleanClientId}`);
       addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
     }
-    if (hasAnyScope("outgoings", "expenses", "salaries", "budget", "nbtofind", "setup", "dashboard", "performance", "mgmtRep")) {
+    if (hasAnyScope("outgoings", "expenses", "salaries", "commissions", "budget", "nbtofind", "setup", "dashboard", "performance", "mgmtRep")) {
       l1Patterns.push(
         `pulse:pma:outgoings:${cleanClientId}*`,
         `pulse:pma:direct_costs_jobs:${cleanClientId}*`,
         `pulse:pma:jobs:${cleanClientId}*`,
         `pulse:portal:directcosts:${cleanClientId}*`,
+        `pulse:portal:salaries:${cleanClientId}*`,
+        `pulse:portal:commissions:${cleanClientId}*`,
         `pulse:portal:keydata:${cleanClientId}*`,
         `pulse:portal:key-data:${cleanClientId}*`,
         `pulse:portal:payload:${cleanClientId}*`,
@@ -590,6 +604,12 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `pma_vat_${cleanClientId}*`,
         `salaries_data:${cleanClientId}*`
       );
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        l1Patterns.push(
+          `pulse:portal:commissions:${resolvedClientUuid}*`,
+          `pulse:portal:scenarios:${resolvedClientUuid}*`
+        );
+      }
       exactKeys.add(`pulse:pma:outgoings:${cleanClientId}`);
       addDirectCostsJobsExactKeys(cleanClientId);
       addJobsExactKeys(cleanClientId);
@@ -599,6 +619,9 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`pma_vat_${cleanClientId}`);
       exactKeys.add(`salaries_data:${cleanClientId}`);
       addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
       addViewKeys(cleanClientId);
     }
     if (hasAnyScope("retainers")) {
@@ -620,6 +643,9 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       addInvoiceJobsExactKeys(cleanClientId);
       exactKeys.add(`pma_vat_${cleanClientId}`);
       addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
     }
     if (hasAnyScope("views")) {
       l1Patterns.push(
@@ -632,6 +658,12 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `pma_vat_${cleanClientId}*`,
         `salaries_data:${cleanClientId}*`
       );
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        l1Patterns.push(
+          `pulse:portal:commissions:${resolvedClientUuid}*`,
+          `pulse:portal:scenarios:${resolvedClientUuid}*`
+        );
+      }
       exactKeys.add(`pma_expenses_budget_${cleanClientId}`);
       exactKeys.add(`pma_expenses_${cleanClientId}`);
       exactKeys.add(`pma_nbtofind_${cleanClientId}`);
@@ -639,18 +671,29 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`salaries_data:${cleanClientId}`);
       addViewKeys(cleanClientId);
       addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
     }
     if (hasAnyScope("cash")) {
       l1Patterns.push(
         `pma_cash_${cleanClientId}*`,
         `portal_cash_${cleanClientId}*`,
         `pulse:portal:cash:${cleanClientId}*`,
+        `pulse:portal:cashweekly:${cleanClientId}*`,
         `pulse:portal:payload:${cleanClientId}*`
       );
       exactKeys.add(`pma_cash_${cleanClientId}`);
       exactKeys.add(`portal_cash_${cleanClientId}`);
       exactKeys.add(`pulse:portal:cash:${cleanClientId}`);
+      exactKeys.add(`pulse:portal:cashweekly:${cleanClientId}:full`);
+      exactKeys.add(`pulse:portal:cashweekly:${cleanClientId}:senior`);
       exactKeys.add(`pulse:portal:payload:${cleanClientId}`);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        l1Patterns.push(`pulse:portal:cashweekly:${resolvedClientUuid}*`);
+        exactKeys.add(`pulse:portal:cashweekly:${resolvedClientUuid}:full`);
+        exactKeys.add(`pulse:portal:cashweekly:${resolvedClientUuid}:senior`);
+      }
     }
   }
 

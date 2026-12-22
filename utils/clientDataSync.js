@@ -7,8 +7,23 @@ const ALL_PORTAL_CACHE_KEYS = [
   "portal_payload",
   "portal_perf",
   "portal_cash",
+  "portal_cash_weekly",
+  "portal_cash_weekly_senior",
+  "portal_payment_stats",
   "portal_key_data",
+  "portal_invoices",
+  "portal_direct_costs",
   "portal_budget",
+  "portal_salaries_matrix",
+  "portal_nbtofind_detail",
+  "portal_taxes_mgr",
+  "portal_taxes_sr",
+  "portal_taxes_std",
+  "portal_commissions",
+  "portal_commissions_totals",
+  "pma_commissions",
+  "portal_scenarios",
+  "portal_scenarios_senior",
   "portal_lead_source",
 ];
 
@@ -77,6 +92,12 @@ export function expandPmaInvalidationDataTypes(dataType) {
     expanded.add("jobs_All");
   } else if (expandCashPortal) {
     expanded.add("portal_cash");
+    expanded.add("portal_cash_weekly");
+    expanded.add("portal_cash_weekly_senior");
+    expanded.add("portal_taxes_mgr");
+    expanded.add("portal_taxes_sr");
+    expanded.add("portal_taxes_std");
+    expanded.add("vat");
     expanded.add("portal_payload");
     expanded.add("portal_key_data");
   }

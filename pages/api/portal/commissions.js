@@ -34,7 +34,7 @@ import {
   markClientRelationalInputsDirty,
   recalculateClientPureRelational,
 } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
-import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import { invalidatePmaClientCache, resolvePortalCache } from "../../../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import {
@@ -119,6 +119,11 @@ export default async function handler(req, res) {
     return res.status(404).json({ success: false, error: "Client record not found." });
   }
 
+  const bypassCache =
+    (req.query.bypassCache === "true" || body.bypassCache === true) && !isReadOnlySession(sessionUser);
+  const isAutoRefresh = req.query.autoRefresh === "true";
+  const commCachePrefix = `pulse:portal:commissions:${clientSheetId || resolvedClientUuid}`;
+
   const canViewDetails = canViewSalariesAndDividends(sessionUser);
   if (!canViewDetails) {
     if (method !== "GET" || String(req.query.mode || "").trim() !== "job_totals") {
@@ -128,10 +133,22 @@ export default async function handler(req, res) {
       });
     }
     try {
-      const totalsPayload = await loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid });
+      const result = await resolvePortalCache({
+        cacheKey: `${commCachePrefix}:totals`,
+        bypassCache,
+        isAutoRefresh,
+        isReadOnly: isReadOnlySession(sessionUser),
+        minBypassAgeMs: 15000,
+        l1TtlSecs: 60,
+        redisTtlSecs: 1800,
+        isValidPayload: (p) => Boolean(p && typeof p === "object"),
+        fetchFreshFn: async () => loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid }),
+      });
       return res.status(200).json({
         success: true,
-        ...redactCommissionsPayloadForUser(totalsPayload, sessionUser),
+        ...redactCommissionsPayloadForUser(result.data, sessionUser),
+        fromCache: Boolean(result.fromCache),
+        staleRevalidating: Boolean(result.staleRevalidating),
       });
     } catch (err) {
       return res.status(500).json({
@@ -144,19 +161,44 @@ export default async function handler(req, res) {
   if (method === "GET") {
     try {
       if (String(req.query.mode || "").trim() === "job_totals") {
-        const totalsPayload = await loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid });
+        const result = await resolvePortalCache({
+          cacheKey: `${commCachePrefix}:totals`,
+          bypassCache,
+          isAutoRefresh,
+          isReadOnly: isReadOnlySession(sessionUser),
+          minBypassAgeMs: sessionUser?.isAdmin ? 0 : 15000,
+          l1TtlSecs: 60,
+          redisTtlSecs: 1800,
+          isValidPayload: (p) => Boolean(p && typeof p === "object"),
+          fetchFreshFn: async () => loadClientJobCommissionTotalsMap({ clientId: resolvedClientUuid }),
+        });
         return res.status(200).json({
           success: true,
-          ...redactCommissionsPayloadForUser(totalsPayload, sessionUser),
+          ...redactCommissionsPayloadForUser(result.data, sessionUser),
+          fromCache: Boolean(result.fromCache),
+          staleRevalidating: Boolean(result.staleRevalidating),
         });
       }
-      const payload = await loadClientCommissionsPayload({
-        clientId: resolvedClientUuid,
-        clientName: resolvedClientName,
+      const result = await resolvePortalCache({
+        cacheKey: `${commCachePrefix}:full`,
+        bypassCache,
+        isAutoRefresh,
+        isReadOnly: isReadOnlySession(sessionUser),
+        minBypassAgeMs: sessionUser?.isAdmin ? 0 : 15000,
+        l1TtlSecs: 60,
+        redisTtlSecs: 1800,
+        isValidPayload: (p) => Boolean(p && typeof p === "object" && Array.isArray(p.agreements)),
+        fetchFreshFn: async () =>
+          loadClientCommissionsPayload({
+            clientId: resolvedClientUuid,
+            clientName: resolvedClientName,
+          }),
       });
       return res.status(200).json({
         success: true,
-        ...redactCommissionsPayloadForUser(payload, sessionUser),
+        ...redactCommissionsPayloadForUser(result.data, sessionUser),
+        fromCache: Boolean(result.fromCache),
+        staleRevalidating: Boolean(result.staleRevalidating),
       });
     } catch (err) {
       console.error("Error in GET /api/portal/commissions:", err);
@@ -231,6 +273,7 @@ export default async function handler(req, res) {
     ]);
 
     await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, [
+      "commissions",
       "salaries",
       "outgoings",
       "cash",

@@ -357,7 +357,7 @@ export default function NavShell({
   children
 }) {
   const router = useRouter();
-  const { preloadClientData } = useAppGlobals();
+  const { preloadClientData, getCachedClientData, resolveClientCacheKey } = useAppGlobals();
   const pmaHelp = usePmaHelp();
   useModalScrollLock();
   const isAdmin = !user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
@@ -500,9 +500,20 @@ export default function NavShell({
         localStorage.setItem("pulse_portal_active_client_obj", JSON.stringify(client));
         document.cookie = `pulse_portal_client=${encodeURIComponent(client.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
         window.__PULSE_SKELETON_T0__ = now;
+        const handoffCid = resolveClientCacheKey ? resolveClientCacheKey(client) : String(client?.clientId || "").trim();
+        const cachedPayloadEntry =
+          handoffCid && typeof getCachedClientData === "function"
+            ? getCachedClientData(handoffCid, "portal_payload", 120000)
+            : null;
+        const cachedPerfEntry =
+          handoffCid && typeof getCachedClientData === "function"
+            ? getCachedClientData(handoffCid, "portal_perf", 120000)
+            : null;
         window.__PULSE_PORTAL_HANDOFF__ = {
           client,
           clients: Array.isArray(portalClients) && portalClients.length > 0 ? portalClients : null,
+          payload: cachedPayloadEntry && !cachedPayloadEntry.isStale ? cachedPayloadEntry.data : null,
+          performanceData: cachedPerfEntry && !cachedPerfEntry.isStale ? cachedPerfEntry.data : null,
           timestamp: now,
         };
       }

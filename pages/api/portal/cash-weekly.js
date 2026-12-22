@@ -5,6 +5,7 @@ import {
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { resolvePortalCache } from "../../../services/cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { buildClientWeeklyCashflow } from "../../../services/weeklyCashflowEngine.js";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -28,7 +29,8 @@ export default async function handler(req, res) {
 
   const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const { clientId = "", clientSheetId = "", clientName = "", bypassCache = "" } = req.query || {};
-  void bypassCache;
+  const shouldBypass = (bypassCache === "true" || bypassCache === "1") && !sessionUser?.isReadOnly;
+  const isAutoRefresh = req.query?.autoRefresh === "true";
 
   if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
     return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
@@ -73,16 +75,31 @@ export default async function handler(req, res) {
     }
 
     const supabase = getSupabaseAdmin();
-    const weeklyData = await buildClientWeeklyCashflow(supabase, {
-      clientId: auth.clientId,
-      clientName: verifiedClientName,
-      isSeniorUser,
+    const cacheKey = `pulse:portal:cashweekly:${auth.clientSheetId || auth.clientId}:${isSeniorUser ? "senior" : "full"}`;
+    const result = await resolvePortalCache({
+      cacheKey,
+      bypassCache: shouldBypass,
+      isAutoRefresh,
+      isReadOnly: Boolean(sessionUser?.isReadOnly),
+      minBypassAgeMs: isSysAdmin ? 0 : 15000,
+      l1TtlSecs: 60,
+      redisTtlSecs: 1800,
+      isValidPayload: (p) => Boolean(p && typeof p === "object"),
+      fetchFreshFn: async () =>
+        buildClientWeeklyCashflow(supabase, {
+          clientId: auth.clientId,
+          clientName: verifiedClientName,
+          isSeniorUser,
+        }),
     });
 
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     return res.status(200).json({
       success: true,
-      data: weeklyData,
+      data: result.data ? structuredClone(result.data) : null,
+      fromCache: Boolean(result.fromCache),
+      staleRevalidating: Boolean(result.staleRevalidating),
+      cachedAt: result.cachedAt || null,
     });
   } catch (err) {
     console.error("Error in GET /api/portal/cash-weekly:", err);

@@ -39,7 +39,7 @@ import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
-import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import { invalidatePmaClientCache, resolvePortalCache } from "../../../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -89,13 +89,28 @@ export default async function handler(req, res) {
     try {
       const resolvedId = bindAuth.clientId || clientId;
       const resolvedName = bindAuth.clientName || clientName;
-      const payload = await loadClientCommissionsPayload({
-        clientId: resolvedId,
-        clientName: resolvedName,
+      const bypassCache = req.query.bypassCache === "true" && !isReadOnlySession(sessionUser);
+      const isAutoRefresh = req.query.autoRefresh === "true";
+      const result = await resolvePortalCache({
+        cacheKey: `pulse:portal:commissions:${bindAuth.clientSheetId || resolvedId}:full`,
+        bypassCache,
+        isAutoRefresh,
+        isReadOnly: isReadOnlySession(sessionUser),
+        minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000,
+        l1TtlSecs: 60,
+        redisTtlSecs: 1800,
+        isValidPayload: (p) => Boolean(p && typeof p === "object" && Array.isArray(p.agreements)),
+        fetchFreshFn: async () =>
+          loadClientCommissionsPayload({
+            clientId: resolvedId,
+            clientName: resolvedName,
+          }),
       });
       return res.status(200).json({
         success: true,
-        ...redactCommissionsPayloadForUser(payload, sessionUser),
+        ...redactCommissionsPayloadForUser(result.data, sessionUser),
+        fromCache: Boolean(result.fromCache),
+        staleRevalidating: Boolean(result.staleRevalidating),
       });
     } catch (err) {
       console.error("Error in GET /api/pma/commissions:", err);
@@ -255,6 +270,7 @@ export default async function handler(req, res) {
     ]);
 
     const cacheScopes = [
+      "commissions",
       "salaries",
       "outgoings",
       "cash",

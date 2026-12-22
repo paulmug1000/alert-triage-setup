@@ -256,6 +256,22 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     const effectiveBypass = Boolean(bypassCache || cached?.isStale);
     const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
     try {
+      if (!bypassCache && !silent && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`portal_invoices_${cid}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            if (latestPortalInvoicesReqIdRef.current !== reqId) return;
+            const fresh = getCachedClientData(cid, cacheKey);
+            if (fresh?.data?._schemaV === 6 && Array.isArray(fresh.data.invoices)) {
+              setPortalInvoicesData(fresh.data);
+              setPortalInvoicesError(null);
+              setPortalInvoicesLoading(false);
+              return;
+            }
+          } catch {}
+        }
+      }
       const url = `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client?.clientName || "")}${effectiveBypass ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       let data = null;
@@ -284,7 +300,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         setPortalInvoicesLoading(false);
       }
     }
-  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch]);
+  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   return {
     invoicesClient, setInvoicesClient,

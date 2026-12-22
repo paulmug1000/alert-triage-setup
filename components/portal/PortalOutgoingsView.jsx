@@ -1199,8 +1199,31 @@ export default function PortalOutgoingsView({
       if (!bypass && pmaExpFetchedForClientRef.current === cidKey && pmaExpensesData) {
         return pmaExpensesData;
       }
+      if (!bypass && clientId && typeof appGlobals?.getCachedClientData === "function") {
+        const cached = appGlobals.getCachedClientData(clientId, "expenses");
+        if (cached?.data) {
+          const normalized = normalizeExpensesPayload(cached.data);
+          setPmaExpensesData(normalized);
+          pmaExpFetchedForClientRef.current = cidKey;
+          if (!cached.isStale) return normalized;
+        }
+      }
       pmaExpFetchedForClientRef.current = cidKey;
       try {
+        if (!bypass && clientId && typeof appGlobals?.getInFlightPrefetch === "function") {
+          const inFlight = appGlobals.getInFlightPrefetch(`expenses_${clientId}`);
+          if (inFlight) {
+            try {
+              await inFlight;
+              const fresh = appGlobals.getCachedClientData?.(clientId, "expenses")?.data;
+              if (fresh) {
+                const normalized = normalizeExpensesPayload(fresh);
+                setPmaExpensesData(normalized);
+                return normalized;
+              }
+            } catch {}
+          }
+        }
         const params = new URLSearchParams();
         if (clientId) params.set("clientId", clientId);
         if (clientName) params.set("clientName", clientName);
@@ -1208,6 +1231,9 @@ export default function PortalOutgoingsView({
         const res = await fetch(`/api/pma/expenses?${params.toString()}`);
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json?.success) return null;
+        if (clientId && typeof appGlobals?.setCachedClientData === "function") {
+          appGlobals.setCachedClientData(clientId, "expenses", json);
+        }
         const normalized = normalizeExpensesPayload(json);
         setPmaExpensesData(normalized);
         return normalized;
@@ -1216,7 +1242,7 @@ export default function PortalOutgoingsView({
         return null;
       }
     },
-    [canManageExpenses, category, clientId, clientName, pmaExpensesData]
+    [canManageExpenses, category, clientId, clientName, pmaExpensesData, appGlobals]
   );
 
   const loadBudgetExpensesForCopy = useCallback(

@@ -6,6 +6,7 @@ import {
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   loadClientCustomerPaymentStats,
@@ -175,6 +176,7 @@ export default async function handler(req, res) {
         supabase,
       });
       invalidateCustomerPaymentStatsCache(auth.clientId);
+      await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, null, ["cash", "views"]).catch(() => {});
 
       return res.status(200).json({
         success: true,

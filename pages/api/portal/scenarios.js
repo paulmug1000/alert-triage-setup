@@ -108,9 +108,13 @@ export default async function handler(req, res) {
     }
 
     if (method === "GET") {
+      const bypassCache =
+        (req.query.bypassCache === "true" || req.query.bypassCache === "1") &&
+        !isReadOnlySession(sessionUser);
       const scenarios = await listClientScenarios({
         clientId: resolvedClientUuid,
         sessionUser,
+        bypassCache,
       });
       return res.status(200).json({
         success: true,

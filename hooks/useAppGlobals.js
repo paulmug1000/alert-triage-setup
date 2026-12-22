@@ -313,17 +313,41 @@ export function AppGlobalsProvider({ children }) {
   // ── PMA GLOBAL CLIENT DATA CACHE & PRIORITIZED BACKGROUND QUEUE ─────────
   const clientCacheStoreRef = useRef(null);
   if (!clientCacheStoreRef.current) {
-    clientCacheStoreRef.current = createPmaClientCacheStore(12);
+    clientCacheStoreRef.current = createPmaClientCacheStore(20);
   }
   const inFlightPrefetchesRef = useRef(new Map());
   const inFlightMetaRef = useRef(new Map());
   const managedClientRef = useRef(managedClient);
   const queueRef = useRef([]);
   const queuedTaskMapRef = useRef(new Map());
-  const isProcessingQueueRef = useRef(false);
+  const activeBgCountRef = useRef(0);
   const activeClientIdRef = useRef(null);
   const foregroundActiveCountRef = useRef(0);
   const queueTimerRef = useRef(null);
+
+  const isPortalSurfacePath = () => {
+    if (typeof window === "undefined") return false;
+    const p = window.location.pathname || "";
+    return p.startsWith("/pulse") || p.startsWith("/portal");
+  };
+
+  // Clear all cached client data whenever the authenticated user changes or logs out
+  const prevUserScopeRef = useRef(null);
+  useEffect(() => {
+    const nextScope = user?.email ? `${String(user.email).trim().toLowerCase()}::${String(user.role || "")}` : "";
+    if (prevUserScopeRef.current !== null && prevUserScopeRef.current !== nextScope) {
+      clientCacheStoreRef.current = createPmaClientCacheStore(20);
+      queueRef.current = [];
+      queuedTaskMapRef.current.clear();
+      inFlightPrefetchesRef.current.clear();
+      inFlightMetaRef.current.clear();
+      if (queueTimerRef.current) {
+        clearTimeout(queueTimerRef.current);
+        queueTimerRef.current = null;
+      }
+    }
+    prevUserScopeRef.current = nextScope;
+  }, [user?.email, user?.role]);
 
   useEffect(() => {
     managedClientRef.current = managedClient;
@@ -418,9 +442,15 @@ export function AppGlobalsProvider({ children }) {
     }
   }, [resolveClientCacheKey]);
 
-  // ── SEQUENTIAL BACKGROUND QUEUE RUNNER ─────────────────────────────────────
-  const runNextQueueTask = useCallback(async () => {
-    if (isProcessingQueueRef.current) return;
+  // ── BOUNDED-CONCURRENCY BACKGROUND QUEUE RUNNER (MAX 2, 180MS GAP) ─────────
+  const MAX_BG_CONCURRENCY = 2;
+
+  const runNextQueueTask = useCallback(() => {
+    if (isPortalSurfacePath()) {
+      queueRef.current = [];
+      queuedTaskMapRef.current.clear();
+      return;
+    }
 
     const currentClientId = activeClientIdRef.current;
     if (!currentClientId) {
@@ -429,42 +459,39 @@ export function AppGlobalsProvider({ children }) {
       return;
     }
 
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
+      queueTimerRef.current = setTimeout(() => {
+        runNextQueueTask();
+      }, 600);
+      return;
+    }
+
     // If user is actively performing a foreground fetch, pause background tasks
     if (foregroundActiveCountRef.current > 0) {
       if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
       queueTimerRef.current = setTimeout(() => {
         runNextQueueTask();
-      }, 500);
+      }, 400);
       return;
     }
 
-    if (queueRef.current.length === 0) {
+    if (queueRef.current.length === 0 || activeBgCountRef.current >= MAX_BG_CONCURRENCY) {
       return;
     }
 
-    isProcessingQueueRef.current = true;
+    // Sort: highest priority first (1 = Jobs, 2 = Core unified views, 3 = Views & Commissions, 4 = Deep Edit)
+    queueRef.current.sort((a, b) => a.priority - b.priority);
 
-    try {
-      // Sort: highest priority first (2 = Core, 3 = Views, 4 = Deep Edit)
-      queueRef.current.sort((a, b) => a.priority - b.priority);
-      const task = queueRef.current.shift();
-      if (!task) return;
-      queuedTaskMapRef.current.delete(task.key);
-
-      // Verify task still belongs to current active client
-      if (task.clientId !== activeClientIdRef.current) {
-        return;
-      }
-
-      // If data is already cached and fresh, skip it
+    const launchSingleTask = (task) => {
+      if (!task || task.clientId !== activeClientIdRef.current) return false;
       if (task.dataType) {
         const cached = getCachedClientData(task.clientId, task.dataType);
-        if (cached && !cached.isStale) {
-          return;
-        }
+        if (cached && !cached.isStale) return false;
       }
+      if (inFlightPrefetchesRef.current.has(task.key)) return false;
 
-      // Execute this single task in isolation (zero concurrency = zero 429 quota exhaustion)
+      activeBgCountRef.current += 1;
       const promise = (async () => {
         try {
           return await task.fetcher();
@@ -473,23 +500,27 @@ export function AppGlobalsProvider({ children }) {
         } finally {
           inFlightPrefetchesRef.current.delete(task.key);
           inFlightMetaRef.current.delete(task.key);
+          activeBgCountRef.current = Math.max(0, activeBgCountRef.current - 1);
+          if (queueRef.current.length > 0 && activeClientIdRef.current && activeBgCountRef.current < MAX_BG_CONCURRENCY) {
+            if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
+            const delayMs = activeClientIdRef.current === currentClientId ? 180 : 50;
+            queueTimerRef.current = setTimeout(() => {
+              runNextQueueTask();
+            }, delayMs);
+          }
         }
       })();
 
       inFlightMetaRef.current.set(task.key, { clientId: task.clientId, dataType: task.dataType });
       inFlightPrefetchesRef.current.set(task.key, promise);
-      await promise;
-    } finally {
-      isProcessingQueueRef.current = false;
+      return true;
+    };
 
-      // If more tasks remain for the active client, schedule next one (immediately if client changed, or with 1.2s pacing gap)
-      if (queueRef.current.length > 0 && activeClientIdRef.current) {
-        if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
-        const delayMs = activeClientIdRef.current === currentClientId ? 1200 : 50;
-        queueTimerRef.current = setTimeout(() => {
-          runNextQueueTask();
-        }, delayMs);
-      }
+    while (queueRef.current.length > 0 && activeBgCountRef.current < MAX_BG_CONCURRENCY) {
+      const task = queueRef.current.shift();
+      if (!task) break;
+      queuedTaskMapRef.current.delete(task.key);
+      launchSingleTask(task);
     }
   }, [getCachedClientData]);
 
@@ -613,8 +644,9 @@ export function AppGlobalsProvider({ children }) {
     return await p;
   }, [getCachedClientData, getInFlightPrefetch, scheduleNextQueueTask]);
 
-  // ── BACKGROUND PRELOADER (SEQUENTIAL & PACED) ──────────────────────────────
+  // ── BACKGROUND PRELOADER (PACED & UNIFIED WITH PORTAL/PMA VIEWS) ───────────
   const preloadClientData = useCallback((client) => {
+    if (isPortalSurfacePath()) return;
     const cid = resolveClientCacheKey(client);
     if (!cid) return;
     const clientName = client?.clientName || "";
@@ -641,7 +673,7 @@ export function AppGlobalsProvider({ children }) {
       queuedTaskMapRef.current.set(key, task);
     };
 
-    // ── PRIORITY 1 & 2: Core screens (Jobs, Contractors, Invoices, Retainers)
+    // ── PRIORITY 1: Jobs
     const jobsKey = `jobs_${cid}`;
     const jobsFetcher = async () => {
       const fetchEpoch = getCacheEpoch();
@@ -667,67 +699,38 @@ export function AppGlobalsProvider({ children }) {
     };
     enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
 
-    enqueue(`outgoings_${cid}`, 2, "outgoings", async () => {
+    // ── PRIORITY 2: Unified PMA/Portal Core Views (Invoices, Direct Costs, Key Data)
+    enqueue(`portal_invoices_${cid}`, 2, "portal_invoices", async () => {
       const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_outgoings", clientId: cid, clientName })
-      });
+      const res = await fetch(
+        `/api/portal/invoices?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
       const d = await res.json();
-      if (d.success) setCachedClientData(cid, "outgoings", d, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_invoices", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`outgoings_inbox_${cid}`, 2, "outgoings_inbox", async () => {
+    enqueue(`portal_direct_costs_${cid}`, 2, "portal_direct_costs", async () => {
       const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_outgoings_inbox", clientId: cid, clientName })
-      });
+      const res = await fetch(
+        `/api/portal/direct-costs?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
       const d = await res.json();
-      if (d.success) setCachedClientData(cid, "outgoings_inbox", d, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_direct_costs", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`direct_costs_jobs_${cid}`, 2, "direct_costs_jobs_active", async () => {
+    enqueue(`portal_key_${cid}`, 2, "portal_key_data", async () => {
       const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_direct_costs_jobs", clientId: cid, clientName, showAll: false })
-      });
+      const res = await fetch(
+        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
       const d = await res.json();
-      if (d.success) setCachedClientData(cid, "direct_costs_jobs_active", d, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`inv_jobs_${cid}`, 2, "invoice_jobs_active", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_invoice_jobs", clientId: cid, clientName, showAll: false })
-      });
-      const d = await res.json();
-      if (d.success) setCachedClientData(cid, "invoice_jobs_active", d, fetchEpoch);
-      return d;
-    });
-
-    enqueue(`inv_inbox_${cid}`, 2, "invoices_inbox", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_invoices_inbox", clientId: cid, clientName })
-      });
-      const d = await res.json();
-      if (d.success) setCachedClientData(cid, "invoices_inbox", d, fetchEpoch);
-      return d;
-    });
-
-    // ── PRIORITY 3: Pulse Views (Payload, Performance, Key Data, Cashflow, Budget Overview)
+    // ── PRIORITY 3: Pulse Views & Commissions
     enqueue(`portal_payload_${cid}`, 3, "portal_payload", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
@@ -753,16 +756,6 @@ export function AppGlobalsProvider({ children }) {
       return d;
     });
 
-    enqueue(`portal_key_${cid}`, 3, "portal_key_data", async () => {
-      const fetchEpoch = getCacheEpoch();
-      const res = await fetch(
-        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
-      );
-      const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
-      return d;
-    });
-
     enqueue(`portal_cash_${cid}`, 3, "portal_cash", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
@@ -783,7 +776,17 @@ export function AppGlobalsProvider({ children }) {
       return d;
     });
 
-    // ── PRIORITY 4: Deep Edit Screens (Salaries, Expenses, New Business to Find, Budget, Cash)
+    enqueue(`pma_commissions_${cid}`, 3, "pma_commissions", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/pma/commissions?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success) setCachedClientData(cid, "pma_commissions", d, fetchEpoch);
+      return d;
+    });
+
+    // ── PRIORITY 4: Deep Edit Screens & Secondary View Helpers
     enqueue(`salaries_${cid}`, 4, "salaries", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
@@ -851,14 +854,55 @@ export function AppGlobalsProvider({ children }) {
       return d;
     });
 
-    // Start sequential processing loop after initial PMA page load has settled (1.8s)
+    enqueue(`portal_lead_source_${cid}`, 4, "portal_lead_source", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success && d.data) setCachedClientData(cid, "portal_lead_source", d.data, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`portal_cash_weekly_${cid}`, 4, "portal_cash_weekly", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/portal/cash-weekly?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success && d.data) setCachedClientData(cid, "portal_cash_weekly", d.data, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`portal_payment_stats_${cid}`, 4, "portal_payment_stats", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/portal/customer-payment-stats?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success) setCachedClientData(cid, "portal_payment_stats", d, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`portal_scenarios_${cid}`, 4, "portal_scenarios", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/portal/scenarios?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success && Array.isArray(d.scenarios)) setCachedClientData(cid, "portal_scenarios", d.scenarios, fetchEpoch);
+      return d;
+    });
+
+    // Start paced queue processing after initial PMA page load has settled (1.2s)
     // so PMA Home Page alert counts and active user requests get 100% uncontested priority.
-    scheduleNextQueueTask(1800);
+    scheduleNextQueueTask(1200);
   }, [resolveClientCacheKey, getCacheEpoch, getCachedClientData, setCachedClientData, scheduleNextQueueTask]);
 
-  // Automatically trigger background preloading whenever managedClient changes
+  // Automatically trigger background preloading whenever managedClient changes (never on /pulse or /portal)
   const prevManagedClientIdRef = useRef(null);
   useEffect(() => {
+    if (isPortalSurfacePath()) return;
     const cid = resolveClientCacheKey(managedClient);
     if (cid) {
       prevManagedClientIdRef.current = cid;

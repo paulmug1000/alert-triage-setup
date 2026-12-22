@@ -32,6 +32,7 @@ import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis";
 import {
   buildAvailableCashHorizons,
@@ -251,7 +252,20 @@ export default function CashflowView({
       setScenarioKey("incl_pipeline");
     }
   }, [data, usesNbToFind, scenarioKey]);
-  const [weeklyData, setWeeklyData] = useState(null);
+  const appGlobals = useOptionalAppGlobals();
+  const getCachedClientData = appGlobals?.getCachedClientData;
+  const setCachedClientData = appGlobals?.setCachedClientData;
+  const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
+  const weeklyCacheType = isSenior ? "portal_cash_weekly_senior" : "portal_cash_weekly";
+  const payStatsCacheType = "portal_payment_stats";
+
+  const [weeklyData, setWeeklyData] = useState(() => {
+    const cached =
+      clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, weeklyCacheType)?.data
+        : null;
+    return cached || null;
+  });
   const [weeklyLoading, setWeeklyLoading] = useState(false);
   const [weeklyError, setWeeklyError] = useState("");
   const [weeklyRefreshTick, setWeeklyRefreshTick] = useState(0);
@@ -260,10 +274,23 @@ export default function CashflowView({
   const [mobileManageOpen, setMobileManageOpen] = useState(false);
   const [invoiceShiftsById, setInvoiceShiftsById] = useState({});
   const [habitOverlayActive, setHabitOverlayActive] = useState(false);
-  const [paymentStatsState, setPaymentStatsState] = useState({
-    statsByCustomer: {},
-    defaultDaysToPay: 30,
-    loading: false,
+  const [paymentStatsState, setPaymentStatsState] = useState(() => {
+    const cached =
+      clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, payStatsCacheType)?.data
+        : null;
+    if (cached && typeof cached === "object" && cached.statsByCustomer) {
+      return {
+        statsByCustomer: cached.statsByCustomer,
+        defaultDaysToPay: Number.isFinite(Number(cached.defaultDaysToPay)) ? Number(cached.defaultDaysToPay) : 30,
+        loading: false,
+      };
+    }
+    return {
+      statsByCustomer: {},
+      defaultDaysToPay: 30,
+      loading: false,
+    };
   });
   const [customPeriodKey, setCustomPeriodKey] = useState("");
   const [customAmountInput, setCustomAmountInput] = useState("");
@@ -316,33 +343,73 @@ export default function CashflowView({
       return;
     }
     let cancelled = false;
-    setPaymentStatsState((prev) => ({ ...prev, loading: true }));
-    const qs = new URLSearchParams();
-    if (clientId) qs.set("clientId", clientId);
-    if (clientName) qs.set("clientName", clientName);
-    fetch(`/api/portal/customer-payment-stats?${qs.toString()}`)
-      .then(async (resp) => {
+    const isManualRefresh = weeklyRefreshTick > 0;
+    const cachedEntry =
+      !isManualRefresh && clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, payStatsCacheType)
+        : null;
+    const cachedStats = cachedEntry?.data;
+    if (cachedStats && typeof cachedStats === "object" && cachedStats.statsByCustomer) {
+      setPaymentStatsState({
+        statsByCustomer: cachedStats.statsByCustomer,
+        defaultDaysToPay: Number.isFinite(Number(cachedStats.defaultDaysToPay)) ? Number(cachedStats.defaultDaysToPay) : 30,
+        loading: false,
+      });
+      if (!cachedEntry.isStale) return undefined;
+    } else {
+      setPaymentStatsState((prev) => ({ ...prev, loading: true }));
+    }
+
+    const loadStats = async () => {
+      if (!isManualRefresh && clientId && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`${payStatsCacheType}_${clientId}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            if (cancelled) return;
+            const fresh = getCachedClientData?.(clientId, payStatsCacheType)?.data;
+            if (fresh && typeof fresh === "object" && fresh.statsByCustomer) {
+              setPaymentStatsState({
+                statsByCustomer: fresh.statsByCustomer,
+                defaultDaysToPay: Number.isFinite(Number(fresh.defaultDaysToPay)) ? Number(fresh.defaultDaysToPay) : 30,
+                loading: false,
+              });
+              return;
+            }
+          } catch {}
+        }
+      }
+      const qs = new URLSearchParams();
+      if (clientId) qs.set("clientId", clientId);
+      if (clientName) qs.set("clientName", clientName);
+      if (isManualRefresh) qs.set("bypassCache", "true");
+      try {
+        const resp = await fetch(`/api/portal/customer-payment-stats?${qs.toString()}`);
         const json = await resp.json().catch(() => ({}));
-        if (!resp.ok || !json.success) return null;
-        return json;
-      })
-      .then((json) => {
         if (cancelled) return;
-        setPaymentStatsState({
-          statsByCustomer: json?.statsByCustomer && typeof json.statsByCustomer === "object" ? json.statsByCustomer : {},
-          defaultDaysToPay: Number.isFinite(Number(json?.defaultDaysToPay)) ? Number(json.defaultDaysToPay) : 30,
-          loading: false,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
+        if (resp.ok && json?.success) {
+          if (clientId && typeof setCachedClientData === "function") {
+            setCachedClientData(clientId, payStatsCacheType, json);
+          }
+          setPaymentStatsState({
+            statsByCustomer: json?.statsByCustomer && typeof json.statsByCustomer === "object" ? json.statsByCustomer : {},
+            defaultDaysToPay: Number.isFinite(Number(json?.defaultDaysToPay)) ? Number(json.defaultDaysToPay) : 30,
+            loading: false,
+          });
+        } else if (!cachedStats) {
           setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
         }
-      });
+      } catch {
+        if (!cancelled && !cachedStats) {
+          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
+        }
+      }
+    };
+    loadStats();
     return () => {
       cancelled = true;
     };
-  }, [clientId, clientName, weeklyRefreshTick]);
+  }, [clientId, clientName, weeklyRefreshTick, payStatsCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (!clientId && !clientName) {
@@ -351,32 +418,65 @@ export default function CashflowView({
       return;
     }
     let cancelled = false;
-    setWeeklyLoading(true);
-    setWeeklyError("");
-    const qs = new URLSearchParams();
-    if (clientId) qs.set("clientId", clientId);
-    if (clientName) qs.set("clientName", clientName);
-    fetch(`/api/portal/cash-weekly?${qs.toString()}`)
-      .then(async (resp) => {
+    const isManualRefresh = weeklyRefreshTick > 0;
+    const cachedEntry =
+      !isManualRefresh && clientId && typeof getCachedClientData === "function"
+        ? getCachedClientData(clientId, weeklyCacheType)
+        : null;
+    const cachedWeekly = cachedEntry?.data || null;
+    if (cachedWeekly) {
+      setWeeklyData(cachedWeekly);
+      setWeeklyError("");
+      setWeeklyLoading(false);
+      if (!cachedEntry.isStale) return undefined;
+    } else {
+      setWeeklyLoading(true);
+      setWeeklyError("");
+    }
+
+    const loadWeekly = async () => {
+      if (!isManualRefresh && clientId && typeof getInFlightPrefetch === "function") {
+        const inFlight = getInFlightPrefetch(`${weeklyCacheType}_${clientId}`);
+        if (inFlight) {
+          try {
+            await inFlight;
+            if (cancelled) return;
+            const fresh = getCachedClientData?.(clientId, weeklyCacheType)?.data;
+            if (fresh) {
+              setWeeklyData(fresh);
+              setWeeklyLoading(false);
+              return;
+            }
+          } catch {}
+        }
+      }
+      const qs = new URLSearchParams();
+      if (clientId) qs.set("clientId", clientId);
+      if (clientName) qs.set("clientName", clientName);
+      if (isManualRefresh) qs.set("bypassCache", "true");
+      try {
+        const resp = await fetch(`/api/portal/cash-weekly?${qs.toString()}`);
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok || !json.success) {
           throw new Error(json.error || "Unable to load 13-week cashflow.");
         }
-        return json.data || null;
-      })
-      .then((payload) => {
-        if (!cancelled) setWeeklyData(payload);
-      })
-      .catch((err) => {
-        if (!cancelled) setWeeklyError(err?.message || "Unable to load 13-week cashflow.");
-      })
-      .finally(() => {
+        const payload = json.data || null;
+        if (cancelled) return;
+        if (clientId && payload && typeof setCachedClientData === "function") {
+          setCachedClientData(clientId, weeklyCacheType, payload);
+        }
+        setWeeklyData(payload);
+      } catch (err) {
+        if (!cancelled && !cachedWeekly) setWeeklyError(err?.message || "Unable to load 13-week cashflow.");
+      } finally {
         if (!cancelled) setWeeklyLoading(false);
-      });
+      }
+    };
+    loadWeekly();
     return () => {
       cancelled = true;
     };
-  }, [clientId, clientName, weeklyRefreshTick, data?._cachedAt]);
+  }, [clientId, clientName, weeklyRefreshTick, data?._cachedAt, weeklyCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   const hasCashData = Boolean(data);
   useEffect(() => {

@@ -56,7 +56,7 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -163,6 +163,20 @@ export default function ExpensesView({
       const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch() : null;
 
       try {
+        if (!bypass && typeof getInFlightPrefetch === "function") {
+          const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
+          if (inFlight) {
+            try {
+              await inFlight;
+              const fresh = unwrapPortalKeyData(getCachedClientData(cid, "portal_key_data")?.data);
+              if (fresh?.outgoings && activeClientIdRef.current === cid && reqSeq === keyDataReqSeqRef.current) {
+                setKeyData(fresh);
+                setError(null);
+                return;
+              }
+            } catch {}
+          }
+        }
         const params = new URLSearchParams();
         params.set("clientId", cid);
         if (client.clientName) params.set("clientName", client.clientName);
@@ -189,7 +203,7 @@ export default function ExpensesView({
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, isSysAdmin]
   );
 
   useEffect(() => {

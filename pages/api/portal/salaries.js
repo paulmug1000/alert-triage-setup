@@ -9,7 +9,8 @@ import {
 } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
-import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import { invalidatePmaClientCache, resolvePortalCache } from "../../../services/cacheService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getSalariesData,
   saveEmployeeData,
@@ -145,13 +146,21 @@ export default async function handler(req, res) {
     }
 
     try {
-      const sheets = await getSheetsClient();
-      const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      let auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId: reqClientId,
         clientSheetId: reqClientSheetId,
         clientName: reqClientName,
-        sheets,
+        sheets: null,
       });
+      if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+        const sheets = await getSheetsClient();
+        auth = await resolveAuthorizedApiTenant(sessionUser, {
+          clientId: reqClientId,
+          clientSheetId: reqClientSheetId,
+          clientName: reqClientName,
+          sheets,
+        });
+      }
       if (!auth.authorized) {
         return res.status(auth.status || 403).json({
           success: false,
@@ -163,42 +172,64 @@ export default async function handler(req, res) {
       const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
       if (!liveGate.allowed) return;
 
-      const data = await getSalariesData({
-        clientName: verifiedClientName,
-        masterSheetId: auth.masterSheetId,
-        clientSheetId: cleanClientSheetId,
-        bypassCache: Boolean(bypassRequested && !isReadOnlySession(sessionUser)),
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+
+      const shouldBypass = Boolean(bypassRequested && !isReadOnlySession(sessionUser));
+      const isAutoRefresh = req.query?.autoRefresh === "true";
+      const cacheKey = `pulse:portal:salaries:${cleanClientSheetId}`;
+
+      const result = await resolvePortalCache({
+        cacheKey,
+        bypassCache: shouldBypass,
+        isAutoRefresh,
+        isReadOnly: isReadOnlySession(sessionUser),
         minBypassAgeMs: isSysAdmin ? 0 : 15000,
+        l1TtlSecs: 60,
+        redisTtlSecs: 1800,
+        isValidPayload: (p) => Boolean(p && Array.isArray(p.employees)),
+        fetchFreshFn: async () => {
+          const data = await getSalariesData({
+            clientName: verifiedClientName,
+            masterSheetId: auth.masterSheetId,
+            clientSheetId: cleanClientSheetId,
+            bypassCache: shouldBypass,
+            minBypassAgeMs: isSysAdmin ? 0 : 15000,
+          });
+
+          let enriched = data;
+          try {
+            const sbCtx = await resolveSupabaseSheetContext({
+              spreadsheetId: cleanClientSheetId,
+              clientId: reqClientId || auth.clientId || "",
+              clientName: verifiedClientName,
+            }).catch(() => null);
+            if (
+              sbCtx?.clientId &&
+              (sbCtx.phase9CalcMode === "pure_relational" ||
+                sbCtx.gridStorageRetired === true ||
+                (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
+            ) {
+              const series = await loadClientContinuousMetricSeries(sbCtx, {
+                includeInputs: true,
+                bypassCache: shouldBypass,
+              }).catch(() => null);
+              if (series) {
+                enriched = extendSalariesDataFromSeries(series, data);
+              }
+            }
+          } catch {
+            // Keep base 3-FY salaries payload if series extension is unavailable
+          }
+          return enriched;
+        },
       });
 
-      let enriched = data;
-      try {
-        const sbCtx = await resolveSupabaseSheetContext({
-          spreadsheetId: cleanClientSheetId,
-          clientId: reqClientId || auth.clientId || "",
-          clientName: verifiedClientName,
-        }).catch(() => null);
-        if (
-          sbCtx?.clientId &&
-          (sbCtx.phase9CalcMode === "pure_relational" ||
-            sbCtx.gridStorageRetired === true ||
-            (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
-        ) {
-          const series = await loadClientContinuousMetricSeries(sbCtx, {
-            includeInputs: true,
-            bypassCache: Boolean(bypassRequested && !isReadOnlySession(sessionUser)),
-          }).catch(() => null);
-          if (series) {
-            enriched = extendSalariesDataFromSeries(series, data);
-          }
-        }
-      } catch {
-        // Keep base 3-FY salaries payload if series extension is unavailable
-      }
-
-      return res.status(200).json(
-        redactSalariesPayloadForRole(enriched, { isSysAdmin, hasPmaAccess })
-      );
+      const redacted = redactSalariesPayloadForRole(structuredClone(result.data), { isSysAdmin, hasPmaAccess });
+      return res.status(200).json({
+        ...redacted,
+        fromCache: Boolean(result.fromCache),
+        staleRevalidating: Boolean(result.staleRevalidating),
+      });
     } catch (err) {
       console.error("❌ GET /api/portal/salaries error:", err);
       const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;

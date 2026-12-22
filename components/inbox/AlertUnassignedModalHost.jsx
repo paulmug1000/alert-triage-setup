@@ -27,6 +27,7 @@ export default function AlertUnassignedModalHost({
     getCachedClientData,
     setCachedClientData,
     invalidateCachedClientData,
+    getInFlightPrefetch,
     resolveClientCacheKey,
     pauseBackgroundPreload,
     resumeBackgroundPreload,
@@ -80,6 +81,25 @@ export default function AlertUnassignedModalHost({
       }
       setLoading(true);
       try {
+        if (!bypass && typeof getInFlightPrefetch === "function") {
+          const prefetchKey = mode === "invoices" ? `portal_invoices_${clientId}` : `portal_direct_costs_${clientId}`;
+          const inFlight = getInFlightPrefetch(prefetchKey);
+          if (inFlight) {
+            try {
+              await inFlight;
+              if (seq !== seqRef.current) return;
+              const freshRaw = getCachedClientData?.(clientId, cacheType)?.data;
+              const freshUnwrapped =
+                freshRaw?.data && typeof freshRaw.data === "object" && (Array.isArray(freshRaw.data.items) || Array.isArray(freshRaw.data.invoices))
+                  ? freshRaw.data
+                  : freshRaw;
+              if (freshUnwrapped) {
+                setPayload(freshUnwrapped);
+                return;
+              }
+            } catch {}
+          }
+        }
         const q = new URLSearchParams({ clientId });
         if (clientName) q.set("clientName", clientName);
         if (bypass) q.set("bypassCache", "true");
@@ -96,7 +116,7 @@ export default function AlertUnassignedModalHost({
         if (seq === seqRef.current) setLoading(false);
       }
     },
-    [clientId, clientName, mode, cacheType, getCachedClientData, setCachedClientData]
+    [clientId, clientName, mode, cacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]
   );
 
   useEffect(() => {

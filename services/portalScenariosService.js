@@ -18,6 +18,7 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { canViewSalariesAndDividends } from "./userPermissions.js";
+import { resolvePortalCache, del2TierCache } from "./cacheService.js";
 import { sanitizeFormulaInput } from "../utils/helpers.js";
 import { precompileRoleHiresByYm } from "./scenarioCashRunwayHelper.js";
 
@@ -258,25 +259,55 @@ export function sanitizeScenarioConfigInput(rawConfig = {}) {
   };
 }
 
-export async function listClientScenarios({ clientId, sessionUser, knownYms = [], supabase: sbOverride = null } = {}) {
-  const supabase = sbOverride || getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase admin client unavailable.");
+export async function listClientScenarios({
+  clientId,
+  sessionUser,
+  knownYms = [],
+  bypassCache = false,
+  supabase: sbOverride = null,
+} = {}) {
   if (!clientId) throw new Error("clientId is required.");
 
-  const { data, error } = await supabase
-    .from("pulse_scenarios")
-    .select(SCENARIO_COLUMNS)
-    .eq("client_id", clientId)
-    .order("is_pinned", { ascending: false })
-    .order("updated_at", { ascending: false })
-    .limit(200);
-
-  if (error) throw new Error(`Failed loading scenarios: ${error.message}`);
+  let rows = [];
+  if (sbOverride) {
+    const { data, error } = await sbOverride
+      .from("pulse_scenarios")
+      .select(SCENARIO_COLUMNS)
+      .eq("client_id", clientId)
+      .order("is_pinned", { ascending: false })
+      .order("updated_at", { ascending: false })
+      .limit(200);
+    if (error) throw new Error(`Failed loading scenarios: ${error.message}`);
+    rows = data || [];
+  } else {
+    const cached = await resolvePortalCache({
+      cacheKey: `pulse:portal:scenarios:${clientId}`,
+      bypassCache: Boolean(bypassCache && !sessionUser?.isReadOnly),
+      isReadOnly: Boolean(sessionUser?.isReadOnly),
+      l1TtlSecs: 60,
+      redisTtlSecs: 1800,
+      isValidPayload: (p) => Boolean(p && Array.isArray(p.rows)),
+      fetchFreshFn: async () => {
+        const supabase = getSupabaseAdmin();
+        if (!supabase) throw new Error("Supabase admin client unavailable.");
+        const { data, error } = await supabase
+          .from("pulse_scenarios")
+          .select(SCENARIO_COLUMNS)
+          .eq("client_id", clientId)
+          .order("is_pinned", { ascending: false })
+          .order("updated_at", { ascending: false })
+          .limit(200);
+        if (error) throw new Error(`Failed loading scenarios: ${error.message}`);
+        return { rows: data || [] };
+      },
+    });
+    rows = Array.isArray(cached?.data?.rows) ? cached.data.rows : [];
+  }
 
   const callerEmail = normEmail_(sessionUser?.email);
   const isSysAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
 
-  const visible = (data || []).filter((row) => {
+  const visible = rows.filter((row) => {
     if (!row.is_private) return true;
     if (isSysAdmin) return true;
     return Boolean(callerEmail && normEmail_(row.created_by_email) === callerEmail);
@@ -404,6 +435,9 @@ export async function saveClientScenario({
       .select(SCENARIO_COLUMNS)
       .single();
     if (upErr) throw new Error(`Failed updating scenario: ${upErr.message}`);
+    if (!sbOverride) {
+      await del2TierCache(`pulse:portal:scenarios:${clientId}`).catch(() => {});
+    }
     return redactScenarioRowForUser(updated, sessionUser, { knownYms });
   }
 
@@ -424,6 +458,9 @@ export async function saveClientScenario({
     .single();
 
   if (insErr) throw new Error(`Failed creating scenario: ${insErr.message}`);
+  if (!sbOverride) {
+    await del2TierCache(`pulse:portal:scenarios:${clientId}`).catch(() => {});
+  }
   return redactScenarioRowForUser(inserted, sessionUser, { knownYms });
 }
 
@@ -476,5 +513,8 @@ export async function deleteClientScenario({ clientId, scenarioId, sessionUser, 
     .eq("client_id", clientId);
 
   if (delErr) throw new Error(`Failed deleting scenario: ${delErr.message}`);
+  if (!sbOverride) {
+    await del2TierCache(`pulse:portal:scenarios:${clientId}`).catch(() => {});
+  }
   return { deleted: true, id: cleanId };
 }

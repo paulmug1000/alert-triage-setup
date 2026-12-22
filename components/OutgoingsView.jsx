@@ -66,6 +66,7 @@ export default function OutgoingsView({
     getCachedClientData,
     setCachedClientData,
     invalidateCachedClientData,
+    getInFlightPrefetch,
     resolveClientCacheKey,
     getCacheEpoch,
   } = useAppGlobals();
@@ -234,6 +235,21 @@ export default function OutgoingsView({
       }
 
       try {
+        if (!bypassCache && typeof getInFlightPrefetch === "function") {
+          const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
+          if (inFlight) {
+            try {
+              await inFlight;
+              if (seq !== keyFetchSeqRef.current) return;
+              const fresh = unwrapPortalKeyData(getCachedClientData?.(cid, "portal_key_data")?.data);
+              if (fresh) {
+                setKeyDataState({ cid, data: fresh });
+                setKeyError(null);
+                return;
+              }
+            } catch {}
+          }
+        }
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (bypassCache) q.set("refresh", "1");
@@ -261,7 +277,7 @@ export default function OutgoingsView({
         }
       }
     },
-    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, isAdmin]
+    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, isAdmin]
   );
 
   const fetchDirectCosts = useCallback(
@@ -288,6 +304,21 @@ export default function OutgoingsView({
       }
 
       try {
+        if (!bypassCache && typeof getInFlightPrefetch === "function") {
+          const inFlight = getInFlightPrefetch(`portal_direct_costs_${cid}`);
+          if (inFlight) {
+            try {
+              await inFlight;
+              if (seq !== dcFetchSeqRef.current) return;
+              const fresh = unwrapPortalDirectCosts(getCachedClientData?.(cid, "portal_direct_costs")?.data);
+              if (fresh) {
+                setDcDataState({ cid, data: fresh });
+                setDcError(null);
+                return;
+              }
+            } catch {}
+          }
+        }
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (bypassCache) q.set("refresh", "1");
@@ -315,7 +346,7 @@ export default function OutgoingsView({
         }
       }
     },
-    [getClientId, getCacheEpoch, getCachedClientData, setCachedClientData, isAdmin]
+    [getClientId, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, isAdmin]
   );
 
   useEffect(() => {

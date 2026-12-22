@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useOptionalAppGlobals } from "./useAppGlobals";
+
+const _inFlightCommissions = new Map();
 
 export const COMMISSION_DOWNSTREAM_CACHE_TYPES = Object.freeze([
   "outgoings",
@@ -7,12 +10,20 @@ export const COMMISSION_DOWNSTREAM_CACHE_TYPES = Object.freeze([
   "portal_key_data",
   "portal_cash",
   "portal_budget",
+  "portal_commissions",
+  "portal_commissions_totals",
+  "pma_commissions",
   "salaries",
+  "portal_salaries_matrix",
   "expenses",
   "nbtofind",
+  "portal_nbtofind_detail",
   "budget",
   "cash",
   "vat",
+  "portal_taxes_mgr",
+  "portal_taxes_sr",
+  "portal_taxes_std",
 ]);
 
 export function useClientCommissions({
@@ -22,63 +33,159 @@ export function useClientCommissions({
   isSeniorRestricted = false,
   enabled = true,
 } = {}) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const reqIdRef = useRef(0);
-  const lastClientRef = useRef("");
+  const appGlobals = useOptionalAppGlobals();
+  const getCachedClientData = appGlobals?.getCachedClientData;
+  const setCachedClientData = appGlobals?.setCachedClientData;
+  const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
 
   const cleanClientId = String(clientId || "").trim();
   const cleanClientName = String(clientName || "").trim();
+  const cacheType =
+    surface === "portal"
+      ? isSeniorRestricted
+        ? "portal_commissions_totals"
+        : "portal_commissions"
+      : "pma_commissions";
+  const prefetchKey = `${cacheType}_${cleanClientId}`;
+  const scopeKey = `${surface}:${cleanClientId}:${isSeniorRestricted ? "r" : "f"}`;
+
+  const [data, setDataState] = useState(() => {
+    if (!enabled || !cleanClientId || typeof getCachedClientData !== "function") return null;
+    return getCachedClientData(cleanClientId, cacheType)?.data || null;
+  });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const reqIdRef = useRef(0);
+  const lastClientRef = useRef(scopeKey);
+
+  const setData = useCallback(
+    (next) => {
+      setDataState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        if (cleanClientId && resolved && typeof setCachedClientData === "function") {
+          setCachedClientData(cleanClientId, cacheType, resolved);
+        }
+        return resolved;
+      });
+    },
+    [cleanClientId, cacheType, setCachedClientData]
+  );
 
   useEffect(() => {
-    const scopeKey = `${surface}:${cleanClientId}:${isSeniorRestricted ? "r" : "f"}`;
     if (lastClientRef.current !== scopeKey) {
       lastClientRef.current = scopeKey;
-      setData(null);
+      const cached =
+        enabled && cleanClientId && typeof getCachedClientData === "function"
+          ? getCachedClientData(cleanClientId, cacheType)?.data || null
+          : null;
+      setDataState(cached);
       setError(null);
     }
-  }, [surface, cleanClientId, isSeniorRestricted]);
+  }, [scopeKey, enabled, cleanClientId, cacheType, getCachedClientData]);
 
   const reload = useCallback(
-    async ({ silent = false } = {}) => {
+    async ({ silent = false, bypassCache = false } = {}) => {
       if (!enabled || !cleanClientId) return null;
       const reqId = ++reqIdRef.current;
-      if (!silent) setLoading(true);
+
+      const cached =
+        !bypassCache && typeof getCachedClientData === "function"
+          ? getCachedClientData(cleanClientId, cacheType)
+          : null;
+      if (cached?.data) {
+        setDataState(cached.data);
+        setError(null);
+        setLoading(false);
+        if (!cached.isStale && !silent) {
+          return cached.data;
+        }
+      }
+
+      const effectiveSilent = Boolean(silent || cached?.data);
+      if (!effectiveSilent) setLoading(true);
       setError(null);
+
       try {
-        let res;
-        if (surface === "portal") {
-          if (isSeniorRestricted) {
-            res = await fetch(
-              `/api/portal/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}&mode=job_totals`
-            );
+        if (!bypassCache) {
+          const promoted = typeof getInFlightPrefetch === "function" ? getInFlightPrefetch(prefetchKey) : null;
+          const existing = promoted || _inFlightCommissions.get(prefetchKey) || null;
+          if (existing) {
+            const shared = await existing;
+            if (reqId !== reqIdRef.current) return null;
+            const fresh =
+              (typeof getCachedClientData === "function"
+                ? getCachedClientData(cleanClientId, cacheType)?.data
+                : null) || (shared?.success !== false ? shared : null);
+            if (fresh) {
+              setDataState(fresh);
+              return fresh;
+            }
+          }
+        }
+
+        const runFetch = (async () => {
+          let res;
+          const bypassQs = bypassCache ? `&bypassCache=true&_t=${Date.now()}` : "";
+          if (surface === "portal") {
+            if (isSeniorRestricted) {
+              res = await fetch(
+                `/api/portal/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}&mode=job_totals${bypassQs}`
+              );
+            } else {
+              res = await fetch(
+                `/api/portal/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}${bypassQs}`
+              );
+            }
           } else {
             res = await fetch(
-              `/api/portal/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}`
+              `/api/pma/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}${bypassQs}`
             );
           }
-        } else {
-          res = await fetch(
-            `/api/pma/commissions?clientId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(cleanClientName)}`
-          );
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok || json?.success === false) {
+            throw new Error(json?.error || "Failed to load commissions.");
+          }
+          if (typeof setCachedClientData === "function") {
+            setCachedClientData(cleanClientId, cacheType, json);
+          }
+          return json;
+        })();
+
+        _inFlightCommissions.set(prefetchKey, runFetch);
+        let json;
+        try {
+          json = await runFetch;
+        } finally {
+          if (_inFlightCommissions.get(prefetchKey) === runFetch) {
+            _inFlightCommissions.delete(prefetchKey);
+          }
         }
-        const json = await res.json().catch(() => ({}));
+
         if (reqId !== reqIdRef.current) return null;
-        if (!res.ok || json?.success === false) {
-          throw new Error(json?.error || "Failed to load commissions.");
-        }
-        setData(json);
+        setDataState(json);
         return json;
       } catch (err) {
         if (reqId !== reqIdRef.current) return null;
-        setError(err?.message || "Failed to load commissions.");
+        if (!effectiveSilent) {
+          setError(err?.message || "Failed to load commissions.");
+        }
         return null;
       } finally {
         if (reqId === reqIdRef.current) setLoading(false);
       }
     },
-    [enabled, cleanClientId, cleanClientName, surface, isSeniorRestricted]
+    [
+      enabled,
+      cleanClientId,
+      cleanClientName,
+      surface,
+      isSeniorRestricted,
+      cacheType,
+      prefetchKey,
+      getCachedClientData,
+      setCachedClientData,
+      getInFlightPrefetch,
+    ]
   );
 
   useEffect(() => {

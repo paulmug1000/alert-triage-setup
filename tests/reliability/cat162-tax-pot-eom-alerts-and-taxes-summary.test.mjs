@@ -271,6 +271,19 @@ test("Cat162.4: tax_pot_shortfall alert registry, evaluator guards, and canonica
     evaluateTaxPotShortfallAlert({ clientId: "c1", clientName: "Acme", taxPotAdequacy: { ...shortfallAdequacy, status: "funded", surplusOrShortfall: 500 }, isTransfersMode: true, hasSavedTaxReserveEntry: true }),
     []
   );
+  // Coverage >= 80% does not raise an alert; < 80% does
+  assert.deepEqual(
+    evaluateTaxPotShortfallAlert({ clientId: "c1", clientName: "Acme", taxPotAdequacy: { ...shortfallAdequacy, taxReserveCash: 24000, surplusOrShortfall: -6000, coverRatioPct: 80 }, isTransfersMode: true, hasSavedTaxReserveEntry: true }),
+    []
+  );
+  assert.deepEqual(
+    evaluateTaxPotShortfallAlert({ clientId: "c1", clientName: "Acme", taxPotAdequacy: { ...shortfallAdequacy, taxReserveCash: 25500, surplusOrShortfall: -4500, coverRatioPct: 85 }, isTransfersMode: true, hasSavedTaxReserveEntry: true }),
+    []
+  );
+  assert.equal(
+    evaluateTaxPotShortfallAlert({ clientId: "c1", clientName: "Acme", taxPotAdequacy: { ...shortfallAdequacy, taxReserveCash: 23700, surplusOrShortfall: -6300, coverRatioPct: 79 }, isTransfersMode: true, hasSavedTaxReserveEntry: true }).length,
+    1
+  );
 
   const alerts = evaluateTaxPotShortfallAlert({
     clientId: "c1",

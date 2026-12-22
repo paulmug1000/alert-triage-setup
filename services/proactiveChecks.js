@@ -24,6 +24,7 @@ import {
   formatYmShortLabel,
   parseFyStartYm,
 } from "../utils/depreciationTreatmentHelpers.js";
+import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
 import {
   extractDirectCostSupplierPayees,
   normalizeClientCommissionsConfig,
@@ -86,7 +87,28 @@ import {
   checkQuarantinedPLCategoriesFromEntities_,
   checkPartPaidBalancesFromEntities_,
   checkSalaryForecastInActualMonthFromEntities_,
+  FX_RETAINER_TOLERANCE_PCT,
+  resolveProactiveBaseCurrency_,
+  buildAccountingInvoiceCurrencyIndex_,
+  hasForeignCurrencyRetainerInvoice_,
+  isFutureOrUnstartedDraftRetainerPeriod_,
 } from "./proactiveEntityChecks.js";
+
+function extractSheetRowInvoiceSlotsForFx_(row) {
+  if (!Array.isArray(row)) return [];
+  const defs = [
+    { amt: 41, ref: 42, send: 43, st: 45 },
+    { amt: 48, ref: 49, send: 50, st: 52 },
+    { amt: 55, ref: 56, send: 57, st: 59 },
+  ];
+  return defs.map((s) => ({
+    amountRaw: row[s.amt],
+    amountNum: parseMoney_(row[s.amt]),
+    invoiceRef: String(row[s.ref] ?? "").trim(),
+    sendDateRaw: row[s.send],
+    status: String(row[s.st] ?? "").trim(),
+  }));
+}
 
 export function formatAccountingToolName_(rawTool) {
   const s = String(rawTool || "").trim();
@@ -1374,6 +1396,8 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
     const data = sharedData?.confirmedData || [];
     if (data.length < 2) return alerts;
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date(); today.setHours(0, 0, 0, 0);
+    const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const hasVal = (v) => v !== "" && v !== null && v !== undefined && String(v).trim() !== "";
 
@@ -1516,7 +1540,12 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
 
         billableDiff = Math.round((totalInvoiced - billableBudget) * 100) / 100;
         rechargedDiff = Math.round((rechargedInvoiced - rechargedBudget) * 100) / 100;
-        if (Math.abs(billableDiff) > TOLERANCE || Math.abs(rechargedDiff) > TOLERANCE) {
+        const allSheetSlots = isRetainer ? jobRows.flatMap((jr) => extractSheetRowInvoiceSlotsForFx_(jr.row)) : [];
+        const isFxRetainer = isRetainer && hasForeignCurrencyRetainerInvoice_(allSheetSlots, jobClient, fxIndex, baseCurrency);
+        const billableTol = isFxRetainer
+          ? Math.max(TOLERANCE, Math.round(billableBudget * FX_RETAINER_TOLERANCE_PCT * 100) / 100)
+          : TOLERANCE;
+        if (Math.abs(billableDiff) > billableTol || Math.abs(rechargedDiff) > TOLERANCE) {
           mismatch = true;
           mismatchTotalInvoiced = totalInvoiced;
           mismatchFeeInvoiced = feeInvoiced;
@@ -1530,7 +1559,7 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           mismatchManualPhRecharged = manualPlaceholderRecharged;
           mismatchAutoPhCount = autoPlaceholderCount;
           mismatchAutoPhTotal = autoPlaceholderTotal;
-          if (Math.abs(billableDiff) > TOLERANCE) {
+          if (Math.abs(billableDiff) > billableTol) {
             const budgetDesc = rechargedBudget > 0
               ? `billable budget = £${billableBudget.toFixed(2)} (£${feeBudget.toFixed(2)} fee + £${rechargedBudget.toFixed(2)} recharged)`
               : `revenue = £${billableBudget.toFixed(2)}`;
@@ -1610,7 +1639,15 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             const ovRev = sharedData?.periodRevenueOverridesByRow?.[cr.sheetRow];
             const expectedAmt = typeof ovRev === "number" && Number.isFinite(ovRev) && ovRev >= 0 ? ovRev : feeBudget * mult;
             const cbBd = sumInvSlotBreakdown_(cr.row);
-            if (cbBd.feeTotal - expectedAmt > TOLERANCE && cbBd.actualFeeTotal > 0.005) {
+            const periodStartDate = new Date(startYr, startMo0, 1);
+            periodStartDate.setHours(0, 0, 0, 0);
+            const periodSlots = extractSheetRowInvoiceSlotsForFx_(cr.row);
+            if (isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, periodSlots, today)) continue;
+            const isFxPeriod = hasForeignCurrencyRetainerInvoice_(periodSlots, jobClient, fxIndex, baseCurrency);
+            const periodTolerance = isFxPeriod
+              ? Math.max(TOLERANCE, Math.round(expectedAmt * FX_RETAINER_TOLERANCE_PCT * 100) / 100)
+              : TOLERANCE;
+            if (cbBd.feeTotal - expectedAmt > periodTolerance && cbBd.actualFeeTotal > 0.005) {
               const overDiff = Math.round((cbBd.feeTotal - expectedAmt) * 100) / 100;
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;
               const endMonthDate = new Date(endYr, endMo0 + 1, 0);
@@ -1650,11 +1687,16 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
 
       if (mismatch) {
         const baseAlertKey = `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}|rev:${billableBudget.toFixed(2)}|inv:${mismatchTotalInvoiced.toFixed(2)}`;
-        const isRechOnly = Math.abs(billableDiff) <= TOLERANCE && Math.abs(rechargedDiff) > TOLERANCE;
+        const allSheetSlotsM = isRetainer ? jobRows.flatMap((jr) => extractSheetRowInvoiceSlotsForFx_(jr.row)) : [];
+        const isFxRetM = isRetainer && hasForeignCurrencyRetainerInvoice_(allSheetSlotsM, jobClient, fxIndex, baseCurrency);
+        const effBillableTol = isFxRetM
+          ? Math.max(TOLERANCE, Math.round(billableBudget * FX_RETAINER_TOLERANCE_PCT * 100) / 100)
+          : TOLERANCE;
+        const isRechOnly = Math.abs(billableDiff) <= effBillableTol && Math.abs(rechargedDiff) > TOLERANCE;
         const alertKey = isRechOnly
           ? `${baseAlertKey}|rech:${rechargedBudget.toFixed(2)}|rechInv:${mismatchRechargedInvoiced.toFixed(2)}`
           : baseAlertKey;
-        const reportedDiff = Math.abs(billableDiff) > TOLERANCE ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
+        const reportedDiff = Math.abs(billableDiff) > effBillableTol ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
         const stableKey = buildStableJobKey_(jobClient, jobName, projectCode, startVal, endVal);
         const matchedRelJob =
           sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
@@ -2043,6 +2085,8 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
     const postMonthEndMs = graceDays * 24 * 60 * 60 * 1000;
     const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
+    const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
@@ -2093,7 +2137,9 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
               const slotRes = sumRealInvSlotAmounts_(row);
               const realFee = Math.max(0, r2(slotRes.total - slotRes.rechargedTotal));
               const uninvFee = r2(revenueAmt - realFee);
-              if (uninvFee > TOLERANCE) {
+              const isFxPeriod = hasForeignCurrencyRetainerInvoice_(extractSheetRowInvoiceSlotsForFx_(row), jobClient, fxIndex, baseCurrency);
+              const periodTolerance = isFxPeriod ? Math.max(TOLERANCE, r2(revenueAmt * FX_RETAINER_TOLERANCE_PCT)) : TOLERANCE;
+              if (uninvFee > periodTolerance) {
                 const draftNote = slotRes.draftCount > 0 ? ` Note: ${slotRes.draftCount} invoice(s) totalling £${slotRes.draftTotal.toFixed(2)} are still Draft (not yet sent).` : "";
                 const endStr = fmtDate(jobEndDate);
                 alerts.push({
@@ -2156,7 +2202,9 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             const slotRes = sumRealInvSlotAmounts_(cr.row);
             const realFee = Math.max(0, r2(slotRes.total - slotRes.rechargedTotal));
             const uninvFee = r2(expectedAmt - realFee);
-            if (uninvFee > TOLERANCE) {
+            const isFxPeriod = hasForeignCurrencyRetainerInvoice_(extractSheetRowInvoiceSlotsForFx_(cr.row), jobClient, fxIndex, baseCurrency);
+            const periodTolerance = isFxPeriod ? Math.max(TOLERANCE, r2(expectedAmt * FX_RETAINER_TOLERANCE_PCT)) : TOLERANCE;
+            if (uninvFee > periodTolerance) {
               const draftNote = slotRes.draftCount > 0 ? ` Note: ${slotRes.draftCount} invoice(s) totalling £${slotRes.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
               const endStr = fmtDate(periodEndDate);
               const periodStableKey = `${stableKey}|period:${periodYm}`;
@@ -2207,7 +2255,10 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           totalRealInvoiced = r2(totalRealInvoiced); totalRealRecharged = r2(totalRealRecharged);
           const totalRealFee = Math.max(0, r2(totalRealInvoiced - totalRealRecharged));
           const uninvoiced = r2(billableAmt - totalRealInvoiced);
-          if (hasNonPh && uninvoiced > TOLERANCE) {
+          const allSheetSlotsV = jobRows.flatMap((jr) => extractSheetRowInvoiceSlotsForFx_(jr.row));
+          const isFxRetV = hasForeignCurrencyRetainerInvoice_(allSheetSlotsV, jobClient, fxIndex, baseCurrency);
+          const retTolerance = isFxRetV ? Math.max(TOLERANCE, r2(billableAmt * FX_RETAINER_TOLERANCE_PCT)) : TOLERANCE;
+          if (hasNonPh && uninvoiced > retTolerance) {
             const uninvoicedFee = Math.max(0, r2(revenueAmt - totalRealFee));
             const uninvoicedRecharged = Math.max(0, r2(rechargedAmt - totalRealRecharged));
             const draftNote = draftCount > 0 ? ` Note: ${draftCount} invoice(s) totalling £${draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
@@ -3489,6 +3540,10 @@ export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetI
     const data = rawData.slice(0, 100);
     if (!data.length) return alerts;
 
+    const fyStartDateRaw =
+      sharedData?.relationalBundle?.tenantKeyInfo?.fy_start_date ||
+      sharedData?.keyInfo?.fy_start_date ||
+      "";
     const seenSummaries = new Set();
     for (let r = 0; r < data.length; r++) {
       const row = data[r];
@@ -3513,6 +3568,7 @@ export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetI
 
         const tsStr = timestamp instanceof Date ? timestamp.toISOString() : String(timestamp || "");
         const alertKey = `retroactive_outgoings_update|${clientName}|${summary}`;
+        const yeLink = classifyRetroactiveOutgoingsYeJournalLink({ summary, details, fyStartDateRaw });
 
         alerts.push({
           alertType: "retroactive_outgoings_update",
@@ -3528,7 +3584,14 @@ export async function checkRetroactiveOutgoingsChanges_(clientName, masterSheetI
           metadata: {
             summary,
             details,
-            timestamp: tsStr
+            timestamp: tsStr,
+            ...(yeLink.isYeJournalDriven
+              ? {
+                  yeJournalOrigin: yeLink.yeJournalOrigin,
+                  yeJournalLabel: yeLink.yeJournalLabel,
+                  yeJournalPeriodYm: yeLink.yeJournalPeriodYm,
+                }
+              : {}),
           }
         });
       }
@@ -7305,7 +7368,7 @@ export async function handleRevalidateProactiveAlert(sheets, {
     includeJobs: true,
     includeInputs: false,
     includeFinancials: false,
-    includeInvoices: false,
+    includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job",
     includePl: false,
   });
   const sharedData = buildRelationalSharedDataFromBundle(bundle, {});
@@ -9747,8 +9810,11 @@ function fmtTaxPotMoney_(val, currencySymbol = "£") {
   return `${num < 0 ? "-" : ""}${currencySymbol || "£"}${abs.toLocaleString("en-GB")}`;
 }
 
+const TAX_POT_SHORTFALL_MIN_COVER_PCT = 80;
+
 /**
  * Pure evaluator for the Transfers-mode tax savings pot shortfall proactive alert.
+ * Only raises an alert when coverage falls below `80%`.
  */
 export function evaluateTaxPotShortfallAlert({
   clientId = null,
@@ -9773,7 +9839,8 @@ export function evaluateTaxPotShortfallAlert({
   const shortfall = round2(Math.abs(surplusOrShortfall));
   const coverRatioPct = Number.isFinite(Number(taxPotAdequacy.coverRatioPct))
     ? Number(taxPotAdequacy.coverRatioPct)
-    : 0;
+    : Math.round((taxReserveCash / cleanTotal) * 100);
+  if (coverRatioPct >= TAX_POT_SHORTFALL_MIN_COVER_PCT) return [];
   const sym = String(currencySymbol || "£").trim() || "£";
   const taxesUrl = `/pma?nav=taxes&client=${encodeURIComponent(clientName || "")}`;
   const alertKey = `tax_pot_shortfall|${clientName}|${asOfYm || "latest"}`;

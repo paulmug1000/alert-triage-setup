@@ -17,6 +17,7 @@ const {
 const {
   checkUninvoicedRevenue_,
   checkUnreceivedExpenses_,
+  checkRevenueMismatch_,
   handleAdjustUninvoicedRevenue,
   handleQuickAdjustProactiveJob,
   handleQuickAdjustOutgoingsGap,
@@ -748,4 +749,218 @@ test("Cat184.10: savePortalJobDirect rebalances PLACE-EXP rows after updating Fi
   const expsAfter = harness.supabase.__getRows("pulse_job_expenses");
   assert.ok(!expsAfter.some((e) => e.id === phExpId), "Stale PLACE-EXP placeholder deleted after Portal save");
   assert.ok(expsAfter.some((e) => e.id === realExpId && Number(e.amount) === 6490), "Real bill preserved");
+});
+
+test("Cat184.9: 10% FX tolerance on FX-billed retainers and future/unstarted Draft period suppression", async () => {
+  const fxFixedJobId = makeSyntheticUuid(18491);
+  const gbpFixedJobId = makeSyntheticUuid(18492);
+  const fxVarJobId = makeSyntheticUuid(18493);
+  const gbpVarJobId = makeSyntheticUuid(18494);
+  const today = new Date("2026-12-22T12:00:00Z");
+
+  const fxFixedJob = {
+    id: fxFixedJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 2,
+    sheet_child_row_count: 4,
+    customer_name: "Madison's Niche",
+    job_name: "Retainer USD",
+    project_code: "FX-FIX",
+    revenue: 1600,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-09-01",
+    end_date: "2026-12-31",
+    raw_scalars: {},
+    extra_fields: {},
+  };
+
+  const gbpFixedJob = {
+    id: gbpFixedJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 8,
+    sheet_child_row_count: 6,
+    customer_name: "TRIP DRINK LTD",
+    job_name: "Retainer GBP",
+    project_code: "GBP-FIX",
+    revenue: 5080,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-09-01",
+    end_date: "2027-02-28",
+    raw_scalars: {},
+    extra_fields: {},
+  };
+
+  const fxVarJob = {
+    id: fxVarJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 16,
+    sheet_child_row_count: 0,
+    customer_name: "Olfactif LLC",
+    job_name: "Var USD - Nov 26",
+    project_code: "FX-VAR",
+    revenue: 2000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-11-01",
+    end_date: "2026-11-30",
+    uneven_split: "[VarRetainer] fxvar|sendDay:28",
+    raw_scalars: { 30: "[VarRetainer] fxvar|sendDay:28" },
+    extra_fields: { unevenSplit: "[VarRetainer] fxvar|sendDay:28" },
+  };
+
+  const gbpVarJob = {
+    id: gbpVarJobId,
+    client_id: CLIENT_ID,
+    tab_type: "confirmed",
+    sheet_row_num: 18,
+    sheet_child_row_count: 0,
+    customer_name: "Local UK",
+    job_name: "Var GBP - Nov 26",
+    project_code: "GBP-VAR",
+    revenue: 2000,
+    direct_costs: 0,
+    recharged_expenses: 0,
+    job_type: "Retainer",
+    start_date: "2026-11-01",
+    end_date: "2026-11-30",
+    uneven_split: "[VarRetainer] gbpvar|sendDay:28",
+    raw_scalars: { 30: "[VarRetainer] gbpvar|sendDay:28" },
+    extra_fields: { unevenSplit: "[VarRetainer] gbpvar|sendDay:28" },
+  };
+
+  const accountingInvoices = [
+    // Matched via accounting_invoice_id
+    { id: makeSyntheticUuid(18495), invoice_number: "INV-2001", contact_name: "Madison's Niche", currency_code: "USD" },
+    // Matched via stripped ref "2002" <-> "INV-2002"
+    { id: makeSyntheticUuid(18496), invoice_number: "INV-2002", contact_name: "Madison's Niche", currency_code: "USD" },
+    { id: makeSyntheticUuid(18497), invoice_number: "INV-2003", contact_name: "Madison's Niche", currency_code: "USD" },
+    { id: makeSyntheticUuid(18498), invoice_number: "INV-2004", contact_name: "Madison's Niche", currency_code: "USD" },
+    { id: makeSyntheticUuid(18499), invoice_number: "INV-3001", contact_name: "Olfactif LLC", currency_code: "USD" },
+    { id: makeSyntheticUuid(18500), invoice_number: "INV-4001", contact_name: "TRIP DRINK LTD", currency_code: "GBP" },
+    { id: makeSyntheticUuid(18501), invoice_number: "INV-4002", contact_name: "Local UK", currency_code: "GBP" },
+  ];
+
+  const invoicesByJobId = new Map([
+    [
+      fxFixedJobId,
+      [
+        // Sep 2026: 7.29% under-billed (USD) -> suppressed under 10% FX tolerance
+        { id: makeSyntheticUuid(18511), job_id: fxFixedJobId, accounting_invoice_id: makeSyntheticUuid(18495), row_offset: 1, slot_index: 0, amount: 1483.29, invoice_ref: "2001", send_date: "2026-09-28", status: "Paid" },
+        // Oct 2026: 5.42% over-billed (USD, matched via stripped ref) -> suppressed under 10% FX tolerance
+        { id: makeSyntheticUuid(18512), job_id: fxFixedJobId, row_offset: 2, slot_index: 0, amount: 1686.72, invoice_ref: "2002", send_date: "2026-10-28", status: "Paid" },
+        // Nov 2026: 12% over-billed (USD) -> STILL fires (> 10%)
+        { id: makeSyntheticUuid(18513), job_id: fxFixedJobId, row_offset: 3, slot_index: 0, amount: 1792.00, invoice_ref: "2003", send_date: "2026-11-28", status: "Sent" },
+        // Dec 2026 (<= 30 Nov not applicable, but 15% under-billed on Nov? Put in Oct/Nov): use Nov? Better: add 5th row for 15% under-billed!
+        { id: makeSyntheticUuid(18514), job_id: fxFixedJobId, row_offset: 4, slot_index: 0, amount: 1360.00, invoice_ref: "2004", send_date: "2026-12-01", status: "Paid" },
+      ],
+    ],
+    [
+      gbpFixedJobId,
+      [
+        // Sep 2026 (historical GBP): £8.00 (0.16%) over-bill Paid -> MUST STILL FIRE (no historical cutoff, £1 GBP tolerance)
+        { id: makeSyntheticUuid(18521), job_id: gbpFixedJobId, accounting_invoice_id: makeSyntheticUuid(18500), row_offset: 1, slot_index: 0, amount: 5088, invoice_ref: "4001", send_date: "2026-09-28", status: "Paid" },
+        // Oct 2026: £8.00 over-bill Sent -> MUST FIRE
+        { id: makeSyntheticUuid(18522), job_id: gbpFixedJobId, row_offset: 2, slot_index: 0, amount: 5088, invoice_ref: "4001", send_date: "2026-10-28", status: "Sent" },
+        // Nov 2026: £8.00 over-bill, Draft already due (sendDate 2026-11-28 <= today) -> MUST FIRE
+        { id: makeSyntheticUuid(18523), job_id: gbpFixedJobId, row_offset: 3, slot_index: 0, amount: 5088, invoice_ref: "4005", send_date: "2026-11-28", status: "Draft" },
+        // Dec 2026: Draft with future sendDate (2026-12-28 > today 2026-12-22) -> SUPPRESSED
+        { id: makeSyntheticUuid(18524), job_id: gbpFixedJobId, row_offset: 4, slot_index: 0, amount: 5088, invoice_ref: "4006", send_date: "2026-12-28", status: "Draft" },
+        // Jan 2027: Future period (periodStart > today) with Draft -> SUPPRESSED
+        { id: makeSyntheticUuid(18525), job_id: gbpFixedJobId, row_offset: 5, slot_index: 0, amount: 5088, invoice_ref: "4007", send_date: "2027-01-28", status: "Draft" },
+        // Feb 2027: Future period with Sent invoice -> SUPPRESSED
+        { id: makeSyntheticUuid(18526), job_id: gbpFixedJobId, row_offset: 6, slot_index: 0, amount: 5088, invoice_ref: "4008", send_date: "2026-12-15", status: "Sent" },
+      ],
+    ],
+    [
+      fxVarJobId,
+      [
+        // Nov 2026 USD variable retainer: 6% under-billed (£1880 vs £2000) -> suppressed under 10% FX tolerance
+        { id: makeSyntheticUuid(18531), job_id: fxVarJobId, row_offset: 0, slot_index: 0, amount: 1880, invoice_ref: "3001", send_date: "2026-11-28", status: "Paid" },
+      ],
+    ],
+    [
+      gbpVarJobId,
+      [
+        // Nov 2026 GBP variable retainer: £8.00 under-billed -> MUST FIRE (£1 GBP tolerance)
+        { id: makeSyntheticUuid(18532), job_id: gbpVarJobId, row_offset: 0, slot_index: 0, amount: 1992, invoice_ref: "4002", send_date: "2026-11-28", status: "Paid" },
+      ],
+    ],
+  ]);
+
+  const bundle = makeBundleFromJobsAndOutgoings({
+    confirmedJobs: [fxFixedJob, gbpFixedJob, fxVarJob, gbpVarJob],
+    invoicesByJobId,
+    postMonthEndAlertDays: 5,
+  });
+  bundle.accountingInvoices = accountingInvoices;
+  bundle.tenantKeyInfo = { primary_currency: "GBP" };
+
+  const shared = {
+    relationalBundle: bundle,
+    accountingInvoices,
+    baseCurrency: "GBP",
+    postMonthEndAlertDays: 5,
+    now: today,
+  };
+
+  // 1. Entity revenue_mismatch check
+  const revAlerts = checkRevenueMismatchFromEntities_(CLIENT_NAME, shared);
+  const fxRevAlerts = revAlerts.filter((a) => a.jobUuid === fxFixedJobId);
+  assert.deepEqual(
+    fxRevAlerts.map((a) => a.periodYm),
+    ["2026-11"],
+    "FX fixed retainer suppresses 5.42% over-bill and still fires on 12% over-bill"
+  );
+  const gbpRevAlerts = revAlerts.filter((a) => a.jobUuid === gbpFixedJobId);
+  assert.deepEqual(
+    gbpRevAlerts.map((a) => a.periodYm),
+    ["2026-09", "2026-10", "2026-11"],
+    "GBP fixed retainer fires on historical Sep, Oct, and due-Draft Nov; suppresses future-dated Draft Dec and future Jan/Feb"
+  );
+  assert.ok(!revAlerts.some((a) => a.jobUuid === fxVarJobId), "USD variable retainer within 10% suppressed");
+  assert.ok(revAlerts.some((a) => a.jobUuid === gbpVarJobId), "GBP variable retainer £8 diff still fires");
+
+  // 2. Entity uninvoiced_revenue check (at 2027-01-10 so Dec 2026 15%-short period is also past grace days)
+  const uninvAlerts = checkUninvoicedRevenueFromEntities_(CLIENT_NAME, {
+    ...shared,
+    now: new Date("2027-01-10T12:00:00Z"),
+  });
+  const fxUninv = uninvAlerts.filter((a) => a.jobUuid === fxFixedJobId);
+  assert.deepEqual(
+    fxUninv.map((a) => a.periodYm),
+    ["2026-12"],
+    "FX fixed retainer suppresses 7.29% under-bill and still fires on 15% under-bill"
+  );
+  assert.ok(!uninvAlerts.some((a) => a.jobUuid === fxVarJobId), "USD variable retainer 6% under-bill suppressed");
+  assert.ok(uninvAlerts.some((a) => a.jobUuid === gbpVarJobId), "GBP variable retainer £8 under-bill still fires");
+
+  // 3. Sheet-grid fallback parity check (checkRevenueMismatch_ & checkUninvoicedRevenue_)
+  const header = new Array(65).fill("");
+  const pRow = new Array(65).fill("");
+  pRow[0] = "Madison's Niche"; pRow[1] = "Retainer USD Grid"; pRow[2] = "FXG-1";
+  pRow[32] = 1600; pRow[35] = "Retainer"; pRow[37] = "01-Sep-26"; pRow[38] = "31-Oct-26";
+  const cSep = new Array(65).fill("");
+  cSep[41] = 1483.29; cSep[42] = "2001"; cSep[43] = "28-Sep-26"; cSep[45] = "Paid";
+  const cOct = new Array(65).fill("");
+  cOct[41] = 1686.72; cOct[42] = "2002"; cOct[43] = "28-Oct-26"; cOct[45] = "Paid";
+
+  const gridShared = {
+    confirmedData: [header, pRow, cSep, cOct],
+    accountingInvoices,
+    baseCurrency: "GBP",
+    postMonthEndAlertDays: 5,
+    now: today,
+  };
+  const gridRevAlerts = await checkRevenueMismatch_(CLIENT_NAME, SHEET_ID, gridShared);
+  const gridUninvAlerts = await checkUninvoicedRevenue_(CLIENT_NAME, SHEET_ID, gridShared);
+  assert.equal(gridRevAlerts.length, 0, "Sheet-grid path suppresses USD 5.42% over-bill");
+  assert.equal(gridUninvAlerts.length, 0, "Sheet-grid path suppresses USD 7.29% under-bill");
 });

@@ -161,7 +161,7 @@ export default function SupportPage() {
                 <div style={faqCardStyle}>
                   <h3 style={faqHeadingStyle}>Signing in</h3>
                   <p style={faqBodyStyle}>
-                    You can sign in with your authorised Google or Microsoft work account, or request a one-time email verification code for read-only access. If you see an unauthorised message, check you are using the email address registered with your Pulse account.
+                    You can sign in via a Google or Microsoft account linked to an email address registered with Pulse, or request a one-time email verification code for read-only access. If you see an unauthorised message, check you are using the email address registered with your Pulse account.
                   </p>
                 </div>
 

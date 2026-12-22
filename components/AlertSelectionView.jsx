@@ -27,6 +27,7 @@ import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
+import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers";
 import { useBulkActions } from "../hooks/useBulkActions";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
@@ -1439,7 +1440,7 @@ export default function AlertSelectionView({
   const handleOutgoingsDeleted = (deletedTarget) => {
     if (!deletedTarget) return;
     const handledKeys = new Set();
-    const sourceAlert = deletedTarget.sourceAlert;
+    const sourceAlert = deletedTarget.sourceAlert || deletedTarget.sourceProactiveAlert;
     if (sourceAlert) {
       if (sourceAlert.alertKey || sourceAlert.alertType) {
         const k = sourceAlert.alertKey || (sourceAlert.rowIndex != null ? `row-${sourceAlert.rowIndex}` : null);
@@ -3980,9 +3981,41 @@ export default function AlertSelectionView({
                                       const detailRaw = alert.detail || alert.detailsSnippet || m.details || "";
                                       const parsed = parseRetroactiveOutgoingsDetail(detailRaw, alert.heading || m.summary || "");
                                       const isExpanded = !!expandedAutoLogAlerts[alert.alertKey];
+                                      const cInfoYe = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
+                                      const clientFyStart =
+                                        cInfoYe?.fyStartDate ||
+                                        cInfoYe?.fy_start_date ||
+                                        selectedClient?.fyStartDate ||
+                                        selectedClient?.fy_start_date ||
+                                        m.fyStartDate ||
+                                        "";
+                                      const yeLink = classifyRetroactiveOutgoingsYeJournalLink({
+                                        summary: alert.heading || alert.title || m.summary || "",
+                                        details: detailRaw,
+                                        fyStartDateRaw: clientFyStart,
+                                        existingMetadata: m,
+                                      });
 
                                       return (
                                         <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
+                                          {yeLink.isYeJournalDriven && (
+                                            <div style={{ marginBottom: "5px" }}>
+                                              <span
+                                                style={{
+                                                  display: "inline-block",
+                                                  fontSize: "11px",
+                                                  fontWeight: 600,
+                                                  padding: "2px 8px",
+                                                  borderRadius: "999px",
+                                                  background: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "#DBEAFE" : "#FEF3C7",
+                                                  color: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "#1E40AF" : "#92400E",
+                                                  border: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "1px solid #93C5FD" : "1px solid #FCD34D",
+                                                }}
+                                              >
+                                                {yeLink.yeJournalLabel}
+                                              </span>
+                                            </div>
+                                          )}
                                           <div style={{ whiteSpace: "pre-line" }}>
                                             {parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                                           </div>
@@ -4044,38 +4077,33 @@ export default function AlertSelectionView({
                                               )}
                                             </div>
                                           )}
-                                          {(() => {
-                                            const ymMatch = String(alert.heading || alert.title || alert.detail || "").match(/\b(\d{4}-\d{2})\b/);
-                                            const isYe = /journal/i.test(String(alert.detail || ""));
-                                            if (!ymMatch && !isYe) return null;
-                                            return (
-                                              <div style={{ marginTop: "6px" }}>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setYeJournalModalTarget({
-                                                    clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
-                                                    clientName: alert.clientName || selectedClient?.clientName || "",
-                                                    focusPeriodYm: ymMatch ? ymMatch[1] : "",
-                                                    alertKey: alert.alertKey || "",
-                                                    rowIndex: alert.rowIndex ?? null,
-                                                    openedFromAlert: true,
-                                                  })}
-                                                  style={{
-                                                    padding: "5px 10px",
-                                                    borderRadius: "6px",
-                                                    border: "1px solid #023f98",
-                                                    background: "#EFF6FF",
-                                                    color: "#023f98",
-                                                    fontSize: "12px",
-                                                    fontWeight: 600,
-                                                    cursor: "pointer",
-                                                  }}
-                                                >
-                                                  Review year-end journal lines
-                                                </button>
-                                              </div>
-                                            );
-                                          })()}
+                                          {yeLink.isYeJournalDriven && (
+                                            <div style={{ marginTop: "6px" }}>
+                                              <button
+                                                type="button"
+                                                onClick={() => setYeJournalModalTarget({
+                                                  clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
+                                                  clientName: alert.clientName || selectedClient?.clientName || "",
+                                                  focusPeriodYm: yeLink.yeJournalPeriodYm || "",
+                                                  alertKey: alert.alertKey || "",
+                                                  rowIndex: alert.rowIndex ?? null,
+                                                  openedFromAlert: true,
+                                                })}
+                                                style={{
+                                                  padding: "5px 10px",
+                                                  borderRadius: "6px",
+                                                  border: "1px solid #023f98",
+                                                  background: "#EFF6FF",
+                                                  color: "#023f98",
+                                                  fontSize: "12px",
+                                                  fontWeight: 600,
+                                                  cursor: "pointer",
+                                                }}
+                                              >
+                                                Review year-end journal lines
+                                              </button>
+                                            </div>
+                                          )}
                                         </div>
                                       );
                                     })()}
@@ -5777,6 +5805,51 @@ export default function AlertSelectionView({
               const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
               const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
               if (cacheKey) invalidateCachedClientData?.(cacheKey);
+            }
+          }}
+          onSaved={({ target, blocks, cellTotal, isAlertedEntry, updatedBlock }) => {
+            if (!target) return;
+            const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
+            const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
+            if (cacheKey) invalidateCachedClientData?.(cacheKey);
+            const srcAlert = target.sourceProactiveAlert || target.sourceAlert;
+            if (srcAlert?.alertType === "stale_unrecon_gap" && Array.isArray(blocks)) {
+              const realReceivedTotal = Math.round(
+                blocks
+                  .filter((b) => {
+                    const bId = String(b?.appId || "").trim();
+                    const bUpper = bId.toUpperCase();
+                    if (!bId || bUpper.startsWith("PLACE-COMM-")) return false;
+                    return !isPlaceholderExpense(bId, b?.description, b?.status);
+                  })
+                  .reduce((sum, b) => sum + (parseFloat(String(b?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0), 0) * 100
+              ) / 100;
+              const cellBudgetTotal = Math.round((Number(cellTotal) || 0) * 100) / 100;
+              setProactiveAlerts((prev) =>
+                prev.map((a) => {
+                  const isMatch =
+                    (srcAlert.alertKey && a.alertKey === srcAlert.alertKey) ||
+                    (srcAlert.rowIndex != null && a.rowIndex === srcAlert.rowIndex);
+                  if (!isMatch) return a;
+                  const patchFields = {
+                    cellBudgetTotal: cellBudgetTotal.toFixed(2),
+                    realReceivedTotal: realReceivedTotal.toFixed(2),
+                  };
+                  if (isAlertedEntry && updatedBlock) {
+                    const nextAmt = parseFloat(String(updatedBlock.amount ?? "").replace(/[£$€,\s]/g, ""));
+                    if (Number.isFinite(nextAmt)) patchFields.amount = nextAmt.toFixed(2);
+                    if (updatedBlock.recDate !== undefined) patchFields.recDate = updatedBlock.recDate;
+                    if (updatedBlock.payDate !== undefined) patchFields.payDate = updatedBlock.payDate;
+                    if (updatedBlock.description !== undefined) patchFields.description = updatedBlock.description;
+                    if (updatedBlock.appId) patchFields.appId = updatedBlock.appId;
+                  }
+                  return {
+                    ...a,
+                    ...patchFields,
+                    metadata: { ...(a.metadata || {}), ...patchFields },
+                  };
+                })
+              );
             }
           }}
           onDeleted={handleOutgoingsDeleted}

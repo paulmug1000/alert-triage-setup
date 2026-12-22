@@ -2400,6 +2400,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
     const monthEndStr = fmtDate_(lastDayOfMonth);
 
     const categoryChanges = [];
+    let monthActionedYeJournalSourceYm = "";
     let monthNetDelta = 0;
     let monthOutgoingsBefore = 0;
     let monthOutgoingsAfter = 0;
@@ -2648,6 +2649,19 @@ export async function computeExpenseTransactionBreakdownEdits_({
           monthTxns,
           plSyncDiffContext
         );
+        if (!monthActionedYeJournalSourceYm) {
+          const hasSpread = cat.isDepreciation
+            ? Math.abs(Number(yeJournalDeltas?.depreciationSpreadAddByYm?.[monthKey]) || 0) >= 0.005
+            : Math.abs(Number(yeJournalDeltas?.spreadAddByTargetYmAndCat?.[monthKey]?.[cat.normName]) || 0) >= 0.005;
+          const hasActionedBackout = (yeJournalDeltas?.backedOutMatchEntriesByYm?.get?.(monthKey) || []).some(
+            (e) => (e.treatment === "spread_fy" || e.treatment === "exclude") && (cat.isDepreciation ? true : e.normalizedAccount === cat.normName)
+          );
+          const hasYeSpreadReason = reasonLines.some((l) => /\[Ref:\s*YE-SPREAD\]|Year-end journal spread/i.test(l));
+          if (hasSpread || hasActionedBackout || hasYeSpreadReason) {
+            monthActionedYeJournalSourceYm =
+              yeJournalDeltas?.spreadSourcePeriodYmByTargetYm?.[monthKey] || monthKey;
+          }
+        }
         const reasonBlock = reasonLines.length > 0 ? "\n" + reasonLines.join("\n") : "";
         const categoryDisplayLabel = releasedInfo
           ? `${cat.name} (released from quarantine)`
@@ -2720,12 +2734,16 @@ export async function computeExpenseTransactionBreakdownEdits_({
       const netDeltaRounded = Math.round(monthNetDelta * 100) / 100;
       const formattedDelta = formatOutgoingsSignedCurrency_(netDeltaRounded);
       const monthLabel = formatOutgoingsMonthLabel_(monthKey);
+      const yeNoteLine = monthActionedYeJournalSourceYm
+        ? `\n  - Driven by actioned year-end journal (${formatOutgoingsMonthLabel_(monthActionedYeJournalSourceYm)}, period ${monthActionedYeJournalSourceYm})`
+        : "";
       autoLogEntries.push({
         category: "EXPENSES",
         summary: `P&L outgoings updated: ${monthKey} (${formattedDelta})`,
         details:
           `${monthLabel}: Automated P&L sync updated expenses for finalised month: ${formatOutgoingsCurrency_(beforeRounded)} → ${formatOutgoingsCurrency_(afterRounded)} (${formattedDelta}):\n` +
-          categoryChanges.join("\n"),
+          categoryChanges.join("\n") +
+          yeNoteLine,
       });
     }
   }

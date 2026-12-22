@@ -16,6 +16,7 @@ import {
   computeFyMonthsFromStartYm,
   formatFyRangeLabel,
   formatYmShortLabel,
+  parseFyStartMonth1,
   resolveFyStartYmForMonth,
 } from "./depreciationTreatmentHelpers.js";
 
@@ -144,6 +145,7 @@ export function computeEffectiveYeJournalDeltasByYm(
   const depreciationNetDeltaByYm = Object.create(null);
   const backedOutLineKeysByYm = new Map();
   const backedOutMatchEntriesByYm = new Map();
+  const spreadSourcePeriodYmByTargetYm = Object.create(null);
   const pendingCountByYm = Object.create(null);
 
   for (const row of Array.isArray(treatments) ? treatments : []) {
@@ -201,6 +203,9 @@ export function computeEffectiveYeJournalDeltasByYm(
       const { shares } = computeSpreadFyMonthlyShares(signedAmt, fyStartYm);
       for (const sh of shares) {
         if (!sh.ym || PROTOTYPE_KEYS.has(sh.ym)) continue;
+        if (!spreadSourcePeriodYmByTargetYm[sh.ym]) {
+          spreadSourcePeriodYmByTargetYm[sh.ym] = sourceYm;
+        }
         if (bucket === "depreciation") {
           depreciationSpreadAddByYm[sh.ym] = round2_((depreciationSpreadAddByYm[sh.ym] || 0) + sh.amount);
           depreciationNetDeltaByYm[sh.ym] = round2_((depreciationNetDeltaByYm[sh.ym] || 0) + sh.amount);
@@ -221,6 +226,7 @@ export function computeEffectiveYeJournalDeltasByYm(
     depreciationNetDeltaByYm,
     backedOutLineKeysByYm,
     backedOutMatchEntriesByYm,
+    spreadSourcePeriodYmByTargetYm,
     pendingCountByYm,
   };
 }
@@ -648,4 +654,85 @@ export function annotateYeJournalsWithRecommendations(
 
     return { ...j, lines: nextLines };
   });
+}
+
+const ACTIONED_YE_JOURNAL_DETAIL_RE_ =
+  /(?:Driven by actioned year-end journal\b|Updated by actioned year-end journal\b|\[Ref:\s*YE-SPREAD\]|Year-end journal spread\s*\(1\/12 of FY\))/i;
+const ACTIONED_YE_SOURCE_PERIOD_RE_ =
+  /Driven by actioned year-end journal\s*\([^)]*period\s+(\d{4}-\d{2})\)/i;
+const BOUNDARY_MANUAL_JOURNAL_DETAIL_RE_ =
+  /(?:\[Ref:\s*Manual Journal\b|\bmanual\s+journal\b|\bYE\s+Adjustment\b|\byear[\s-]*end\s+journal\b)/i;
+
+/**
+ * Classifies whether a `retroactive_outgoings_update` alert was driven by an
+ * actioned year-end journal (e.g. `spread_fy` / `exclude` during sync) or by a
+ * manual journal posted in a financial-year boundary month (Month 12 / Month 1).
+ * Mid-year routine manual journals and ordinary bills return `isYeJournalDriven: false`.
+ */
+export function classifyRetroactiveOutgoingsYeJournalLink({
+  summary = "",
+  details = "",
+  fyStartDateRaw = "",
+  existingMetadata = null,
+} = {}) {
+  const meta = existingMetadata && typeof existingMetadata === "object" ? existingMetadata : {};
+  const summaryStr = String(summary || meta.summary || "");
+  const detailStr = String(details || meta.details || "");
+  const ymMatch = /\b(\d{4}-\d{2})\b/.exec(summaryStr) || /\b(\d{4}-\d{2})\b/.exec(detailStr);
+  const alertPeriodYm = ymMatch ? ymMatch[1] : "";
+
+  const existingOrigin = String(meta.yeJournalOrigin || "").trim();
+  if (existingOrigin === "actioned_ye_journal" || existingOrigin === "boundary_manual_journal") {
+    return {
+      isYeJournalDriven: true,
+      yeJournalOrigin: existingOrigin,
+      yeJournalLabel: String(
+        meta.yeJournalLabel ||
+          (existingOrigin === "actioned_ye_journal"
+            ? "Updated by actioned year-end journal"
+            : "Includes financial-year boundary manual journal")
+      ),
+      yeJournalPeriodYm: String(meta.yeJournalPeriodYm || alertPeriodYm || "").trim(),
+    };
+  }
+
+  if (ACTIONED_YE_JOURNAL_DETAIL_RE_.test(detailStr)) {
+    let yeJournalPeriodYm = alertPeriodYm;
+    const embeddedPeriod = ACTIONED_YE_SOURCE_PERIOD_RE_.exec(detailStr);
+    if (embeddedPeriod) {
+      yeJournalPeriodYm = embeddedPeriod[1];
+    } else if (alertPeriodYm && fyStartDateRaw) {
+      const fyStartMonth1 = parseFyStartMonth1(fyStartDateRaw);
+      const bInfo = classifyFyBoundaryMonth(alertPeriodYm, fyStartMonth1);
+      if (!bInfo.isBoundary && bInfo.fyStartYm) {
+        yeJournalPeriodYm = addMonthsToYm(bInfo.fyStartYm, 11) || alertPeriodYm;
+      }
+    }
+    return {
+      isYeJournalDriven: true,
+      yeJournalOrigin: "actioned_ye_journal",
+      yeJournalLabel: "Updated by actioned year-end journal",
+      yeJournalPeriodYm,
+    };
+  }
+
+  if (fyStartDateRaw && YM_RE.test(alertPeriodYm)) {
+    const fyStartMonth1 = parseFyStartMonth1(fyStartDateRaw);
+    const bInfo = classifyFyBoundaryMonth(alertPeriodYm, fyStartMonth1);
+    if (bInfo.isBoundary && BOUNDARY_MANUAL_JOURNAL_DETAIL_RE_.test(detailStr)) {
+      return {
+        isYeJournalDriven: true,
+        yeJournalOrigin: "boundary_manual_journal",
+        yeJournalLabel: "Includes financial-year boundary manual journal",
+        yeJournalPeriodYm: alertPeriodYm,
+      };
+    }
+  }
+
+  return {
+    isYeJournalDriven: false,
+    yeJournalOrigin: "",
+    yeJournalLabel: "",
+    yeJournalPeriodYm: "",
+  };
 }

@@ -660,7 +660,7 @@ const RETAINER_SERIES_SELECT_COLS =
 const PULSE_JOBS_SELECT_COLS =
   "id, tab_type, sort_order, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, date_confirmed, lead_source, recharged_expenses, uneven_split, revenue, direct_costs, vat_applicable, job_type, product_line, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_start_date, jc_end_date, jc_fixed_variable, jc_job_revenue, jc_likelihood_input, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, jc_prop_succ_fee_rec, jc_inv_no, raw_scalars, extra_fields, custom_formulas, field_formulas, cell_notes, field_notes";
 const JOB_INVOICES_SELECT_COLS =
-  "id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes";
+  "id, job_id, retainer_period_id, accounting_invoice_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes";
 const JOB_EXPENSES_SELECT_COLS =
   "id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes";
 const BRIDGE_LAYOUT_SELECT_COLS =
@@ -1161,6 +1161,7 @@ export async function preloadClientRelationalProactiveBundle(
     plCompLoadFailed,
     tenantKeyInfo: tkiLoaded,
     connectorConfig: syncCfg,
+    accountingInvoices: Array.isArray(accInvRows) ? accInvRows : [],
     accountingPlLines: plLinesRows || [],
   };
 
@@ -1574,6 +1575,15 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     scriptProperties: bundle.masterMeta?.scriptProperties || {},
     crmMode: bundle.masterMeta?.crmMode || "",
     accountingTool: bundle.masterMeta?.accountingTool || "",
+    baseCurrency:
+      String(
+        bundle?.tenantKeyInfo?.primary_currency ||
+          bundle?.tenantKeyInfo?.currency_symbol ||
+          "GBP"
+      ).trim() || "GBP",
+    accountingInvoices: Array.isArray(bundle?.accountingInvoices)
+      ? bundle.accountingInvoices
+      : [],
     gasLocks,
     retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
     postMonthEndAlertDays: parsePostMonthEndAlertDays(
@@ -1879,6 +1889,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
   const gasLocks = await checkAllGASLocks(sheets, masterSheetId, gasLocksRaw);
 
   let postMonthEndAlertDays = DEFAULT_POST_MONTH_END_ALERT_DAYS;
+  let baseCurrency = "GBP";
   if (ctx?.clientId) {
     try {
       const tkiLeg = await loadTenantKeyInfo(ctx.clientId);
@@ -1886,6 +1897,8 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
         tkiLeg?.automation_config?.postMonthEndAlertDays,
         DEFAULT_POST_MONTH_END_ALERT_DAYS
       );
+      baseCurrency =
+        String(tkiLeg?.primary_currency || tkiLeg?.currency_symbol || "GBP").trim() || "GBP";
     } catch { /* fallback default */ }
   }
 
@@ -1898,6 +1911,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     gasLocks,
     retainerDurationMode,
     postMonthEndAlertDays,
+    baseCurrency,
     accountingTool,
     _phase8Meta: {
       clientMode: ctx.clientMode,

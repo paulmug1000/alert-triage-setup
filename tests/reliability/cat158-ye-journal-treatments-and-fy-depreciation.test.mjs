@@ -39,6 +39,7 @@ import {
   buildCanonicalYeJournalLineKey,
   buildPlActualsByAccountAndYm,
   classifyFyBoundaryMonth,
+  classifyRetroactiveOutgoingsYeJournalLink,
   computeEffectiveYeJournalDeltasByYm,
   computeSpreadFyMonthlyShares,
   normalizeYeAccountKey,
@@ -56,6 +57,7 @@ import {
   shouldAutoAcknowledgeYeRelatedAlert,
 } from "../../services/yeJournalTreatmentsService.js";
 import { checkPendingYeJournals_, checkFixedDepreciationActuals_ } from "../../services/proactiveChecks.js";
+import { checkRetroactiveOutgoingsChangesFromEntities_ } from "../../services/proactiveEntityChecks.js";
 import { resetYeJournalTreatmentsSchemaStatusCache } from "../../services/yeJournalTreatmentsSchemaStatus.js";
 import { fetchTargetedBoundaryManualJournals } from "../../services/nativeAccountingPullService.js";
 
@@ -1386,5 +1388,80 @@ test("Cat158: YE manual journal treatments & per-FY depreciation", async () => {
   assert.equal(incAnnotated[1].lines[0].recommendedTreatment, "apply", "Reversal of a spread_fy Month 12 line must recommend apply (not exclude)");
   assert.equal(incAnnotated[1].lines[1].recommendedTreatment, "exclude", "Reversal of an excluded Month 12 line must recommend exclude");
 
-  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check, YE alert auto-ack, checkPendingYeJournals_ filtering, journal diff labels, Keep-in-month default, alert scoping & recommendations).";
+  // 15. `classifyRetroactiveOutgoingsYeJournalLink` + proactive metadata stamping + strict UI button gating
+  assert.deepEqual(
+    classifyRetroactiveOutgoingsYeJournalLink({
+      summary: "P&L outgoings updated: 2026-10 (+£16.00)",
+      details: "Oct 2026: Automated P&L sync updated expenses for finalised month:\n• Interest Paid: £0.00 → £16.00 (+£16.00)\n  - Added: PAYE interest for October 2026 [Ref: Manual Journal] on 31-Oct-26 (+£16.00)",
+      fyStartDateRaw: "1-Jan-2025",
+    }),
+    { isYeJournalDriven: false, yeJournalOrigin: "", yeJournalLabel: "", yeJournalPeriodYm: "" },
+    "Mid-year manual journal (Orinoco Oct 2026) must NOT trigger YE journal link"
+  );
+  assert.deepEqual(
+    classifyRetroactiveOutgoingsYeJournalLink({
+      summary: "P&L outgoings updated: 2026-06 (+£50.00)",
+      details: "Jun 2026: Automated P&L sync updated expenses for finalised month:\n• Software: £100.00 → £150.00 (+£50.00)\n  - Added: Adobe [Ref: INV-123] on 15-Jun-26 (+£50.00)",
+      fyStartDateRaw: "1-Jul-2025",
+    }),
+    { isYeJournalDriven: false, yeJournalOrigin: "", yeJournalLabel: "", yeJournalPeriodYm: "" },
+    "Ordinary supplier bill in Month 12 must NOT trigger YE journal link"
+  );
+  const spreadMidYearLink = classifyRetroactiveOutgoingsYeJournalLink({
+    summary: "P&L outgoings updated: 2026-03 (+£123.05)",
+    details: "Mar 2026: Automated P&L sync updated expenses:\n• Accountancy: £165.00 → £152.50 (-£12.50)\n  - Added: Year-end journal spread (1/12 of FY) [Ref: YE-SPREAD] on 31-Mar-26 (-£12.50)",
+    fyStartDateRaw: "1-Jul-2025",
+  });
+  assert.equal(spreadMidYearLink.isYeJournalDriven, true);
+  assert.equal(spreadMidYearLink.yeJournalOrigin, "actioned_ye_journal");
+  assert.equal(spreadMidYearLink.yeJournalPeriodYm, "2026-06");
+
+  const embeddedTagLink = classifyRetroactiveOutgoingsYeJournalLink({
+    summary: "P&L outgoings updated: 2026-03 (+£123.05)",
+    details: "Mar 2026: Automated P&L sync updated expenses:\n• Depreciation: £0.00 → £63.40 (+£63.40)\n  - Driven by actioned year-end journal (Jun 2026, period 2026-06)",
+    fyStartDateRaw: "",
+  });
+  assert.equal(embeddedTagLink.isYeJournalDriven, true);
+  assert.equal(embeddedTagLink.yeJournalOrigin, "actioned_ye_journal");
+  assert.equal(embeddedTagLink.yeJournalPeriodYm, "2026-06");
+
+  const boundaryManualLink = classifyRetroactiveOutgoingsYeJournalLink({
+    summary: "P&L outgoings updated: 2026-06 (+£1,386.91)",
+    details: "Jun 2026: Automated P&L sync updated expenses:\n• Legal fees: £0.00 → £150.00 (+£150.00)\n  - Added: YE Adjustment journal [Ref: Manual Journal - YE Adjustment] on 30-Jun-26 (+£150.00)",
+    fyStartDateRaw: "1-Jul-2025",
+  });
+  assert.equal(boundaryManualLink.isYeJournalDriven, true);
+  assert.equal(boundaryManualLink.yeJournalOrigin, "boundary_manual_journal");
+  assert.equal(boundaryManualLink.yeJournalPeriodYm, "2026-06");
+
+  const entityRetroAlerts = checkRetroactiveOutgoingsChangesFromEntities_("Orinoco Communications", {
+    relationalBundle: {
+      tenantKeyInfo: { fy_start_date: "1-Jan-2025" },
+      automationLogEntries: [
+        {
+          timestampFormatted: "21-Dec-26 13:10",
+          summary: "P&L outgoings updated: 2026-10 (+£16.00)",
+          details: "Oct 2026: Automated P&L sync updated expenses:\n• Interest Paid: £0.00 → £16.00 (+£16.00)\n  - Added: PAYE interest [Ref: Manual Journal] on 31-Oct-26 (+£16.00)",
+        },
+        {
+          timestampFormatted: "21-Dec-26 13:11",
+          summary: "P&L outgoings updated: 2025-10 (+£50.00)",
+          details: "Oct 2025: Automated P&L sync updated expenses:\n• Insurance: £100.00 → £150.00 (+£50.00)\n  - Driven by actioned year-end journal (Dec 2025, period 2025-12)",
+        },
+      ],
+    },
+  });
+  assert.equal(entityRetroAlerts.length, 2);
+  assert.equal(entityRetroAlerts[0].metadata.yeJournalOrigin, undefined);
+  assert.equal(entityRetroAlerts[1].metadata.yeJournalOrigin, "actioned_ye_journal");
+  assert.equal(entityRetroAlerts[1].metadata.yeJournalPeriodYm, "2025-12");
+
+  const alertSelectionSrc = fs.readFileSync(path.join(process.cwd(), "components/AlertSelectionView.jsx"), "utf8");
+  const nonAdminAlertSrc = fs.readFileSync(path.join(process.cwd(), "components/NonAdminAlertListView.jsx"), "utf8");
+  for (const [label, src] of [["AlertSelectionView.jsx", alertSelectionSrc], ["NonAdminAlertListView.jsx", nonAdminAlertSrc]]) {
+    assert.ok(src.includes("classifyRetroactiveOutgoingsYeJournalLink"), `${label} must use classifyRetroactiveOutgoingsYeJournalLink`);
+    assert.ok(!src.includes("if (!ymMatch && !isYe) return null;"), `${label} must not keep loose (!ymMatch && !isYe) button gate`);
+  }
+
+  return "All Cat158 checks passed (QB sign fix, boundary spread math, auto-hold vs legacy, per-FY depreciation, Eleven parity, pre-0059 fallback, fixed-vs-actual depreciation alert, BS/Payroll/FY0 guards, fingerprint check, YE alert auto-ack, checkPendingYeJournals_ filtering, journal diff labels, Keep-in-month default, alert scoping, recommendations & retroactive YE journal badge/gating).";
 });

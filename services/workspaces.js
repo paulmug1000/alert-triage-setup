@@ -89,6 +89,9 @@ export {
   handleGetExpenseDetails,
 } from "./expenseDetailsService.js";
 export {
+  handleGetContractorRelatedExpenses,
+} from "./contractorRelatedExpensesService.js";
+export {
   handleAssignExpenseToJob,
   handleUpdateExpenseSlot,
   handleMoveExpenseToJob,

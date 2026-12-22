@@ -18,6 +18,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
+import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers";
 import { getDiscrepancyAlertIdentityKey, getProactiveAlertIdentityKey } from "../utils/alertIdentityKeys";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
@@ -1448,9 +1449,38 @@ export default function NonAdminAlertListView({
                           const detailRaw = alert.detail || alert.detailsSnippet || m.details || "";
                           const parsed = parseRetroactiveOutgoingsDetail(detailRaw, alert.heading || m.summary || "");
                           const isExpanded = !!expandedAutoLogAlerts[alert.alertKey];
+                          const clientFyStart =
+                            selectedClient?.fyStartDate ||
+                            selectedClient?.fy_start_date ||
+                            m.fyStartDate ||
+                            "";
+                          const yeLink = classifyRetroactiveOutgoingsYeJournalLink({
+                            summary: alert.heading || alert.title || m.summary || "",
+                            details: detailRaw,
+                            fyStartDateRaw: clientFyStart,
+                            existingMetadata: m,
+                          });
 
                           return (
                             <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
+                              {yeLink.isYeJournalDriven && (
+                                <div style={{ marginBottom: "5px" }}>
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      padding: "2px 8px",
+                                      borderRadius: "999px",
+                                      background: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "#DBEAFE" : "#FEF3C7",
+                                      color: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "#1E40AF" : "#92400E",
+                                      border: yeLink.yeJournalOrigin === "actioned_ye_journal" ? "1px solid #93C5FD" : "1px solid #FCD34D",
+                                    }}
+                                  >
+                                    {yeLink.yeJournalLabel}
+                                  </span>
+                                </div>
+                              )}
                               <div style={{ whiteSpace: "pre-line" }}>
                                 {parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                               </div>
@@ -1512,38 +1542,33 @@ export default function NonAdminAlertListView({
                                   )}
                                 </div>
                               )}
-                              {typeof onReviewYeJournals === "function" && (() => {
-                                const ymMatch = String(alert.heading || alert.title || alert.detail || "").match(/\b(\d{4}-\d{2})\b/);
-                                const isYe = /journal/i.test(String(alert.detail || ""));
-                                if (!ymMatch && !isYe) return null;
-                                return (
-                                  <div style={{ marginTop: "6px" }}>
-                                    <button
-                                      type="button"
-                                      onClick={() => onReviewYeJournals({
-                                        clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
-                                        clientName: alert.clientName || selectedClient?.clientName || "",
-                                        focusPeriodYm: ymMatch ? ymMatch[1] : "",
-                                        alertKey: alert.alertKey || "",
-                                        rowIndex: alert.rowIndex ?? null,
-                                        openedFromAlert: true,
-                                      })}
-                                      style={{
-                                        padding: "5px 10px",
-                                        borderRadius: "6px",
-                                        border: "1px solid #023f98",
-                                        background: "#EFF6FF",
-                                        color: "#023f98",
-                                        fontSize: "12px",
-                                        fontWeight: 600,
-                                        cursor: "pointer",
-                                      }}
-                                    >
-                                      Review year-end journal lines
-                                    </button>
-                                  </div>
-                                );
-                              })()}
+                              {typeof onReviewYeJournals === "function" && yeLink.isYeJournalDriven && (
+                                <div style={{ marginTop: "6px" }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => onReviewYeJournals({
+                                      clientId: alert.metadata?.clientId || selectedClient?.clientId || "",
+                                      clientName: alert.clientName || selectedClient?.clientName || "",
+                                      focusPeriodYm: yeLink.yeJournalPeriodYm || "",
+                                      alertKey: alert.alertKey || "",
+                                      rowIndex: alert.rowIndex ?? null,
+                                      openedFromAlert: true,
+                                    })}
+                                    style={{
+                                      padding: "5px 10px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #023f98",
+                                      background: "#EFF6FF",
+                                      color: "#023f98",
+                                      fontSize: "12px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    Review year-end journal lines
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           );
                         })()}

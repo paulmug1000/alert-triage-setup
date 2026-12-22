@@ -46,6 +46,7 @@ import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { detectPLSectionForAccount } from "./plQuarantineService.js";
 import { serialToDate } from "./utils/sheetValueUtils.js";
 import { parseSheetDate } from "../utils/helpers.js";
+import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -245,6 +246,216 @@ function isVariableRetainerJob_(jobEntity) {
   return Boolean(parseVariableRetainerTag(jobEntity.unevenSplit));
 }
 
+export const FX_RETAINER_TOLERANCE_PCT = 0.10;
+
+/**
+ * Normalizes a currency code or symbol string to an uppercase 3-letter ISO code.
+ */
+export function normalizeProactiveCurrencyCode_(raw, fallback = "GBP") {
+  const s = String(raw ?? "").trim();
+  if (!s) return fallback;
+  const up = s.toUpperCase();
+  if (up === "£" || up === "GBP" || /POUND/i.test(s)) return "GBP";
+  if (up === "$" || up === "USD" || /US\s*DOLLAR/i.test(s)) return "USD";
+  if (up === "€" || up === "EUR" || /EURO/i.test(s)) return "EUR";
+  if (up === "CAD" || up === "C$" || up === "CA$") return "CAD";
+  if (up === "AUD" || up === "A$" || up === "AU$") return "AUD";
+  if (/^[A-Z]{3}$/.test(up)) return up;
+  return fallback;
+}
+
+/**
+ * Resolves the tenant's base accounting currency code from `sharedData`.
+ */
+export function resolveProactiveBaseCurrency_(sharedData) {
+  return normalizeProactiveCurrencyCode_(
+    sharedData?.baseCurrency ||
+      sharedData?.relationalBundle?.tenantKeyInfo?.primary_currency ||
+      sharedData?.relationalBundle?.tenantKeyInfo?.currency_symbol,
+    "GBP"
+  );
+}
+
+function stripInvoiceRefPrefix_(rawRef) {
+  return String(rawRef ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:inv|si)[-\s#/_]*/i, "");
+}
+
+function addCurrencyToIndexMap_(map, key, code) {
+  if (!key || !code || PROTOTYPE_KEYS.has(key)) return;
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(code);
+}
+
+/**
+ * Builds an invoice currency lookup index from relational `accounting_invoices`
+ * (or legacy `invFromAppData` 2D grid rows when present).
+ */
+export function buildAccountingInvoiceCurrencyIndex_(sharedData) {
+  const byId = new Map();
+  const byContactExactRef = new Map();
+  const byContactStrippedRef = new Map();
+  const byExactRef = new Map();
+  const byStrippedRef = new Map();
+
+  const register_ = (id, contactName, invNum, currencyRaw) => {
+    const code = normalizeProactiveCurrencyCode_(currencyRaw, "");
+    if (!code) return;
+    if (id) byId.set(String(id), code);
+    const exactRef = String(invNum ?? "").trim().toLowerCase();
+    if (!exactRef) return;
+    const strippedRef = stripInvoiceRefPrefix_(exactRef);
+    const contactNorm = String(contactName ?? "").trim().toLowerCase();
+    if (contactNorm) {
+      addCurrencyToIndexMap_(byContactExactRef, `${contactNorm}::${exactRef}`, code);
+      if (strippedRef.length >= 2) {
+        addCurrencyToIndexMap_(byContactStrippedRef, `${contactNorm}::${strippedRef}`, code);
+      }
+    }
+    addCurrencyToIndexMap_(byExactRef, exactRef, code);
+    if (strippedRef.length >= 2) {
+      addCurrencyToIndexMap_(byStrippedRef, strippedRef, code);
+    }
+  };
+
+  const relInvoices = Array.isArray(sharedData?.relationalBundle?.accountingInvoices)
+    ? sharedData.relationalBundle.accountingInvoices
+    : Array.isArray(sharedData?.accountingInvoices)
+      ? sharedData.accountingInvoices
+      : [];
+  for (const row of relInvoices) {
+    if (!row || typeof row !== "object") continue;
+    const rawCurr =
+      row.currency_code ??
+      row.currencyCode ??
+      (Array.isArray(row.raw_row) ? row.raw_row[16] : "");
+    register_(row.id, row.contact_name ?? row.contactName, row.invoice_number ?? row.invoiceNumber, rawCurr);
+  }
+
+  const grid = Array.isArray(sharedData?.invFromAppData) ? sharedData.invFromAppData : [];
+  if (grid.length > 1 && Array.isArray(grid[0])) {
+    const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    const hdrs = grid[0].map(normHdr);
+    const findCol = (cands) => {
+      for (const c of cands) {
+        const idx = hdrs.indexOf(c);
+        if (idx >= 0) return idx;
+      }
+      return -1;
+    };
+    const cContact = findCol(["contactname", "contact", "customer", "client"]);
+    const cNum = findCol(["invoicenumber", "invoiceno", "number", "ref", "reference"]);
+    const cCurr = findCol(["currencycode", "currency"]);
+    if (cNum >= 0 && cCurr >= 0) {
+      for (let i = 1; i < grid.length; i++) {
+        const r = grid[i];
+        if (!Array.isArray(r)) continue;
+        register_(null, cContact >= 0 ? r[cContact] : "", r[cNum], r[cCurr]);
+      }
+    }
+  }
+
+  return {
+    byId,
+    byContactExactRef,
+    byContactStrippedRef,
+    byExactRef,
+    byStrippedRef,
+  };
+}
+
+/**
+ * Returns true when at least one non-placeholder invoice in `invoices` resolves
+ * to a foreign currency (`currencyCode !== baseCurrency`) in `fxIndex`.
+ */
+export function hasForeignCurrencyRetainerInvoice_(
+  invoices = [],
+  customerName = "",
+  fxIndex = null,
+  baseCurrency = "GBP"
+) {
+  if (!fxIndex || !Array.isArray(invoices) || invoices.length === 0) return false;
+  const baseNorm = normalizeProactiveCurrencyCode_(baseCurrency, "GBP");
+  const contactNorm = String(customerName ?? "").trim().toLowerCase();
+
+  for (const inv of invoices) {
+    if (!inv || typeof inv !== "object") continue;
+    const amt = Number(inv.amountNum ?? parseMoney_(inv.amountRaw ?? inv.amount));
+    if (!(Math.abs(amt) > 0.005)) continue;
+    const refRaw = inv.invoiceRef ?? inv.invoice_ref ?? "";
+    const statusRaw = inv.status ?? "";
+    if (isPlaceholderInvoice(refRaw, statusRaw)) continue;
+
+    let matchedCodes = null;
+    const linkedId = inv.accountingInvoiceId || inv.accounting_invoice_id || null;
+    if (linkedId && fxIndex.byId?.has(String(linkedId))) {
+      matchedCodes = [fxIndex.byId.get(String(linkedId))];
+    } else {
+      const exactRef = String(refRaw).trim().toLowerCase();
+      if (exactRef) {
+        const strippedRef = stripInvoiceRefPrefix_(exactRef);
+        if (contactNorm && fxIndex.byContactExactRef?.has(`${contactNorm}::${exactRef}`)) {
+          matchedCodes = fxIndex.byContactExactRef.get(`${contactNorm}::${exactRef}`);
+        } else if (
+          contactNorm &&
+          strippedRef.length >= 2 &&
+          fxIndex.byContactStrippedRef?.has(`${contactNorm}::${strippedRef}`)
+        ) {
+          matchedCodes = fxIndex.byContactStrippedRef.get(`${contactNorm}::${strippedRef}`);
+        } else if (fxIndex.byExactRef?.has(exactRef)) {
+          matchedCodes = fxIndex.byExactRef.get(exactRef);
+        } else if (strippedRef.length >= 2 && fxIndex.byStrippedRef?.has(strippedRef)) {
+          matchedCodes = fxIndex.byStrippedRef.get(strippedRef);
+        }
+      }
+    }
+
+    if (matchedCodes) {
+      for (const c of matchedCodes) {
+        if (c && c !== baseNorm) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a fixed-retainer period should be skipped by `revenue_mismatch`:
+ *   1. The period has not started yet (`periodStartDate > today`), OR
+ *   2. The period contains no Sent/Paid non-placeholder invoice and no due/overdue
+ *      Draft invoice (`sendDate <= today` or missing `sendDate`).
+ */
+export function isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, invoices = [], today = new Date()) {
+  if (periodStartDate instanceof Date && !isNaN(periodStartDate.getTime())) {
+    if (periodStartDate > today) return true;
+  }
+  let hasActionableInvoice = false;
+  for (const inv of Array.isArray(invoices) ? invoices : []) {
+    if (!inv || typeof inv !== "object") continue;
+    const amt = Number(inv.amountNum ?? parseMoney_(inv.amountRaw ?? inv.amount));
+    if (!(amt > 0.005)) continue;
+    const refRaw = String(inv.invoiceRef ?? inv.invoice_ref ?? "").trim();
+    const statusRaw = String(inv.status ?? "").trim();
+    if (isPlaceholderInvoice(refRaw, statusRaw)) continue;
+    if (!isDraftInvoice(refRaw, statusRaw)) {
+      hasActionableInvoice = true;
+      break;
+    }
+    const sd = parseConfirmedDate_(inv.sendDateRaw ?? inv.send_date ?? "");
+    if (!sd || sd <= today) {
+      hasActionableInvoice = true;
+      break;
+    }
+  }
+  return !hasActionableInvoice;
+}
+
 // ---------------------------------------------------------------------------
 // Typed Job, Child-Period, Invoice & Expense Entity Normalizer
 // ---------------------------------------------------------------------------
@@ -295,6 +506,7 @@ function normalizeInvoiceEntity_(inv, rowOffset, slotIndex, baseRow) {
     id: inv?.id || null,
     jobId: inv?.job_id || null,
     retainerPeriodId: inv?.retainer_period_id || null,
+    accountingInvoiceId: inv?.accounting_invoice_id || null,
     rowOffset: effRowOffset,
     slotIndex: effSlotIndex,
     slotNum: effSlotIndex + 1,
@@ -1522,6 +1734,8 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
 
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date();
     today.setHours(0, 0, 0, 0);
+    const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const r2 = (n) => Math.round(n * 100) / 100;
 
@@ -1668,7 +1882,14 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
               periodYm: matchedPeriod?.period_ym || periodYm,
             });
             const cbBd = sumEntityInvBreakdown_(cb.invoices);
-            if (cbBd.feeTotal - periodTarget.targetRevenue > TOLERANCE && cbBd.actualFeeTotal > 0.005) {
+            const periodStartDate = new Date(startYr, startMo0, 1);
+            periodStartDate.setHours(0, 0, 0, 0);
+            if (isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, cb.invoices, today)) continue;
+            const isFxPeriod = hasForeignCurrencyRetainerInvoice_(cb.invoices, job.customerName, fxIndex, baseCurrency);
+            const periodTolerance = isFxPeriod
+              ? Math.max(TOLERANCE, r2(periodTarget.targetRevenue * FX_RETAINER_TOLERANCE_PCT))
+              : TOLERANCE;
+            if (cbBd.feeTotal - periodTarget.targetRevenue > periodTolerance && cbBd.actualFeeTotal > 0.005) {
               const overDiff = r2(cbBd.feeTotal - periodTarget.targetRevenue);
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;
               const periodIdxResolved = matchedPeriod ? Number(matchedPeriod.period_index) : ci;
@@ -1749,10 +1970,14 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
 
       const billableDiff = r2(bd.total - billableBudget);
       const rechargedDiff = r2(bd.rechargedTotal - rechargedBudget);
-      if (Math.abs(billableDiff) <= TOLERANCE && Math.abs(rechargedDiff) <= TOLERANCE) continue;
+      const isFxRetainer = isRetainer && hasForeignCurrencyRetainerInvoice_(job.allInvoices, job.customerName, fxIndex, baseCurrency);
+      const billableTol = isFxRetainer
+        ? Math.max(TOLERANCE, r2(billableBudget * FX_RETAINER_TOLERANCE_PCT))
+        : TOLERANCE;
+      if (Math.abs(billableDiff) <= billableTol && Math.abs(rechargedDiff) <= TOLERANCE) continue;
 
       let detail;
-      if (Math.abs(billableDiff) > TOLERANCE) {
+      if (Math.abs(billableDiff) > billableTol) {
         const budgetDesc =
           rechargedBudget > 0
             ? `billable budget = £${billableBudget.toFixed(2)} (£${feeBudget.toFixed(2)} fee + £${rechargedBudget.toFixed(2)} recharged)`
@@ -1767,11 +1992,11 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
       }
 
       const baseAlertKey = `revenue_mismatch|${clientName}|${job.customerName}|${job.jobName}${job.projectCode ? `|${job.projectCode}` : ""}|rev:${billableBudget.toFixed(2)}|inv:${bd.total.toFixed(2)}`;
-      const isRechOnly = Math.abs(billableDiff) <= TOLERANCE && Math.abs(rechargedDiff) > TOLERANCE;
+      const isRechOnly = Math.abs(billableDiff) <= billableTol && Math.abs(rechargedDiff) > TOLERANCE;
       const alertKey = isRechOnly
         ? `${baseAlertKey}|rech:${rechargedBudget.toFixed(2)}|rechInv:${bd.rechargedTotal.toFixed(2)}`
         : baseAlertKey;
-      const reportedDiff = Math.abs(billableDiff) > TOLERANCE ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
+      const reportedDiff = Math.abs(billableDiff) > billableTol ? Math.abs(billableDiff) : Math.abs(rechargedDiff);
       const stableKey = buildStableJobKey_(
         job.customerName,
         job.jobName,
@@ -2143,6 +2368,8 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
     const postMonthEndMs = graceDays * 24 * 60 * 60 * 1000;
     const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
+    const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const r2 = (n) => Math.round(n * 100) / 100;
 
@@ -2187,7 +2414,11 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
           const invSums = sumEntityRealInvAmounts_(job.parentInvoices);
           const totalRealFee = Math.max(0, r2(invSums.total - invSums.rechargedTotal));
           const uninvoicedFee = r2(periodTarget.targetRevenue - totalRealFee);
-          if (uninvoicedFee > TOLERANCE) {
+          const isFxPeriod = hasForeignCurrencyRetainerInvoice_(job.parentInvoices, job.customerName, fxIndex, baseCurrency);
+          const periodTolerance = isFxPeriod
+            ? Math.max(TOLERANCE, r2(periodTarget.targetRevenue * FX_RETAINER_TOLERANCE_PCT))
+            : TOLERANCE;
+          if (uninvoicedFee > periodTolerance) {
             const draftNote = invSums.draftCount > 0
               ? ` Note: ${invSums.draftCount} invoice(s) totalling £${invSums.draftTotal.toFixed(2)} are still Draft (not yet sent).`
               : "";
@@ -2300,7 +2531,11 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
           const invSums = sumEntityRealInvAmounts_(cb.invoices);
           const totalRealFee = Math.max(0, r2(invSums.total - invSums.rechargedTotal));
           const uninvoicedFee = r2(periodTarget.targetRevenue - totalRealFee);
-          if (uninvoicedFee > TOLERANCE) {
+          const isFxPeriod = hasForeignCurrencyRetainerInvoice_(cb.invoices, job.customerName, fxIndex, baseCurrency);
+          const periodTolerance = isFxPeriod
+            ? Math.max(TOLERANCE, r2(periodTarget.targetRevenue * FX_RETAINER_TOLERANCE_PCT))
+            : TOLERANCE;
+          if (uninvoicedFee > periodTolerance) {
             const draftNote = invSums.draftCount > 0
               ? ` Note: ${invSums.draftCount} invoice(s) totalling £${invSums.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.`
               : "";
@@ -2388,7 +2623,11 @@ export function checkUninvoicedRevenueFromEntities_(clientName, sharedData) {
         const uninvoiced = r2(billableAmt - invSums.total);
         const uninvoicedFee = Math.max(0, r2(revenueAmt - totalRealFee));
         const uninvoicedRecharged = Math.max(0, r2(rechargedAmt - invSums.rechargedTotal));
-        if (uninvoiced > TOLERANCE) {
+        const isFxRet = hasForeignCurrencyRetainerInvoice_(job.allInvoices, job.customerName, fxIndex, baseCurrency);
+        const retTolerance = isFxRet
+          ? Math.max(TOLERANCE, r2(billableAmt * FX_RETAINER_TOLERANCE_PCT))
+          : TOLERANCE;
+        if (uninvoiced > retTolerance) {
           const draftNote = invSums.draftCount > 0
             ? ` Note: ${invSums.draftCount} invoice(s) totalling £${invSums.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.`
             : "";
@@ -4761,6 +5000,10 @@ export function checkRetroactiveOutgoingsChangesFromEntities_(clientName, shared
   try {
     const entries = getLogEntriesFromBundle_(sharedData).slice(0, 100);
     if (!entries.length) return alerts;
+    const fyStartDateRaw =
+      sharedData?.relationalBundle?.tenantKeyInfo?.fy_start_date ||
+      sharedData?.keyInfo?.fy_start_date ||
+      "";
     const seenSummaries = new Set();
     for (const entry of entries) {
       const summary = String(entry.summary || "").trim();
@@ -4778,6 +5021,7 @@ export function checkRetroactiveOutgoingsChangesFromEntities_(clientName, shared
         seenSummaries.add(dedupeKey);
         const tsStr = String(entry.timestampFormatted || "");
         const alertKey = `retroactive_outgoings_update|${clientName}|${summary}`;
+        const yeLink = classifyRetroactiveOutgoingsYeJournalLink({ summary, details, fyStartDateRaw });
         alerts.push({
           alertType: "retroactive_outgoings_update",
           alertKey,
@@ -4789,7 +5033,18 @@ export function checkRetroactiveOutgoingsChangesFromEntities_(clientName, shared
           detail: details,
           clientName,
           timestamp: tsStr,
-          metadata: { summary, details, timestamp: tsStr },
+          metadata: {
+            summary,
+            details,
+            timestamp: tsStr,
+            ...(yeLink.isYeJournalDriven
+              ? {
+                  yeJournalOrigin: yeLink.yeJournalOrigin,
+                  yeJournalLabel: yeLink.yeJournalLabel,
+                  yeJournalPeriodYm: yeLink.yeJournalPeriodYm,
+                }
+              : {}),
+          },
         });
       }
     }

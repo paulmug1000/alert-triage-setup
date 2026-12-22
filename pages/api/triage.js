@@ -40,7 +40,7 @@ import {
   getAllClients,
   handleGetAllClients, handleGetAssignedExpenses, handleMarkExpenseAssigned,
   handlePruneAssignedExpenses, handleRemoveAssignedExpense, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails, handleGetExpenseDetails,
-  handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleManageContractorCategories, handleSetOutgoingFyVisibility, handleGetDirectCostsJobs,
+  handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleGetContractorRelatedExpenses, handleManageContractorCategories, handleSetOutgoingFyVisibility, handleGetDirectCostsJobs,
   handleGetInvoiceJobs, handleGetAllClientJobs, handleUpdateJobField, handleUpdateJobFields,
   handleAssignExpenseToJob, handleUpdateExpenseSlot, handleMoveExpenseToJob, handleAssignInvoiceToJob,
   handleUpdateInvoiceSlot, handleMoveInvoiceToJob, handleVerifyInvoiceSlot, handleVerifyExpenseInPulse, handleCreateJobFromInvoice, handleAddNewJob, handleUpdateOutgoingNote, handleUpdateOutgoingNotesBatch, handleSetMakingUpCosZero, handleSetMakingUpCosTarget,
@@ -576,6 +576,7 @@ export default async function handler(req, res) {
       "get_expense_details",
       "get_accounting_catalog",
       "get_outgoings",
+      "get_contractor_related_expenses",
       "get_direct_costs_jobs",
       "get_invoice_jobs",
       "get_all_client_jobs",
@@ -733,6 +734,7 @@ export default async function handler(req, res) {
       "get_reporting_allowlists",
       "get_overdue_invoices",
       "get_stale_pipeline_jobs",
+      "get_contractor_related_expenses",
     ]);
 
     const isEomAction = typeof action === "string" && action.startsWith("eom_");
@@ -1168,6 +1170,8 @@ export default async function handler(req, res) {
       return await handleSetOutgoingFyVisibility(req, res, sheets);
     } else if (action === "get_outgoings") {
       return await handleGetOutgoings(req, res, sheets);
+    } else if (action === "get_contractor_related_expenses") {
+      return await handleGetContractorRelatedExpenses(req, res);
     } else if (action === "check_outgoings_cell") {
       return await handleCheckOutgoingsCell(req, res, sheets);
     } else if (action === "get_direct_costs_jobs") {

@@ -124,6 +124,7 @@ const SERVER_ONLY_IMPORTS = [
   "mobileSchemaStatus",
   "mobileAuthService",
   "mobilePushService",
+  "contractorRelatedExpensesService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

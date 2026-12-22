@@ -51,17 +51,6 @@ function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function getQuarterEndMonths1(vatQuartersStr, fyStartMonth1 = 4) {
-  const qIdx = computeVatQuarterIndex(vatQuartersStr);
-  const offset = Number.isInteger(qIdx) && qIdx >= 1 && qIdx <= 3 ? qIdx - 1 : 0;
-  const ends = new Set();
-  for (let q = 0; q < 4; q++) {
-    const m1 = (((fyStartMonth1 - 1) + offset + q * 3 + 2) % 12) + 1;
-    ends.add(m1);
-  }
-  return ends;
-}
-
 function resolveProfitShareSchedule(profitSharePaymentStr) {
   const s = String(profitSharePaymentStr || "None").trim().toLowerCase();
   if (!s || s === "none") return { mode: "none", yearlyMonthIdxInFy: -1 };
@@ -109,14 +98,14 @@ export function computeNbToFindCashflowSeries({
   const vatRate = Math.max(0, toNumOrZero(tenantKeyInfo?.vat_rate ?? 0.2));
   const isCashVat = String(tenantKeyInfo?.vat_payment_scheme || "Accrual").trim().toLowerCase().includes("cash");
   const isTransfersTax = String(tenantKeyInfo?.tax_payment_method || "Standard").trim().toLowerCase().includes("transfer");
+  const isIncome = String(tenantKeyInfo?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = String(tenantKeyInfo?.use_gross_profit_method || "Yes").trim().toLowerCase() === "no";
   const profitSharePct = Math.max(0, toNumOrZero(tenantKeyInfo?.profit_share_pct ?? 0));
   const profitShareNone = String(tenantKeyInfo?.profit_share_accrual || "None").trim().toLowerCase() === "none";
   const psSchedule = resolveProfitShareSchedule(tenantKeyInfo?.profit_share_payment);
 
-  const fyStartMonth1 = Number(String(months[0]?.ym || "").slice(5, 7)) || 4;
-  const vatQuarterEnds = getQuarterEndMonths1(tenantKeyInfo?.vat_quarters, fyStartMonth1);
+  const vatQIdx = computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
   const defaultCorpTaxRate = Math.max(
     0,
     Math.min(1, toNumOrZero(tenantKeyInfo?.key_info_extra?.corpTaxRate ?? 0.25))
@@ -221,7 +210,7 @@ export function computeNbToFindCashflowSeries({
     // 4) Standalone attribution deltas already embedded inside Cash Table 2
     //    (Making up CoS -> R54, Profit Share -> R8/R50, Corp Tax -> R61)
     const deltaM = !useGpNo && a112Pct > 0 && !isHardZero ? Math.max(0, nb18 * a112Pct) : 0;
-    const prePsOp = nb18 - nb23 - deltaM;
+    const prePsOp = !isIncome && isContrDC ? nb18 - deltaM : nb18 - nb23 - deltaM;
     const deltaPs = psRatio > 0 && prePsOp > 0 ? prePsOp * psRatio : 0;
     const deltaOp = prePsOp - deltaPs;
 
@@ -262,16 +251,18 @@ export function computeNbToFindCashflowSeries({
       if (Math.abs(ct) > 0.005) nb_corp_tax_delta[tIdx] -= ct;
     }
   } else {
-    let qNetVat = 0;
+    // Exact quarterly VAT settlement parity with `computeVat` (`VAT!R32..R35` / HMRC 1m+7d schedule)
+    const netVatByMonth = new Array(totalMonths).fill(0);
     for (let m = 0; m < totalMonths; m++) {
-      qNetVat += outputVatDelta[m] - inputVatDelta[m];
-      const calMonth1 = Number(String(months[m]?.ym || "").slice(5, 7)) || ((m % 12) + 1);
-      if (vatQuarterEnds.has(calMonth1)) {
-        const settleIdx = m + 1;
-        if (settleIdx < totalMonths && Math.abs(qNetVat) > 0.005) {
-          nb_vat_delta[settleIdx] -= qNetVat;
+      netVatByMonth[m] = outputVatDelta[m] - inputVatDelta[m];
+    }
+    for (let m = 0; m < totalMonths; m++) {
+      const slotQ = (m % 3) + 1;
+      if (slotQ === vatQIdx && m >= 4) {
+        const qNetVat = netVatByMonth[m - 4] + netVatByMonth[m - 3] + netVatByMonth[m - 2];
+        if (Math.abs(qNetVat) > 0.005) {
+          nb_vat_delta[m] -= qNetVat;
         }
-        qNetVat = 0;
       }
     }
     for (let fy = 0; fy < effFyCount; fy++) {

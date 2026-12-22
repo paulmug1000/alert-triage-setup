@@ -786,30 +786,49 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
     );
     const existingExps = repo.getExpensesForJob(job.id);
-    const parentSlot1Inv = existingInvs.find((i) => (Number(i.row_offset) || 0) === 0 && (Number(i.slot_index) || 0) === 0);
-    const parentInvAmt = parentSlot1Inv
-      ? Math.max(0, parseMoneyLocal_(parentSlot1Inv.amount) - parseMoneyLocal_(parentSlot1Inv.of_which_recharged))
-      : 0;
+    const parentInvsAll = existingInvs.filter((i) => (Number(i.row_offset) || 0) === 0);
+    const parentInvNetSum = parentInvsAll.reduce(
+      (sum, i) => sum + (parseMoneyLocal_(i.amount) - parseMoneyLocal_(i.of_which_recharged)),
+      0
+    );
+    const parentInvAmt = Math.max(0, parentInvNetSum);
     if (parentInvAmt > 0) continue;
 
-    // Build childEntries ordered by row_offset >= 1 (mirroring Confirmed child rows)
+    // Build childEntries ordered by row_offset >= 1 (mirroring Confirmed child rows, summing all slots)
     const childOffsetsSet = new Set();
     for (const inv of existingInvs) {
       if ((Number(inv.row_offset) || 0) >= 1) childOffsetsSet.add(Number(inv.row_offset));
     }
     const sortedOffsets = [...childOffsetsSet].sort((a, b) => a - b);
     const childEntries = sortedOffsets.map((off) => {
-      const slot1Inv = existingInvs.find((i) => Number(i.row_offset) === off && (Number(i.slot_index) || 0) === 0) || null;
-      const amt = slot1Inv
-        ? Math.max(0, parseMoneyLocal_(slot1Inv.amount) - parseMoneyLocal_(slot1Inv.of_which_recharged))
-        : 0;
-      const dt = slot1Inv ? parseDateAny_(slot1Inv.send_date) : null;
+      const allOffInvs = existingInvs.filter((i) => Number(i.row_offset) === off);
+      const slot1Inv = allOffInvs.find((i) => (Number(i.slot_index) || 0) === 0) || allOffInvs[0] || null;
+      let netAmt = 0;
+      let posAmt = 0;
+      let earliestPosDate = null;
+      let earliestAnyDate = null;
+      for (const inv of allOffInvs) {
+        if (!inv) continue;
+        const fee = parseMoneyLocal_(inv.amount) - parseMoneyLocal_(inv.of_which_recharged);
+        netAmt += fee;
+        if (fee > 0) posAmt += fee;
+        const parsedDt = parseDateAny_(inv.send_date);
+        if (parsedDt && !Number.isNaN(parsedDt.getTime())) {
+          if (fee > 0 && (!earliestPosDate || parsedDt.getTime() < earliestPosDate.getTime())) earliestPosDate = parsedDt;
+          if (!earliestAnyDate || parsedDt.getTime() < earliestAnyDate.getTime()) earliestAnyDate = parsedDt;
+        }
+      }
+      const spanAmt = netAmt > 0.005 ? netAmt : posAmt;
+      const isStandaloneCreditRow = posAmt <= 0.005 && netAmt < -0.005;
+      const dt = isStandaloneCreditRow ? null : (earliestPosDate || earliestAnyDate);
       return {
         rowOffset: off,
         inv: slot1Inv,
-        allInvs: existingInvs.filter((i) => Number(i.row_offset) === off),
+        allInvs: allOffInvs,
         allExps: existingExps.filter((e) => Number(e.row_offset) === off),
-        amt,
+        amt: spanAmt,
+        netAmt,
+        isStandaloneCreditRow,
         date: dt,
       };
     });
@@ -976,13 +995,15 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     const targetCount = pastCount + Math.ceil(18 / intervalMonths);
     const perInvoiceFee = Math.round(monthlyFee * intervalMonths * 100) / 100;
 
-    if (childEntries.length < targetCount) {
-      let maxToAdd = targetCount - childEntries.length;
+    const nonCreditChildCount = childEntries.filter((ce) => !ce.isStandaloneCreditRow).length;
+    if (nonCreditChildCount < targetCount) {
+      let maxToAdd = targetCount - nonCreditChildCount;
       if (isFiniteEnd) {
         const maxTotalRows = Math.max(1, Math.ceil(safeDuration / intervalMonths));
-        const maxByRowCount = Math.max(0, maxTotalRows - childEntries.length);
+        const maxByRowCount = Math.max(0, maxTotalRows - nonCreditChildCount);
         let coveredMonths = 0;
         for (const ce of childEntries) {
+          if (ce.isStandaloneCreditRow) continue;
           coveredMonths += ce.amt > 0 && monthlyFee > 0 ? Math.max(1, Math.round(ce.amt / monthlyFee)) : intervalMonths;
         }
         const maxByCovered = Math.ceil(Math.max(0, safeDuration - coveredMonths) / intervalMonths);

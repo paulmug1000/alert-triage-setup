@@ -495,7 +495,7 @@ export function buildProactiveFinancialImpactNote(alert) {
       return {
         severity: "warning",
         headline: `Revenue impact: multiple separate invoices dated in ${pLabel} on a monthly retainer`,
-        detail: "When two distinct invoices fall in the same month on a monthly retainer, Pulse counts only the primary invoice in P&L revenue for that period. Confirm whether the second invoice should be placed on its own ad-hoc project.",
+        detail: "When two separate invoices dated in the same month sit on different billing periods of a monthly retainer, the second entry can shift subsequent billing periods forward. Confirm whether the extra invoice belongs on a separate ad-hoc project.",
       };
     }
     if (anomalyKind === "full_month_date_shift") {
@@ -572,6 +572,18 @@ export function buildProactiveFinancialImpactNote(alert) {
     };
   }
 
+  if (alertType === "duplicate_confirmed_job") {
+    const dupCount = parseInt(getField_(alert, m, "duplicateCount") ?? 2, 10) || 2;
+    const dupRev = toMoneyNum_(getField_(alert, m, "duplicatedRevenue"));
+    const dupDc = toMoneyNum_(getField_(alert, m, "duplicatedDirectCosts"));
+    const dcNote = dupDc > 0.01 ? ` and ${fmtGbp_(dupDc)} in direct costs` : "";
+    return {
+      severity: "warning",
+      headline: `Revenue impact: duplicate entry appears to be double-counting ${fmtGbp_(dupRev)}${jobTypeLabel === "Retainer" ? " per month" : ""}${dcNote}`,
+      detail: `This confirmed job appears ${dupCount} times with identical dates and fee. Unless these represent genuinely separate contracts with distinct invoices, remove the duplicate entry to avoid overstating P&L revenue, profit, cashflow, and VAT.`,
+    };
+  }
+
   if (alertType === "pipeline_confirmed_overlap") {
     const rawLike = getField_(alert, m, "likelihood");
     let likeStr = "";
@@ -600,7 +612,7 @@ export function buildProactiveFinancialImpactNote(alert) {
         return {
           severity: "warning",
           headline: `Profit impact: monthly direct cost budget (${fmtGbp_(hasRecDc ? recDc : budget)}) is currently being recognised`,
-          detail: `Because this billing period has no active primary invoice entry, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}) while cashflow reflects the attached expenses (${fmtGbp_(expTotal)}).`,
+          detail: `Because this billing period has no attached invoice or credit-note entries, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}) while cashflow reflects the attached expenses (${fmtGbp_(expTotal)}).`,
         };
       }
       return {
@@ -641,7 +653,7 @@ export function buildProactiveFinancialImpactNote(alert) {
         return {
           severity: "warning",
           headline: `Profit impact: full ${fmtGbp_(hasRecDc ? recDc : budget)} period budget is still reducing P&L profit`,
-          detail: `Because this billing period has no active primary invoice entry, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}). If the unreceived ${fmtGbp_(unrec)} will not be incurred, profit is currently understated.`,
+          detail: `Because this billing period has no attached invoice or credit-note entries, P&L direct costs fall back to the retainer's base budget (${fmtGbp_(hasRecDc ? recDc : budget)}). If the unreceived ${fmtGbp_(unrec)} will not be incurred, profit is currently understated.`,
         };
       }
       if (phCount > 0 && phTotal > 0.01) {

@@ -1502,6 +1502,7 @@ export const PROACTIVE_TYPE_LABELS = {
   retainer_shrink_blocked: "Retainer row blocked from trimming",
   retainer_schedule_anomaly: "Retainer billing schedule anomaly",
   sheet_bridge_retainer_edit: "Direct sheet edit on retainer invoice",
+  duplicate_confirmed_job: "Duplicate confirmed job",
   uninvoiced_new_job: "Uninvoiced new job",
   uninvoiced_revenue: "Uninvoiced revenue",
   deleted_invoice: "Deleted invoice",
@@ -3499,6 +3500,8 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return alert.heading || m.heading || "Retainer billing schedule anomaly";
     case "sheet_bridge_retainer_edit":
       return "Direct sheet edit on retainer invoice";
+    case "duplicate_confirmed_job":
+      return "Duplicate confirmed job entry is double-counting revenue";
     case "autolog_error": {
       const cleanSummary = String(m.summary || alert.heading || "")
         .replace(/^AutoLog\s+error:\s*/i, "")
@@ -4358,7 +4361,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
-  if (alertType === "retainer_invoice" || alertType === "retainer_shrink_blocked" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit") {
+  if (alertType === "retainer_invoice" || alertType === "retainer_shrink_blocked" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit" || alertType === "duplicate_confirmed_job") {
     const rowNum = m.confirmedRow || alertOrNa.confirmedRow || (alertOrNa.detail && alertOrNa.detail.match(/Row\s*(\d+)/i)?.[1]);
     return {
       isOutgoings: false,

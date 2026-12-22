@@ -870,7 +870,7 @@ export function findSlotWithTolerance_(
   const isMatch = (targetVal, sourceVal) => {
     if (isForeign) {
       const diff = Math.abs(targetVal - sourceVal);
-      const limit = sourceVal * 0.1;
+      const limit = Math.abs(sourceVal) * 0.1;
       return diff <= limit;
     }
     const limit = Math.max(500, Math.round(Math.abs(sourceVal) * 0.01));
@@ -944,6 +944,12 @@ export function findSlotWithTolerance_(
       const slot1RefIdx = headerMap["Inv 1 ref"];
       const slot1DateIdx = headerMap["Inv 1 SEND date"];
       const childDates = [];
+      let firstRealAmt = 0;
+      const slotDefsForRet = [
+        { amt: slot1AmtIdx, rech: headerMap["Inv 1 of which recharged (excl VAT)"] ?? rechIdx },
+        { amt: headerMap["Project invoice 2 / interim (excl VAT)"], rech: headerMap["Inv 2 of which recharged (excl VAT)"] },
+        { amt: headerMap["Project invoice 3 / final (excl VAT)"], rech: headerMap["Inv 3 of which recharged (excl VAT)"] },
+      ];
       let cIdx = 0;
       for (let c = parentIdx + 1; c < confirmedData.length; c++) {
         const cRow = confirmedData[c];
@@ -960,6 +966,17 @@ export function findSlotWithTolerance_(
         if (!isCellEmpty_(cDateRaw) && !Number.isNaN(new Date(cDateRaw).getTime())) {
           childDates.push(new Date(cDateRaw));
         }
+        if (firstRealAmt <= 0) {
+          let rowPosNet = 0;
+          for (const sd of slotDefsForRet) {
+            if (sd.amt === undefined) continue;
+            const amtK = parseFloat(String(cRow[sd.amt] || "").replace(/[^0-9.-]/g, "")) || 0;
+            const rechK = sd.rech !== undefined ? (parseFloat(String(cRow[sd.rech] || "").replace(/[^0-9.-]/g, "")) || 0) : 0;
+            const netK = amtK - rechK;
+            if (netK > 0) rowPosNet += netK;
+          }
+          if (rowPosNet > 0) firstRealAmt = rowPosNet;
+        }
 
         if (firstUninvoicedChildIdx === -1 && slot1AmtIdx !== undefined && slot1RefIdx !== undefined) {
           const cAmtRaw = String(cRow[slot1AmtIdx] || "").replace(/,/g, "");
@@ -975,13 +992,6 @@ export function findSlotWithTolerance_(
       }
       const effMonthlyFee = parseFloat(String(confirmedData[parentIdx][revenueIdx] || "").replace(/[^0-9.-]/g, "")) || 0;
       const effTypeLower = String(effType || "").toLowerCase();
-      let firstRealAmt = 0;
-      for (let k = 1; k < groupRows.length && firstRealAmt <= 0; k++) {
-        const amtK = parseFloat(String(groupRows[k]?.row?.[slot1AmtIdx] || "").replace(/[^0-9.-]/g, "")) || 0;
-        const rechK = parseFloat(String(groupRows[k]?.row?.[rechIdx] || "").replace(/[^0-9.-]/g, "")) || 0;
-        const netK = Math.max(0, amtK - rechK);
-        if (netK > 0) firstRealAmt = netK;
-      }
       if (effTypeLower.includes("quarter")) intervalMonths = 3;
       else if (effTypeLower.includes("semi-annual") || effTypeLower.includes("semiannual") || effTypeLower.includes("half"))
         intervalMonths = 6;

@@ -5034,6 +5034,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
 
     const periodIdxById = new Map(jobPeriods.map((p) => [p.id, Number(p.period_index)]));
     const periodBaseOffByIdx = new Map();
+    const periodSpanByIdx = new Map();
     if (jobPeriods.length > 0) {
       const invC = new Map();
       for (const inv of jobInvs) {
@@ -5045,7 +5046,6 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         const pIdx = exp.retainer_period_id ? periodIdxById.get(exp.retainer_period_id) : undefined;
         if (Number.isInteger(pIdx)) expC.set(pIdx, (expC.get(pIdx) || 0) + 1);
       }
-      const periodSpanByIdx = new Map();
       let nextPOff = 1;
       for (const p of jobPeriods) {
         const pIdx = Number(p.period_index);
@@ -5177,17 +5177,74 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       const offInvs = placedInvs.byOff.get(off) || [];
       let AP = 0;
       let AU = 0;
-      for (const { item: invSlot } of offInvs) {
-        if (!invSlot) continue;
-        AP += revToNumOrZero_(invSlot.raw_cells?.[0] ?? invSlot.amount);
-        AU += revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
+      let posAp = 0;
+      let earliestSlotSendSerial = null;
+      let isPeriodOverflowRow = false;
+      if (isFixedRet && off >= 1) {
+        for (const p of jobPeriods) {
+          const pIdx = Number(p.period_index);
+          const bOff = periodBaseOffByIdx.get(pIdx);
+          const span = periodSpanByIdx.get(pIdx) || 1;
+          if (bOff !== undefined && span > 1) {
+            if (off > bOff && off < bOff + span) {
+              isPeriodOverflowRow = true;
+              break;
+            }
+            if (off === bOff) {
+              for (let k = 0; k < span; k++) {
+                for (const { item: invSlot } of placedInvs.byOff.get(bOff + k) || []) {
+                  if (!invSlot) continue;
+                  const sAmt = revToNumOrZero_(invSlot.raw_cells?.[0] ?? invSlot.amount);
+                  const sRech = revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
+                  AP += sAmt;
+                  AU += sRech;
+                  const sNet = sAmt - sRech;
+                  if (sNet > 0) posAp += sNet;
+                  const sSer = revToSerialOrBlank_(invSlot.raw_cells?.[2] ?? invSlot.send_date);
+                  if (typeof sSer === "number" && sSer > 0 && (earliestSlotSendSerial === null || sSer < earliestSlotSendSerial)) {
+                    earliestSlotSendSerial = sSer;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!isPeriodOverflowRow && AP === 0 && AU === 0 && posAp === 0) {
+        for (const { item: invSlot } of offInvs) {
+          if (!invSlot) continue;
+          const sAmt = revToNumOrZero_(invSlot.raw_cells?.[0] ?? invSlot.amount);
+          const sRech = revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
+          AP += sAmt;
+          AU += sRech;
+          const sNet = sAmt - sRech;
+          if (sNet > 0) posAp += sNet;
+          const sSer = revToSerialOrBlank_(invSlot.raw_cells?.[2] ?? invSlot.send_date);
+          if (typeof sSer === "number" && sSer > 0 && (earliestSlotSendSerial === null || sSer < earliestSlotSendSerial)) {
+            earliestSlotSendSerial = sSer;
+          }
+        }
       }
 
       const offExps = placedExps.byOff.get(off) || [];
       let expTotal = 0;
-      for (const { item: expSlot } of offExps) {
-        if (!expSlot) continue;
-        expTotal += revToNumOrZero_(expSlot.raw_cells?.[1] ?? expSlot.amount);
+      if (!isPeriodOverflowRow) {
+        let spanForExp = 1;
+        if (isFixedRet && off >= 1) {
+          for (const p of jobPeriods) {
+            const pIdx = Number(p.period_index);
+            if (periodBaseOffByIdx.get(pIdx) === off) {
+              spanForExp = periodSpanByIdx.get(pIdx) || 1;
+              break;
+            }
+          }
+        }
+        for (let k = 0; k < spanForExp; k++) {
+          for (const { item: expSlot } of placedExps.byOff.get(off + k) || []) {
+            if (!expSlot) continue;
+            expTotal += revToNumOrZero_(expSlot.raw_cells?.[1] ?? expSlot.amount);
+          }
+        }
       }
 
       // Recharged expenses extraction (verbatim eomTools Step 2b, uncapped slots)
@@ -5201,7 +5258,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         for (const { item: invSlot, slot: sIdx } of placedInvs.byOff.get(off) || []) {
           if (!invSlot) continue;
           const rechAmt = revToNumOrZero_(invSlot.raw_cells?.[5] ?? invSlot.of_which_recharged);
-          if (rechAmt <= 0) continue;
+          if (Math.abs(rechAmt) <= 0.005) continue;
           const refStr = String(invSlot.raw_cells?.[1] ?? invSlot.invoice_ref ?? "").trim();
           const rawStatus = invSlot.raw_cells?.[4] ?? invSlot.status ?? "";
           const stLower = String(rawStatus || "").trim().toLowerCase();
@@ -5243,30 +5300,41 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       let IT = false;
 
       if (AJ === "") {
-        const entry = lastRetainerByKey.get(key);
-        const netAp = AP - AU;
-        if (netAp > 0 && entry && typeof entry.pStart === "number" && entry.pStart > 0) {
-          const prevAp = entry.prevApSum - entry.prevAuSum;
-          const prevM = entry.pRev > 0 ? roundHalfAwayFromZero(prevAp / entry.pRev, 0) : 0;
-          EQ = edateSerial(entry.pStart, prevM);
-        }
-        if (netAp > 0 && EQ !== "") {
-          ES = entry && entry.pRev > 0 ? Math.max(1, roundHalfAwayFromZero(netAp / entry.pRev, 0)) : 1;
-        }
-        if (EQ !== "" && ES > 0) {
-          ER = eomonthSerial(edateSerial(EQ, ES - 1), 0);
-        }
-        if (netAp > 0 && EQ !== "") {
-          ET = netAp / Math.max(1, ES);
-        }
-        if (EQ !== "") {
-          EU = ET - (expTotal / Math.max(1, ES));
-        }
-        EW = ET - EU;
+        if (isPeriodOverflowRow) {
+          // Overflow continuation row (>3 invoices/expenses) was already aggregated onto its period base row
+          EQ = "";
+          ES = 0;
+          ER = "";
+          ET = 0;
+          EU = 0;
+          EW = 0;
+        } else {
+          const entry = lastRetainerByKey.get(key);
+          const netAp = AP - AU;
+          const spanAp = netAp > 1e-9 ? netAp : posAp;
+          const isRowActive = posAp > 1e-9 || Math.abs(netAp) > 1e-9;
+          if (isRowActive && entry && typeof entry.pStart === "number" && entry.pStart > 0) {
+            const prevSpan = entry.prevSpanSum || 0;
+            const prevM = entry.pRev > 0 ? roundHalfAwayFromZero(prevSpan / entry.pRev, 0) : 0;
+            if (posAp > 1e-9) {
+              EQ = edateSerial(entry.pStart, prevM);
+            } else if (typeof earliestSlotSendSerial === "number" && earliestSlotSendSerial > 0) {
+              EQ = eomonthSerial(earliestSlotSendSerial, -1) + 1;
+            } else {
+              EQ = edateSerial(entry.pStart, Math.max(0, prevM - 1));
+            }
+            if (EQ !== "") {
+              ES = entry.pRev > 0 && spanAp > 1e-9 ? Math.max(1, roundHalfAwayFromZero(spanAp / entry.pRev, 0)) : 1;
+              ER = eomonthSerial(edateSerial(EQ, ES - 1), 0);
+              ET = netAp / Math.max(1, ES);
+              EU = ET - (expTotal / Math.max(1, ES));
+            }
+          }
+          EW = ET - EU;
 
-        if (entry) {
-          entry.prevApSum += AP;
-          entry.prevAuSum += AU;
+          if (entry) {
+            entry.prevSpanSum = (entry.prevSpanSum || 0) + spanAp;
+          }
         }
       } else {
         const ajLower = AJ.toLowerCase();
@@ -5340,8 +5408,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
             lastRetainerByKey.set(key, {
               pStart: EQ,
               pRev: AG,
-              prevApSum: 0,
-              prevAuSum: 0,
+              prevSpanSum: 0,
             });
           }
         }
@@ -5362,6 +5429,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         AP,
         EQ,
         ER,
+        ES,
         ET,
         EU,
         EW,
@@ -5381,7 +5449,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
   for (const r of calcRows) {
     const isChild =
       r.AJ === "" &&
-      r.AP > 0 &&
+      r.ES > 0 &&
       r.EQ !== "" &&
       typeof r.EQ === "number" &&
       r.EQ <= mEnd &&
@@ -5400,7 +5468,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       (r.ER === "" || (typeof r.ER === "number" && r.ER >= mStart));
     if (!dateInMonth) continue;
 
-    const childMask = r.AJ === "" && r.AP > 0 && r.EQ !== "";
+    const childMask = r.AJ === "" && r.ES > 0 && r.EQ !== "";
     const parentMask = ajLower === "retainer" && !childKeys.has(r.rowKey);
     const projMask = r.AJ !== "" && ajLower !== "retainer";
 

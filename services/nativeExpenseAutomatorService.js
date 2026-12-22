@@ -82,7 +82,7 @@ export function isFuzzyMatch_(appStr, sheetStr) {
 export function getSpecificAppAmount_(note, appId) {
   if (!note || !appId) return 0;
   const safeId = String(appId).replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-  const regex = new RegExp(`\\{App ID:\\s*${safeId}(?:-P1|-bal)?\\}[^\\n]*?\\{Amt:\\s*([\\d.]+)\\}`, "gi");
+  const regex = new RegExp(`\\{App ID:\\s*${safeId}(?:-P1|-bal)?\\}[^\\n]*?\\{Amt:\\s*(-?[\\d.]+)\\}`, "gi");
   let sum = 0;
   let match;
   while ((match = regex.exec(note)) !== null) {

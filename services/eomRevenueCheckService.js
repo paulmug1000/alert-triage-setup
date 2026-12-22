@@ -615,7 +615,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
           bd[mIdx].confirmedItems.forEach((item, idx) => {
             const client = String(item?.customerName || "").trim();
             const sales = Number(item?.revenue) || 0;
-            if (client && sales > 0) {
+            if (client && Math.abs(sales) > 0.005) {
               pulseItems.push({
                 id: `pulse-${idx}`,
                 clientName: client,
@@ -639,7 +639,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
         for (const inv of jobInvs) {
           rechIdx++;
           const rechAmt = parseMoneyVal(inv?.of_which_recharged);
-          if (rechAmt <= 0) continue;
+          if (Math.abs(rechAmt) <= 0.005) continue;
           const refStr = String(inv?.invoice_ref || "").trim();
           const stLower = String(inv?.status || "").trim().toLowerCase();
           if (!refStr || isPlaceholderInvoice(refStr, inv?.status)) continue;
@@ -743,7 +743,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
           const job = row[3];
           const type = row[4];
           const sales = parseFloat(String(row[5] || "").replace(/[£,\s]/g, "")) || 0;
-          if (client && String(client).trim() !== "" && sales > 0) {
+          if (client && String(client).trim() !== "" && Math.abs(sales) > 0.005) {
             pulseItems.push({
               id: `pulse-${i}`,
               clientName: String(client).trim(),
@@ -785,7 +785,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
           for (let sIdx = 0; sIdx < rechSlots.length; sIdx++) {
             const slot = rechSlots[sIdx];
             const rechAmt = parseMoneyCell(cr[slot.rech]);
-            if (rechAmt <= 0) continue;
+            if (Math.abs(rechAmt) <= 0.005) continue;
 
             const refStr = String(cr[slot.ref] || "").trim();
             const rawStatus = cr[slot.status];
@@ -842,7 +842,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
       rcRows.forEach((r, idx) => {
         const client = String(r[0] || "").trim();
         const dashRev = parseFloat(String(r[1] || "").replace(/[£,\s]/g, "")) || 0;
-        if (client && dashRev > 0) {
+        if (client && Math.abs(dashRev) > 0.005) {
           pulseItems.push({
             id: `revcomp-${idx}`,
             clientName: client,
@@ -1316,7 +1316,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
         const job = row?.[1];
         const type = row?.[2];
         const sales = parseFloat(String(row?.[3] ?? "").replace(/[£,\s]/g, "")) || 0;
-        if (client && String(client).trim() !== "" && sales > 0) {
+        if (client && String(client).trim() !== "" && Math.abs(sales) > 0.005) {
           pulseItems.push({
             id: `pulse-${i}`,
             clientName: String(client).trim(),

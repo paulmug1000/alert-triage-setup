@@ -144,7 +144,7 @@ export const getJobInvoiceItems = (job, isRetainer) => {
 
       slots.forEach((s) => {
         const hasRef = Boolean(s.ref && String(s.ref).trim() !== "");
-        const hasAmt = Boolean(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
+        const hasAmt = Boolean(s.amount && Math.abs(parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) || 0) > 0);
         const hasData = hasRef || hasAmt;
         if (hasData) {
           const isPartPaid = String(s.status || "").toLowerCase().includes("part");
@@ -174,7 +174,7 @@ export const getJobInvoiceItems = (job, isRetainer) => {
       const slots = r.invoiceSlots || [];
       slots.forEach((s) => {
         const hasRef = Boolean(s.ref && String(s.ref).trim() !== "");
-        const hasAmt = Boolean(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
+        const hasAmt = Boolean(s.amount && Math.abs(parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) || 0) > 0);
         const hasData = hasRef || hasAmt;
         if (hasData) {
           const isPlace = isPlaceholderInvoice(s.ref, s.status);
@@ -214,7 +214,7 @@ export const getJobExpenseItems = (job, isRetainer) => {
 
       slots.forEach((s) => {
         const hasDesc = Boolean(s.description && String(s.description).trim() !== "");
-        const hasAmt = Boolean(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
+        const hasAmt = Boolean(s.amount && Math.abs(parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) || 0) > 0);
         const hasTx = Boolean(s.transactionId && String(s.transactionId).trim() !== "");
         const hasData = hasDesc || hasAmt || hasTx;
         if (hasData) {
@@ -247,7 +247,7 @@ export const getJobExpenseItems = (job, isRetainer) => {
       const slots = r.expenseSlots || [];
       slots.forEach((s) => {
         const hasDesc = Boolean(s.description && String(s.description).trim() !== "");
-        const hasAmt = Boolean(s.amount && parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) > 0);
+        const hasAmt = Boolean(s.amount && Math.abs(parseFloat(String(s.amount).replace(/[£$€,\s]/g, "")) || 0) > 0);
         const hasTx = Boolean(s.transactionId && String(s.transactionId).trim() !== "");
         const hasData = hasDesc || hasAmt || hasTx;
         if (hasData) {

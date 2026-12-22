@@ -12,8 +12,8 @@
  *   - `legacyFingerprintHash`: 16-char bridge hash from `buildAlertFingerprint`
  *     used for 1-to-1 shadow parity verification during the 21-day burn-in.
  *
- * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 53 canonical alert
- * types (8 actionable discrepancy + 8 informational AutoLog + 37 proactive)
+ * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 54 canonical alert
+ * types (8 actionable discrepancy + 8 informational AutoLog + 38 proactive)
  * verified statically by `scripts/check-stage-static-guards.mjs`.
  *
  * Strictly server-only (`AGENTS.md` Rules 13, 15).
@@ -81,7 +81,7 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   crmCopiedConfUnchecked: "autolog_info_line",
   crmCopiedConfDelete: "autolog_info_line",
 
-  // 37 Proactive check types
+  // 38 Proactive check types
   retainer_invoice: "retainer_invoice_due",
   crm_wipe: "client_scoped_key",
   crm_sync_blocked: "client_scoped_key",
@@ -95,6 +95,7 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   retainer_shrink_blocked: "retainer_shrink",
   retainer_schedule_anomaly: "retainer_schedule_anomaly",
   sheet_bridge_retainer_edit: "sheet_bridge_retainer_edit",
+  duplicate_confirmed_job: "duplicate_confirmed_job",
   uninvoiced_new_job: "job_single",
   uninvoiced_revenue: "job_single",
   deleted_invoice: "deleted_invoice",
@@ -143,7 +144,7 @@ export const ALERT_TYPE_MANIFEST = buildManifestEntries_();
 
 /**
  * Verifies 100% bidirectional parity between `ALERT_TYPE_MANIFEST` and the
- * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 37 proactive = 53).
+ * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 38 proactive = 54).
  */
 export function validateAlertTypeManifestCompleteness() {
   const expected = new Set([
@@ -647,6 +648,12 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
       const off = String(meta.rowOffset ?? src.rowOffset ?? "0");
       if (fks.job_id) return `bridge_ret_edit:${fks.job_id}:${invRef || off}`;
       return `bridge_ret_edit_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "duplicate_confirmed_job": {
+      const dupSig = normStr_(meta.duplicateSignature || src.duplicateSignature || "");
+      if (dupSig) return `dup_conf_job:${sha16_(dupSig)}`;
+      return `dup_conf_job_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
 
     case "job_pair_overlap": {

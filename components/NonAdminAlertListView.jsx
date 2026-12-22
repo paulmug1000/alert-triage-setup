@@ -2145,6 +2145,25 @@ export default function NonAdminAlertListView({
                           );
                         })()}
 
+                        {alert.alertType === "duplicate_confirmed_job" && (() => {
+                          const md = alert.metadata || {};
+                          const clientNm = md.endClientName || alert.endClientName || "";
+                          const jNm = md.jobName || alert.jobName || "";
+                          const pCode = md.projectCode || alert.projectCode || "";
+                          return (
+                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
+                                {md.duplicateCount || alert.duplicateCount || 2} duplicate entries
+                              </div>
+                              {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
+                              {jNm && <div><strong>Job:</strong> {jNm}{pCode ? ` [${pCode}]` : ""}</div>}
+                              {(md.periodLabel || alert.periodLabel) && <div><strong>Dates:</strong> {md.periodLabel || alert.periodLabel}</div>}
+                              {alert.detail && <div style={{ marginTop: "2px", color: "#475569" }}>{sanitizeSpreadsheetTerms(alert.detail)}</div>}
+                              <ProactiveFinancialImpactNote alert={alert} />
+                            </div>
+                          );
+                        })()}
+
                         {alert.alertType === "retainer_schedule_anomaly" && (() => {
                           const md = alert.metadata || {};
                           const clientNm = md.endClientName || alert.endClientName || "";

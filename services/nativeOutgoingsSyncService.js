@@ -1866,8 +1866,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
         const rawName = String(plFromAppGrid[r]?.[0] || "").trim();
         if (!rawName) continue;
         const val = safeParsePlNum_(plFromAppGrid[r]?.[c]);
-        if (rawName.toLowerCase().includes("depreciation")) {
-          entry.depreciation = val;
+        if (rawName.toLowerCase().includes("depreciation") && !/^total\b/i.test(rawName)) {
+          entry.depreciation = Math.round(((entry.depreciation || 0) + val) * 100) / 100;
         } else {
           const norm = rawName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
           if (validCategoriesMap.has(norm)) {
@@ -1955,7 +1955,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
           if (validCategoriesMap.has(normCat) || extraUnreconCategoriesMap.has(normCat)) {
             const isExpenseOutflow = isQbDa1 ? rawAmt > 0 : rawAmt < 0;
             const expSign = isExpenseOutflow ? 1 : -1;
-            const absVat = vatApplies ? Math.round(absAmt * (20 / 120) * 100) / 100 : 0;
+            const rawTenantVatRate = Number(tenantKeyInfo?.vat_rate ?? keyInfoGrid?.[8]?.[1]);
+            const effVatRate = Number.isFinite(rawTenantVatRate) && rawTenantVatRate >= 0 && rawTenantVatRate < 1 ? rawTenantVatRate : 0.2;
+            const absVat = vatApplies && effVatRate > 0 ? Math.round(absAmt * (effVatRate / (1 + effVatRate)) * 100) / 100 : 0;
             const absNet = Math.round((absAmt - absVat) * 100) / 100;
             const grossAmt = Math.round(absAmt * expSign * 100) / 100;
             const vatAmt = Math.round(absVat * expSign * 100) / 100;
@@ -2143,33 +2145,35 @@ export async function computeExpenseTransactionBreakdownEdits_({
       if (!validCategoriesMap.has(normCat) && !knownNormCats.has(normCat)) continue;
 
       const paidDate = parseDateSafe_(row[9]);
+      let isBackedOutYeLine = false;
+      const checkBackedOutYeLineForYm_ = (matchList, matchedIdxSet, occCounterMap) => {
+        if (!Array.isArray(matchList) || matchList.length === 0) return false;
+        const jMeta = row._journalMeta && typeof row._journalMeta === "object" ? row._journalMeta : null;
+        const isMj = Boolean(jMeta?.isManualJournal || ref.toLowerCase().startsWith("manual journal"));
+        if (!isMj) return false;
+        const jId = String(jMeta?.journalId || ref || row[8] || "jnl").trim().replace(/-\d+$/, "") || "jnl";
+        const occKey = `${jId}|${normCat}`;
+        const occIdx = occCounterMap.get(occKey) || 0;
+        occCounterMap.set(occKey, occIdx + 1);
+        const builtKey = `${jId}::${normCat}::${occIdx}`;
+        const docPart = String(jMeta?.docNumber || ref.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || jId).toLowerCase();
+        const matchIdx = matchList.findIndex((be, bi) => {
+          if (matchedIdxSet.has(bi)) return false;
+          if (be.lineKey && be.lineKey === builtKey) return true;
+          if (be.normalizedAccount !== normCat) return false;
+          if (be.journalId && be.journalId === jId && Math.abs(be.signedNetAmount - net) < 0.02) return true;
+          if (be.docNumber && be.docNumber.toLowerCase() === docPart && Math.abs(be.signedNetAmount - net) < 0.02) return true;
+          return false;
+        });
+        if (matchIdx !== -1) {
+          matchedIdxSet.add(matchIdx);
+          return true;
+        }
+        return false;
+      };
       if (invDate && invDate.getFullYear() === targetYear && invDate.getMonth() === targetMonth) {
         // Check whether this manual journal line is held/excluded/spread by YE journal treatment
-        let isBackedOutYeLine = false;
-        if (yeBackedEntriesForMonth.length > 0) {
-          const jMeta = row._journalMeta && typeof row._journalMeta === "object" ? row._journalMeta : null;
-          const isMj = Boolean(jMeta?.isManualJournal || ref.toLowerCase().startsWith("manual journal"));
-          if (isMj) {
-            const jId = String(jMeta?.journalId || ref || row[8] || "jnl").trim().replace(/-\d+$/, "") || "jnl";
-            const occKey = `${jId}|${normCat}`;
-            const occIdx = yeOccCounter.get(occKey) || 0;
-            yeOccCounter.set(occKey, occIdx + 1);
-            const builtKey = `${jId}::${normCat}::${occIdx}`;
-            const docPart = String(jMeta?.docNumber || ref.replace(/^Manual Journal\s*[-–]?\s*/i, "").trim() || jId).toLowerCase();
-            const matchIdx = yeBackedEntriesForMonth.findIndex((be, bi) => {
-              if (yeMatchedBackoutIdx.has(bi)) return false;
-              if (be.lineKey && be.lineKey === builtKey) return true;
-              if (be.normalizedAccount !== normCat) return false;
-              if (be.journalId && be.journalId === jId && Math.abs(be.signedNetAmount - net) < 0.02) return true;
-              if (be.docNumber && be.docNumber.toLowerCase() === docPart && Math.abs(be.signedNetAmount - net) < 0.02) return true;
-              return false;
-            });
-            if (matchIdx !== -1) {
-              isBackedOutYeLine = true;
-              yeMatchedBackoutIdx.add(matchIdx);
-            }
-          }
-        }
+        isBackedOutYeLine = checkBackedOutYeLineForYm_(yeBackedEntriesForMonth, yeMatchedBackoutIdx, yeOccCounter);
         if (isBackedOutYeLine) continue;
 
         accrualVat += vat;
@@ -2188,6 +2192,13 @@ export async function computeExpenseTransactionBreakdownEdits_({
       }
 
       if (paidDate && paidDate.getFullYear() === targetYear && paidDate.getMonth() === targetMonth) {
+        if (!invDate || invDate.getFullYear() !== targetYear || invDate.getMonth() !== targetMonth) {
+          const invMonthKey = invDate ? monthKeyFromDate_(invDate) : "";
+          const invYeList = invMonthKey ? (yeJournalDeltas?.backedOutMatchEntriesByYm?.get?.(invMonthKey) || []) : [];
+          if (invYeList.length > 0 && checkBackedOutYeLineForYm_(invYeList, new Set(), new Map())) {
+            continue;
+          }
+        }
         cashVat += vat;
       }
     }
@@ -2378,7 +2389,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
             }
           });
         }
-        if (freshPl.depreciation > 0) {
+        if (typeof freshPl.depreciation === "number" && Number.isFinite(freshPl.depreciation) && freshPl.depreciation !== 0) {
           plMonthData.depreciation = freshPl.depreciation;
         }
         hasPlForMonth = true;
@@ -2477,8 +2488,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
           if (hasYeDepAdj) {
             const basePlDep = plMonthData && plMonthData.depreciation ? Number(plMonthData.depreciation) : 0;
             targetVal = Math.round((basePlDep - yeDepBackout + yeDepSpread) * 100) / 100;
-          } else if (plMonthData && plMonthData.depreciation > 0) {
-            targetVal = plMonthData.depreciation;
+          } else if (plMonthData && Number(plMonthData.depreciation || 0) !== 0) {
+            targetVal = Number(plMonthData.depreciation);
           } else if (curCatVal > 0) {
             targetVal = curCatVal;
           } else {

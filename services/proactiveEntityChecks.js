@@ -6963,3 +6963,152 @@ export function checkSheetBridgeRetainerEditsFromEntities_(clientName, sharedDat
   } catch { /* parity safe */ }
   return alerts;
 }
+
+/**
+ * Detects duplicate Confirmed parent job entries (`>= 2` copies sharing the same
+ * customer, job name, type, project code, start/end dates, and revenue) where
+ * revenue is likely being double-counted.
+ *
+ * Zero-false-positive rule:
+ *   - Skips any group where EVERY copy has >= 1 real accounting invoice ref
+ *     (non-placeholder, non-draft, non-"9999") AND those invoice refs are
+ *     pairwise disjoint across copies (e.g. separate monthly Airwallex charges).
+ */
+export function checkDuplicateConfirmedJobsFromEntities_(clientName, sharedData) {
+  const alerts = [];
+  try {
+    const bundle = sharedData?.relationalBundle;
+    if (!bundle) return alerts;
+    const confirmedJobs = Array.isArray(bundle.jobsByTab?.Confirmed) ? bundle.jobsByTab.Confirmed : [];
+    const invoicesByJobId = bundle.invoicesByJobId instanceof Map ? bundle.invoicesByJobId : new Map();
+
+    const groups = new Map();
+    for (const job of confirmedJobs) {
+      if (!job || !job.id) continue;
+      const cust = String(job.customer_name || "").trim();
+      const jName = String(job.job_name || "").trim();
+      if (!cust && !jName) continue;
+      const rev = Math.round((parseMoney_(job.revenue) || 0) * 100) / 100;
+      if (rev <= 0.01) continue;
+      const jt = String(job.job_type || "").trim();
+      const code = String(job.project_code || "").trim();
+      const startDate = parseSheetDate(job.start_date);
+      const endDate = parseSheetDate(job.end_date);
+      const startKey = startDate ? toSheetDateFormat(startDate) : String(job.start_date || "").trim().toLowerCase();
+      const endKey = endDate ? toSheetDateFormat(endDate) : String(job.end_date || "").trim().toLowerCase();
+      const sig = [
+        cust.toLowerCase(),
+        jName.toLowerCase(),
+        jt.toLowerCase(),
+        code.toLowerCase(),
+        startKey.toLowerCase(),
+        endKey.toLowerCase(),
+        rev.toFixed(2),
+      ].join("|");
+      if (!groups.has(sig)) groups.set(sig, []);
+      groups.get(sig).push({
+        job,
+        cust,
+        jName,
+        jt,
+        code,
+        rev,
+        dc: Math.round((parseMoney_(job.direct_costs) || 0) * 100) / 100,
+        startDate,
+        endDate,
+        startDisplay: startDate ? toSheetDateFormat(startDate) : String(job.start_date || "").trim(),
+        endDisplay: endDate ? toSheetDateFormat(endDate) : String(job.end_date || "").trim(),
+      });
+    }
+
+    for (const [sig, items] of groups.entries()) {
+      if (items.length < 2) continue;
+
+      const realRefsByJob = items.map(({ job }) => {
+        const invs = invoicesByJobId.get(job.id) || [];
+        const refs = new Set();
+        for (const inv of invs) {
+          const ref = String(inv?.invoice_ref || "").trim();
+          const st = String(inv?.status || "").trim();
+          if (!ref || ref === "0" || ref === "9999") continue;
+          if (isPlaceholderInvoice(ref, st) || isDraftInvoice(ref, st)) continue;
+          refs.add(ref.toUpperCase());
+        }
+        return refs;
+      });
+
+      // If every copy has at least one real accounting invoice ref and all refs are pairwise disjoint, skip
+      const allHaveReal = realRefsByJob.every((s) => s.size > 0);
+      if (allHaveReal) {
+        const seen = new Set();
+        let hasOverlap = false;
+        for (const s of realRefsByJob) {
+          for (const ref of s) {
+            if (seen.has(ref)) {
+              hasOverlap = true;
+              break;
+            }
+            seen.add(ref);
+          }
+          if (hasOverlap) break;
+        }
+        if (!hasOverlap) continue;
+      }
+
+      const first = items[0];
+      const sortedItems = [...items].sort((a, b) => (Number(a.job.sheet_row_num) || 0) - (Number(b.job.sheet_row_num) || 0));
+      const dupCount = sortedItems.length;
+      const duplicatedRev = Math.round(first.rev * (dupCount - 1) * 100) / 100;
+      const duplicatedDc = Math.round(first.dc * (dupCount - 1) * 100) / 100;
+      const periodStr = first.startDisplay && first.endDisplay
+        ? `${first.startDisplay} to ${first.endDisplay}`
+        : (first.startDisplay || first.endDisplay || "");
+      const hasSharedRef = allHaveReal;
+      const reasonText = hasSharedRef
+        ? "multiple entries reference the same invoice"
+        : "at least one entry has only placeholder, draft, or missing invoice references";
+      const rowNums = sortedItems.map((x) => Number(x.job.sheet_row_num) || 0).filter((n) => n >= 2);
+      const isRet = first.jt.toLowerCase().includes("retainer");
+      const jobIds = sortedItems.map((x) => x.job.id).sort();
+
+      alerts.push({
+        alertType: "duplicate_confirmed_job",
+        alertKey: `duplicate_confirmed_job|${clientName}|${sig}|n:${dupCount}|ids:${jobIds.join(",")}`,
+        legacyAlertKey: `duplicate_confirmed_job|${clientName}|${sig}`,
+        heading: "Duplicate confirmed job entry is double-counting revenue",
+        detail: `${first.cust} | ${first.jName}${first.code ? ` [${first.code}]` : ""} appears ${dupCount} times (${periodStr || "same dates"}, £${first.rev.toFixed(2)} ${isRet ? "per month" : "total"}) and ${reasonText}.`,
+        jobName: first.jName,
+        endClientName: first.cust,
+        projectCode: first.code,
+        confirmedRow: rowNums[0] || null,
+        jobUuid: sortedItems[0].job.id,
+        isRetainer: isRet,
+        duplicateSignature: sig,
+        duplicateCount: dupCount,
+        revenue: first.rev.toFixed(2),
+        directCosts: first.dc.toFixed(2),
+        duplicatedRevenue: duplicatedRev.toFixed(2),
+        duplicatedDirectCosts: duplicatedDc.toFixed(2),
+        metadata: {
+          jobName: first.jName,
+          endClientName: first.cust,
+          projectCode: first.code,
+          confirmedRow: rowNums[0] || null,
+          duplicateRows: rowNums,
+          duplicateJobUuids: jobIds,
+          duplicateSignature: sig,
+          duplicateCount: dupCount,
+          periodLabel: periodStr,
+          jobType: isRet ? "Retainer" : "Project",
+          isRetainer: isRet,
+          revenue: first.rev.toFixed(2),
+          directCosts: first.dc.toFixed(2),
+          duplicatedRevenue: duplicatedRev.toFixed(2),
+          duplicatedDirectCosts: duplicatedDc.toFixed(2),
+          clientName,
+        },
+      });
+    }
+  } catch { /* parity safe */ }
+  return alerts;
+}

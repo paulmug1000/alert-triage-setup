@@ -792,7 +792,7 @@ export async function commitInboundBridgeMergesDirect({
 
   if (inboundSet.has("KeyInfo") && preloadedGrids.KeyInfo?.values?.length) {
     await commitKeyInfoInboundDirect_(supabase, ctx, preloadedGrids.KeyInfo);
-    await syncRelationalJobCustomFormulasDirect_(ctx, ["Confirmed", "Pipeline"]);
+    await syncRelationalJobCustomFormulasDirect_(supabase, ctx, ["Confirmed", "Pipeline"]);
   }
 
   let recalcRes = null;

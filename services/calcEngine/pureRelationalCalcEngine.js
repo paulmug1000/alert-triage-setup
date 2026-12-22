@@ -275,7 +275,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 5;
+export const DAG_VECTORS_VERSION = 6;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -610,18 +610,22 @@ function extractOutgoingsExtraMeta_(
   const resolveItemMonthVal = (it, m, colKey) => {
     const ym = fyCalendar?.months?.[m]?.ym || "";
     const ymMap = it?.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" ? it.monthly_ym_amounts : null;
+    const ymFormula =
+      (ym && (it?.field_formulas?.[`ym:${ym}`] || it?.field_formulas?.[ym])) ||
+      (colKey && it?.custom_formulas?.[colKey]) ||
+      (ym && ymMap && typeof ymMap[ym] === "string" && ymMap[ym].trim().startsWith("=") ? ymMap[ym].trim() : "");
+    if (typeof ymFormula === "string" && ymFormula.startsWith("=")) {
+      const evaluated = evalSafeArithmeticFormula_(ymFormula);
+      if (evaluated !== null) return evaluated;
+    }
     if (ym && ymMap && Object.prototype.hasOwnProperty.call(ymMap, ym)) {
       const v = ymMap[ym];
-      if (v !== "" && v !== null && v !== undefined) return toNumOrZero(v);
+      if (v === "" || v === null || v === undefined) return 0;
+      return toNumOrZero(v);
     }
     if (colKey && it?.monthly_amounts && typeof it.monthly_amounts === "object" && Object.prototype.hasOwnProperty.call(it.monthly_amounts, colKey)) {
       const v = it.monthly_amounts[colKey];
       if (v !== "" && v !== null && v !== undefined) return toNumOrZero(v);
-    }
-    const fStr = (ym && it?.field_formulas?.[`ym:${ym}`]) || (colKey && it?.custom_formulas?.[colKey]) || "";
-    if (typeof fStr === "string" && fStr.startsWith("=")) {
-      const evaluated = evalSafeArithmeticFormula_(fStr);
-      if (evaluated !== null) return evaluated;
     }
     return 0;
   };
@@ -5766,8 +5770,8 @@ export async function computePipelineBridge3SlotAdjustedGrids({
       }
       for (let fy = 0; fy < 3; fy++) {
         const col0 = gpTotCols[fy];
-        const legFy = resSheetLegacy.gpByPlResult?.fyTotals?.[rKey]?.[winFyOffset + fy];
-        const curFy = resCur.gpByPlResult?.fyTotals?.[rKey]?.[winFyOffset + fy];
+        const legFy = resSheetLegacy.gpByPlResult?.fyTotals?.[winFyOffset + fy]?.[rKey];
+        const curFy = resCur.gpByPlResult?.fyTotals?.[winFyOffset + fy]?.[rKey];
         if (legFy !== curFy && Math.abs(toNumOrZero(legFy) - toNumOrZero(curFy)) > 1e-12) {
           gpByPlValuesGrid[r0][col0] = legFy;
           adjustedCellsCount++;

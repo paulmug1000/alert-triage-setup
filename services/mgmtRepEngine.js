@@ -2058,13 +2058,27 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     setCell(371, 29, mHeader); // Col AC (29)
     for (let c = 1; c <= 5; c++) setCell(370, c, "");
 
-    // Build VLOOKUP map from Budget!A149:BO253 (+ overflow unpinned expense rows)
+    // Build VLOOKUP map from Budget!A149:BO253 (+ overflow unpinned expense rows), using active FY label col when budPerFy is true
+    const budPerFyActive = Boolean(
+      getCell(budgetGrid, 57, 21) ||
+      getCell(budgetGrid, 57, 36) ||
+      getCell(budgetGrid, 57, 68) ||
+      (budgetGrid?.[147]?.[20]) ||
+      (budgetGrid?.[147]?.[35]) ||
+      (budgetGrid?.[147]?.[67])
+    );
+    const budLabelCol1 = budPerFyActive ? (G2 >= 37 && G2 <= 48 ? 36 : G2 >= 22 && G2 <= 33 ? 21 : 1) : 1;
     const budgetByCatLower = new Map();
     const budScanRows = [];
     for (let r1 = 149; r1 <= 253; r1++) budScanRows.push(r1);
     for (const r1 of budOverflowExpenseRows1) budScanRows.push(r1);
     for (const r1 of budScanRows) {
-      const bCat = String(getCell(budgetGrid, r1, 1) || getCell(budgetUnfmt, r1, 1) || "").trim();
+      const bCat = String(
+        getCell(budgetGrid, r1, budLabelCol1) ||
+        getCell(budgetUnfmt, r1, budLabelCol1) ||
+        (budLabelCol1 !== 1 ? (getCell(budgetGrid, r1, 1) || getCell(budgetUnfmt, r1, 1)) : "") ||
+        ""
+      ).trim();
       if (!bCat) continue;
       const key = bCat.toLowerCase();
       if (!budgetByCatLower.has(key)) {
@@ -2850,10 +2864,11 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     const sortedClients = [...clientFyData.values()].sort((a, b) => a.name.localeCompare(b.name));
     const targetM = Math.max(0, Math.min(11, K2));
 
-    // 1. Month Client Breakdown (A1450:E1650): filter clients where totalMonth[targetM] > 0
+    // 1. Month Client Breakdown (A1450:E1650): include net-negative credit-note clients so rows sum to TOTAL
     const monthActiveClients = sortedClients.filter((c) => {
-      const totMth = c.confProj[targetM] + c.confRet[targetM] + c.pipeProj[targetM] + c.pipeRet[targetM];
-      return totMth > 0;
+      const confMth = c.confProj[targetM] + c.confRet[targetM];
+      const totMth = confMth + c.pipeProj[targetM] + c.pipeRet[targetM];
+      return Math.abs(confMth) > 0.005 || totMth > 0.005;
     });
 
     let mthProjTotal = 0;
@@ -2890,10 +2905,12 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       }
     }
 
-    // 2. YTD Client Breakdown (G1450:K1650) & Stacked Column (A1679:M1705): filter clients where yrConfTotal > 0
+    // 2. YTD Client Breakdown (G1450:K1650) & Stacked Column (A1679:M1705): include net-negative credit-note clients
     const ytdActiveClients = sortedClients.filter((c) => {
+      let ytdConf = 0;
+      for (let m = 0; m <= targetM; m++) ytdConf += c.confProj[m] + c.confRet[m];
       const yrConf = c.confProj.reduce((a, b) => a + b, 0) + c.confRet.reduce((a, b) => a + b, 0);
-      return yrConf > 0;
+      return Math.abs(ytdConf) > 0.005 || Math.abs(yrConf) > 0.005;
     });
 
     let ytdProjTotal = 0;
@@ -3124,9 +3141,9 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(rawStartRow1, 14, "TOTAL");
       setCell(filter12HeaderRow1, 14, "TOTAL");
 
-      // 2. Populate raw 41 rows (placing "No lead source captured" in the last blank — or zero-total — slot if > 0)
+      // 2. Populate raw 41 rows (placing "No lead source captured" in the last blank — or zero-total — slot if non-zero)
       const rawTableRows = [...sourceRows];
-      if (noLeadSourceRow.total12 > 0) {
+      if (Math.abs(noLeadSourceRow.total12) > 0.005 || noLeadSourceRow.values12.some((v) => Math.abs(v) > 0.005)) {
         let placedNoLead = false;
         const capIdx = Math.min(40, rawTableRows.length - 1);
         for (let i = capIdx; i >= 0; i--) {
@@ -3169,7 +3186,7 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(rawTotRow1, 14, grandTotal12);
 
       // 3. Populate filtered 12m table (rows filter12HeaderRow1 + 1 .. + 41, total at + 42)
-      const active12 = allSourceRows.filter((sr) => sr.shortLabel && sr.total12 > 0).slice(0, 41);
+      const active12 = allSourceRows.filter((sr) => sr.shortLabel && Math.abs(sr.total12) > 0.005).slice(0, 41);
       for (let i = 0; i < 41; i++) {
         const r1 = filter12HeaderRow1 + 1 + i;
         if (i < active12.length) {
@@ -3194,9 +3211,9 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(subFilterHeaderRow1, 17, monthBounds[11].label);
       setCell(subFilterHeaderRow1, 18, "TOTAL");
 
-      const active6 = allSourceRows.filter((sr) => sr.shortLabel && sr.total6 > 0).slice(0, 41);
-      const active3 = allSourceRows.filter((sr) => sr.shortLabel && sr.total3 > 0).slice(0, 41);
-      const active1 = allSourceRows.filter((sr) => sr.shortLabel && sr.total1 > 0).slice(0, 41);
+      const active6 = allSourceRows.filter((sr) => sr.shortLabel && Math.abs(sr.total6) > 0.005).slice(0, 41);
+      const active3 = allSourceRows.filter((sr) => sr.shortLabel && Math.abs(sr.total3) > 0.005).slice(0, 41);
+      const active1 = allSourceRows.filter((sr) => sr.shortLabel && Math.abs(sr.total1) > 0.005).slice(0, 41);
 
       for (let i = 0; i < 41; i++) {
         const r1 = subFilterHeaderRow1 + 1 + i;

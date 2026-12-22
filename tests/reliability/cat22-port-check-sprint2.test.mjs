@@ -583,9 +583,10 @@ test("Cat22.13 (B1-H5): extractDashboardRevenueDataFromRelationalJobs inherits c
     new Date(2026, 0, 15),
     { jobsBundle, clientKeyInfoGrid }
   );
-  // Expect 2000 total across 4x500 invoices (overflow child row off=2 also inherits PeriodClient / PeriodRetainer)
+  // Under v5 multi-slot retainer recognition, all 4 invoices across span=2 rows (600 + 1400)
+  // aggregate onto period base row off=1 with PeriodClient / PeriodRetainer (no split overflow row)
   const matched = (revRes.dashboardData || []).filter((r) => r[0] === "PeriodClient");
-  assert.ok(matched.length >= 2, "Both child & overflow rows must resolve PeriodClient instead of empty key");
+  assert.equal(matched.length, 1, "Multi-slot retainer period must emit a single consolidated PeriodClient row");
   const totalSales = matched.reduce((s, r) => s + (Number(r[3]) || 0), 0);
   assert.equal(totalSales, 2000);
 });

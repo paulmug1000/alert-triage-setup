@@ -735,15 +735,47 @@ export function auditAllOutgoingsGapsOnRepo(
             for (const ex of slotExps) {
               const cls = classifyExpenseEntityTier(ex);
               if (cls.isAuto) manualExps.push(ex);
-              else if (cls.amt > 0) realFilled += cls.amt;
+              else realFilled += cls.amt;
             }
-            const periodInv = invs.find((i) => (Number(i.row_offset) || 0) === off && (Number(i.slot_index) || 0) === 0);
-            const parsedInvSend = periodInv ? parseDateAnyLocal_(periodInv.send_date) : null;
+            const effectiveFilled = Math.max(0, realFilled);
+            const periodInvsAll = invs.filter((i) => (Number(i.row_offset) || 0) === off);
+            let periodNetInv = 0;
+            let periodPosInv = 0;
+            let earliestPosSend = null;
+            let earliestAnySend = null;
+            for (const invItem of periodInvsAll) {
+              if (!invItem) continue;
+              const clsInv = classifyInvoiceEntityTier(invItem, isConfTab);
+              if (clsInv.isEmpty) continue;
+              const netAmt = parseMoneyLocal_(invItem.amount) - parseMoneyLocal_(invItem.of_which_recharged);
+              periodNetInv += netAmt;
+              if (netAmt > 0) periodPosInv += netAmt;
+              const sd = parseDateAnyLocal_(invItem.send_date);
+              if (sd && !Number.isNaN(sd.getTime())) {
+                if (netAmt > 0 && (!earliestPosSend || sd.getTime() < earliestPosSend.getTime())) earliestPosSend = sd;
+                if (!earliestAnySend || sd.getTime() < earliestAnySend.getTime()) earliestAnySend = sd;
+              }
+            }
+            const periodInv = periodInvsAll.find((i) => (Number(i.slot_index) || 0) === 0) || periodInvsAll[0] || null;
+            const parsedInvSend = earliestPosSend || earliestAnySend;
             let rowInterval = 1;
             const nextOff = targetOffsets[tIdx + 1];
             if (nextOff !== undefined && parsedInvSend && !Number.isNaN(parsedInvSend.getTime())) {
-              const nextInv = invs.find((i) => (Number(i.row_offset) || 0) === nextOff && (Number(i.slot_index) || 0) === 0);
-              const d2 = nextInv ? parseDateAnyLocal_(nextInv.send_date) : null;
+              const nextInvsAll = invs.filter((i) => (Number(i.row_offset) || 0) === nextOff);
+              let nextPosSend = null;
+              let nextAnySend = null;
+              for (const nInv of nextInvsAll) {
+                if (!nInv) continue;
+                const clsN = classifyInvoiceEntityTier(nInv, isConfTab);
+                if (clsN.isEmpty) continue;
+                const nNet = parseMoneyLocal_(nInv.amount) - parseMoneyLocal_(nInv.of_which_recharged);
+                const sd2 = parseDateAnyLocal_(nInv.send_date);
+                if (sd2 && !Number.isNaN(sd2.getTime())) {
+                  if (nNet > 0 && (!nextPosSend || sd2.getTime() < nextPosSend.getTime())) nextPosSend = sd2;
+                  if (!nextAnySend || sd2.getTime() < nextAnySend.getTime()) nextAnySend = sd2;
+                }
+              }
+              const d2 = nextPosSend || nextAnySend;
               if (d2 && !Number.isNaN(d2.getTime())) {
                 const diffM = (d2.getFullYear() - parsedInvSend.getFullYear()) * 12 + (d2.getMonth() - parsedInvSend.getMonth());
                 if (diffM > 0) rowInterval = diffM;
@@ -753,7 +785,7 @@ export function auditAllOutgoingsGapsOnRepo(
             const hasActivePeriodInv =
               off === 0
                 ? true
-                : Boolean(periodInv && parseMoneyLocal_(periodInv.amount) > 0);
+                : (periodPosInv > 0.005 || Math.abs(periodNetInv) > 0.005);
             const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
               baseMonthlyDirectCosts: rawBudget,
               rowInterval,
@@ -765,7 +797,7 @@ export function auditAllOutgoingsGapsOnRepo(
               periodYm: periodRec?.period_ym || "",
             });
             const periodTargetCost = periodTarget.targetDirectCosts;
-            const gapNeeded = hasDates ? periodTargetCost - realFilled : 0;
+            const gapNeeded = hasDates ? periodTargetCost - effectiveFilled : 0;
             const periodNonAutos = slotExps.filter((e) => !classifyExpenseEntityTier(e).isAuto);
             const inferredVat = inferRetainerDirectCostVatOverride({
               periodExpenses: periodNonAutos,
@@ -934,11 +966,12 @@ export function auditAllOutgoingsGapsOnRepo(
           if (cls.isAuto) autoExps.push(ex);
           else {
             nonAutoExps.push(ex);
-            if (cls.amt > 0) totalExpensed += cls.amt;
+            totalExpensed += cls.amt;
             const sd = parseDateAnyLocal_(ex.received_date);
             if (sd && (!latestRealDate || sd.getTime() > latestRealDate.getTime())) latestRealDate = sd;
           }
         }
+        totalExpensed = Math.max(0, totalExpensed);
 
         if (isVarRet && isConfTab && totalExpensed > parentDirectCost + 0.01) {
           const hasDcFormula =
@@ -2241,7 +2274,7 @@ export function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDat
   let absorbedSet = new Set();
   const absorbedCommList = [];
 
-  if (appData.id) {
+  if (appData.id && incomingAmt > 0) {
     if (commPlaceholders.length === 0) {
       for (const p of otherPlaceholders) absorbedSet.add(p.idx);
     } else {

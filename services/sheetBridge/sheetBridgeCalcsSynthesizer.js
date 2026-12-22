@@ -503,9 +503,9 @@ export function synthesizeJobCalcsGrid({
     const hrBaseRev = isPipeline ? etNum * pipeMult : etNum;
     const childHasAp = !isPipeline && jtLower === "" && Number(esMonths) > 0;
     const hp = isRetainer || childHasAp ? hpBaseInc : 0;
-    const hq = !isRetainer ? hpBaseInc : 0;
+    const hq = !isRetainer && !childHasAp ? hpBaseInc : 0;
     const hr = isRetainer || childHasAp ? hrBaseRev : 0;
-    const hs = !isRetainer ? hrBaseRev : 0;
+    const hs = !isRetainer && !childHasAp ? hrBaseRev : 0;
     row[223] = hp;
     row[224] = hq;
     row[225] = hr;

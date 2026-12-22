@@ -100,6 +100,7 @@ import {
   resolveFixedRetainerChildSchedule_,
   checkRetainerScheduleAnomaliesFromEntities_,
   checkSheetBridgeRetainerEditsFromEntities_,
+  checkDuplicateConfirmedJobsFromEntities_,
 } from "./proactiveEntityChecks.js";
 
 function extractSheetRowInvoiceSlotsForFx_(row) {
@@ -2143,6 +2144,13 @@ export async function checkRetainerScheduleAnomalies_(clientName, masterSheetId,
 export async function checkSheetBridgeRetainerEdits_(clientName, masterSheetId, sharedData) {
   if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
     return checkSheetBridgeRetainerEditsFromEntities_(clientName, sharedData);
+  }
+  return [];
+}
+
+export async function checkDuplicateConfirmedJobs_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle) {
+    return checkDuplicateConfirmedJobsFromEntities_(clientName, sharedData);
   }
   return [];
 }
@@ -7660,6 +7668,7 @@ const REVALIDATABLE_JOB_PROACTIVE_TYPES = new Set([
   "job_structure_error",
   "retainer_schedule_anomaly",
   "sheet_bridge_retainer_edit",
+  "duplicate_confirmed_job",
 ]);
 
 /**
@@ -7703,7 +7712,7 @@ export async function handleRevalidateProactiveAlert(sheets, {
     includeJobs: true,
     includeInputs: false,
     includeFinancials: false,
-    includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit",
+    includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit" || alertType === "duplicate_confirmed_job",
     includePl: false,
   });
   const sharedData = buildRelationalSharedDataFromBundle(bundle, {});
@@ -7741,6 +7750,8 @@ export async function handleRevalidateProactiveAlert(sheets, {
     freshAlerts = await checkRetainerScheduleAnomalies_(effClientName, effMasterSheetId, sharedData);
   } else if (alertType === "sheet_bridge_retainer_edit") {
     freshAlerts = await checkSheetBridgeRetainerEdits_(effClientName, effMasterSheetId, sharedData);
+  } else if (alertType === "duplicate_confirmed_job") {
+    freshAlerts = await checkDuplicateConfirmedJobs_(effClientName, effMasterSheetId, sharedData);
   }
 
   const cleanStableKey = String(stableJobKey || "").trim();

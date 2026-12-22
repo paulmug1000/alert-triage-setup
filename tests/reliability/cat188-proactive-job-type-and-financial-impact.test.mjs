@@ -674,6 +674,6 @@ test("Cat188.6: Static wiring checks for UI views, helper purity, and SYSTEM_VER
     const jobTypeCount = (src.match(/resolveProactiveJobTypeLabel\(alert\)/g) || []).length;
     assert.ok(jobTypeCount >= 5, `${viewPath}: expected >=5 resolveProactiveJobTypeLabel renders, got ${jobTypeCount}`);
     const impactNoteCount = (src.match(/<ProactiveFinancialImpactNote alert=\{alert\} \/>/g) || []).length;
-    assert.equal(impactNoteCount, 11, `${viewPath}: expected 11 ProactiveFinancialImpactNote renders, got ${impactNoteCount}`);
+    assert.equal(impactNoteCount, 12, `${viewPath}: expected 12 ProactiveFinancialImpactNote renders, got ${impactNoteCount}`);
   }
 });

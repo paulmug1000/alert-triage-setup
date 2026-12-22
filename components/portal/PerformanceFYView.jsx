@@ -36,7 +36,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, formatFyParam, findFyIndexByParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
-import { useIsMobileViewport, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { useIsMobileViewport, useMobileMatrixColSizes, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 export default function PerformanceFYView({
@@ -205,6 +205,10 @@ export default function PerformanceFYView({
   const quartersScrollRef = useRef(null);
   const halvesScrollRef = useRef(null);
   const isSyncingScrollRef = useRef(false);
+  const mobileCols = useMobileMatrixColSizes(tableScrollRef, isMobileLabels, {
+    baseStickyW: 136,
+    visibleCols: 3,
+  });
 
   const syncHorizontalScroll = (sourceRef) => {
     if (isSyncingScrollRef.current || !sourceRef?.current) return;
@@ -219,18 +223,31 @@ export default function PerformanceFYView({
   };
 
   useEffect(() => {
-    if (!isMobileViewport) return;
+    if (!isMobileLabels) return;
     const hdrMonths = activeYear?.headerMonths || [];
     const statuses = activeYear?.statusValues || activeYear?.monthStatuses || [];
     if (hdrMonths.length === 0) return;
+    const colW = mobileCols.monthColW || 0;
+    if (colW <= 0) return;
     const targetIdx = findAutoScrollMonthIndex(hdrMonths, statuses);
-    const targetLeft = targetIdx > 0 ? targetIdx * 76 : 0;
-    isSyncingScrollRef.current = true;
-    [tableScrollRef, chartScrollRef, quartersScrollRef, halvesScrollRef].forEach((ref) => {
-      if (ref.current) ref.current.scrollLeft = targetLeft;
-    });
-    isSyncingScrollRef.current = false;
-  }, [isMobileViewport, clientName, activeYearIdx, activeYear?.headerMonths, activeYear?.statusValues, activeYear?.monthStatuses]);
+    const applyScroll = () => {
+      const targetLeft = targetIdx > 0 ? targetIdx * colW : 0;
+      isSyncingScrollRef.current = true;
+      [tableScrollRef, chartScrollRef, quartersScrollRef, halvesScrollRef].forEach((ref) => {
+        if (ref.current) ref.current.scrollLeft = targetLeft;
+      });
+      isSyncingScrollRef.current = false;
+    };
+    applyScroll();
+    const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(applyScroll)
+      : null;
+    return () => {
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isMobileLabels, mobileCols.monthColW, clientName, activeYearIdx, activeYear?.headerMonths, activeYear?.statusValues, activeYear?.monthStatuses]);
 
   if (error && !data) {
     return <PortalErrorCard title="Unable to load performance data" error={error} onRetry={onRefresh} />;
@@ -1359,6 +1376,7 @@ export default function PerformanceFYView({
                     {periods.map((p) => (
                       <th
                         key={p.key}
+                        className="fy-period-th"
                         colSpan={p.span}
                         style={{
                           padding: "8px 10px",
@@ -1367,6 +1385,7 @@ export default function PerformanceFYView({
                           fontSize: "11.5px",
                           borderLeft: "1px solid rgba(255, 255, 255, 0.18)",
                           whiteSpace: "nowrap",
+                          "--period-span": p.span,
                         }}
                       >
                         <span>{p.label}</span>
@@ -1388,6 +1407,7 @@ export default function PerformanceFYView({
 
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "10.5px" }}>
                     <td
+                      className="fy-col-first"
                       style={{
                         padding: "5px 10px",
                         position: "sticky",
@@ -1425,6 +1445,7 @@ export default function PerformanceFYView({
                       return (
                         <tr key={def.key} style={{ height: `${def.height || 10}px`, lineHeight: 0 }}>
                           <td
+                            className="fy-col-first"
                             style={{
                               padding: 0,
                               background: "#ffffff",
@@ -1712,6 +1733,10 @@ export default function PerformanceFYView({
         gap: "1.25rem",
         width: "100%",
         fontFamily: "var(--font-pulse-sans)",
+        "--fy-sticky-w": `${mobileCols.stickyW || 136}px`,
+        "--fy-month-w": `${mobileCols.monthColW || 76}px`,
+        "--fy-total-w": `${mobileCols.totalColW || 76}px`,
+        "--fy-month-count": (activeYear?.headerMonths || []).length || 12,
       }}
     >
       {/* Deep Dive Popover */}
@@ -2006,6 +2031,7 @@ export default function PerformanceFYView({
                 {activeYear.headerMonths?.map((m, idx) => (
                   <th
                     key={idx}
+                    className="fy-col-month"
                     style={{
                       padding: "7px 4px",
                       textAlign: "right",
@@ -2018,6 +2044,7 @@ export default function PerformanceFYView({
                   </th>
                 ))}
                 <th
+                  className="fy-col-total"
                   style={{
                     padding: "7px 10px",
                     textAlign: "right",
@@ -2035,6 +2062,7 @@ export default function PerformanceFYView({
               {/* Row 2: Status row (Actual vs Forecast) - Distinct Shading for Actuals vs Forecast */}
               <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "10.5px" }}>
                 <td
+                  className="fy-col-first"
                   style={{
                     padding: "4px 10px",
                     position: "sticky",
@@ -2116,6 +2144,7 @@ export default function PerformanceFYView({
                   return (
                     <tr key={rIdx} style={{ height: `${spacerHeight}px`, lineHeight: 0 }}>
                       <td
+                        className="fy-col-first"
                         style={{
                           padding: 0,
                           background: "#ffffff",
@@ -2614,7 +2643,7 @@ export default function PerformanceFYView({
                 return (
                   <>
                     <tr key="bop_spacer" style={{ height: "14px", lineHeight: 0 }}>
-                      <td style={{ padding: 0, background: "#ffffff", position: "sticky", left: 0, zIndex: 2, border: "none" }} />
+                      <td className="fy-col-first" style={{ padding: 0, background: "#ffffff", position: "sticky", left: 0, zIndex: 2, border: "none" }} />
                       {fyHdrMonths.map((_, mIdx) => {
                         const isAct = String(fyStatuses[mIdx] || "").trim().toLowerCase() === "actual";
                         return <td key={mIdx} style={{ padding: 0, background: isAct ? "#f4f7fa" : "#ffffff", border: "none" }} />;
@@ -2742,6 +2771,9 @@ export default function PerformanceFYView({
         layout="fy"
         scrollRef={chartScrollRef}
         onScroll={() => syncHorizontalScroll(chartScrollRef)}
+        mobileStickyW={isMobileLabels ? mobileCols.stickyW : 0}
+        mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}
+        mobileTotalColW={isMobileLabels ? mobileCols.totalColW : 0}
       />
 
       {hasFull12Months && summaryRowDefs.length > 0 && (
@@ -2783,38 +2815,61 @@ export default function PerformanceFYView({
             line-height: 1.25 !important;
           }
           .fy-main-table {
-            width: max-content !important;
-            min-width: 0 !important;
+            width: calc(var(--fy-sticky-w, 136px) + var(--fy-month-count, 12) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            min-width: calc(var(--fy-sticky-w, 136px) + var(--fy-month-count, 12) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            max-width: calc(var(--fy-sticky-w, 136px) + var(--fy-month-count, 12) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
           }
           .fy-col-first,
           :global(.fy-col-first) {
-            width: 136px !important;
-            min-width: 136px !important;
-            max-width: 136px !important;
+            width: var(--fy-sticky-w, 136px) !important;
+            min-width: var(--fy-sticky-w, 136px) !important;
+            max-width: var(--fy-sticky-w, 136px) !important;
             white-space: normal !important;
             line-height: 1.2 !important;
             overflow: visible !important;
             text-overflow: clip !important;
           }
           .fy-col-month {
-            width: 76px !important;
-            min-width: 76px !important;
-            max-width: 76px !important;
+            width: var(--fy-month-w, 76px) !important;
+            min-width: var(--fy-month-w, 76px) !important;
+            max-width: var(--fy-month-w, 76px) !important;
           }
           .fy-col-total {
-            width: 88px !important;
-            min-width: 88px !important;
-            max-width: 88px !important;
+            width: var(--fy-total-w, 76px) !important;
+            min-width: var(--fy-total-w, 76px) !important;
+            max-width: var(--fy-total-w, 76px) !important;
+          }
+          .fy-quarters-scroll-wrapper,
+          .fy-halves-scroll-wrapper {
+            background: #ffffff !important;
+            border: 1px solid #e2e8f0 !important;
+            border-radius: 8px !important;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+            width: 100% !important;
+            -webkit-overflow-scrolling: touch;
           }
           .fy-period-outer {
             min-width: 0 !important;
-            width: max-content !important;
+            width: calc(var(--fy-sticky-w, 136px) + 12 * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            background: #f8fafc !important;
           }
           .fy-period-card {
-            width: max-content !important;
+            width: calc(var(--fy-sticky-w, 136px) + 12 * var(--fy-month-w, 76px)) !important;
+            overflow: visible !important;
+            border: none !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
           }
           .fy-period-summary-table {
-            width: max-content !important;
+            width: calc(var(--fy-sticky-w, 136px) + 12 * var(--fy-month-w, 76px)) !important;
+            min-width: calc(var(--fy-sticky-w, 136px) + 12 * var(--fy-month-w, 76px)) !important;
+            max-width: calc(var(--fy-sticky-w, 136px) + 12 * var(--fy-month-w, 76px)) !important;
+            border-right: 1px solid #e2e8f0 !important;
+          }
+          .fy-period-th {
+            width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
+            min-width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
+            max-width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

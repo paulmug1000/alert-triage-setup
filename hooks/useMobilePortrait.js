@@ -139,3 +139,92 @@ export function formatConciseMobileFinLabel(label) {
   if (lower === "dividends as salary (non-deductible)") return "Dividends as salary";
   return raw;
 }
+
+/**
+ * Pure helper computing exact integer pixel column widths for mobile portrait matrices
+ * so `stickyW + visibleCols * monthColW === containerWidth` identically across phone widths.
+ */
+export function computeMobileMatrixColSizes(
+  containerWidth,
+  { baseStickyW = 136, visibleCols = 3, minColW = 68 } = {}
+) {
+  const cw = Math.floor(Number(containerWidth) || 0);
+  if (cw <= 0) {
+    return { stickyW: baseStickyW, monthColW: 76, totalColW: 76, containerW: 0 };
+  }
+  const cols = Math.max(1, Math.floor(Number(visibleCols) || 3));
+  const monthColW = Math.max(minColW, Math.floor((cw - baseStickyW) / cols));
+  const rem = cw - cols * monthColW;
+  const stickyW = rem >= 118 ? rem : baseStickyW;
+  const totalColW = monthColW;
+  return { stickyW, monthColW, totalColW, containerW: cw };
+}
+
+/**
+ * Measures the horizontal scroll container's clientWidth on mobile portrait via ResizeObserver
+ * and returns exact integer column widths (zeros when disabled / desktop).
+ */
+export function useMobileMatrixColSizes(
+  containerRef,
+  enabled,
+  { baseStickyW = 136, visibleCols = 3, minColW = 68, childSelector = null } = {}
+) {
+  const [sizes, setSizes] = useState({ stickyW: 0, monthColW: 0, totalColW: 0, containerW: 0 });
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") {
+      setSizes((prev) =>
+        prev.stickyW === 0 && prev.monthColW === 0 && prev.totalColW === 0 && prev.containerW === 0
+          ? prev
+          : { stickyW: 0, monthColW: 0, totalColW: 0, containerW: 0 }
+      );
+      return undefined;
+    }
+
+    const resolveEl = () => {
+      const root = containerRef?.current;
+      if (!root) return null;
+      return childSelector ? root.querySelector(childSelector) : root;
+    };
+
+    const measure = () => {
+      const el = resolveEl();
+      if (!el) return;
+      const cw = Math.floor(el.clientWidth || 0);
+      if (cw <= 0) return;
+      const next = computeMobileMatrixColSizes(cw, { baseStickyW, visibleCols, minColW });
+      setSizes((prev) =>
+        prev.stickyW === next.stickyW &&
+        prev.monthColW === next.monthColW &&
+        prev.totalColW === next.totalColW &&
+        prev.containerW === next.containerW
+          ? prev
+          : next
+      );
+    };
+
+    measure();
+    const rafId = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(measure) : null;
+
+    let ro = null;
+    const targetEl = resolveEl();
+    if (typeof ResizeObserver !== "undefined" && targetEl) {
+      ro = new ResizeObserver(measure);
+      ro.observe(targetEl);
+    } else if (typeof ResizeObserver !== "undefined" && containerRef?.current) {
+      ro = new ResizeObserver(measure);
+      ro.observe(containerRef.current);
+    }
+    window.addEventListener("resize", measure);
+
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [containerRef, enabled, baseStickyW, visibleCols, minColW, childSelector]);
+
+  return sizes;
+}

@@ -104,7 +104,7 @@ import {
   normalizeTxnCatKey,
 } from "../../utils/outgoingFyVisibilityHelpers";
 import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
-import { useIsMobileViewport, findAutoScrollMonthIndex } from "../../hooks/useMobilePortrait";
+import { useIsMobileViewport, useMobileMatrixColSizes, findAutoScrollMonthIndex } from "../../hooks/useMobilePortrait";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -399,6 +399,12 @@ export default function PortalOutgoingsView({
   const [mobileManageOpen, setMobileManageOpen] = useState(false);
   const isPortalSurface = !embedded && surface !== "pma";
   const isMobileViewport = useIsMobileViewport(768);
+  const isMobileMatrix = useIsMobileViewport(640);
+  const mobileCols = useMobileMatrixColSizes(quickSumScopeRef, isPortalSurface && isMobileMatrix, {
+    baseStickyW: 140,
+    visibleCols: 3,
+    childSelector: '[data-portal-scroll-wrap="true"]',
+  });
   const [addContractorDefaultCategory, setAddContractorDefaultCategory] = useState("");
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
@@ -2993,18 +2999,31 @@ export default function PortalOutgoingsView({
     category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
 
   useEffect(() => {
-    if (!isPortalSurface || !isMobileViewport || !quickSumScopeRef.current) return;
+    if (!isPortalSurface || !isMobileMatrix || !quickSumScopeRef.current) return;
     if (!Array.isArray(monthHeaders) || monthHeaders.length === 0) return;
     if (category === "contractors" && effectiveContractorsSubMode === "jobs") return;
+    const colW = mobileCols.monthColW || 0;
+    if (colW <= 0) return;
     const recArr = outgoingsData?.reconciledMonths?.[selectedYear] || [];
     const statuses = monthHeaders.map((_, idx) => (recArr[idx] ? "Actual" : "Forecast"));
     const targetIdx = findAutoScrollMonthIndex(monthHeaders, statuses);
-    const targetLeft = targetIdx > 0 ? targetIdx * 74 : 0;
-    const wraps = quickSumScopeRef.current.querySelectorAll('[data-portal-scroll-wrap="true"]');
-    wraps.forEach((el) => {
-      el.scrollLeft = targetLeft;
-    });
-  }, [isPortalSurface, isMobileViewport, clientId, category, selectedYear, effectiveContractorsSubMode, monthHeaders, outgoingsData?.reconciledMonths]);
+    const applyScroll = () => {
+      const targetLeft = targetIdx > 0 ? targetIdx * colW : 0;
+      const wraps = quickSumScopeRef.current?.querySelectorAll('[data-portal-scroll-wrap="true"]') || [];
+      wraps.forEach((el) => {
+        el.scrollLeft = targetLeft;
+      });
+    };
+    applyScroll();
+    const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(applyScroll)
+      : null;
+    return () => {
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isPortalSurface, isMobileMatrix, mobileCols.monthColW, clientId, category, selectedYear, effectiveContractorsSubMode, monthHeaders, outgoingsData?.reconciledMonths]);
 
   const availableContractorMonthsForModal = useMemo(() => {
     if (category !== "contractors" || !outgoingsData) return [];
@@ -4143,7 +4162,7 @@ export default function PortalOutgoingsView({
                         }}
                         title={item.name}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0, opacity: isUnusedRow ? 0.85 : 1 }}>
+                        <div className="outgoings-item-row-inner" style={{ display: "flex", alignItems: "center", gap: "6px", paddingLeft: isGroupedContractors ? "8px" : 0, opacity: isUnusedRow ? 0.85 : 1 }}>
                           {category === "contractors" && !isReadOnly && !isEditing && itemUuid && (
                             <span
                               data-testid={`portal-contractor-grip-${itemUuid}`}
@@ -4197,6 +4216,7 @@ export default function PortalOutgoingsView({
                           )}
                           {category === "contractors" && !isReadOnly ? (
                             <span
+                              className="outgoings-item-name"
                               onClick={openEditContractor}
                               style={{
                                 cursor: "pointer",
@@ -4214,6 +4234,7 @@ export default function PortalOutgoingsView({
                             </span>
                           ) : category === "expenses" && !isReadOnly && !item.isSystemRow && !item._isReadOnlyCommissionRow ? (
                             <span
+                              className="outgoings-item-name"
                               onClick={() => setEditingExpenseCategory(item)}
                               style={{
                                 cursor: "pointer",
@@ -4230,7 +4251,7 @@ export default function PortalOutgoingsView({
                               {item.name}
                             </span>
                           ) : (
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
+                            <span className="outgoings-item-name" style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
                           )}
                           {category === "expenses" && !isEditing && !item._commissionBadgeLabel && (() => {
                             const cashBadge = getExpenseCashTimingBadge(item);
@@ -5813,7 +5834,7 @@ export default function PortalOutgoingsView({
                                   title={isCollapsed ? "Expand category" : "Collapse category"}
                                 >
                                   <span style={{ fontSize: "10px", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
-                                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
+                                  <span className="contractor-cat-title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
                                   <span
                                     style={{
                                       background: "#dbeafe",
@@ -5832,6 +5853,7 @@ export default function PortalOutgoingsView({
                               {!isReadOnly && !grp.isUncategorised && (
                                 <button
                                   type="button"
+                                  className="contractor-cat-inline-add-btn"
                                   onClick={() => {
                                     setAddContractorDefaultCategory(grp.name);
                                     setShowAddContractorModal(true);
@@ -6604,7 +6626,21 @@ export default function PortalOutgoingsView({
     <div
       ref={quickSumScopeRef}
       className={isPortalSurface ? "is-portal-outgoings" : undefined}
-      style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "1rem",
+        width: "100%",
+        fontFamily: "var(--font-pulse-sans)",
+        ...(isPortalSurface
+          ? {
+              "--out-sticky-w": `${mobileCols.stickyW || 140}px`,
+              "--out-month-w": `${mobileCols.monthColW || 74}px`,
+              "--out-total-w": `${mobileCols.totalColW || 74}px`,
+              "--out-month-count": Math.max(1, (monthHeaders || []).length || 12),
+            }
+          : {}),
+      }}
     >
       {/* Deep Dive Popover for Expenses (only when not in edit mode) */}
       {category === "expenses" && !isEditing && (
@@ -7245,13 +7281,13 @@ export default function PortalOutgoingsView({
                               display: "inline-flex",
                               alignItems: "center",
                               gap: "4px",
-                              background: "#0047AB",
-                              border: "none",
-                              color: "#ffffff",
+                              background: "#ffffff",
+                              border: "1px solid #cbd5e1",
+                              color: "#334155",
                               padding: "5px 11px",
                               borderRadius: "6px",
                               fontSize: "12px",
-                              fontWeight: 700,
+                              fontWeight: 600,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
                             }}
@@ -7764,13 +7800,13 @@ export default function PortalOutgoingsView({
                               display: "inline-flex",
                               alignItems: "center",
                               gap: "4px",
-                              background: "#0047AB",
-                              border: "none",
-                              color: "#ffffff",
+                              background: "#ffffff",
+                              border: "1px solid #cbd5e1",
+                              color: "#334155",
                               padding: "5px 11px",
                               borderRadius: "6px",
                               fontSize: "12px",
-                              fontWeight: 700,
+                              fontWeight: 600,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
                             }}
@@ -8614,30 +8650,58 @@ export default function PortalOutgoingsView({
             font-size: 12px !important;
           }
           .is-portal-outgoings :global(.outgoings-matrix-table) {
-            width: max-content !important;
-            min-width: 0 !important;
+            width: calc(var(--out-sticky-w, 140px) + var(--out-month-count, 12) * var(--out-month-w, 74px) + var(--out-total-w, 74px)) !important;
+            min-width: calc(var(--out-sticky-w, 140px) + var(--out-month-count, 12) * var(--out-month-w, 74px) + var(--out-total-w, 74px)) !important;
+            max-width: calc(var(--out-sticky-w, 140px) + var(--out-month-count, 12) * var(--out-month-w, 74px) + var(--out-total-w, 74px)) !important;
           }
           .is-portal-outgoings :global(.outgoings-sticky-col),
           .is-portal-outgoings :global(.outgoings-matrix-table tr > th:first-child),
           .is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child) {
-            width: 138px !important;
-            min-width: 138px !important;
-            max-width: 138px !important;
+            width: var(--out-sticky-w, 140px) !important;
+            min-width: var(--out-sticky-w, 140px) !important;
+            max-width: var(--out-sticky-w, 140px) !important;
             white-space: normal !important;
             padding: 6px 6px !important;
             font-size: 11px !important;
             line-height: 1.25 !important;
           }
-          .is-portal-outgoings :global(.outgoings-sticky-col span),
-          .is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child span) {
+          .is-portal-outgoings :global(.contractor-cat-inline-add-btn) {
+            display: none !important;
+          }
+          .is-portal-outgoings :global(.contractor-cat-title) {
             white-space: normal !important;
+            word-break: normal !important;
             overflow-wrap: break-word !important;
+            line-height: 1.25 !important;
+          }
+          .is-portal-outgoings :global(.outgoings-item-row-inner) {
+            padding-left: 2px !important;
+            gap: 4px !important;
+            align-items: flex-start !important;
+          }
+          .is-portal-outgoings :global(.outgoings-item-row-inner > button) {
+            margin-top: 1px !important;
+            padding: 2px 2px !important;
+            flex-shrink: 0 !important;
+          }
+          .is-portal-outgoings :global(.outgoings-item-name) {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            white-space: normal !important;
+            word-break: normal !important;
+            overflow-wrap: break-word !important;
+            text-decoration: none !important;
+            line-height: 1.25 !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
           }
           .is-portal-outgoings :global(.outgoings-month-col),
           .is-portal-outgoings :global(.outgoings-matrix-table tr > td:not(:first-child):not(:last-child):not(.outgoings-pct-col)) {
-            width: 74px !important;
-            min-width: 74px !important;
-            max-width: 74px !important;
+            width: var(--out-month-w, 74px) !important;
+            min-width: var(--out-month-w, 74px) !important;
+            max-width: var(--out-month-w, 74px) !important;
           }
           .is-portal-outgoings :global(.outgoings-pct-col) {
             width: 62px !important;
@@ -8647,9 +8711,9 @@ export default function PortalOutgoingsView({
           .is-portal-outgoings :global(.outgoings-total-col),
           .is-portal-outgoings :global(.outgoings-matrix-table tr > th:last-child),
           .is-portal-outgoings :global(.outgoings-matrix-table tr > td:last-child) {
-            width: 84px !important;
-            min-width: 84px !important;
-            max-width: 84px !important;
+            width: var(--out-total-w, 74px) !important;
+            min-width: var(--out-total-w, 74px) !important;
+            max-width: var(--out-total-w, 74px) !important;
           }
           .is-portal-outgoings :global([data-testid^="portal-contractor-grip-"]),
           .is-portal-outgoings :global([data-testid^="portal-category-grip-"]),

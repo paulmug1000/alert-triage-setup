@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useIsMobileViewport, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { useIsMobileViewport, useMobileMatrixColSizes, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import Spinner from "../Spinner";
 import Skeleton, { PerformanceSkeleton } from "../Skeleton";
@@ -147,6 +147,10 @@ export default function ScenariosView({
   const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "runway"
   const isMobileLabels = useIsMobileViewport(640);
   const pnlTableScrollRef = useRef(null);
+  const mobileCols = useMobileMatrixColSizes(pnlTableScrollRef, isMobileLabels, {
+    baseStickyW: 136,
+    visibleCols: 3,
+  });
   const [roleHires, setRoleHires] = useState([]);
   const [recurringAdjustments, setRecurringAdjustments] = useState([]);
   const [revCashLagMonths, setRevCashLagMonths] = useState(1);
@@ -678,11 +682,26 @@ export default function ScenariosView({
   const headerMonths = useMemo(() => activeYear?.headerMonths || [], [activeYear?.headerMonths]);
 
   useEffect(() => {
-    if (viewMode !== "pnl" || typeof window === "undefined" || window.innerWidth > 768) return;
+    if (viewMode !== "pnl" || !isMobileLabels) return;
     if (!pnlTableScrollRef.current || headerMonths.length === 0) return;
+    const colW = mobileCols.monthColW || 0;
+    if (colW <= 0) return;
     const idx = findAutoScrollMonthIndex(headerMonths, activeYear?.statusValues);
-    pnlTableScrollRef.current.scrollLeft = idx > 0 ? idx * 76 : 0;
-  }, [viewMode, activeYearIdx, headerMonths, activeYear?.statusValues]);
+    const applyScroll = () => {
+      if (pnlTableScrollRef.current) {
+        pnlTableScrollRef.current.scrollLeft = idx > 0 ? idx * colW : 0;
+      }
+    };
+    applyScroll();
+    const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame(applyScroll)
+      : null;
+    return () => {
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [viewMode, isMobileLabels, mobileCols.monthColW, activeYearIdx, headerMonths, activeYear?.statusValues]);
 
   // Sorted pipeline jobs
   const sortedPipelineJobs = useMemo(() => {
@@ -1341,7 +1360,19 @@ export default function ScenariosView({
   }
 
   return (
-    <div data-show-kpis={showKpis ? undefined : "false"} style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div
+      data-show-kpis={showKpis ? undefined : "false"}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "1.5rem",
+        width: "100%",
+        fontFamily: "var(--font-pulse-sans)",
+        "--scen-sticky-w": `${mobileCols.stickyW || 136}px`,
+        "--scen-month-w": `${mobileCols.monthColW || 76}px`,
+        "--scen-month-count": Math.max(1, headerMonths.length || 12),
+      }}
+    >
       {/* Deep Dive Popover */}
       <DeepDivePopover
         isOpen={Boolean(activePopover?.isOpen)}
@@ -3375,14 +3406,15 @@ export default function ScenariosView({
             line-height: 1.25 !important;
           }
           .scenarios-main-table {
-            width: max-content !important;
-            min-width: 0 !important;
+            width: calc(var(--scen-sticky-w, 136px) + (var(--scen-month-count, 12) + 1) * var(--scen-month-w, 76px)) !important;
+            min-width: calc(var(--scen-sticky-w, 136px) + (var(--scen-month-count, 12) + 1) * var(--scen-month-w, 76px)) !important;
+            max-width: calc(var(--scen-sticky-w, 136px) + (var(--scen-month-count, 12) + 1) * var(--scen-month-w, 76px)) !important;
           }
           .scenario-col-first,
           :global(.scenario-col-first) {
-            width: 136px !important;
-            min-width: 136px !important;
-            max-width: 136px !important;
+            width: var(--scen-sticky-w, 136px) !important;
+            min-width: var(--scen-sticky-w, 136px) !important;
+            max-width: var(--scen-sticky-w, 136px) !important;
             white-space: normal !important;
             line-height: 1.2 !important;
             overflow: visible !important;
@@ -3390,8 +3422,9 @@ export default function ScenariosView({
           }
           .scenarios-main-table th:not(.scenario-col-first),
           .scenarios-main-table td:not(.scenario-col-first) {
-            min-width: 76px !important;
-            width: 76px !important;
+            min-width: var(--scen-month-w, 76px) !important;
+            width: var(--scen-month-w, 76px) !important;
+            max-width: var(--scen-month-w, 76px) !important;
           }
           .scenarios-mode-switcher {
             width: 100%;

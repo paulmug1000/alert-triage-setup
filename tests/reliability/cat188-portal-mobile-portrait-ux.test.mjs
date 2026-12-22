@@ -6,6 +6,7 @@ import { SYSTEM_VERSION } from "../../config/version.js";
 import {
   findAutoScrollMonthIndex,
   formatConciseMobileFinLabel,
+  computeMobileMatrixColSizes,
 } from "../../hooks/useMobilePortrait.js";
 
 const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
@@ -13,11 +14,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.056", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.058", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.056,
-    `Expected SYSTEM_VERSION >= 3.056, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.058,
+    `Expected SYSTEM_VERSION >= 3.058, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -244,7 +245,8 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
   assert.ok(
     scenSrc.includes("scenario-pipeline-mobile-list") &&
       scenSrc.includes("scenario-pipeline-desktop-wrap") &&
-      scenSrc.includes("width: max-content !important;") &&
+      scenSrc.includes("useMobileMatrixColSizes") &&
+      scenSrc.includes("--scen-month-w") &&
       scenPanelsSrc.includes("scen-planner-mobile-list") &&
       scenPanelsSrc.includes("scen-planner-desktop-table"),
     "Scenarios must convert pipeline table and planners into mobile cards and fit 3 complete months"
@@ -272,8 +274,9 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
   assert.ok(
     trajSrc.includes("perf-traj-table") &&
       trajSrc.includes("traj-col-first") &&
-      trajSrc.includes("months.length * 76"),
-    "PerformanceTrajectoryChartRow must align mobile column geometry with 136px + 76px tables"
+      trajSrc.includes("--traj-month-w") &&
+      trajSrc.includes("const colSvgW = isMobileGeometry ? mobileMonthColW"),
+    "PerformanceTrajectoryChartRow must align mobile column geometry and 1:1 SVG scaling"
   );
 
   // Emoji & Rule 11 check across all Wave 2 modified files
@@ -294,4 +297,80 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
     assert.equal(emojiRe.test(src), false, `${rel} must not contain decorative emojis`);
     assert.equal(src.includes("Sort By "), false, `${rel} must use sentence-case "Sort by"`);
   }
+});
+
+test("Cat188.8: Wave 3 exact integer matrix sizing, static trajectory legend, aligned FY Quarters/Halves, YTD classes, and Contractors polish", () => {
+  // Exact integer fit across common mobile portrait card inner widths
+  for (const cw of [343, 358, 382, 396, 398]) {
+    const res3 = computeMobileMatrixColSizes(cw, { baseStickyW: 136, visibleCols: 3 });
+    assert.equal(
+      res3.stickyW + 3 * res3.monthColW,
+      cw,
+      `Expected stickyW + 3*monthColW === ${cw}, got ${res3.stickyW} + 3*${res3.monthColW}`
+    );
+    assert.equal(res3.totalColW, res3.monthColW);
+
+    const res2 = computeMobileMatrixColSizes(cw, { baseStickyW: 136, visibleCols: 2 });
+    assert.equal(
+      res2.stickyW + 2 * res2.monthColW,
+      cw,
+      `Expected stickyW + 2*monthColW === ${cw}, got ${res2.stickyW} + 2*${res2.monthColW}`
+    );
+  }
+  const fallback = computeMobileMatrixColSizes(0);
+  assert.equal(fallback.monthColW, 76);
+
+  // Static legend outside .fy-chart-scroll-wrapper and 1:1 SVG scaling
+  const trajSrc = readRel("components/portal/PerformanceTrajectoryChartRow.jsx");
+  const scrollWrapIdx = trajSrc.indexOf('className="fy-chart-scroll-wrapper"');
+  const tableCloseIdx = trajSrc.indexOf("</table>", scrollWrapIdx);
+  const legendIdx = trajSrc.indexOf('className="perf-traj-legend"');
+  assert.ok(scrollWrapIdx !== -1 && tableCloseIdx > scrollWrapIdx && legendIdx > tableCloseIdx,
+    "PerformanceTrajectoryChartRow must render .perf-traj-legend outside and after the scrolling table wrapper");
+  assert.ok(
+    trajSrc.includes("const colSvgW = isMobileGeometry ? mobileMonthColW") &&
+      trajSrc.includes('className="traj-col-total"') &&
+      trajSrc.includes("isMobileGeometry ? Math.max(1, xDiv - 36)"),
+    "PerformanceTrajectoryChartRow must use 1:1 SVG width scaling and compact mobile ACTUAL/FORECAST badges"
+  );
+
+  // FY Performance: th classes + Quarters/Halves alignment + overflow: visible
+  const fySrc = readRel("components/portal/PerformanceFYView.jsx");
+  assert.ok(
+    fySrc.includes("useMobileMatrixColSizes") &&
+      fySrc.includes('className="fy-col-month"') &&
+      fySrc.includes('className="fy-col-total"') &&
+      fySrc.includes('className="fy-period-th"') &&
+      fySrc.includes("overflow: visible !important;") &&
+      fySrc.includes("var(--fy-period-span") === false &&
+      fySrc.includes("var(--period-span, 3) * var(--fy-month-w, 76px)"),
+    "PerformanceFYView must apply column classes to th elements and align Quarters/Halves with the main table"
+  );
+  assert.ok(
+    fySrc.includes("mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}"),
+    "PerformanceFYView must pass measured mobile column sizes to PerformanceTrajectoryChartRow"
+  );
+
+  // YTD Performance: th classes + exact auto-scroll + full width scroll wrapper
+  const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
+  assert.ok(
+    ytdSrc.includes("useMobileMatrixColSizes") &&
+      ytdSrc.includes('className="ytd-col-month"') &&
+      ytdSrc.includes('className="ytd-col-total"') &&
+      ytdSrc.includes("const ytdVisibleCols = displayedMonthCount <= 1 ? 2 : 3;") &&
+      ytdSrc.includes("mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}"),
+    "PerformanceYTDView must size columns via useMobileMatrixColSizes and pass them to the trajectory chart"
+  );
+
+  // Contractors & Outgoings: hide inline + Add on mobile, stop mid-word breaks, drop dotted underlines, exact 3-col fit
+  const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(
+    outSrc.includes("useMobileMatrixColSizes") &&
+      outSrc.includes('className="contractor-cat-inline-add-btn"') &&
+      outSrc.includes('className="contractor-cat-title"') &&
+      outSrc.includes('className="outgoings-item-row-inner"') &&
+      outSrc.includes('className="outgoings-item-name"') &&
+      !outSrc.includes('.is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child span)'),
+    "PortalOutgoingsView must hide inline category + Add on mobile, avoid mid-word span wrapping, and apply exact mobile column sizing"
+  );
 });

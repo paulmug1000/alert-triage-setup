@@ -30,6 +30,9 @@ export default function PerformanceTrajectoryChartRow({
   layout = "fy", // "fy" (percentage widths) or "ytd" (fixed pixel widths)
   scrollRef = null,
   onScroll = null,
+  mobileStickyW = 0,
+  mobileMonthColW = 0,
+  mobileTotalColW = 0,
 }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const reactId = useId().replace(/:/g, "_");
@@ -37,7 +40,13 @@ export default function PerformanceTrajectoryChartRow({
   if (!months || months.length === 0) return null;
 
   // Geometry configuration
-  const colSvgW = layout === "fy" ? 100 : 96;
+  const isMobileGeometry = mobileMonthColW > 0;
+  const effStickyW = isMobileGeometry ? (mobileStickyW || 136) : 136;
+  const effMonthW = isMobileGeometry ? mobileMonthColW : 76;
+  const effTotalW = isMobileGeometry ? (mobileTotalColW || effMonthW) : 76;
+  const effCenterW = months.length * effMonthW;
+  const effTableW = effStickyW + effCenterW + effTotalW;
+  const colSvgW = isMobileGeometry ? mobileMonthColW : layout === "fy" ? 100 : 96;
   const svgW = months.length * colSvgW;
   const svgH = 260;
   const paddingTop = 28;
@@ -189,22 +198,36 @@ export default function PerformanceTrajectoryChartRow({
 
   return (
     <div
-      className="fy-chart-scroll-wrapper"
-      ref={scrollRef}
-      onScroll={onScroll}
+      className="fy-chart-outer-block"
       style={{
         width: layout === "fy" ? "100%" : "fit-content",
         maxWidth: "100%",
-        marginTop: "38px",
-        background: "transparent",
-        border: "none",
-        borderLeft: "1px solid transparent",
-        borderRight: "1px solid transparent",
-        boxSizing: "border-box",
-        boxShadow: "none",
-        overflowX: "auto",
+        marginTop: isMobileGeometry ? "20px" : "38px",
+        "--traj-sticky-w": `${effStickyW}px`,
+        "--traj-month-w": `${effMonthW}px`,
+        "--traj-total-w": `${effTotalW}px`,
+        "--traj-center-w": `${effCenterW}px`,
+        "--traj-table-w": `${effTableW}px`,
       }}
     >
+      <div
+        className="fy-chart-scroll-wrapper"
+        ref={scrollRef}
+        onScroll={onScroll}
+        style={{
+          width: "100%",
+          maxWidth: "100%",
+          marginTop: 0,
+          background: "transparent",
+          border: "none",
+          borderLeft: "1px solid transparent",
+          borderRight: "1px solid transparent",
+          boxSizing: "border-box",
+          boxShadow: "none",
+          overflowX: "auto",
+          WebkitOverflowScrolling: "touch",
+        }}
+      >
       <table
         className="perf-traj-table"
         style={{
@@ -388,47 +411,47 @@ export default function PerformanceTrajectoryChartRow({
                       />
                       {/* Actual pill label on left of line */}
                       <rect
-                        x={xDiv - 52}
-                        y={paddingTop - 22}
-                        width="46"
-                        height="17"
+                        x={isMobileGeometry ? Math.max(1, xDiv - 36) : xDiv - 52}
+                        y={isMobileGeometry ? paddingTop - 21 : paddingTop - 22}
+                        width={isMobileGeometry ? "34" : "46"}
+                        height={isMobileGeometry ? "15" : "17"}
                         rx="3"
                         fill="#f8fafc"
                         stroke="#e2e8f0"
                         strokeWidth="1"
                       />
                       <text
-                        x={xDiv - 29}
+                        x={isMobileGeometry ? Math.max(1, xDiv - 36) + 17 : xDiv - 29}
                         y={paddingTop - 10}
                         textAnchor="middle"
-                        fontSize="9"
+                        fontSize={isMobileGeometry ? "8" : "9"}
                         fontWeight="700"
                         fill="#64748b"
                         style={{ fontFamily: "var(--font-pulse-sans)" }}
-                        letterSpacing="0.4px"
+                        letterSpacing={isMobileGeometry ? "0.2px" : "0.4px"}
                       >
                         ACTUAL
                       </text>
                       {/* Forecast pill label on right of line */}
                       <rect
-                        x={xDiv + 6}
-                        y={paddingTop - 22}
-                        width="58"
-                        height="17"
+                        x={isMobileGeometry ? xDiv + 2 : xDiv + 6}
+                        y={isMobileGeometry ? paddingTop - 21 : paddingTop - 22}
+                        width={isMobileGeometry ? "46" : "58"}
+                        height={isMobileGeometry ? "15" : "17"}
                         rx="3"
                         fill="rgba(0, 71, 171, 0.08)"
                         stroke="rgba(0, 71, 171, 0.2)"
                         strokeWidth="1"
                       />
                       <text
-                        x={xDiv + 35}
+                        x={isMobileGeometry ? xDiv + 25 : xDiv + 35}
                         y={paddingTop - 10}
                         textAnchor="middle"
-                        fontSize="9"
+                        fontSize={isMobileGeometry ? "8" : "9"}
                         fontWeight="700"
                         fill="#0047AB"
                         style={{ fontFamily: "var(--font-pulse-sans)" }}
-                        letterSpacing="0.4px"
+                        letterSpacing={isMobileGeometry ? "0.2px" : "0.4px"}
                       >
                         FORECAST
                       </text>
@@ -714,87 +737,11 @@ export default function PerformanceTrajectoryChartRow({
                   </div>
                 )}
               </div>
-
-              {/* Centered Legend Underneath the Chart */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: "20px",
-                  padding: "12px 14px 14px 14px",
-                  fontSize: "11px",
-                  fontFamily: "var(--font-pulse-sans)",
-                  flexWrap: "wrap",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span
-                    style={{
-                      width: "9px",
-                      height: "9px",
-                      borderRadius: "50%",
-                      background: "#9900ff",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span style={{ color: "#334155", fontWeight: 600 }}>{revenueLabel}</span>
-                </div>
-                {showGrossProfit && (
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span
-                      style={{
-                        width: "9px",
-                        height: "9px",
-                        borderRadius: "50%",
-                        background: "#e69138",
-                        display: "inline-block",
-                      }}
-                    />
-                    <span style={{ color: "#334155", fontWeight: 600 }}>Gross profit</span>
-                  </div>
-                )}
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span
-                    style={{
-                      width: "9px",
-                      height: "9px",
-                      borderRadius: "50%",
-                      background: "#1155cc",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span style={{ color: "#334155", fontWeight: 600 }}>Operating profit</span>
-                </div>
-                <span style={{ width: "1px", height: "12px", background: "#cbd5e1" }} />
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
-                  <span
-                    style={{
-                      width: "16px",
-                      height: "2.5px",
-                      background: "#64748b",
-                      borderRadius: "2px",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span>Solid = Actual</span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
-                  <span
-                    style={{
-                      width: "16px",
-                      height: "0px",
-                      borderTop: "2.5px dashed #64748b",
-                      display: "inline-block",
-                    }}
-                  />
-                  <span>Dashed = Forecast</span>
-                </div>
-              </div>
             </td>
 
             {/* Right Total Spacer: (width: 7.8% on FY, 110px on YTD), no borders */}
             <td
+              className="traj-col-total"
               style={{
                 padding: 0,
                 border: "none",
@@ -807,44 +754,137 @@ export default function PerformanceTrajectoryChartRow({
           </tr>
         </tbody>
       </table>
+      </div>
+
+      {/* Static Centered Legend Underneath the Chart */}
+      <div
+        className="perf-traj-legend"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: isMobileGeometry ? "8px 14px" : "20px",
+          padding: isMobileGeometry ? "10px 10px 12px 10px" : "12px 14px 14px 14px",
+          fontSize: "11px",
+          fontFamily: "var(--font-pulse-sans)",
+          flexWrap: "wrap",
+          width: "100%",
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <span
+            style={{
+              width: "9px",
+              height: "9px",
+              borderRadius: "50%",
+              background: "#9900ff",
+              display: "inline-block",
+            }}
+          />
+          <span style={{ color: "#334155", fontWeight: 600 }}>{revenueLabel}</span>
+        </div>
+        {showGrossProfit && (
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <span
+              style={{
+                width: "9px",
+                height: "9px",
+                borderRadius: "50%",
+                background: "#e69138",
+                display: "inline-block",
+              }}
+            />
+            <span style={{ color: "#334155", fontWeight: 600 }}>Gross profit</span>
+          </div>
+        )}
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <span
+            style={{
+              width: "9px",
+              height: "9px",
+              borderRadius: "50%",
+              background: "#1155cc",
+              display: "inline-block",
+            }}
+          />
+          <span style={{ color: "#334155", fontWeight: 600 }}>Operating profit</span>
+        </div>
+        <span className="perf-traj-legend-sep" style={{ width: "1px", height: "12px", background: "#cbd5e1" }} />
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
+          <span
+            style={{
+              width: "16px",
+              height: "2.5px",
+              background: "#64748b",
+              borderRadius: "2px",
+              display: "inline-block",
+            }}
+          />
+          <span>Solid = Actual</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
+          <span
+            style={{
+              width: "16px",
+              height: "0px",
+              borderTop: "2.5px dashed #64748b",
+              display: "inline-block",
+            }}
+          />
+          <span>Dashed = Forecast</span>
+        </div>
+      </div>
+
       <style jsx>{`
         @media (max-width: 640px) {
+          .fy-chart-outer-block {
+            width: 100% !important;
+            max-width: 100% !important;
+            margin-top: 20px !important;
+          }
           .perf-traj-table {
-            width: max-content !important;
-            min-width: 0 !important;
+            width: var(--traj-table-w, max-content) !important;
+            min-width: var(--traj-table-w, 0) !important;
+            max-width: var(--traj-table-w, none) !important;
           }
           .traj-col-first {
-            width: 136px !important;
-            min-width: 136px !important;
-            max-width: 136px !important;
+            width: var(--traj-sticky-w, 136px) !important;
+            min-width: var(--traj-sticky-w, 136px) !important;
+            max-width: var(--traj-sticky-w, 136px) !important;
           }
           .traj-col-month {
-            width: 76px !important;
-            min-width: 76px !important;
-            max-width: 76px !important;
+            width: var(--traj-month-w, 76px) !important;
+            min-width: var(--traj-month-w, 76px) !important;
+            max-width: var(--traj-month-w, 76px) !important;
           }
           .traj-col-total {
-            width: 88px !important;
-            min-width: 88px !important;
-            max-width: 88px !important;
+            width: var(--traj-total-w, 76px) !important;
+            min-width: var(--traj-total-w, 76px) !important;
+            max-width: var(--traj-total-w, 76px) !important;
           }
           .traj-col-center {
-            width: ${months.length * 76}px !important;
-            min-width: ${months.length * 76}px !important;
+            width: var(--traj-center-w, ${months.length * 76}px) !important;
+            min-width: var(--traj-center-w, ${months.length * 76}px) !important;
+            max-width: var(--traj-center-w, ${months.length * 76}px) !important;
           }
           .traj-svg {
-            width: ${months.length * 76}px !important;
+            width: var(--traj-center-w, ${months.length * 76}px) !important;
+            min-width: var(--traj-center-w, ${months.length * 76}px) !important;
+          }
+          .perf-traj-legend-sep {
+            display: none !important;
           }
         }
         @media (orientation: landscape) and (max-width: 1024px) {
-          .fy-chart-scroll-wrapper {
+          .fy-chart-outer-block {
             margin: 38px 0 0 0 !important;
             width: ${layout === "fy" ? "100%" : "fit-content"} !important;
             max-width: 100% !important;
           }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-chart-scroll-wrapper {
+          .fy-chart-outer-block {
             margin: 20px 0 0 0 !important;
             width: 100% !important;
             max-width: 100% !important;

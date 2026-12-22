@@ -14,11 +14,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.058", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.059", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.058,
-    `Expected SYSTEM_VERSION >= 3.058, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.059,
+    `Expected SYSTEM_VERSION >= 3.059, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -274,9 +274,9 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
   assert.ok(
     trajSrc.includes("perf-traj-table") &&
       trajSrc.includes("traj-col-first") &&
-      trajSrc.includes("--traj-month-w") &&
-      trajSrc.includes("const colSvgW = isMobileGeometry ? mobileMonthColW"),
-    "PerformanceTrajectoryChartRow must align mobile column geometry and 1:1 SVG scaling"
+      trajSrc.includes("var(--fy-month-w") &&
+      trajSrc.includes('className="traj-x-labels"'),
+    "PerformanceTrajectoryChartRow must align mobile column geometry with pure CSS variables and HTML X-axis labels"
   );
 
   // Emoji & Rule 11 check across all Wave 2 modified files
@@ -299,8 +299,8 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
   }
 });
 
-test("Cat188.8: Wave 3 exact integer matrix sizing, static trajectory legend, aligned FY Quarters/Halves, YTD classes, and Contractors polish", () => {
-  // Exact integer fit across common mobile portrait card inner widths
+test("Cat188.8: Wave 3 & 4 pure-CSS zero-reflow matrix sizing, HTML trajectory overlay, :global() Quarters/Halves alignment, and Contractors polish", () => {
+  // Exact integer fit helper remains valid for PortalOutgoingsView & ScenariosView
   for (const cw of [343, 358, 382, 396, 398]) {
     const res3 = computeMobileMatrixColSizes(cw, { baseStickyW: 136, visibleCols: 3 });
     assert.equal(
@@ -320,7 +320,7 @@ test("Cat188.8: Wave 3 exact integer matrix sizing, static trajectory legend, al
   const fallback = computeMobileMatrixColSizes(0);
   assert.equal(fallback.monthColW, 76);
 
-  // Static legend outside .fy-chart-scroll-wrapper and 1:1 SVG scaling
+  // Trajectory chart: static legend outside scroll wrapper, HTML overlay for labels/badges/dots, zero JS resize props
   const trajSrc = readRel("components/portal/PerformanceTrajectoryChartRow.jsx");
   const scrollWrapIdx = trajSrc.indexOf('className="fy-chart-scroll-wrapper"');
   const tableCloseIdx = trajSrc.indexOf("</table>", scrollWrapIdx);
@@ -328,41 +328,55 @@ test("Cat188.8: Wave 3 exact integer matrix sizing, static trajectory legend, al
   assert.ok(scrollWrapIdx !== -1 && tableCloseIdx > scrollWrapIdx && legendIdx > tableCloseIdx,
     "PerformanceTrajectoryChartRow must render .perf-traj-legend outside and after the scrolling table wrapper");
   assert.ok(
-    trajSrc.includes("const colSvgW = isMobileGeometry ? mobileMonthColW") &&
+    trajSrc.includes('className="traj-x-labels"') &&
+      trajSrc.includes('className="traj-divider-badges"') &&
       trajSrc.includes('className="traj-col-total"') &&
-      trajSrc.includes("isMobileGeometry ? Math.max(1, xDiv - 36)"),
-    "PerformanceTrajectoryChartRow must use 1:1 SVG width scaling and compact mobile ACTUAL/FORECAST badges"
+      !trajSrc.includes("mobileMonthColW"),
+    "PerformanceTrajectoryChartRow must render un-squashed HTML overlay labels/badges/dots with zero JS resize props"
   );
 
-  // FY Performance: th classes + Quarters/Halves alignment + overflow: visible
+  // FY Performance: pure-CSS container-type sizing, CSS-toggled labels, :global() Quarters/Halves scoping, pre-paint layout effect
   const fySrc = readRel("components/portal/PerformanceFYView.jsx");
   assert.ok(
-    fySrc.includes("useMobileMatrixColSizes") &&
-      fySrc.includes('className="fy-col-month"') &&
-      fySrc.includes('className="fy-col-total"') &&
-      fySrc.includes('className="fy-period-th"') &&
+    !fySrc.includes("useMobileMatrixColSizes") &&
+      fySrc.includes("container-type: inline-size;") &&
+      fySrc.includes("100cqi") &&
+      fySrc.includes("perf-lbl-desktop") &&
+      fySrc.includes("perf-lbl-mobile") &&
+      fySrc.includes("useIsomorphicLayoutEffect") &&
+      fySrc.includes("autoScrolledKeyRef") &&
+      fySrc.includes(".perf-fy-view-root :global(.fy-period-summary-table)") &&
+      fySrc.includes(".perf-fy-view-root :global(.fy-period-th)") &&
+      fySrc.includes(".perf-fy-view-root :global(.fy-period-td)") &&
       fySrc.includes("overflow: visible !important;") &&
-      fySrc.includes("var(--fy-period-span") === false &&
       fySrc.includes("var(--period-span, 3) * var(--fy-month-w, 76px)"),
-    "PerformanceFYView must apply column classes to th elements and align Quarters/Halves with the main table"
-  );
-  assert.ok(
-    fySrc.includes("mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}"),
-    "PerformanceFYView must pass measured mobile column sizes to PerformanceTrajectoryChartRow"
+    "PerformanceFYView must use zero-reflow pure-CSS sizing, dual-span labels, one-shot layout scroll, and :global() Quarters/Halves rules"
   );
 
-  // YTD Performance: th classes + exact auto-scroll + full width scroll wrapper
+  // YTD Performance: pure-CSS container-type sizing, CSS-toggled labels, pre-paint layout effect
   const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
   assert.ok(
-    ytdSrc.includes("useMobileMatrixColSizes") &&
+    !ytdSrc.includes("useMobileMatrixColSizes") &&
+      ytdSrc.includes("container-type: inline-size;") &&
+      ytdSrc.includes("100cqi") &&
+      ytdSrc.includes("perf-lbl-desktop") &&
+      ytdSrc.includes("perf-lbl-mobile") &&
+      ytdSrc.includes("useIsomorphicLayoutEffect") &&
+      ytdSrc.includes("autoScrolledKeyRef") &&
       ytdSrc.includes('className="ytd-col-month"') &&
       ytdSrc.includes('className="ytd-col-total"') &&
-      ytdSrc.includes("const ytdVisibleCols = displayedMonthCount <= 1 ? 2 : 3;") &&
-      ytdSrc.includes("mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}"),
-    "PerformanceYTDView must size columns via useMobileMatrixColSizes and pass them to the trajectory chart"
+      ytdSrc.includes("const ytdVisibleCols = displayedMonthCount <= 1 ? 2 : 3;"),
+    "PerformanceYTDView must use zero-reflow pure-CSS sizing, dual-span labels, and one-shot layout scroll"
   );
 
-  // Contractors & Outgoings: hide inline + Add on mobile, stop mid-word breaks, drop dotted underlines, exact 3-col fit
+  // Skeleton matches mobile layout (KPIs hidden on mobile, table above chart)
+  const skelSrc = readRel("components/Skeleton.jsx");
+  assert.ok(
+    skelSrc.includes("perf-skel-kpi-section") && skelSrc.includes("display: none !important;"),
+    "PerformanceSkeleton must hide KPI cards on mobile to prevent post-load jump"
+  );
+
+  // Contractors & Outgoings: hide inline + Add on mobile, stop mid-word breaks, drop dotted underlines, exact 3-col fit, :global switcher
   const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
   assert.ok(
     outSrc.includes("useMobileMatrixColSizes") &&
@@ -370,7 +384,8 @@ test("Cat188.8: Wave 3 exact integer matrix sizing, static trajectory legend, al
       outSrc.includes('className="contractor-cat-title"') &&
       outSrc.includes('className="outgoings-item-row-inner"') &&
       outSrc.includes('className="outgoings-item-name"') &&
+      outSrc.includes(".is-portal-outgoings :global(.portal-contractors-switcher)") &&
       !outSrc.includes('.is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child span)'),
-    "PortalOutgoingsView must hide inline category + Add on mobile, avoid mid-word span wrapping, and apply exact mobile column sizing"
+    "PortalOutgoingsView must hide inline category + Add on mobile, avoid mid-word span wrapping, and scope mobile switcher via :global()"
   );
 });

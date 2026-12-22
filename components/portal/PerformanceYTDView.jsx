@@ -44,7 +44,21 @@ import {
   parseMonthLabelToYm,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
-import { useIsMobileViewport, useMobileMatrixColSizes, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import {
+  useIsomorphicLayoutEffect,
+  formatConciseMobileFinLabel,
+} from "../../hooks/useMobilePortrait";
+
+function renderResponsiveFinLabel(label) {
+  const concise = formatConciseMobileFinLabel(label);
+  if (!concise || concise === label) return label;
+  return (
+    <>
+      <span className="perf-lbl-desktop">{label}</span>
+      <span className="perf-lbl-mobile">{concise}</span>
+    </>
+  );
+}
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 export default function PerformanceYTDView({
@@ -73,8 +87,6 @@ export default function PerformanceYTDView({
   const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
-  const isMobileViewport = useIsMobileViewport(768);
-  const isMobileLabels = useIsMobileViewport(640);
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -160,6 +172,7 @@ export default function PerformanceYTDView({
   const tableScrollRef = useRef(null);
   const chartScrollRef = useRef(null);
   const isSyncingScrollRef = useRef(false);
+  const autoScrolledKeyRef = useRef("");
 
   const handleTableScroll = () => {
     if (isSyncingScrollRef.current) return;
@@ -213,10 +226,6 @@ export default function PerformanceYTDView({
   const endMonthIdx = Math.min(Math.max(1, rawEndMonthIdx), maxMonthCount);
   const displayedMonthCount = Math.min(endMonthIdx, activeYear?.headerMonths?.length || 0);
   const ytdVisibleCols = displayedMonthCount <= 1 ? 2 : 3;
-  const mobileCols = useMobileMatrixColSizes(tableScrollRef, isMobileLabels, {
-    baseStickyW: 136,
-    visibleCols: ytdVisibleCols,
-  });
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
@@ -265,28 +274,23 @@ export default function PerformanceYTDView({
     });
   }, [dataReady, urlHydratedKey, hydrateKey, activeYear, endMonthIdx]);
 
-  useEffect(() => {
-    if (!isMobileLabels) return;
-    const colW = mobileCols.monthColW || 0;
-    if (colW <= 0) return;
+  useIsomorphicLayoutEffect(() => {
+    if (typeof window === "undefined" || window.innerWidth > 640) return;
+    if (!tableScrollRef.current) return;
     const len = Math.min(endMonthIdx, activeYear?.headerMonths?.length || 0);
-    const applyScroll = () => {
-      const targetLeft = len >= 2 ? (len - 2) * colW : 0;
-      isSyncingScrollRef.current = true;
-      if (tableScrollRef.current) tableScrollRef.current.scrollLeft = targetLeft;
-      if (chartScrollRef.current) chartScrollRef.current.scrollLeft = targetLeft;
-      isSyncingScrollRef.current = false;
-    };
-    applyScroll();
-    const rafId = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-      ? window.requestAnimationFrame(applyScroll)
-      : null;
-    return () => {
-      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
-        window.cancelAnimationFrame(rafId);
-      }
-    };
-  }, [isMobileLabels, mobileCols.monthColW, clientName, activeYearIdx, endMonthIdx, activeYear?.headerMonths?.length]);
+    if (len <= 0) return;
+    const scrollKey = `${clientName || ""}::${activeYearIdx}::${endMonthIdx}`;
+    if (autoScrolledKeyRef.current === scrollKey) return;
+    autoScrolledKeyRef.current = scrollKey;
+    const targetLeft =
+      len >= 2
+        ? Math.max(0, tableScrollRef.current.scrollWidth - tableScrollRef.current.clientWidth)
+        : 0;
+    isSyncingScrollRef.current = true;
+    if (tableScrollRef.current) tableScrollRef.current.scrollLeft = targetLeft;
+    if (chartScrollRef.current) chartScrollRef.current.scrollLeft = targetLeft;
+    isSyncingScrollRef.current = false;
+  }, [clientName, activeYearIdx, endMonthIdx, activeYear?.headerMonths?.length]);
 
   // Parse numerical money string (e.g. "£45,270", "€45.270,50" -> 45270.5)
   const parseNum = (val) => {
@@ -861,14 +865,13 @@ export default function PerformanceYTDView({
 
   return (
     <div
+      className="perf-ytd-view-root"
       style={{
         display: "flex",
         flexDirection: "column",
         gap: "1rem",
         width: "100%",
-        "--ytd-sticky-w": `${mobileCols.stickyW || 136}px`,
-        "--ytd-month-w": `${mobileCols.monthColW || 76}px`,
-        "--ytd-total-w": `${mobileCols.totalColW || 76}px`,
+        "--ytd-vis-cols": ytdVisibleCols,
         "--ytd-month-count": Math.max(1, displayedMonthCount),
       }}
     >
@@ -1035,6 +1038,7 @@ export default function PerformanceYTDView({
         </div>
       )}
 
+      <div className="perf-ytd-matrix-scope" style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "100%" }}>
         {/* Row 2: Year Navigator, Period Badge & Cutoff Month Selector */}
         <div
@@ -1122,7 +1126,7 @@ export default function PerformanceYTDView({
         <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
         {/* YTD Cumulative Table */}
-        <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
+        <div className="ytd-table-outer-box" style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", flexDirection: "column", alignItems: "stretch" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1400,7 +1404,7 @@ export default function PerformanceYTDView({
                         label={label}
                       />
                     )}
-                    {isMobileLabels ? formatConciseMobileFinLabel(label) : label}
+                    {renderResponsiveFinLabel(label)}
                   </td>
 
                   {/* Monthly Value Columns */}
@@ -1858,7 +1862,7 @@ export default function PerformanceYTDView({
                           }}
                           title={br.label}
                         >
-                          {isMobileLabels ? formatConciseMobileFinLabel(br.label) : br.label}
+                          {renderResponsiveFinLabel(br.label)}
                         </td>
                         {displayedMonths.map((monthLabel, mIdx) => {
                           const isAct = String(ytdStatuses[mIdx] || "").trim().toLowerCase() === "actual";
@@ -1938,13 +1942,14 @@ export default function PerformanceYTDView({
         layout="ytd"
         scrollRef={chartScrollRef}
         onScroll={handleChartScroll}
-        mobileStickyW={isMobileLabels ? mobileCols.stickyW : 0}
-        mobileMonthColW={isMobileLabels ? mobileCols.monthColW : 0}
-        mobileTotalColW={isMobileLabels ? mobileCols.totalColW : 0}
       />
+      </div>
 
       <style jsx>{`
         .portal-table-scroll-hint {
+          display: none;
+        }
+        .perf-ytd-view-root :global(.perf-lbl-mobile) {
           display: none;
         }
         @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
@@ -1962,58 +1967,81 @@ export default function PerformanceYTDView({
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
+          .perf-ytd-view-root :global(.perf-lbl-desktop) {
+            display: none !important;
+          }
+          .perf-ytd-view-root :global(.perf-lbl-mobile) {
+            display: inline !important;
+          }
           .ytd-period-badge-desktop {
             display: none !important;
           }
-          .fy-table-scroll-wrapper {
+          .perf-ytd-matrix-scope {
+            container-type: inline-size;
+          }
+          .perf-ytd-matrix-scope > * {
+            --fy-sticky-w: 135px;
+            --fy-month-w: calc((100vw - 34px - 135px) / var(--ytd-vis-cols, 3));
+            --fy-total-w: calc((100vw - 34px - 135px) / var(--ytd-vis-cols, 3));
+          }
+          @supports (width: 100cqi) {
+            .perf-ytd-matrix-scope > * {
+              --fy-month-w: calc((100cqi - 2px - 135px) / var(--ytd-vis-cols, 3));
+              --fy-total-w: calc((100cqi - 2px - 135px) / var(--ytd-vis-cols, 3));
+            }
+          }
+          .perf-ytd-view-root :global(.ytd-table-outer-box) {
             width: 100% !important;
             max-width: 100% !important;
           }
-          .fy-main-table {
-            width: calc(var(--ytd-sticky-w, 136px) + var(--ytd-month-count, 1) * var(--ytd-month-w, 76px) + var(--ytd-total-w, 76px)) !important;
-            min-width: calc(var(--ytd-sticky-w, 136px) + var(--ytd-month-count, 1) * var(--ytd-month-w, 76px) + var(--ytd-total-w, 76px)) !important;
-            max-width: calc(var(--ytd-sticky-w, 136px) + var(--ytd-month-count, 1) * var(--ytd-month-w, 76px) + var(--ytd-total-w, 76px)) !important;
+          .perf-ytd-view-root :global(.fy-table-scroll-wrapper) {
+            width: 100% !important;
+            max-width: 100% !important;
           }
-          .ytd-col-first,
-          :global(.ytd-col-first) {
-            width: var(--ytd-sticky-w, 136px) !important;
-            min-width: var(--ytd-sticky-w, 136px) !important;
-            max-width: var(--ytd-sticky-w, 136px) !important;
+          .perf-ytd-view-root :global(.fy-main-table) {
+            width: calc(var(--fy-sticky-w, 135px) + var(--ytd-month-count, 1) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            min-width: calc(var(--fy-sticky-w, 135px) + var(--ytd-month-count, 1) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            max-width: calc(var(--fy-sticky-w, 135px) + var(--ytd-month-count, 1) * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+          }
+          .perf-ytd-view-root :global(.ytd-col-first) {
+            width: var(--fy-sticky-w, 135px) !important;
+            min-width: var(--fy-sticky-w, 135px) !important;
+            max-width: var(--fy-sticky-w, 135px) !important;
             white-space: normal !important;
             line-height: 1.2 !important;
             overflow: visible !important;
             text-overflow: clip !important;
           }
-          .ytd-col-month {
-            width: var(--ytd-month-w, 76px) !important;
-            min-width: var(--ytd-month-w, 76px) !important;
-            max-width: var(--ytd-month-w, 76px) !important;
+          .perf-ytd-view-root :global(.ytd-col-month) {
+            width: var(--fy-month-w, 76px) !important;
+            min-width: var(--fy-month-w, 76px) !important;
+            max-width: var(--fy-month-w, 76px) !important;
           }
-          .ytd-col-total {
-            width: var(--ytd-total-w, 76px) !important;
-            min-width: var(--ytd-total-w, 76px) !important;
-            max-width: var(--ytd-total-w, 76px) !important;
+          .perf-ytd-view-root :global(.ytd-col-total) {
+            width: var(--fy-total-w, 76px) !important;
+            min-width: var(--fy-total-w, 76px) !important;
+            max-width: var(--fy-total-w, 76px) !important;
             padding-left: 4px !important;
             padding-right: 6px !important;
             font-size: 11px !important;
             white-space: nowrap !important;
           }
-          .fy-main-table tbody td:last-child {
+          .perf-ytd-view-root :global(.fy-main-table tbody td:last-child) {
             padding-left: 4px !important;
             padding-right: 6px !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {
-          .fy-table-scroll-wrapper,
-          :global(.fy-chart-scroll-wrapper) {
+          .perf-ytd-view-root :global(.fy-table-scroll-wrapper),
+          .perf-ytd-view-root :global(.fy-chart-scroll-wrapper) {
             margin: 0 !important;
             width: fit-content !important;
             max-width: 100% !important;
           }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-table-scroll-wrapper,
-          :global(.fy-chart-scroll-wrapper) {
+          .perf-ytd-view-root :global(.fy-table-scroll-wrapper),
+          .perf-ytd-view-root :global(.fy-chart-scroll-wrapper) {
             margin: 0 !important;
             width: 100% !important;
           }

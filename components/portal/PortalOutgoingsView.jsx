@@ -8640,11 +8640,11 @@ export default function PortalOutgoingsView({
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
-          .portal-contractors-switcher {
+          .is-portal-outgoings :global(.portal-contractors-switcher) {
             max-width: 100% !important;
             width: 100% !important;
           }
-          .portal-contractors-switcher button {
+          .is-portal-outgoings :global(.portal-contractors-switcher button) {
             flex: 1 1 0 !important;
             padding: 6px 8px !important;
             font-size: 12px !important;

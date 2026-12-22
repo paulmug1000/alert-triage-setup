@@ -738,7 +738,7 @@ export function BudgetSkeleton({ showKpis = true } = {}) {
  */
 export function PerformanceSkeleton({ isYtd = false, showKpis = true } = {}) {
   return (
-    <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
+    <div data-pulse-skeleton="true" className="perf-skel-root" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
       {/* Top Action Bar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", padding: "0 4px" }}>
         <Skeleton width="200px" height="24px" />
@@ -748,8 +748,9 @@ export function PerformanceSkeleton({ isYtd = false, showKpis = true } = {}) {
         </div>
       </div>
 
-      {/* 4 Summary Stat Cards */}
+      {/* 4 Summary Stat Cards (hidden on mobile to match live view) */}
       {showKpis && (
+      <div className="perf-skel-kpi-section">
       <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px", marginBottom: "20px" }}>
         {[1, 2, 3, 4].map((i) => (
           <SkeletonCard key={i} padding="18px 20px">
@@ -759,10 +760,16 @@ export function PerformanceSkeleton({ isYtd = false, showKpis = true } = {}) {
           </SkeletonCard>
         ))}
       </div>
+      </div>
       )}
 
+      {/* Category Breakdown Table (placed above chart to match live view) */}
+      <div style={{ marginBottom: "20px" }}>
+        <SkeletonTable rows={6} columns={5} colWidths={["35%", "15%", "15%", "15%", "20%"]} />
+      </div>
+
       {/* Trajectory Chart Card */}
-      <SkeletonCard padding="20px 24px" style={{ marginBottom: "20px" }}>
+      <SkeletonCard padding="20px 24px">
         <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "16px" }}>
           <Skeleton width="180px" height="14px" />
           <Skeleton width="140px" height="14px" />
@@ -770,8 +777,16 @@ export function PerformanceSkeleton({ isYtd = false, showKpis = true } = {}) {
         <Skeleton width="100%" height="260px" borderRadius="6px" />
       </SkeletonCard>
 
-      {/* Category Breakdown Table */}
-      <SkeletonTable rows={6} columns={5} colWidths={["35%", "15%", "15%", "15%", "20%"]} />
+      <style jsx>{`
+        @media (max-width: 768px), (orientation: landscape) and (max-height: 520px) and (max-width: 1024px) {
+          .perf-skel-kpi-section {
+            display: none !important;
+          }
+          .perf-skel-root {
+            padding: 0 0 2rem !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

@@ -30,23 +30,14 @@ export default function PerformanceTrajectoryChartRow({
   layout = "fy", // "fy" (percentage widths) or "ytd" (fixed pixel widths)
   scrollRef = null,
   onScroll = null,
-  mobileStickyW = 0,
-  mobileMonthColW = 0,
-  mobileTotalColW = 0,
 }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const reactId = useId().replace(/:/g, "_");
 
   if (!months || months.length === 0) return null;
 
-  // Geometry configuration
-  const isMobileGeometry = mobileMonthColW > 0;
-  const effStickyW = isMobileGeometry ? (mobileStickyW || 136) : 136;
-  const effMonthW = isMobileGeometry ? mobileMonthColW : 76;
-  const effTotalW = isMobileGeometry ? (mobileTotalColW || effMonthW) : 76;
-  const effCenterW = months.length * effMonthW;
-  const effTableW = effStickyW + effCenterW + effTotalW;
-  const colSvgW = isMobileGeometry ? mobileMonthColW : layout === "fy" ? 100 : 96;
+  // Geometry configuration — static constant viewBox so SSR and client match 100%
+  const colSvgW = layout === "fy" ? 100 : 96;
   const svgW = months.length * colSvgW;
   const svgH = 260;
   const paddingTop = 28;
@@ -202,12 +193,7 @@ export default function PerformanceTrajectoryChartRow({
       style={{
         width: layout === "fy" ? "100%" : "fit-content",
         maxWidth: "100%",
-        marginTop: isMobileGeometry ? "20px" : "38px",
-        "--traj-sticky-w": `${effStickyW}px`,
-        "--traj-month-w": `${effMonthW}px`,
-        "--traj-total-w": `${effTotalW}px`,
-        "--traj-center-w": `${effCenterW}px`,
-        "--traj-table-w": `${effTableW}px`,
+        marginTop: "38px",
       }}
     >
       <div
@@ -397,65 +383,17 @@ export default function PerformanceTrajectoryChartRow({
 
                   {/* Actual / Forecast Vertical Divider sitting directly ON the last actual month */}
                   {hasDivider && (
-                    <g className="actual-forecast-divider">
-                      <line
-                        x1={xDiv}
-                        y1={paddingTop - 6}
-                        x2={xDiv}
-                        y2={paddingTop + chartH}
-                        stroke="#0047AB"
-                        strokeWidth="1.5"
-                        strokeDasharray="4 3"
-                        opacity="0.6"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      {/* Actual pill label on left of line */}
-                      <rect
-                        x={isMobileGeometry ? Math.max(1, xDiv - 36) : xDiv - 52}
-                        y={isMobileGeometry ? paddingTop - 21 : paddingTop - 22}
-                        width={isMobileGeometry ? "34" : "46"}
-                        height={isMobileGeometry ? "15" : "17"}
-                        rx="3"
-                        fill="#f8fafc"
-                        stroke="#e2e8f0"
-                        strokeWidth="1"
-                      />
-                      <text
-                        x={isMobileGeometry ? Math.max(1, xDiv - 36) + 17 : xDiv - 29}
-                        y={paddingTop - 10}
-                        textAnchor="middle"
-                        fontSize={isMobileGeometry ? "8" : "9"}
-                        fontWeight="700"
-                        fill="#64748b"
-                        style={{ fontFamily: "var(--font-pulse-sans)" }}
-                        letterSpacing={isMobileGeometry ? "0.2px" : "0.4px"}
-                      >
-                        ACTUAL
-                      </text>
-                      {/* Forecast pill label on right of line */}
-                      <rect
-                        x={isMobileGeometry ? xDiv + 2 : xDiv + 6}
-                        y={isMobileGeometry ? paddingTop - 21 : paddingTop - 22}
-                        width={isMobileGeometry ? "46" : "58"}
-                        height={isMobileGeometry ? "15" : "17"}
-                        rx="3"
-                        fill="rgba(0, 71, 171, 0.08)"
-                        stroke="rgba(0, 71, 171, 0.2)"
-                        strokeWidth="1"
-                      />
-                      <text
-                        x={isMobileGeometry ? xDiv + 25 : xDiv + 35}
-                        y={paddingTop - 10}
-                        textAnchor="middle"
-                        fontSize={isMobileGeometry ? "8" : "9"}
-                        fontWeight="700"
-                        fill="#0047AB"
-                        style={{ fontFamily: "var(--font-pulse-sans)" }}
-                        letterSpacing={isMobileGeometry ? "0.2px" : "0.4px"}
-                      >
-                        FORECAST
-                      </text>
-                    </g>
+                    <line
+                      x1={xDiv}
+                      y1={paddingTop - 6}
+                      x2={xDiv}
+                      y2={paddingTop + chartH}
+                      stroke="#0047AB"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                      opacity="0.6"
+                      vectorEffect="non-scaling-stroke"
+                    />
                   )}
 
                   {/* Active Hover Column Guideline */}
@@ -548,70 +486,6 @@ export default function PerformanceTrajectoryChartRow({
                     />
                   )}
 
-                  {/* Data Dots */}
-                  {revPts.map((pt, i) => {
-                    const isAct = i <= lastActualIdx;
-                    const isHov = i === hoveredIdx;
-                    return (
-                      <g key={`r-dot-${i}`}>
-                        {isHov && <circle cx={pt.x} cy={pt.y} r="8" fill="#9900ff" opacity="0.2" />}
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={isHov ? 4.8 : 3.8}
-                          fill={isAct ? "#9900ff" : "#ffffff"}
-                          stroke="#9900ff"
-                          strokeWidth={isAct ? "2" : "2"}
-                          vectorEffect="non-scaling-stroke"
-                        >
-                          <title>{`${months[i]}: ${revenueLabel} ${formatShortMoney(pt.val)}`}</title>
-                        </circle>
-                      </g>
-                    );
-                  })}
-
-                  {showGrossProfit && gpPts.map((pt, i) => {
-                    const isAct = i <= lastActualIdx;
-                    const isHov = i === hoveredIdx;
-                    return (
-                      <g key={`gp-dot-${i}`}>
-                        {isHov && <circle cx={pt.x} cy={pt.y} r="8" fill="#e69138" opacity="0.2" />}
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={isHov ? 4.8 : 3.8}
-                          fill={isAct ? "#e69138" : "#ffffff"}
-                          stroke="#e69138"
-                          strokeWidth={isAct ? "2" : "2"}
-                          vectorEffect="non-scaling-stroke"
-                        >
-                          <title>{`${months[i]}: Gross profit ${formatShortMoney(pt.val)}`}</title>
-                        </circle>
-                      </g>
-                    );
-                  })}
-
-                  {opPts.map((pt, i) => {
-                    const isAct = i <= lastActualIdx;
-                    const isHov = i === hoveredIdx;
-                    return (
-                      <g key={`op-dot-${i}`}>
-                        {isHov && <circle cx={pt.x} cy={pt.y} r="8" fill="#1155cc" opacity="0.2" />}
-                        <circle
-                          cx={pt.x}
-                          cy={pt.y}
-                          r={isHov ? 4.8 : 3.8}
-                          fill={isAct ? "#1155cc" : "#ffffff"}
-                          stroke="#1155cc"
-                          strokeWidth={isAct ? "2" : "2"}
-                          vectorEffect="non-scaling-stroke"
-                        >
-                          <title>{`${months[i]}: Operating profit ${formatShortMoney(pt.val)}`}</title>
-                        </circle>
-                      </g>
-                    );
-                  })}
-
                   {/* X-Axis Baseline */}
                   <line
                     x1="0"
@@ -622,28 +496,182 @@ export default function PerformanceTrajectoryChartRow({
                     strokeWidth="1"
                     vectorEffect="non-scaling-stroke"
                   />
+                </svg>
 
-                  {/* X-Axis Month Labels directly centered under each data point */}
-                  {months.map((m, i) => {
-                    const x = getX(i);
+                {/* HTML Overlay: Actual / Forecast Badges (zero horizontal distortion) */}
+                {hasDivider && (
+                  <div
+                    className="traj-divider-badges"
+                    style={{
+                      position: "absolute",
+                      left: `${((lastActualIdx + 0.5) / months.length) * 100}%`,
+                      top: `${paddingTop - 22}px`,
+                      width: 0,
+                      height: 0,
+                      pointerEvents: "none",
+                      zIndex: 2,
+                    }}
+                  >
+                    <span
+                      className="traj-badge-actual"
+                      style={{
+                        position: "absolute",
+                        right: "4px",
+                        top: 0,
+                        padding: "2px 6px",
+                        borderRadius: "3px",
+                        background: "#f8fafc",
+                        border: "1px solid #e2e8f0",
+                        color: "#64748b",
+                        fontSize: "9px",
+                        fontWeight: 700,
+                        letterSpacing: "0.4px",
+                        lineHeight: "12px",
+                        whiteSpace: "nowrap",
+                        fontFamily: "var(--font-pulse-sans)",
+                      }}
+                    >
+                      ACTUAL
+                    </span>
+                    <span
+                      className="traj-badge-forecast"
+                      style={{
+                        position: "absolute",
+                        left: "4px",
+                        top: 0,
+                        padding: "2px 6px",
+                        borderRadius: "3px",
+                        background: "rgba(0, 71, 171, 0.08)",
+                        border: "1px solid rgba(0, 71, 171, 0.2)",
+                        color: "#0047AB",
+                        fontSize: "9px",
+                        fontWeight: 700,
+                        letterSpacing: "0.4px",
+                        lineHeight: "12px",
+                        whiteSpace: "nowrap",
+                        fontFamily: "var(--font-pulse-sans)",
+                      }}
+                    >
+                      FORECAST
+                    </span>
+                  </div>
+                )}
+
+                {/* HTML Overlay: Crisp Circular Data Dots */}
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    pointerEvents: "none",
+                  }}
+                >
+                  {revPts.map((pt, i) => {
                     const isAct = i <= lastActualIdx;
-                    const monthText = String(m || "").trim();
+                    const isHov = i === hoveredIdx;
+                    const sz = isHov ? 10 : 8;
                     return (
-                      <text
-                        key={`x-lbl-${i}`}
-                        x={x}
-                        y={paddingTop + chartH + 18}
-                        textAnchor="middle"
-                        fontSize="10"
-                        fontWeight={isAct ? "600" : "500"}
-                        fill={isAct ? "#1e293b" : "#64748b"}
-                        style={{ fontFamily: "var(--font-pulse-sans)" }}
-                      >
-                        {monthText}
-                      </text>
+                      <span
+                        key={`r-hdot-${i}`}
+                        title={`${months[i]}: ${revenueLabel} ${formatShortMoney(pt.val)}`}
+                        style={{
+                          position: "absolute",
+                          left: `${((i + 0.5) / months.length) * 100}%`,
+                          top: `${pt.y}px`,
+                          width: `${sz}px`,
+                          height: `${sz}px`,
+                          borderRadius: "50%",
+                          transform: "translate(-50%, -50%)",
+                          background: isAct ? "#9900ff" : "#ffffff",
+                          border: "2px solid #9900ff",
+                          boxSizing: "border-box",
+                          boxShadow: isHov ? "0 0 0 4px rgba(153, 0, 255, 0.2)" : "none",
+                        }}
+                      />
                     );
                   })}
-                </svg>
+                  {showGrossProfit && gpPts.map((pt, i) => {
+                    const isAct = i <= lastActualIdx;
+                    const isHov = i === hoveredIdx;
+                    const sz = isHov ? 10 : 8;
+                    return (
+                      <span
+                        key={`gp-hdot-${i}`}
+                        title={`${months[i]}: Gross profit ${formatShortMoney(pt.val)}`}
+                        style={{
+                          position: "absolute",
+                          left: `${((i + 0.5) / months.length) * 100}%`,
+                          top: `${pt.y}px`,
+                          width: `${sz}px`,
+                          height: `${sz}px`,
+                          borderRadius: "50%",
+                          transform: "translate(-50%, -50%)",
+                          background: isAct ? "#e69138" : "#ffffff",
+                          border: "2px solid #e69138",
+                          boxSizing: "border-box",
+                          boxShadow: isHov ? "0 0 0 4px rgba(230, 145, 56, 0.2)" : "none",
+                        }}
+                      />
+                    );
+                  })}
+                  {opPts.map((pt, i) => {
+                    const isAct = i <= lastActualIdx;
+                    const isHov = i === hoveredIdx;
+                    const sz = isHov ? 10 : 8;
+                    return (
+                      <span
+                        key={`op-hdot-${i}`}
+                        title={`${months[i]}: Operating profit ${formatShortMoney(pt.val)}`}
+                        style={{
+                          position: "absolute",
+                          left: `${((i + 0.5) / months.length) * 100}%`,
+                          top: `${pt.y}px`,
+                          width: `${sz}px`,
+                          height: `${sz}px`,
+                          borderRadius: "50%",
+                          transform: "translate(-50%, -50%)",
+                          background: isAct ? "#1155cc" : "#ffffff",
+                          border: "2px solid #1155cc",
+                          boxSizing: "border-box",
+                          boxShadow: isHov ? "0 0 0 4px rgba(17, 85, 204, 0.2)" : "none",
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* HTML Overlay: X-Axis Month Labels centered under each column */}
+                <div
+                  className="traj-x-labels"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: `${paddingTop + chartH + 8}px`,
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))`,
+                    pointerEvents: "none",
+                  }}
+                >
+                  {months.map((m, i) => {
+                    const isAct = i <= lastActualIdx;
+                    return (
+                      <span
+                        key={`x-hlbl-${i}`}
+                        style={{
+                          textAlign: "center",
+                          fontSize: "10px",
+                          lineHeight: "14px",
+                          fontWeight: isAct ? 600 : 500,
+                          color: isAct ? "#1e293b" : "#64748b",
+                          whiteSpace: "nowrap",
+                          fontFamily: "var(--font-pulse-sans)",
+                        }}
+                      >
+                        {String(m || "").trim()}
+                      </span>
+                    );
+                  })}
+                </div>
 
                 {/* Interactive Tooltip Card */}
                 {hoveredIdx !== null && (
@@ -763,8 +791,8 @@ export default function PerformanceTrajectoryChartRow({
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          gap: isMobileGeometry ? "8px 14px" : "20px",
-          padding: isMobileGeometry ? "10px 10px 12px 10px" : "12px 14px 14px 14px",
+          gap: "20px",
+          padding: "12px 14px 14px 14px",
           fontSize: "11px",
           fontFamily: "var(--font-pulse-sans)",
           flexWrap: "wrap",
@@ -844,33 +872,49 @@ export default function PerformanceTrajectoryChartRow({
             margin-top: 20px !important;
           }
           .perf-traj-table {
-            width: var(--traj-table-w, max-content) !important;
-            min-width: var(--traj-table-w, 0) !important;
-            max-width: var(--traj-table-w, none) !important;
+            width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            min-width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            max-width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
           }
           .traj-col-first {
-            width: var(--traj-sticky-w, 136px) !important;
-            min-width: var(--traj-sticky-w, 136px) !important;
-            max-width: var(--traj-sticky-w, 136px) !important;
+            width: var(--fy-sticky-w, 135px) !important;
+            min-width: var(--fy-sticky-w, 135px) !important;
+            max-width: var(--fy-sticky-w, 135px) !important;
           }
           .traj-col-month {
-            width: var(--traj-month-w, 76px) !important;
-            min-width: var(--traj-month-w, 76px) !important;
-            max-width: var(--traj-month-w, 76px) !important;
+            width: var(--fy-month-w, 76px) !important;
+            min-width: var(--fy-month-w, 76px) !important;
+            max-width: var(--fy-month-w, 76px) !important;
           }
           .traj-col-total {
-            width: var(--traj-total-w, 76px) !important;
-            min-width: var(--traj-total-w, 76px) !important;
-            max-width: var(--traj-total-w, 76px) !important;
+            width: var(--fy-total-w, 76px) !important;
+            min-width: var(--fy-total-w, 76px) !important;
+            max-width: var(--fy-total-w, 76px) !important;
           }
           .traj-col-center {
-            width: var(--traj-center-w, ${months.length * 76}px) !important;
-            min-width: var(--traj-center-w, ${months.length * 76}px) !important;
-            max-width: var(--traj-center-w, ${months.length * 76}px) !important;
+            width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+            min-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+            max-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
           }
           .traj-svg {
-            width: var(--traj-center-w, ${months.length * 76}px) !important;
-            min-width: var(--traj-center-w, ${months.length * 76}px) !important;
+            width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+            min-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+          }
+          .traj-badge-actual,
+          .traj-badge-forecast {
+            font-size: 7.5px !important;
+            padding: 1px 4px !important;
+            letter-spacing: 0.2px !important;
+          }
+          .traj-badge-actual {
+            right: 2px !important;
+          }
+          .traj-badge-forecast {
+            left: 2px !important;
+          }
+          .perf-traj-legend {
+            gap: 8px 14px !important;
+            padding: 10px 10px 12px 10px !important;
           }
           .perf-traj-legend-sep {
             display: none !important;

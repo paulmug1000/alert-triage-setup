@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+
+export const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+let hasHydratedOnClient = false;
 
 const MONTH_INDEX_MAP = {
   jan: 0,
@@ -19,9 +24,19 @@ const MONTH_INDEX_MAP = {
  * SSR-safe media query hook returning true when the viewport width is <= maxWidth.
  */
 export function useIsMobileViewport(maxWidth = 768) {
-  const [isMobile, setIsMobile] = useState(false);
+  const [isMobile, setIsMobile] = useState(() => {
+    if (
+      !hasHydratedOnClient ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return false;
+    }
+    return Boolean(window.matchMedia(`(max-width: ${maxWidth}px)`).matches);
+  });
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
+    hasHydratedOnClient = true;
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return undefined;
     }
@@ -171,7 +186,7 @@ export function useMobileMatrixColSizes(
 ) {
   const [sizes, setSizes] = useState({ stickyW: 0, monthColW: 0, totalColW: 0, containerW: 0 });
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!enabled || typeof window === "undefined") {
       setSizes((prev) =>
         prev.stickyW === 0 && prev.monthColW === 0 && prev.totalColW === 0 && prev.containerW === 0
@@ -189,9 +204,9 @@ export function useMobileMatrixColSizes(
 
     const measure = () => {
       const el = resolveEl();
-      if (!el) return;
+      if (!el) return false;
       const cw = Math.floor(el.clientWidth || 0);
-      if (cw <= 0) return;
+      if (cw <= 0) return false;
       const next = computeMobileMatrixColSizes(cw, { baseStickyW, visibleCols, minColW });
       setSizes((prev) =>
         prev.stickyW === next.stickyW &&
@@ -201,10 +216,14 @@ export function useMobileMatrixColSizes(
           ? prev
           : next
       );
+      return true;
     };
 
-    measure();
-    const rafId = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(measure) : null;
+    const measuredSync = measure();
+    const rafId =
+      !measuredSync && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(measure)
+        : null;
 
     let ro = null;
     const targetEl = resolveEl();

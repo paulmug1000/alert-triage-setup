@@ -25,8 +25,6 @@ export default function ClientSelectionView({
   error,
   getFlagName,
   PROACTIVE_TYPE_LABELS,
-  setScreen,
-  loadIgnoredAlerts,
   user,
   managedClient,
   onClearManagedClient,
@@ -36,7 +34,6 @@ export default function ClientSelectionView({
   const auth = useAuth();
   const currentUser = user || auth.user;
   const isAdmin = !!(currentUser?.isAdmin || currentUser?.role === "Admin");
-  const [debugAction, setDebugAction] = React.useState(null);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [priorityFilter, setPriorityFilter] = React.useState("all");
 
@@ -97,11 +94,7 @@ export default function ClientSelectionView({
     ).filter(([name]) => isUserAuthorizedForClient(currentUser, name))
   );
 
-  const {
-    allClientsMap, assignedByClient, assignedAppIds, showDebugPanel, setShowDebugPanel,
-    debugClientName, setDebugClientName, runDebug, debugLoading, setDebugLoading,
-    setDebugResult, debugResult
-  } = useAppGlobals();
+  const { allClientsMap, assignedByClient, assignedAppIds } = useAppGlobals();
   const EXPENSE_DISCR_KEYS = new Set(["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr"]);
 
   const getValidAssignedCounts = (client) => {
@@ -167,96 +160,98 @@ export default function ClientSelectionView({
     );
   }, 0) + authorizedProactiveAlerts.length;
 
-  const debugPanel = isAdmin && showDebugPanel ? (
-    <div style={{ marginTop: "16px", padding: "16px", background: "#1a1a2e", borderRadius: "6px", color: "#e0e0e0" }}>
-      <div style={{ fontSize: "13px", fontWeight: "700", marginBottom: "10px", color: "#7dd3fc" }}>🔍 Triage state debugger</div>
-      <div style={{ display: "flex", gap: "8px", marginBottom: "10px" }}>
-        <input value={debugClientName} onChange={e => setDebugClientName(e.target.value)}
-          placeholder="Client name (blank = all)"
-          style={{ flex: 1, fontSize: "12px", padding: "6px 8px", borderRadius: "4px", border: "1px solid #444", background: "#2d2d4e", color: "#e0e0e0" }} />
-        <button className="triage-btn" onClick={async () => {
-          setDebugAction("run");
-          try { await runDebug(); } finally { setDebugAction(null); }
-        }} disabled={debugLoading}
-          style={{ background: "#0066cc", color: "white", border: "none", borderRadius: "4px", padding: "6px 14px", fontSize: "12px", cursor: debugLoading ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-          {(debugLoading && (!debugAction || debugAction === "run")) ? <><Spinner size={11} color="#fff" /> Running...</> : "Run"}
+  const headerBarStyle = {
+    ...styles.header,
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: "12px",
+  };
+
+  const headerActionButtonStyle = {
+    ...styles.buttonSecondary,
+    fontSize: "13px",
+    padding: "6px 14px",
+    opacity: isLoading ? 0.5 : 1,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    whiteSpace: "nowrap",
+  };
+
+  const headerActions = (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+      <button
+        type="button"
+        className="triage-btn"
+        onClick={(e) => { e.currentTarget.blur(); reloadFromCache(false); }}
+        disabled={isLoading}
+        style={headerActionButtonStyle}
+        title="Pull latest data from cache"
+      >
+        {isLoading && !refreshStatus ? (
+          <><Spinner size={12} /> Reloading...</>
+        ) : (
+          <>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+            <span>Reload</span>
+          </>
+        )}
+      </button>
+      {isAdmin && (
+        <button
+          type="button"
+          className="triage-btn"
+          onClick={() => refreshTriage(true)}
+          disabled={isLoading}
+          style={headerActionButtonStyle}
+          title="Run full alert sweep"
+        >
+          {isLoading ? (
+            <><Spinner size={12} /> {refreshStatus || "Refreshing..."}</>
+          ) : (
+            <>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span>Refresh</span>
+            </>
+          )}
         </button>
-        <button className="triage-btn" onClick={async () => {
-          setDebugAction("dedupe");
-          setDebugLoading(true);
-          try {
-            const res = await fetch("/api/triage", {
-              method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "cleanup_alert_memory" })
-            });
-            setDebugResult(await res.json());
-          } catch (e) { setDebugResult({ error: e.message }); }
-          finally { setDebugLoading(false); setDebugAction(null); }
-        }} disabled={debugLoading}
-          style={{ background: "#dc2626", color: "white", border: "none", borderRadius: "4px", padding: "6px 10px", fontSize: "12px", cursor: debugLoading ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-          {debugAction === "dedupe" ? <><Spinner size={11} color="#fff" /> Deduping...</> : "🧹 Dedupe"}
-        </button>
-        <button className="triage-btn" onClick={async () => {
-          setDebugAction("rehash");
-          setDebugLoading(true);
-          try {
-            const res = await fetch("/api/triage", {
-              method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "rehash_alert_memory" })
-            });
-            setDebugResult(await res.json());
-          } catch (e) { setDebugResult({ error: e.message }); }
-          finally { setDebugLoading(false); setDebugAction(null); }
-        }} disabled={debugLoading}
-          style={{ background: "#0369a1", color: "white", border: "none", borderRadius: "4px", padding: "6px 10px", fontSize: "12px", cursor: debugLoading ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-          {debugAction === "rehash" ? <><Spinner size={11} color="#fff" /> Rehashing...</> : "🔄 Rehash"}
-        </button>
-      </div>
-      {debugResult && (
-        <pre style={{ fontSize: "11px", color: "#a0e0a0", overflow: "auto", maxHeight: "400px", margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-          {JSON.stringify(debugResult, null, 2)}
-        </pre>
       )}
     </div>
-  ) : null;
+  );
 
   // State 1: All alerts have been resolved
   if (totalAlertsCount === 0 && proactiveLoadedAt > 0 && !isLoading) {
     return (
       <div className="pma-page-container" style={styles.container}>
-        <div style={styles.header}>
-          <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-          <p style={styles.subtitle}>
-            {managedClient ? `All alerts for ${managedClient.clientName} have been resolved` : "All alerts have been resolved"}
-          </p>
+        <div style={headerBarStyle}>
+          <div>
+            <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
+            <p style={styles.subtitle}>
+              {managedClient ? `All alerts for ${managedClient.clientName} have been resolved` : "All alerts have been resolved"}
+            </p>
+          </div>
+          {headerActions}
         </div>
         {topTabsBar}
         <div style={styles.card}>
           {error && <div style={styles.errorBanner}>{error}</div>}
-          <div style={styles.successBanner}>
+          <div style={{ ...styles.successBanner, marginBottom: (!isSingleClientUser && managedClient && onClearManagedClient) ? "16px" : 0 }}>
             ✓ {managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts"}
           </div>
-          <div style={{ display: "flex", gap: "8px", marginTop: "16px" }}>
-            <button className="triage-btn" onClick={(e) => { e.currentTarget.blur(); reloadFromCache(false); }} disabled={isLoading} style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-              {isLoading && !refreshStatus ? <><Spinner size={12} /> Reloading...</> : "⚡ Reload"}
-            </button>
-            {isAdmin && (
-              <button className="triage-btn" onClick={() => refreshTriage(true)} disabled={isLoading} style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                {isLoading ? <><Spinner size={12} />{refreshStatus || "Refreshing..."}</> : "↻ Refresh"}
-              </button>
-            )}
-            {isAdmin && (
-              <button className="triage-btn" onClick={() => setShowDebugPanel(v => !v)} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", color: "#888" }}>
-                🔍 Debug
-              </button>
-            )}
-            {!isSingleClientUser && managedClient && onClearManagedClient && (
-              <button className="triage-btn" onClick={onClearManagedClient} style={{ ...styles.buttonSecondary }}>
+          {!isSingleClientUser && managedClient && onClearManagedClient && (
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button type="button" className="triage-btn" onClick={onClearManagedClient} style={{ ...styles.buttonSecondary }}>
                 ← View all clients
               </button>
-            )}
-          </div>
-          {debugPanel}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -270,42 +265,25 @@ export default function ClientSelectionView({
   if (totalAlertsCount === 0 && !isLoading && (error || triageComplete)) {
     return (
       <div className="pma-page-container" style={styles.container}>
-        <div style={styles.header}>
-          <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-          <p style={styles.subtitle}>
-            {error ? "Could not load alerts right now" : (managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts")}
-          </p>
+        <div style={headerBarStyle}>
+          <div>
+            <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
+            <p style={styles.subtitle}>
+              {error ? "Could not load alerts right now" : (managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts")}
+            </p>
+          </div>
+          {headerActions}
         </div>
         {topTabsBar}
         <div style={styles.card}>
           {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
           {error ? (
-            <div style={styles.errorBanner}>{error}</div>
+            <div style={{ ...styles.errorBanner, marginBottom: 0 }}>{error}</div>
           ) : (
-            <div style={styles.successBanner}>
+            <div style={{ ...styles.successBanner, marginBottom: 0 }}>
               ✓ {managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts"}
             </div>
           )}
-          <div style={{ display: "flex", gap: "8px", marginTop: "16px", flexWrap: "wrap" }}>
-            <button
-              className="triage-btn"
-              onClick={(e) => { e.currentTarget.blur(); reloadFromCache(false); }}
-              disabled={isLoading}
-              style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
-            >
-              {isLoading && !refreshStatus ? <><Spinner size={12} /> Reloading...</> : "Reload alerts"}
-            </button>
-            {isAdmin && (
-              <button
-                className="triage-btn"
-                onClick={() => refreshTriage(true)}
-                disabled={isLoading}
-                style={{ ...styles.buttonSecondary, opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
-              >
-                {isLoading ? <><Spinner size={12} />{refreshStatus || "Refreshing..."}</> : "↻ Refresh"}
-              </button>
-            )}
-          </div>
         </div>
       </div>
     );
@@ -314,13 +292,16 @@ export default function ClientSelectionView({
   // State 3: Main Alerts List
   return (
     <div className="pma-page-container" style={styles.container}>
-      <div style={styles.header}>
-        <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-        <p style={styles.subtitle}>
-          {managedClient
-            ? `${totalAlertsCount} alert${totalAlertsCount !== 1 ? "s" : ""} requiring attention for ${managedClient.clientName}`
-            : `Select a client to review alert details (${totalAlertsCount} total)`}
-        </p>
+      <div style={headerBarStyle}>
+        <div>
+          <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
+          <p style={styles.subtitle}>
+            {managedClient
+              ? `${totalAlertsCount} alert${totalAlertsCount !== 1 ? "s" : ""} requiring attention for ${managedClient.clientName}`
+              : `Select a client to review alert details (${totalAlertsCount} total)`}
+          </p>
+        </div>
+        {headerActions}
       </div>
 
       {topTabsBar}
@@ -634,46 +615,6 @@ export default function ClientSelectionView({
           </div>
         )}
 
-        <div style={{ marginTop: "20px", paddingTop: "16px", borderTop: "1px solid #eee", display: "flex", justifyContent: isAdmin ? "space-between" : "flex-end", alignItems: "center" }}>
-          {isAdmin && (
-            <button className="triage-btn"
-              onClick={() => { setScreen("ignoredAlerts"); loadIgnoredAlerts(); }}
-              style={styles.linkButton}
-            >
-              View ignored alerts →
-            </button>
-          )}
-          <div style={{ display: "flex", gap: "8px" }}>
-            {isAdmin && (
-              <button className="triage-btn"
-                onClick={() => setShowDebugPanel(v => !v)}
-                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", color: "#888" }}
-              >
-                🔍 Debug
-              </button>
-            )}
-            <button className="triage-btn"
-              onClick={(e) => { e.currentTarget.blur(); reloadFromCache(false); }}
-              disabled={isLoading}
-              style={{ ...styles.buttonSecondary, fontSize: "13px", padding: "6px 14px", opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
-              title="Pull latest data from cache"
-            >
-              {isLoading && !refreshStatus ? <><Spinner size={12} /> Reloading...</> : "⚡ Reload"}
-            </button>
-            {isAdmin && (
-              <button className="triage-btn"
-                onClick={() => refreshTriage(true)}
-                disabled={isLoading}
-                style={{ ...styles.buttonSecondary, fontSize: "13px", padding: "6px 14px", opacity: isLoading ? 0.5 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
-                title="Run full alert sweep"
-              >
-                {isLoading ? <><Spinner size={12} />{refreshStatus || "Refreshing..."}</> : "↻ Refresh"}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {debugPanel}
       </div>
 
     </div>

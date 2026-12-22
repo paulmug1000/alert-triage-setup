@@ -25,6 +25,7 @@ import {
   parseFyStartYm,
 } from "../utils/depreciationTreatmentHelpers.js";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
+import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
 import {
   extractDirectCostSupplierPayees,
   normalizeClientCommissionsConfig,
@@ -92,21 +93,138 @@ import {
   buildAccountingInvoiceCurrencyIndex_,
   hasForeignCurrencyRetainerInvoice_,
   isFutureOrUnstartedDraftRetainerPeriod_,
+  isCreditNoteInvoiceSlot_,
+  buildCreditNoteAllocationIndex_,
+  resolveEffectiveFixedRetainerChildBuckets_,
+  buildAccountingInvoiceLineItemsIndex_,
+  resolveFixedRetainerChildSchedule_,
+  checkRetainerScheduleAnomaliesFromEntities_,
+  checkSheetBridgeRetainerEditsFromEntities_,
 } from "./proactiveEntityChecks.js";
 
 function extractSheetRowInvoiceSlotsForFx_(row) {
   if (!Array.isArray(row)) return [];
   const defs = [
-    { amt: 41, ref: 42, send: 43, st: 45 },
-    { amt: 48, ref: 49, send: 50, st: 52 },
-    { amt: 55, ref: 56, send: 57, st: 59 },
+    { amt: 41, ref: 42, send: 43, st: 45, rech: 46 },
+    { amt: 48, ref: 49, send: 50, st: 52, rech: 53 },
+    { amt: 55, ref: 56, send: 57, st: 59, rech: 60 },
   ];
-  return defs.map((s) => ({
+  return defs.map((s, slotIndex) => ({
+    slotIndex,
     amountRaw: row[s.amt],
     amountNum: parseMoney_(row[s.amt]),
+    rechargedRaw: row[s.rech],
+    rechargedNum: parseMoney_(row[s.rech]),
     invoiceRef: String(row[s.ref] ?? "").trim(),
     sendDateRaw: row[s.send],
     status: String(row[s.st] ?? "").trim(),
+  }));
+}
+
+function sumSheetSlotListBreakdown_(invoices = []) {
+  let total = 0, rechargedTotal = 0, actualTotal = 0, actualRechargedTotal = 0;
+  let manualPlaceholderCount = 0, manualPlaceholderTotal = 0, manualPlaceholderRecharged = 0;
+  let autoPlaceholderCount = 0, autoPlaceholderTotal = 0, autoPlaceholderRecharged = 0;
+  for (const inv of invoices) {
+    const amt = Number(inv?.amountNum ?? parseMoney_(inv?.amountRaw));
+    const rech = Number(inv?.rechargedNum ?? parseMoney_(inv?.rechargedRaw));
+    total += amt;
+    rechargedTotal += rech;
+    if (Math.abs(amt) > 0.004 || Math.abs(rech) > 0.004) {
+      const cls = classifyRevenueMismatchInvoiceSlot(inv?.invoiceRef, inv?.status);
+      if (cls.isManualPlaceholder) {
+        manualPlaceholderCount++;
+        manualPlaceholderTotal += amt;
+        manualPlaceholderRecharged += rech;
+      } else if (cls.isAutoPlaceholder) {
+        autoPlaceholderCount++;
+        autoPlaceholderTotal += amt;
+        autoPlaceholderRecharged += rech;
+      } else {
+        actualTotal += amt;
+        actualRechargedTotal += rech;
+      }
+    }
+  }
+  const r2 = (n) => Math.round(n * 100) / 100;
+  total = r2(total);
+  rechargedTotal = r2(rechargedTotal);
+  actualTotal = r2(actualTotal);
+  actualRechargedTotal = r2(actualRechargedTotal);
+  manualPlaceholderTotal = r2(manualPlaceholderTotal);
+  manualPlaceholderRecharged = r2(manualPlaceholderRecharged);
+  autoPlaceholderTotal = r2(autoPlaceholderTotal);
+  autoPlaceholderRecharged = r2(autoPlaceholderRecharged);
+  return {
+    total, rechargedTotal, feeTotal: r2(total - rechargedTotal),
+    actualTotal, actualRechargedTotal, actualFeeTotal: r2(actualTotal - actualRechargedTotal),
+    manualPlaceholderCount, manualPlaceholderTotal, manualPlaceholderRecharged,
+    manualPlaceholderFeeTotal: r2(manualPlaceholderTotal - manualPlaceholderRecharged),
+    autoPlaceholderCount, autoPlaceholderTotal, autoPlaceholderRecharged,
+  };
+}
+
+function sumSheetSlotListRealAmounts_(invoices = []) {
+  let total = 0, rechargedTotal = 0, draftCount = 0, draftTotal = 0, draftRechargedTotal = 0;
+  for (const inv of invoices) {
+    const ref = String(inv?.invoiceRef || "").trim();
+    if (!ref || isPlaceholderInvoice(ref)) continue;
+    const raw = inv?.amountRaw;
+    if (raw === "" || raw === null || raw === undefined) continue;
+    const amt = Number(inv?.amountNum ?? parseMoney_(raw));
+    const rechAmt = Number(inv?.rechargedNum ?? parseMoney_(inv?.rechargedRaw));
+    const status = String(inv?.status || "").trim().toLowerCase();
+    const isDraftOrUnsent = !status || status.includes("draft") || status.includes("unsent");
+    const isRealSentOrPaid = !isDraftOrUnsent && (status === "sent" || /\bsent\b/.test(status) || status.includes("paid") || status.includes("overdue"));
+    if (isRealSentOrPaid) {
+      total += amt;
+      rechargedTotal += rechAmt;
+    } else {
+      draftCount++;
+      draftTotal += amt;
+      draftRechargedTotal += rechAmt;
+    }
+  }
+  total = Math.round(total * 100) / 100;
+  rechargedTotal = Math.round(rechargedTotal * 100) / 100;
+  const netFeeTotal = Math.max(0, Math.round((total - rechargedTotal) * 100) / 100);
+  draftTotal = Math.round(draftTotal * 100) / 100;
+  draftRechargedTotal = Math.round(draftRechargedTotal * 100) / 100;
+  return { total, rechargedTotal, netFeeTotal, draftCount, draftTotal, draftRechargedTotal };
+}
+
+function detectSheetSlotListPeriodMultiplier_(invoices = [], monthlyRevenue = 0) {
+  if (!monthlyRevenue || monthlyRevenue <= 0) return 1;
+  let totalInvAmt = 0;
+  let positiveInvAmt = 0;
+  for (const inv of invoices) {
+    const raw = inv?.amountRaw;
+    if (raw !== "" && raw !== null && raw !== undefined) {
+      const amtNum = Number(inv?.amountNum ?? parseMoney_(raw));
+      const rechNum = Number(inv?.rechargedNum ?? parseMoney_(inv?.rechargedRaw));
+      const feePart = amtNum - rechNum;
+      totalInvAmt += amtNum < -0.004 ? feePart : Math.max(0, feePart);
+      if (feePart > 0) positiveInvAmt += feePart;
+    }
+  }
+  const effectiveAmt = totalInvAmt > 0.005 ? totalInvAmt : positiveInvAmt;
+  if (effectiveAmt <= 0.005) return 1;
+  return Math.max(1, Math.round(effectiveAmt / monthlyRevenue));
+}
+
+function extractSheetRowExpensesForRec_(row) {
+  if (!Array.isArray(row)) return [];
+  const defs = [
+    { amt: 76, st: 79, ref: 81 },
+    { amt: 83, st: 86, ref: 88 },
+    { amt: 90, st: 93, ref: 95 },
+  ];
+  return defs.map((s, slotIndex) => ({
+    slotIndex,
+    amountRaw: row[s.amt],
+    amountNum: parseMoney_(row[s.amt]),
+    status: String(row[s.st] ?? "").trim(),
+    external_app_id: String(row[s.ref] ?? "").trim(),
   }));
 }
 
@@ -196,6 +314,7 @@ function hasNonZeroMoney_(val) {
 export function detectPeriodMultiplier_(childRow, monthlyRevenue) {
   if (!monthlyRevenue || monthlyRevenue <= 0) return 1;
   let totalInvAmt = 0;
+  let positiveInvAmt = 0;
   const slotPairs = [[41, 46], [48, 53], [55, 60]];
   for (let s = 0; s < slotPairs.length; s++) {
     const [amtIdx, rechIdx] = slotPairs[s];
@@ -203,11 +322,14 @@ export function detectPeriodMultiplier_(childRow, monthlyRevenue) {
     if (raw !== "" && raw !== null && raw !== undefined) {
       const grossAmt = parseMoney_(raw);
       const rechAmt = parseMoney_(childRow[rechIdx]);
-      totalInvAmt += Math.max(0, grossAmt - rechAmt);
+      const feePart = grossAmt - rechAmt;
+      totalInvAmt += grossAmt < -0.004 ? feePart : Math.max(0, feePart);
+      if (feePart > 0) positiveInvAmt += feePart;
     }
   }
-  if (totalInvAmt <= 0) return 1;
-  return Math.max(1, Math.round(totalInvAmt / monthlyRevenue));
+  const effectiveAmt = totalInvAmt > 0.005 ? totalInvAmt : positiveInvAmt;
+  if (effectiveAmt <= 0.005) return 1;
+  return Math.max(1, Math.round(effectiveAmt / monthlyRevenue));
 }
 
 export function sumInvSlotBreakdown_(row) {
@@ -1397,6 +1519,7 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
     if (data.length < 2) return alerts;
     const today = sharedData?.now instanceof Date ? new Date(sharedData.now) : new Date(); today.setHours(0, 0, 0, 0);
     const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const cnAllocIndex = buildCreditNoteAllocationIndex_(sharedData);
     const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const hasVal = (v) => v !== "" && v !== null && v !== undefined && String(v).trim() !== "";
@@ -1457,6 +1580,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           const matchedRelJob0 =
             sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
           const jobUuid0 = matchedRelJob0?.id || null;
+          const isRet0 = jobType.includes("retainer");
+          const isVarRet0 = isVariableRetainerRow(row);
+          const jobTypeLabel0 = isRet0 ? "Retainer" : "Project";
           alerts.push({
             alertType: "revenue_mismatch",
             alertKey: `revenue_mismatch|${clientName}|${jobClient0}|${jobName0}${projectCode0 ? `|${projectCode0}` : ""}|rev:0.00|inv:${totalInvoiced0.toFixed(2)}`,
@@ -1466,7 +1592,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             rechargedOnlyMismatch: false,
             heading: "Revenue / total invoiced mismatch",
             detail: `${jobClient0} | ${jobName0}${projectCode0 ? ` [${projectCode0}]` : ""}: revenue = £0.00 but total invoiced (incl. placeholders) = £${totalInvoiced0.toFixed(2)} - job revenue appears to be missing or not yet set.`,
-            jobName: jobName0, endClientName: jobClient0, projectCode: projectCode0, confirmedRow: r + 1, isRetainer: jobType.includes("retainer"),
+            jobName: jobName0, endClientName: jobClient0, projectCode: projectCode0, confirmedRow: r + 1,
+            jobType: jobTypeLabel0, isRetainer: isRet0, ...(isVarRet0 ? { isVariableRetainer: true } : {}),
+            recognitionSource: "job_budget", recognisedRevenue: "0.00",
             endDate: endVal ? toSheetDateFormat(endVal) : "",
             revenue: "0.00", feeRevenue: "0.00", rechargedExpenses: "0.00", billableBudget: "0.00",
             totalInvoiced: totalInvoiced0.toFixed(2), feeInvoiced: feeInvoiced0.toFixed(2), rechargedInvoiced: rechargedInvoiced0.toFixed(2),
@@ -1480,6 +1608,12 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             actualFeeInvoiced: actualFeeInvoiced0.toFixed(2),
             actualRechargedInvoiced: actualRechargedInvoiced0.toFixed(2),
             diff: totalInvoiced0.toFixed(2), rechargedDiff: rechargedInvoiced0.toFixed(2),
+            metadata: {
+              jobClient: jobClient0, endClientName: jobClient0, jobName: jobName0, projectCode: projectCode0, confirmedRow: r + 1,
+              ...(jobUuid0 ? { jobUuid: jobUuid0 } : {}),
+              jobType: jobTypeLabel0, isRetainer: isRet0, ...(isVarRet0 ? { isVariableRetainer: true } : {}),
+              recognitionSource: "job_budget", recognisedRevenue: "0.00",
+            },
           });
         }
         r += jobRows0.length;
@@ -1605,7 +1739,8 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             rechargedOnlyMismatch: true,
             heading: "Revenue / recharged expenses mismatch",
             detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: invoiced recharged expenses (£${allRechInv.toFixed(2)}) do not match job recharged expenses (£${rechargedBudget.toFixed(2)}) - difference of £${Math.abs(rechDiffRet).toFixed(2)}`,
-            jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer: true,
+            jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
+            jobType: "Retainer", isRetainer: true, recognitionSource: "job_budget", recognisedRevenue: feeBudget.toFixed(2),
             endDate: endVal ? toSheetDateFormat(endVal) : "",
             revenue: billableBudget.toFixed(2), feeRevenue: feeBudget.toFixed(2), rechargedExpenses: rechargedBudget.toFixed(2), billableBudget: billableBudget.toFixed(2),
             totalInvoiced: allTotalInv.toFixed(2), feeInvoiced: allFeeInv.toFixed(2), rechargedInvoiced: allRechInv.toFixed(2),
@@ -1616,52 +1751,99 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
             actualFeeInvoiced: (Math.round((allActualTotal - allActualRech) * 100) / 100).toFixed(2),
             actualRechargedInvoiced: (Math.round(allActualRech * 100) / 100).toFixed(2),
             diff: Math.abs(rechDiffRet).toFixed(2), rechargedDiff: Math.abs(rechDiffRet).toFixed(2),
+            metadata: {
+              jobClient, endClientName: jobClient, jobName, projectCode, confirmedRow: r + 1,
+              ...(matchedRelJobRet?.id ? { jobUuid: matchedRelJobRet.id } : {}),
+              jobType: "Retainer", isRetainer: true, recognitionSource: "job_budget", recognisedRevenue: feeBudget.toFixed(2),
+            },
           });
         }
 
         const childRows = jobRows.filter((jr) => !jr.isParent);
         if (startDate && childRows.length > 0) {
-          const monthsShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-          const baseStartYmVal = startDate.getFullYear() * 12 + startDate.getMonth();
-          let cumulativePrevMonths = 0;
-          for (let ci = 0; ci < childRows.length; ci++) {
-            const cr = childRows[ci];
-            const mult = detectPeriodMultiplier_(cr.row, feeBudget);
-            const schedStartYmVal = baseStartYmVal + cumulativePrevMonths;
-            cumulativePrevMonths += mult;
-            const startYr = Math.floor(schedStartYmVal / 12);
-            const startMo0 = ((schedStartYmVal % 12) + 12) % 12;
-            const endYmVal = schedStartYmVal + mult - 1;
-            const endYr = Math.floor(endYmVal / 12);
-            const endMo0 = ((endYmVal % 12) + 12) % 12;
-            const periodYm = `${startYr}-${String(startMo0 + 1).padStart(2, "0")}`;
-            const periodLabel = mult > 1 ? `${monthsShort[startMo0]} ${startYr}–${monthsShort[endMo0]} ${endYr}` : `${monthsShort[startMo0]} ${startYr}`;
+          const endIsNoEndRet = !endVal || isNoEndDateSentinel(endVal);
+          const jobEndDateRet = !endIsNoEndRet ? parseConfirmedDate_(endVal) : null;
+          const jobEndFiniteRet = Boolean(jobEndDateRet && jobEndDateRet.getFullYear() < 2035);
+          const effectiveBuckets = resolveEffectiveFixedRetainerChildBuckets_(
+            childRows.map((cr, idx) => ({
+              rowOffset: idx + 1,
+              sheetRow: cr.sheetRow,
+              row: cr.row,
+              invoices: extractSheetRowInvoiceSlotsForFx_(cr.row),
+            })),
+            jobClient,
+            cnAllocIndex
+          );
+          const lineItemsIndex = buildAccountingInvoiceLineItemsIndex_(sharedData);
+          const scheduleLegacy = resolveFixedRetainerChildSchedule_({
+            effectiveBuckets,
+            feeBudget,
+            startDate,
+            endDate: jobEndDateRet,
+            jobEndFinite: jobEndFiniteRet,
+            seriesInterval: 1,
+            retainerDurMode: sharedData?.retainerDurationMode || "Raw date rounding",
+            customerName: jobClient,
+            lineItemsIndex,
+            periodRevenueOverridesByRow: sharedData?.periodRevenueOverridesByRow || null,
+          });
+          for (const entryLeg of scheduleLegacy.entries) {
+            const {
+              ci,
+              cb: cr,
+              expectedMult: mult,
+              periodStartDate,
+              endMonthDate,
+              periodYm,
+              periodLabel,
+              mixedLines,
+              primaryInv,
+            } = entryLeg;
+            if (jobEndFiniteRet && periodStartDate > jobEndDateRet) continue;
             const ovRev = sharedData?.periodRevenueOverridesByRow?.[cr.sheetRow];
             const expectedAmt = typeof ovRev === "number" && Number.isFinite(ovRev) && ovRev >= 0 ? ovRev : feeBudget * mult;
-            const cbBd = sumInvSlotBreakdown_(cr.row);
-            const periodStartDate = new Date(startYr, startMo0, 1);
-            periodStartDate.setHours(0, 0, 0, 0);
-            const periodSlots = extractSheetRowInvoiceSlotsForFx_(cr.row);
+            const cbBd = sumSheetSlotListBreakdown_(cr.invoices);
+            const periodSlots = cr.invoices;
             if (isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, periodSlots, today)) continue;
             const isFxPeriod = hasForeignCurrencyRetainerInvoice_(periodSlots, jobClient, fxIndex, baseCurrency);
             const periodTolerance = isFxPeriod
               ? Math.max(TOLERANCE, Math.round(expectedAmt * FX_RETAINER_TOLERANCE_PCT * 100) / 100)
               : TOLERANCE;
             if (cbBd.feeTotal - expectedAmt > periodTolerance && cbBd.actualFeeTotal > 0.005) {
+              const recSnap = computeFixedRetainerPeriodRecognitionSnapshot_({
+                periodInvoices: periodSlots,
+                periodExpenses: extractSheetRowExpensesForRec_(cr.row),
+                baseMonthlyRevenue: feeBudget,
+                baseMonthlyDirectCosts: parseMoney_(row[33]),
+                rowInterval: mult,
+              });
               const overDiff = Math.round((cbBd.feeTotal - expectedAmt) * 100) / 100;
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;
-              const endMonthDate = new Date(endYr, endMo0 + 1, 0);
-              const endStr = `${endMonthDate.getDate()}-${monthsShort[endMonthDate.getMonth()]}-${String(endMonthDate.getFullYear()).slice(-2)}`;
+              const endStr = `${endMonthDate.getDate()}-${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][endMonthDate.getMonth()]}-${String(endMonthDate.getFullYear()).slice(-2)}`;
+              const isMixed = Boolean(mixedLines?.isMixedRetainerInvoice);
+              const heading = isMixed
+                ? "Retainer invoice includes extra ad-hoc items"
+                : "Retainer period revenue / invoiced mismatch";
+              const detailSuffix = isMixed
+                ? ` (invoice ${primaryInv?.invoiceRef || ""} splits into £${mixedLines.retainerTotal.toFixed(2)} retainer + £${mixedLines.extraTotal.toFixed(2)} extra ad-hoc items)`
+                : (scheduleLegacy.scheduleOverflow ? ` — billing schedule overflows contract by ${scheduleLegacy.overflowMonths} month${scheduleLegacy.overflowMonths === 1 ? "" : "s"}` : "");
               alerts.push({
                 alertType: "revenue_mismatch",
                 alertKey: `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}|period:${periodYm}|rev:${expectedAmt.toFixed(2)}|inv:${cbBd.feeTotal.toFixed(2)}`,
                 legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}|period:${periodYm}`,
                 stableJobKey: periodStableKey,
                 ...(matchedRelJobRet?.id ? { jobUuid: matchedRelJobRet.id } : {}),
-                isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
+                primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                scheduleOverflow: scheduleLegacy.scheduleOverflow,
+                overflowMonths: scheduleLegacy.overflowMonths,
+                shiftedPeriodsCount: scheduleLegacy.shiftedPeriodsCount,
+                contractMonths: scheduleLegacy.contractMonths,
+                totalRecognizedMonths: scheduleLegacy.totalRecognizedMonths,
                 rechargedOnlyMismatch: false,
-                heading: "Retainer period revenue / invoiced mismatch",
-                detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} (${periodLabel}): expected period fee = £${expectedAmt.toFixed(2)}, invoiced fee = £${cbBd.feeTotal.toFixed(2)} - over-billed by £${overDiff.toFixed(2)}`,
+                heading,
+                detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} (${periodLabel}): expected period fee = £${expectedAmt.toFixed(2)}, invoiced fee = £${cbBd.feeTotal.toFixed(2)} - over-billed by £${overDiff.toFixed(2)}${detailSuffix}`,
                 jobName, endClientName: jobClient, projectCode, confirmedRow: cr.sheetRow, endDate: endStr,
                 revenue: expectedAmt.toFixed(2), feeRevenue: expectedAmt.toFixed(2), rechargedExpenses: "0.00", billableBudget: expectedAmt.toFixed(2),
                 totalInvoiced: cbBd.feeTotal.toFixed(2), feeInvoiced: cbBd.feeTotal.toFixed(2), rechargedInvoiced: "0.00",
@@ -1673,7 +1855,14 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
                 metadata: {
                   jobClient, endClientName: jobClient, jobName, projectCode, confirmedRow: cr.sheetRow,
                   ...(matchedRelJobRet?.id ? { jobUuid: matchedRelJobRet.id } : {}),
-                  isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                  jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                  ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
+                  primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                  scheduleOverflow: scheduleLegacy.scheduleOverflow,
+                  overflowMonths: scheduleLegacy.overflowMonths,
+                  shiftedPeriodsCount: scheduleLegacy.shiftedPeriodsCount,
+                  contractMonths: scheduleLegacy.contractMonths,
+                  totalRecognizedMonths: scheduleLegacy.totalRecognizedMonths,
                   endDate: endStr, revenue: expectedAmt.toFixed(2), feeRevenue: expectedAmt.toFixed(2), billableBudget: expectedAmt.toFixed(2),
                   totalInvoiced: cbBd.feeTotal.toFixed(2), feeInvoiced: cbBd.feeTotal.toFixed(2), diff: overDiff.toFixed(2), stableJobKey: periodStableKey,
                 },
@@ -1701,6 +1890,8 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
         const matchedRelJob =
           sharedData?.confirmedJobsByRow instanceof Map ? sharedData.confirmedJobsByRow.get(r + 1) : null;
         const jobUuid = matchedRelJob?.id || null;
+        const isVarRetM = isVariableRetainerRow(row);
+        const jobTypeLabelM = isRetainer ? "Retainer" : "Project";
         alerts.push({
           alertType: "revenue_mismatch",
           alertKey,
@@ -1708,7 +1899,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           stableJobKey: stableKey,
           ...(jobUuid ? { jobUuid } : {}),
           rechargedOnlyMismatch: isRechOnly,
-          heading: "Revenue / total invoiced mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer,
+          heading: "Revenue / total invoiced mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
+          jobType: jobTypeLabelM, isRetainer, ...(isVarRetM ? { isVariableRetainer: true } : {}),
+          recognitionSource: "job_budget", recognisedRevenue: feeBudget.toFixed(2),
           endDate: endVal ? toSheetDateFormat(endVal) : "",
           revenue: billableBudget.toFixed(2),
           feeRevenue: feeBudget.toFixed(2),
@@ -1728,6 +1921,12 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
           actualRechargedInvoiced: mismatchActualRechargedInvoiced.toFixed(2),
           diff: reportedDiff.toFixed(2),
           rechargedDiff: Math.abs(rechargedDiff).toFixed(2),
+          metadata: {
+            jobClient, endClientName: jobClient, jobName, projectCode, confirmedRow: r + 1,
+            ...(jobUuid ? { jobUuid } : {}),
+            jobType: jobTypeLabelM, isRetainer, ...(isVarRetM ? { isVariableRetainer: true } : {}),
+            recognitionSource: "job_budget", recognisedRevenue: feeBudget.toFixed(2),
+          },
         });
       }
       r += jobRows.length;
@@ -1821,6 +2020,13 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
                 : directCostsAmt * mult;
             const diffC = Math.abs(childExp - expectedForRow);
             if (diffC > TOLERANCE) {
+              const recSnap = computeFixedRetainerPeriodRecognitionSnapshot_({
+                periodInvoices: extractSheetRowInvoiceSlotsForFx_(cr.row),
+                periodExpenses: extractSheetRowExpensesForRec_(cr.row),
+                baseMonthlyRevenue: revenueAmt,
+                baseMonthlyDirectCosts: directCostsAmt,
+                rowInterval: mult,
+              });
               const txId = String(cr.row[81] || "").trim();
               const expDate = String(cr.row[78] || "").trim();
               const suffix = txId || expDate || `child-${ci}`;
@@ -1831,7 +2037,8 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
                 legacyAlertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}|${suffix}${projectCode ? `|${projectCode}` : ""}`,
                 heading: "Direct costs / total expenses mismatch",
                 detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} [retainer] [${tabName} jobs]: £${childExp.toFixed(2)} expenses, expected £${expectedForRow.toFixed(2)} (${mult}× monthly budget of £${directCostsAmt.toFixed(2)}) - diff £${diffC.toFixed(2)}`,
-                jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow, isRetainer, tab: tabName,
+                jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow,
+                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, tab: tabName,
                 endDate: endVal ? toSheetDateFormat(endVal) : "",
                 childExp: childExp.toFixed(2), expectedForRow: expectedForRow.toFixed(2), directCosts: directCostsAmt.toFixed(2),
               });
@@ -1841,11 +2048,15 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
       }
 
       if (mismatch) {
+        const isVarRetDc = isVariableRetainerRow(row);
+        const jobTypeLabelDc = isRetainer ? "Retainer" : "Project";
         alerts.push({
           alertType: "direct_costs_mismatch",
           alertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}${projectCode ? `|${projectCode}` : ""}|budget:${directCostsAmt.toFixed(2)}|exp:${mismatchExpTotal.toFixed(2)}`,
           legacyAlertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}${projectCode ? `|${projectCode}` : ""}`,
-          heading: "Direct costs / total expenses mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: sheetRow, isRetainer, tab: tabName,
+          heading: "Direct costs / total expenses mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: sheetRow,
+          jobType: jobTypeLabelDc, isRetainer, ...(isVarRetDc ? { isVariableRetainer: true } : {}),
+          recognitionSource: "job_budget", recognisedDirectCosts: directCostsAmt.toFixed(2), tab: tabName,
           endDate: endVal ? toSheetDateFormat(endVal) : "",
           directCosts: directCostsAmt.toFixed(2), totalExpenses: mismatchExpTotal.toFixed(2), diff: Math.abs(mismatchExpTotal - directCostsAmt).toFixed(2),
         });
@@ -1921,6 +2132,20 @@ export async function checkPipelineConfirmedOverlap_(clientName, clientSheetId, 
   return alerts;
 }
 
+
+export async function checkRetainerScheduleAnomalies_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle) {
+    return checkRetainerScheduleAnomaliesFromEntities_(clientName, sharedData);
+  }
+  return [];
+}
+
+export async function checkSheetBridgeRetainerEdits_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
+    return checkSheetBridgeRetainerEditsFromEntities_(clientName, sharedData);
+  }
+  return [];
+}
 
 export async function checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData) {
   if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
@@ -2086,6 +2311,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
     const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
     const fxIndex = buildAccountingInvoiceCurrencyIndex_(sharedData);
+    const cnAllocIndex = buildCreditNoteAllocationIndex_(sharedData);
     const baseCurrency = resolveProactiveBaseCurrency_(sharedData);
     const TOLERANCE = 1.00;
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -2146,7 +2372,8 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
                   alertType: "uninvoiced_revenue",
                   alertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}|uninv:${uninvFee.toFixed(2)}|rev:${revenueAmt.toFixed(2)}|drafts:${slotRes.draftCount}`,
                   legacyAlertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}`,
-                  stableJobKey: stableKey, ...(jobUuid ? { jobUuid } : {}), isRetainer: true,
+                  stableJobKey: stableKey, ...(jobUuid ? { jobUuid } : {}), jobType: "Retainer", isRetainer: true,
+                  recognitionSource: "job_budget", recognisedRevenue: revenueAmt.toFixed(2),
                   heading: "Completed retainer has uninvoiced revenue",
                   detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: retainer ended ${endStr}, expected fee = £${revenueAmt.toFixed(2)}, real sent/paid invoiced = £${realFee.toFixed(2)} - £${uninvFee.toFixed(2)} uninvoiced.${draftNote}`,
                   jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
@@ -2155,7 +2382,8 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
                   uninvoicedFee: uninvFee.toFixed(2), uninvoicedRecharged: "0.00", endDate: endStr, uninvoicedAmount: uninvFee.toFixed(2),
                   draftCount: String(slotRes.draftCount), draftTotal: slotRes.draftTotal.toFixed(2),
                   metadata: {
-                    jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, ...(jobUuid ? { jobUuid } : {}), isRetainer: true,
+                    jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, ...(jobUuid ? { jobUuid } : {}), jobType: "Retainer", isRetainer: true,
+                    recognitionSource: "job_budget", recognisedRevenue: revenueAmt.toFixed(2),
                     revenue: revenueAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: "0.00", billableBudget: revenueAmt.toFixed(2),
                     totalInvoiced: realFee.toFixed(2), feeInvoiced: realFee.toFixed(2), rechargedInvoiced: "0.00",
                     uninvoicedFee: uninvFee.toFixed(2), uninvoicedRecharged: "0.00", endDate: endStr, uninvoicedAmount: uninvFee.toFixed(2),
@@ -2170,11 +2398,26 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
         }
 
         if (startDate) {
+          const effectiveBuckets = resolveEffectiveFixedRetainerChildBuckets_(
+            childRows.map((cr, idx) => ({
+              rowOffset: idx + 1,
+              sheetRow: cr.sheetRow,
+              row: cr.row,
+              invoices: extractSheetRowInvoiceSlotsForFx_(cr.row),
+            })),
+            jobClient,
+            cnAllocIndex
+          );
+          let lastScheduledIdx = -1;
+          for (let idx = 0; idx < effectiveBuckets.length; idx++) {
+            if (!effectiveBuckets[idx].isCreditNoteOnlyOriginal) lastScheduledIdx = idx;
+          }
           const baseStartYmVal = startDate.getFullYear() * 12 + startDate.getMonth();
           let cumulativePrevMonths = 0;
-          for (let ci = 0; ci < childRows.length; ci++) {
-            const cr = childRows[ci];
-            const mult = detectPeriodMultiplier_(cr.row, revenueAmt);
+          for (let ci = 0; ci < effectiveBuckets.length; ci++) {
+            const cr = effectiveBuckets[ci];
+            if (cr.isCreditNoteOnlyOriginal) continue;
+            const mult = detectSheetSlotListPeriodMultiplier_(cr.invoices, revenueAmt);
             const schedStartYmVal = baseStartYmVal + cumulativePrevMonths;
             cumulativePrevMonths += mult;
             const startYr = Math.floor(schedStartYmVal / 12);
@@ -2182,14 +2425,17 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             const endYmVal = schedStartYmVal + mult - 1;
             const endYr = Math.floor(endYmVal / 12);
             const endMo0 = ((endYmVal % 12) + 12) % 12;
+            const periodStartDate = new Date(startYr, startMo0, 1);
+            periodStartDate.setHours(0, 0, 0, 0);
+            if (jobEndFinite && periodStartDate > jobEndDate) continue;
             const monthEndDate = new Date(endYr, endMo0 + 1, 0);
             monthEndDate.setHours(0, 0, 0, 0);
-            const periodEndDate = (ci === childRows.length - 1 && jobEndFinite && jobEndDate > monthEndDate) ? jobEndDate : monthEndDate;
+            const periodEndDate = (ci === lastScheduledIdx && jobEndFinite && jobEndDate > monthEndDate) ? jobEndDate : monthEndDate;
             if ((today.getTime() - periodEndDate.getTime()) <= postMonthEndMs) continue;
 
-            const hasNonPh = invSlotDefs.some((s) => {
-              const ref = String(cr.row[s.ref] || "").trim();
-              return ref && !isPlaceholderInvoice(ref, cr.row[s.st]);
+            const hasNonPh = cr.invoices.some((inv) => {
+              const ref = String(inv?.invoiceRef || "").trim();
+              return ref && !isPlaceholderInvoice(ref, inv?.status);
             });
             if (!hasNonPh) continue;
 
@@ -2199,12 +2445,19 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
             const expectedAmt = typeof ovRev === "number" && Number.isFinite(ovRev) && ovRev >= 0 ? ovRev : r2(revenueAmt * mult);
             if (expectedAmt <= 0.005) continue;
 
-            const slotRes = sumRealInvSlotAmounts_(cr.row);
+            const slotRes = sumSheetSlotListRealAmounts_(cr.invoices);
             const realFee = Math.max(0, r2(slotRes.total - slotRes.rechargedTotal));
             const uninvFee = r2(expectedAmt - realFee);
-            const isFxPeriod = hasForeignCurrencyRetainerInvoice_(extractSheetRowInvoiceSlotsForFx_(cr.row), jobClient, fxIndex, baseCurrency);
+            const isFxPeriod = hasForeignCurrencyRetainerInvoice_(cr.invoices, jobClient, fxIndex, baseCurrency);
             const periodTolerance = isFxPeriod ? Math.max(TOLERANCE, r2(expectedAmt * FX_RETAINER_TOLERANCE_PCT)) : TOLERANCE;
             if (uninvFee > periodTolerance) {
+              const recSnap = computeFixedRetainerPeriodRecognitionSnapshot_({
+                periodInvoices: cr.invoices,
+                periodExpenses: extractSheetRowExpensesForRec_(cr.row),
+                baseMonthlyRevenue: revenueAmt,
+                baseMonthlyDirectCosts: parseMoney_(row[33]),
+                rowInterval: mult,
+              });
               const draftNote = slotRes.draftCount > 0 ? ` Note: ${slotRes.draftCount} invoice(s) totalling £${slotRes.draftTotal.toFixed(2)} have a reference but are still Draft (not yet sent) - these are not counted as invoiced.` : "";
               const endStr = fmtDate(periodEndDate);
               const periodStableKey = `${stableKey}|period:${periodYm}`;
@@ -2213,7 +2466,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
                 alertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${periodStableKey}|uninv:${uninvFee.toFixed(2)}|rev:${expectedAmt.toFixed(2)}|drafts:${slotRes.draftCount}`,
                 legacyAlertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${periodStableKey}`,
                 stableJobKey: periodStableKey, ...(jobUuid ? { jobUuid } : {}),
-                isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
                 baseMonthlyRevenue: revenueAmt.toFixed(2),
                 heading: "Completed retainer period has uninvoiced revenue",
                 detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} (${periodLabel}): period ended ${endStr}, expected fee = £${expectedAmt.toFixed(2)}, real sent/paid invoiced (excl. placeholders and drafts) = £${realFee.toFixed(2)} - £${uninvFee.toFixed(2)} uninvoiced.${draftNote}`,
@@ -2224,7 +2477,7 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
                 draftCount: String(slotRes.draftCount), draftTotal: slotRes.draftTotal.toFixed(2),
                 metadata: {
                   jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: cr.sheetRow, ...(jobUuid ? { jobUuid } : {}),
-                  isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                  jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
                   baseMonthlyRevenue: revenueAmt.toFixed(2),
                   revenue: expectedAmt.toFixed(2), feeRevenue: expectedAmt.toFixed(2), rechargedExpenses: "0.00", billableBudget: expectedAmt.toFixed(2),
                   totalInvoiced: realFee.toFixed(2), feeInvoiced: realFee.toFixed(2), rechargedInvoiced: "0.00",
@@ -2268,7 +2521,8 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
               alertType: "uninvoiced_revenue",
               alertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}|uninv:${uninvoiced.toFixed(2)}|rev:${billableAmt.toFixed(2)}|drafts:${draftCount}`,
               legacyAlertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}`,
-              stableJobKey: stableKey, ...(jobUuid ? { jobUuid } : {}), isRetainer: true, isVariableRetainer: true,
+              stableJobKey: stableKey, ...(jobUuid ? { jobUuid } : {}), jobType: "Retainer", isRetainer: true, isVariableRetainer: true,
+              recognitionSource: "job_budget", recognisedRevenue: revenueAmt.toFixed(2),
               heading: "Completed retainer month has uninvoiced revenue",
               detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: month ended ${endStr}, ${billableBreakdown}, real sent/paid invoiced (excl. placeholders and drafts) = £${totalRealInvoiced.toFixed(2)} - £${uninvoiced.toFixed(2)} uninvoiced.${draftNote}`,
               jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
@@ -2277,7 +2531,8 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
               uninvoicedFee: uninvoicedFee.toFixed(2), uninvoicedRecharged: uninvoicedRecharged.toFixed(2),
               endDate: endStr, uninvoicedAmount: uninvoiced.toFixed(2), draftCount: String(draftCount), draftTotal: draftTotal.toFixed(2),
               metadata: {
-                jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, ...(jobUuid ? { jobUuid } : {}), isRetainer: true, isVariableRetainer: true,
+                jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, ...(jobUuid ? { jobUuid } : {}), jobType: "Retainer", isRetainer: true, isVariableRetainer: true,
+                recognitionSource: "job_budget", recognisedRevenue: revenueAmt.toFixed(2),
                 revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2),
                 totalInvoiced: totalRealInvoiced.toFixed(2), feeInvoiced: totalRealFee.toFixed(2), rechargedInvoiced: totalRealRecharged.toFixed(2),
                 uninvoicedFee: uninvoicedFee.toFixed(2), uninvoicedRecharged: uninvoicedRecharged.toFixed(2),
@@ -2374,6 +2629,10 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           alertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}|uninv:${uninvoiced.toFixed(2)}|rev:${billableAmt.toFixed(2)}|drafts:${draftCount}`,
           legacyAlertKey: `uninvoiced_revenue|${clientName}|${jobClient || ""}|${stableKey}`,
           stableJobKey: stableKey,
+          jobType: "Project",
+          isRetainer: false,
+          recognitionSource: "job_budget",
+          recognisedRevenue: revenueAmt.toFixed(2),
           ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
           heading,
@@ -2387,6 +2646,10 @@ export async function checkUninvoicedRevenue_(clientName, clientSheetId, sharedD
           metadata: {
             jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
             ...(jobUuid ? { jobUuid } : {}),
+            jobType: "Project",
+            isRetainer: false,
+            recognitionSource: "job_budget",
+            recognisedRevenue: revenueAmt.toFixed(2),
             ...(triggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(triggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
             revenue: billableAmt.toFixed(2), feeRevenue: revenueAmt.toFixed(2), rechargedExpenses: rechargedAmt.toFixed(2), billableBudget: billableAmt.toFixed(2),
@@ -2581,6 +2844,10 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
             amount: inv?.amount ?? inv?.raw_cells?.[0] ?? 0,
             sentDate: inv?.send_date ?? inv?.raw_cells?.[2] ?? "",
             slotNum: hasSlotIdx ? Number(inv.slot_index) + 1 : 1,
+            jobType: String(j.job_type || "").toLowerCase().includes("retainer") ? "Retainer" : "Project",
+            isRetainer: String(j.job_type || "").toLowerCase().includes("retainer"),
+            isVariableRetainer: Boolean(parseVariableRetainerTag(j.uneven_split || "")),
+            isFixedRetainerPeriod: Boolean(String(j.job_type || "").toLowerCase().includes("retainer") && !parseVariableRetainerTag(j.uneven_split || "") && rowOff > 0),
           });
         }
       }
@@ -2593,7 +2860,25 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
         const crow = confData[cr];
         for (let s = 0; s < slotDefs.length; s++) {
           if (String(crow[slotDefs[s].ref] || "").trim() === candidateRef) {
-            found = { rowNum: cr + 1, foundClientName: String(crow[0] || "").trim(), jobName: String(crow[1] || "").trim(), projectCode: String(crow[2] || "").trim(), amount: crow[slotDefs[s].amt], sentDate: crow[slotDefs[s].sent], slotNum: s + 1 };
+            let parentIdx = cr;
+            while (parentIdx > 1 && !hasNonZeroMoney_(confData[parentIdx]?.[32]) && !confData[parentIdx]?.[37]) parentIdx--;
+            const pRow = confData[parentIdx] || crow;
+            const pIsRet = String(pRow[35] || "").toLowerCase().includes("retainer");
+            const pIsVarRet = isVariableRetainerRow(pRow);
+            const pIsFixedRet = isFixedScheduleRetainer(pRow);
+            found = {
+              rowNum: cr + 1,
+              foundClientName: String(crow[0] || "").trim(),
+              jobName: String(crow[1] || "").trim(),
+              projectCode: String(crow[2] || "").trim(),
+              amount: crow[slotDefs[s].amt],
+              sentDate: crow[slotDefs[s].sent],
+              slotNum: s + 1,
+              jobType: pIsRet ? "Retainer" : "Project",
+              isRetainer: pIsRet,
+              isVariableRetainer: pIsVarRet,
+              isFixedRetainerPeriod: Boolean(pIsFixedRet && cr > parentIdx),
+            };
             break;
           }
         }
@@ -2625,10 +2910,16 @@ export async function checkDeletedInvoices_(clientName, clientSheetId, masterShe
         detail: `${docTitle} ${candidateRef} (${found.foundClientName}${found.jobName ? ` - ${found.jobName}` : ""}), ${isCreditNote ? "issued" : "sent"} ${sentDateStr}${amtFmt ? `, ${amtFmt}` : ""}, appears in Pulse confirmed jobs but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabel} directly.`,
         jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "", stableJobKey: candidateRef,
         slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr, accountingTool: toolLabel,
+        jobType: found.jobType, isRetainer: found.isRetainer,
+        ...(found.isVariableRetainer ? { isVariableRetainer: true } : {}),
+        ...(found.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}),
         ...(isCreditNote ? { isCreditNote: true } : {}),
         metadata: {
           jobName: found.jobName, endClientName: found.foundClientName, projectCode: found.projectCode, confirmedRow: found.rowNum || "",
           stableJobKey: candidateRef, slotNum: found.slotNum, invoiceRef: candidateRef, amount: amtStr, sentDate: sentDateStr, accountingTool: toolLabel,
+          jobType: found.jobType, isRetainer: found.isRetainer,
+          ...(found.isVariableRetainer ? { isVariableRetainer: true } : {}),
+          ...(found.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}),
           ...(isCreditNote ? { isCreditNote: true } : {}),
           clientName
         }
@@ -2973,13 +3264,19 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
     if (sharedData?.expensesByJobId instanceof Map && sharedData?.confirmedJobsByRow instanceof Map) {
       relExpByAppId = new Map();
       const jobRowById = new Map();
+      const jobById = new Map();
       for (const j of sharedData.confirmedJobsByRow.values()) {
+        if (j?.id) jobById.set(j.id, j);
         if (j?.id && j.sheet_row_num !== null && j.sheet_row_num !== undefined && j.sheet_row_num !== "" && Number.isInteger(Number(j.sheet_row_num))) {
           jobRowById.set(j.id, Number(j.sheet_row_num));
         }
       }
       for (const [jId, exps] of sharedData.expensesByJobId.entries()) {
         const baseR = jobRowById.get(jId);
+        const jobRec = jobById.get(jId) || null;
+        const jobTypeStr = String(jobRec?.job_type || "").toLowerCase();
+        const isRet = jobTypeStr.includes("retainer");
+        const isVarRet = Boolean(parseVariableRetainerTag(jobRec?.uneven_split || ""));
         for (const exp of exps || []) {
           const eid = String(exp?.external_app_id || exp?.raw_cells?.[6] || "").trim();
           if (!eid || relExpByAppId.has(eid)) continue;
@@ -2988,6 +3285,10 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
           relExpByAppId.set(eid, {
             foundRow: Number.isInteger(baseR) ? baseR + rowOff : null,
             foundSlot: hasSlotIdx ? Number(exp.slot_index) + 1 : 1,
+            jobType: isRet ? "Retainer" : "Project",
+            isRetainer: isRet,
+            isVariableRetainer: isVarRet,
+            isFixedRetainerPeriod: Boolean(isRet && !isVarRet && rowOff > 0),
           });
         }
       }
@@ -3002,7 +3303,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
 
       const recDateStr = recDateValid ? `${String(recDateObj.getDate()).padStart(2, '0')}-${months[recDateObj.getMonth()]}-${String(recDateObj.getFullYear()).slice(-2)}` : String(recDateRaw || "(unknown)");
 
-      let foundRow = null, foundSlot = null;
+      let foundRow = null, foundSlot = null, foundMeta = null;
       if (confData === null) {
         if (sheets) {
           try {
@@ -3017,7 +3318,18 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
         const crow = confData[cr];
         for (let s = 0; s < expSlotDefs.length; s++) {
           if (String(crow[expSlotDefs[s].ref] || "").trim() === appId) {
-            foundRow = cr + 1; foundSlot = s + 1; break;
+            let parentIdx = cr;
+            while (parentIdx > 1 && !hasNonZeroMoney_(confData[parentIdx]?.[32]) && !confData[parentIdx]?.[37]) parentIdx--;
+            const pRow = confData[parentIdx] || crow;
+            const pIsRet = String(pRow[35] || "").toLowerCase().includes("retainer");
+            foundRow = cr + 1; foundSlot = s + 1;
+            foundMeta = {
+              jobType: pIsRet ? "Retainer" : "Project",
+              isRetainer: pIsRet,
+              isVariableRetainer: isVariableRetainerRow(pRow),
+              isFixedRetainerPeriod: Boolean(isFixedScheduleRetainer(pRow) && cr > parentIdx),
+            };
+            break;
           }
         }
       }
@@ -3025,6 +3337,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
         const relMatch = relExpByAppId.get(appId);
         foundRow = relMatch.foundRow;
         foundSlot = relMatch.foundSlot;
+        foundMeta = relMatch;
       }
 
       const isOutgoings = !foundRow && jobClientD.toLowerCase() === "outgoings";
@@ -3035,6 +3348,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
         detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabelExp} directly.`,
         jobName: jobNameD, endClientName: jobClientD, confirmedRow: foundRow || "", slotNum: foundSlot || null,
         stableJobKey: appId, description, amount: grossAmount || "", recDate: recDateStr, isOutgoings, accountingTool: toolLabelExp,
+        ...(foundMeta ? { jobType: foundMeta.jobType, isRetainer: foundMeta.isRetainer, ...(foundMeta.isVariableRetainer ? { isVariableRetainer: true } : {}), ...(foundMeta.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}) } : {}),
         metadata: {
           expRef: appId,
           confirmedRow: foundRow || null,
@@ -3046,6 +3360,7 @@ export async function checkDeletedExpenses_(clientName, clientSheetId, masterShe
           recDate: recDateStr,
           isOutgoings,
           accountingTool: toolLabelExp,
+          ...(foundMeta ? { jobType: foundMeta.jobType, isRetainer: foundMeta.isRetainer, ...(foundMeta.isVariableRetainer ? { isVariableRetainer: true } : {}), ...(foundMeta.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}) } : {}),
         },
       });
     }
@@ -3119,11 +3434,14 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
                 alertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${stableKey}|unrec:${unreceived.toFixed(2)}|budget:${directCostsAmt.toFixed(2)}|ph:${placeholderCount}`,
                 legacyAlertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${stableKey}`,
                 stableJobKey: stableKey,
+                jobType: "Retainer",
                 isRetainer: true,
+                recognitionSource: "job_budget",
+                recognisedDirectCosts: directCostsAmt.toFixed(2),
                 heading: "Completed retainer has unreceived expenses",
                 detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""}: job ended ${fmtDate(jobEndDate)}, direct cost budget = £${directCostsAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
                 jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: directCostsAmt.toFixed(2), baseMonthlyDirectCosts: directCostsAmt.toFixed(2), endDate: fmtDate(jobEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
-                metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, isRetainer: true, directCosts: directCostsAmt.toFixed(2), baseMonthlyDirectCosts: directCostsAmt.toFixed(2), endDate: fmtDate(jobEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey },
+                metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, jobType: "Retainer", isRetainer: true, recognitionSource: "job_budget", recognisedDirectCosts: directCostsAmt.toFixed(2), directCosts: directCostsAmt.toFixed(2), baseMonthlyDirectCosts: directCostsAmt.toFixed(2), endDate: fmtDate(jobEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey },
               });
             }
           }
@@ -3168,6 +3486,13 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
             }
             const unreceived = Math.round((expectedAmt - totalRealReceived) * 100) / 100;
             if (unreceived > TOLERANCE) {
+              const recSnap = computeFixedRetainerPeriodRecognitionSnapshot_({
+                periodInvoices: extractSheetRowInvoiceSlotsForFx_(cr.row),
+                periodExpenses: extractSheetRowExpensesForRec_(cr.row),
+                baseMonthlyRevenue: revenueAmt,
+                baseMonthlyDirectCosts: directCostsAmt,
+                rowInterval: mult,
+              });
               const placeholderNote = placeholderCount > 0 ? ` Note: ${placeholderCount} expense(s) totalling £${placeholderTotal.toFixed(2)} are placeholders - these are not counted as received.` : "";
               const periodStableKey = `${stableKey}|period:${periodYm}`;
               alerts.push({
@@ -3175,12 +3500,12 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
                 alertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${periodStableKey}|unrec:${unreceived.toFixed(2)}|budget:${expectedAmt.toFixed(2)}|ph:${placeholderCount}`,
                 legacyAlertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${periodStableKey}`,
                 stableJobKey: periodStableKey,
-                isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
                 baseMonthlyDirectCosts: directCostsAmt.toFixed(2),
                 heading: "Completed retainer period has unreceived expenses",
                 detail: `${jobClient} | ${jobName}${projectCode ? ` [${projectCode}]` : ""} (${periodLabel}): period ended ${fmtDate(periodEndDate)}, direct cost budget = £${expectedAmt.toFixed(2)}, real received expenses (excl. estimates/gaps) = £${totalRealReceived.toFixed(2)} - £${unreceived.toFixed(2)} unreceived.${placeholderNote}`,
                 jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow, directCosts: expectedAmt.toFixed(2), endDate: fmtDate(periodEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
-                metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow, isRetainer: true, isFixedRetainerPeriod: true, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel, baseMonthlyDirectCosts: directCostsAmt.toFixed(2), directCosts: expectedAmt.toFixed(2), endDate: fmtDate(periodEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: periodStableKey },
+                metadata: { jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: childSheetRow, jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel, baseMonthlyDirectCosts: directCostsAmt.toFixed(2), directCosts: expectedAmt.toFixed(2), endDate: fmtDate(periodEndDate), unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: periodStableKey },
               });
             }
           }
@@ -3281,7 +3606,11 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           alertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${stableKey}|unrec:${unreceived.toFixed(2)}|budget:${directCostsAmt.toFixed(2)}|ph:${placeholderCount}`,
           legacyAlertKey: `unreceived_expenses|${clientName}|${jobClient || ""}|${stableKey}`,
           stableJobKey: stableKey,
-          ...(isVarRet ? { isRetainer: true, isVariableRetainer: true } : {}),
+          jobType: isVarRet ? "Retainer" : "Project",
+          isRetainer: isVarRet,
+          recognitionSource: "job_budget",
+          recognisedDirectCosts: directCostsAmt.toFixed(2),
+          ...(isVarRet ? { isVariableRetainer: true } : {}),
           ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
           ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
           heading,
@@ -3289,7 +3618,11 @@ export async function checkUnreceivedExpenses_(clientName, clientSheetId, shared
           jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1, directCosts: directCostsAmt.toFixed(2), endDate: displayEndDate, unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)),
           metadata: {
             jobClient, jobName, endClientName: jobClient, projectCode, confirmedRow: r + 1,
-            ...(isVarRet ? { isRetainer: true, isVariableRetainer: true } : {}),
+            jobType: isVarRet ? "Retainer" : "Project",
+            isRetainer: isVarRet,
+            recognitionSource: "job_budget",
+            recognisedDirectCosts: directCostsAmt.toFixed(2),
+            ...(isVarRet ? { isVariableRetainer: true } : {}),
             ...(expTriggerKind === "open_ended" ? { isOpenEndedProject: true } : {}),
             ...(expTriggerKind === "overdue_milestone" ? { isOverdueProjectMilestone: true } : {}),
             directCosts: directCostsAmt.toFixed(2), endDate: displayEndDate, unreceivedAmount: String(unreceived.toFixed(2)), placeholderCount: String(placeholderCount), placeholderTotal: String(placeholderTotal.toFixed(2)), stableJobKey: stableKey
@@ -7325,6 +7658,8 @@ const REVALIDATABLE_JOB_PROACTIVE_TYPES = new Set([
   "unreceived_expenses",
   "pipeline_confirmed_overlap",
   "job_structure_error",
+  "retainer_schedule_anomaly",
+  "sheet_bridge_retainer_edit",
 ]);
 
 /**
@@ -7368,7 +7703,7 @@ export async function handleRevalidateProactiveAlert(sheets, {
     includeJobs: true,
     includeInputs: false,
     includeFinancials: false,
-    includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job",
+    includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit",
     includePl: false,
   });
   const sharedData = buildRelationalSharedDataFromBundle(bundle, {});
@@ -7402,6 +7737,10 @@ export async function handleRevalidateProactiveAlert(sheets, {
     freshAlerts = await checkJobStructureErrors_(effClientName, effClientSheetId, sharedData);
   } else if (alertType === "stale_unrecon_gap") {
     freshAlerts = await checkStaleUnreconGapExpenses_(effClientName, effClientSheetId, sharedData, sheets);
+  } else if (alertType === "retainer_schedule_anomaly") {
+    freshAlerts = await checkRetainerScheduleAnomalies_(effClientName, effMasterSheetId, sharedData);
+  } else if (alertType === "sheet_bridge_retainer_edit") {
+    freshAlerts = await checkSheetBridgeRetainerEdits_(effClientName, effMasterSheetId, sharedData);
   }
 
   const cleanStableKey = String(stableJobKey || "").trim();
@@ -7463,7 +7802,9 @@ const VALID_QUICK_ADJUST_MODES = {
     "custom_revenue",
     "match_period_invoiced_revenue",
     "custom_period_revenue",
+    "split_retainer_extra_to_project",
   ]),
+  sheet_bridge_retainer_edit: new Set(["split_retainer_extra_to_project"]),
   direct_costs_mismatch: new Set(["match_expenses_budget", "custom_direct_costs"]),
   unreceived_expenses: new Set([
     "match_received_expenses",
@@ -7672,6 +8013,14 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   periodIndex = null,
   rowOffset = null,
   periodYm = "",
+  jobInvoiceId = null,
+  retainerAmount,
+  extraAmount,
+  extraJobName = "",
+  extraStartDate = "",
+  extraEndDate = "",
+  extraProductLine = "",
+  copyCommission = true,
   isSysAdmin = false,
   canOverrideCrm = false,
   userEmail = "",
@@ -7702,7 +8051,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
 
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const JOB_SELECT_COLS =
-    "id, tab_type, sheet_row_num, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, start_date, end_date, job_type, retainer_series_id, is_job_costing, jc_job_revenue, extra_fields";
+    "id, tab_type, sheet_row_num, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, start_date, end_date, job_type, vat_applicable, product_line, retainer_series_id, is_job_costing, jc_job_revenue, extra_fields";
 
   let job = null;
   if (jobUuid && UUID_RE.test(String(jobUuid).trim())) {
@@ -7769,6 +8118,293 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   }
   if (mode === "match_actual_invoices_remove_placeholders" && isRetainerJob) {
     return { success: false, statusCode: 400, error: "Quick placeholder removal is not supported for retainers." };
+  }
+
+  if (mode === "split_retainer_extra_to_project") {
+    if (alertType === "sheet_bridge_retainer_edit" && !isSysAdmin) {
+      return { success: false, statusCode: 403, error: "Forbidden." };
+    }
+    const isVariableRetainer = /\bvariable\b/i.test(String(job.job_type || ""));
+    if (!isRetainerJob || isVariableRetainer) {
+      return { success: false, statusCode: 400, error: "Splitting extra items applies only to fixed-schedule retainers." };
+    }
+
+    const { data: jobInvRows } = await fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("id, job_id, accounting_invoice_id, row_offset, slot_index, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id)
+        .gt("row_offset", 0)
+        .order("row_offset", { ascending: true })
+        .order("slot_index", { ascending: true })
+    ).catch(() => ({ data: [] }));
+
+    const childInvs = Array.isArray(jobInvRows) ? jobInvRows : [];
+    let targetInv = null;
+    if (jobInvoiceId && UUID_RE.test(String(jobInvoiceId).trim())) {
+      targetInv = childInvs.find((i) => i.id === String(jobInvoiceId).trim()) || null;
+    }
+    if (!targetInv && rowOffset !== null && rowOffset !== undefined && rowOffset !== "" && Number.isInteger(Number(rowOffset))) {
+      const targetOff = Number(rowOffset);
+      targetInv = childInvs
+        .filter((i) => Number(i.row_offset) === targetOff && parseMoney_(i.amount) > 0.005)
+        .sort((a, b) => parseMoney_(b.amount) - parseMoney_(a.amount))[0] || null;
+    }
+    if (!targetInv?.id) {
+      return { success: false, statusCode: 404, error: "Could not locate the retainer invoice to split." };
+    }
+
+    const parseAmtStrict = (v) => {
+      const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+      return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+    };
+    const retAmt = parseAmtStrict(retainerAmount);
+    const extAmt = parseAmtStrict(extraAmount);
+    if (!Number.isFinite(retAmt) || retAmt < 0.01 || !Number.isFinite(extAmt) || extAmt < 0.01) {
+      return { success: false, statusCode: 400, error: "Retainer and extra amounts must both be at least £0.01." };
+    }
+    const rechAmt = Math.max(0, Math.round(parseMoney_(targetInv.of_which_recharged) * 100) / 100);
+    const liveInvTotal = Math.round(parseMoney_(targetInv.amount) * 100) / 100;
+    const liveInvFee = Math.round((liveInvTotal - rechAmt) * 100) / 100;
+    if (Math.abs((retAmt + extAmt) - liveInvFee) > 0.05) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: `Split amounts (£${retAmt.toFixed(2)} + £${extAmt.toFixed(2)}) must equal the current invoice fee (£${liveInvFee.toFixed(2)}).`,
+      };
+    }
+
+    const cleanExtraName = sanitizeFormulaInput(
+      String(extraJobName || "").replace(/[\r\n]+/g, " ").trim().slice(0, 160) || "Additional hours"
+    );
+
+    const resolveIsoOrShortToDate = (raw) => {
+      const s = String(raw || "").trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        const [yy, mm, dd] = s.split("-").map(Number);
+        const dt = new Date(yy, mm - 1, dd);
+        return isNaN(dt.getTime()) ? null : dt;
+      }
+      return parseConfirmedDate_(s);
+    };
+    const invSentDt = targetInv.send_date ? parseConfirmedDate_(targetInv.send_date) : null;
+    const fallbackYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim())
+      ? String(periodYm).trim()
+      : (invSentDt ? `${invSentDt.getFullYear()}-${String(invSentDt.getMonth() + 1).padStart(2, "0")}` : null);
+    let startDt = resolveIsoOrShortToDate(extraStartDate);
+    let endDt = resolveIsoOrShortToDate(extraEndDate);
+    if (!startDt && fallbackYm) {
+      const [yy, mm] = fallbackYm.split("-").map(Number);
+      startDt = new Date(yy, mm - 1, 1);
+    }
+    if (!endDt && startDt) {
+      endDt = new Date(startDt.getFullYear(), startDt.getMonth() + 1, 0);
+    }
+    if (!startDt || !endDt || isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || endDt < startDt) {
+      return { success: false, statusCode: 400, error: "Select a valid month or date range for the extra project." };
+    }
+    const extraStartSheet = toSheetDateFormat(startDt);
+    const extraEndSheet = toSheetDateFormat(endDt);
+    const dateConfSheet = targetInv.send_date ? toSheetDateFormat(targetInv.send_date) : extraStartSheet;
+
+    // 1. Update original child retainer invoice amount (clearing amount formula overrides)
+    const nextRetTotal = Math.round((retAmt + rechAmt) * 100) / 100;
+    const nextRawCells = Array.isArray(targetInv.raw_cells) ? [...targetInv.raw_cells] : [];
+    if (nextRawCells.length > 0) nextRawCells[0] = nextRetTotal;
+    const nextFieldFormulas =
+      targetInv.field_formulas && typeof targetInv.field_formulas === "object" && !Array.isArray(targetInv.field_formulas)
+        ? { ...targetInv.field_formulas }
+        : {};
+    delete nextFieldFormulas.amount;
+    const nextCustomFormulas =
+      targetInv.custom_formulas && typeof targetInv.custom_formulas === "object" && !Array.isArray(targetInv.custom_formulas)
+        ? { ...targetInv.custom_formulas }
+        : {};
+    for (const fk of Object.keys(nextCustomFormulas)) {
+      if (fk === "0" || fk.endsWith(":0")) delete nextCustomFormulas[fk];
+    }
+    const { error: updInvErr } = await supabase
+      .from("pulse_job_invoices")
+      .update({
+        amount: nextRetTotal,
+        ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
+        field_formulas: nextFieldFormulas,
+        custom_formulas: nextCustomFormulas,
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", targetInv.id);
+    if (updInvErr) {
+      return { success: false, statusCode: 500, error: "Could not update retainer invoice amount." };
+    }
+
+    const { syncJobBridgeLayoutAfterDirectWrite } = await import("./phase8BridgeLayoutService.js");
+    await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
+
+    // 2. Create the ad-hoc Confirmed project for the extra amount (reusing same invoice ref/status/dates)
+    const { createJobFromInvoiceDirect } = await import("./relationalWorkspaceCatalogService.js");
+    const createRes = await createJobFromInvoiceDirect({
+      clientSheetId: effectiveClientSheetId,
+      clientName: effectiveClientName,
+      masterSheetId: effectiveMasterSheetId,
+      jobName: cleanExtraName,
+      projectCode: "",
+      revenue: extAmt,
+      directCosts: 0,
+      vatYesNo: job.vat_applicable || "Yes",
+      projectType: "Project",
+      startDate: extraStartSheet,
+      endDate: extraEndSheet,
+      daysToPay: targetInv.days_to_pay !== null && targetInv.days_to_pay !== undefined ? targetInv.days_to_pay : undefined,
+      rechargedExpenses: 0,
+      invoice: {
+        client: job.customer_name || endClientName || "",
+        job: cleanExtraName,
+        amount: extAmt,
+        ofWhichRechgd: 0,
+        invoiceNo: targetInv.invoice_ref || "",
+        sentDate: targetInv.send_date || extraStartSheet,
+        status: targetInv.status || "Sent",
+        daysToPay: targetInv.days_to_pay !== null && targetInv.days_to_pay !== undefined ? targetInv.days_to_pay : undefined,
+      },
+      skipCommit: true,
+    });
+    if (!createRes?.success || !createRes?.jobUuid) {
+      // Best-effort rollback of retainer invoice amount
+      await supabase
+        .from("pulse_job_invoices")
+        .update({ amount: liveInvTotal, raw_cells: targetInv.raw_cells, field_formulas: targetInv.field_formulas, custom_formulas: targetInv.custom_formulas })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", targetInv.id);
+      return { success: false, statusCode: 500, error: createRes?.error || "Could not create split ad-hoc project." };
+    }
+
+    const newJobId = createRes.jobUuid;
+    const cleanProductLine = sanitizeFormulaInput(String(extraProductLine || job.product_line || "").trim().slice(0, 120));
+    const { data: newJobRow } = await supabase
+      .from("pulse_jobs")
+      .select("raw_scalars")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", newJobId)
+      .maybeSingle();
+    const mergedRawScalars = {
+      ...(newJobRow?.raw_scalars && typeof newJobRow.raw_scalars === "object" && !Array.isArray(newJobRow.raw_scalars)
+        ? newJobRow.raw_scalars
+        : {}),
+      3: dateConfSheet,
+      ...(cleanProductLine ? { 36: cleanProductLine } : {}),
+    };
+    await supabase
+      .from("pulse_jobs")
+      .update({
+        date_confirmed: dateConfSheet,
+        ...(cleanProductLine ? { product_line: cleanProductLine } : {}),
+        raw_scalars: mergedRawScalars,
+      })
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", newJobId);
+    if (targetInv.accounting_invoice_id) {
+      await supabase
+        .from("pulse_job_invoices")
+        .update({ accounting_invoice_id: targetInv.accounting_invoice_id })
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", newJobId);
+    }
+
+    // 3. Optionally clone percentage-based commissions from the retainer onto the new project
+    let copiedCommissionsCount = 0;
+    const affectedTabs = ["Confirmed"];
+    if (copyCommission) {
+      try {
+        const commFilters = [`job_id.eq.${job.id}`];
+        if (job.retainer_series_id && UUID_RE.test(String(job.retainer_series_id))) {
+          commFilters.push(`retainer_series_id.eq.${job.retainer_series_id}`);
+        }
+        const { data: existingComms } = await supabase
+          .from("pulse_job_commissions")
+          .select("id, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, payment_trigger, spread_months, spread_anchor, timing_override_mode, timing_cutoff_day, timing_lag_days")
+          .eq("client_id", sbCtx.clientId)
+          .or(commFilters.join(","));
+        const { upsertClientJobCommission } = await import("./commissionsService.js");
+        const seenSig = new Set();
+        for (const c of existingComms || []) {
+          if (!c || c.calc_basis === "fixed_amount") continue;
+          const rate = Number(c.rate_pct);
+          if (!Number.isFinite(rate) || rate <= 0) continue;
+          const sig = `${c.payee_type}|${c.employee_id || ""}|${c.outgoing_item_id || ""}|${c.payee_display_name || ""}|${rate}|${c.calc_basis}`;
+          if (seenSig.has(sig)) continue;
+          seenSig.add(sig);
+          await upsertClientJobCommission({
+            clientId: sbCtx.clientId,
+            clientName: effectiveClientName,
+            userEmail: userEmail || "system",
+            supabase,
+            payload: {
+              jobId: newJobId,
+              tabType: "confirmed",
+              payeeType: c.payee_type,
+              employeeId: c.employee_id || null,
+              outgoingItemId: c.outgoing_item_id || null,
+              payeeDisplayName: c.payee_display_name || "",
+              externalPayeeName: c.payee_type === "external" ? (c.payee_display_name || "") : "",
+              calcBasis: c.calc_basis,
+              ratePct: rate,
+              paymentTrigger: c.payment_trigger,
+              spreadMonths: c.spread_months,
+              spreadAnchor: c.spread_anchor,
+              timingOverrideMode: c.timing_override_mode || "inherit",
+              timingCutoffDay: c.timing_cutoff_day,
+              timingLagDays: c.timing_lag_days,
+            },
+          });
+          copiedCommissionsCount++;
+        }
+        if (copiedCommissionsCount > 0) affectedTabs.push("Outgoings");
+      } catch (commErr) {
+        console.warn(`[split_retainer_extra_to_project] Commission clone warning:`, commErr?.message || commErr);
+      }
+    }
+
+    // 4. Single atomic projection commit
+    const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineRecomputeService.js");
+    await commitDirectRelationalProjectionToEngine_(sbCtx, affectedTabs, { deferComparisonRecompute: false });
+
+    // 5. Resolve alert & log activity
+    if (alertKey) {
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets,
+        clientName: effectiveClientName,
+        alertType,
+        alertKey,
+        resolution: `Split invoice ${targetInv.invoice_ref || ""} into £${retAmt.toFixed(2)} retainer + £${extAmt.toFixed(2)} project "${cleanExtraName}" (${userEmail || "user"})`,
+        sessionId,
+      }).catch(() => { });
+    }
+    const summaryMsg = `Split invoice ${targetInv.invoice_ref || ""}: kept £${retAmt.toFixed(2)} on retainer and moved £${extAmt.toFixed(2)} to "${cleanExtraName}"${copiedCommissionsCount > 0 ? ` (${copiedCommissionsCount} commission rule${copiedCommissionsCount === 1 ? "" : "s"} applied)` : ""}.`;
+    scheduleWaitUntil_(() =>
+      logPmaActivity({
+        userEmail: userEmail || "system",
+        sessionId,
+        alertKey,
+        fingerprintHash,
+        action: "SPLIT_RETAINER_INVOICE",
+        clientName: effectiveClientName || "Unknown",
+        details: `${job.customer_name || endClientName || "client"} — ${job.job_name || jobName || "job"}: ${summaryMsg}`,
+      }), 25);
+
+    return {
+      success: true,
+      statusCode: 200,
+      resolved: true,
+      jobUuid: job.id,
+      newJobUuid: newJobId,
+      alertType,
+      retainerAmount: retAmt,
+      extraAmount: extAmt,
+      extraJobName: cleanExtraName,
+      copiedCommissionsCount,
+      message: summaryMsg,
+    };
   }
 
   const isPeriodRevMode =

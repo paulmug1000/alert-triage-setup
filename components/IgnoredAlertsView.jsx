@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
+import AnimatedAlertExitWrapper from "./alerts/AnimatedAlertExitWrapper";
 import { useIgnoredAlerts } from "../hooks/useIgnoredAlerts";
+import { useAlertExitMap } from "../hooks/useAlertExitMap";
 import { useTriage } from "../contexts/TriageContext";
+import { getAlertExitState } from "../utils/alertExitAnimation";
 import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate, formatSeenTimestamp } from "../utils/helpers";
 
 export default function IgnoredAlertsView({
@@ -12,7 +15,8 @@ export default function IgnoredAlertsView({
   topTabsBar = null,
 }) {
   const { acceptError, setAcceptError, setScreen } = useTriage();
-  const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(undefined, setAcceptError);
+  const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(setAcceptError);
+  const { exitingAlerts, animateAlertExit } = useAlertExitMap();
   const [isFixingHashes, setIsFixingHashes] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [clientFilter, setClientFilter] = useState("all");
@@ -170,17 +174,26 @@ export default function IgnoredAlertsView({
             No ignored alerts match your current filters.
           </div>
         ) : (
-          <div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
             {filteredAlerts.map((a) => {
               const ignoredTimestampLabel = a.ignoredAt
                 ? formatSeenTimestamp(a.ignoredAt)
                 : (a.lastSeen ? formatSeenTimestamp(a.lastSeen) : "—");
+              const exitState = getAlertExitState(exitingAlerts, a, a.fingerprintHash);
               return (
-              <div key={a.fingerprintHash} style={{
-                ...styles.ignoredAlertCard,
-                ...(a.status === "superseded" ? { background: "#fff8f2", borderColor: "#fed7aa" } : {}),
-                ...(a.isReviewDue ? { borderColor: "#f59e0b", background: "#fffbeb" } : {}),
-              }}>
+                <AnimatedAlertExitWrapper key={a.fingerprintHash} exitState={exitState} gapPx={10}>
+                  {({ badge, cardExitStyle, cardClassName }) => (
+                    <div
+                      className={cardClassName}
+                      style={{
+                        ...styles.ignoredAlertCard,
+                        marginBottom: 0,
+                        ...(a.status === "superseded" ? { background: "#fff8f2", borderColor: "#fed7aa" } : {}),
+                        ...(a.isReviewDue ? { borderColor: "#f59e0b", background: "#fffbeb" } : {}),
+                        ...cardExitStyle,
+                      }}
+                    >
+                      {badge}
                 <div style={{ flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
                     <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
@@ -228,8 +241,17 @@ export default function IgnoredAlertsView({
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
                   <button className="triage-btn"
-                    onClick={() => unignoreAlert(a.fingerprintHash)}
-                    disabled={isUnignoring === a.fingerprintHash}
+                    onClick={() =>
+                      unignoreAlert(a.fingerprintHash, {
+                        beforeRemove: () =>
+                          animateAlertExit(a, {
+                            kind: "restored",
+                            label: "Restored to alerts",
+                            toastMessage: "Alert restored to active alerts",
+                          }),
+                      })
+                    }
+                    disabled={isUnignoring === a.fingerprintHash || Boolean(exitState)}
                     style={{
                       ...styles.unignoreButton,
                       opacity: isUnignoring === a.fingerprintHash ? 0.6 : 1,
@@ -242,6 +264,8 @@ export default function IgnoredAlertsView({
                   </button>
                 </div>
               </div>
+                  )}
+                </AnimatedAlertExitWrapper>
               );
             })}
           </div>

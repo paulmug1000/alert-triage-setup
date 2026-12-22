@@ -609,7 +609,7 @@ export default function CashflowView({
     return (
       <>
         {pmaToolbarPortal}
-        <CashflowSkeleton showKpis={showKpis} />
+        <CashflowSkeleton showKpis={showKpis} embedded={surface === "pma"} hideActionBar={surface === "pma"} />
       </>
     );
   }

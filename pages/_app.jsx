@@ -212,11 +212,54 @@ export default function App({ Component, pageProps }) {
         .pulse-toast-item {
           animation: pulse-toast-enter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
         }
+        @keyframes pma-alert-badge-pop {
+          0% {
+            opacity: 0;
+            transform: translateY(-4px) scale(0.92);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+        @keyframes pma-alert-updated-pulse {
+          0% {
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.35);
+            background-color: #fffbeb;
+            border-color: #f59e0b;
+          }
+          45% {
+            box-shadow: 0 0 0 5px rgba(245, 158, 11, 0);
+            background-color: #fffbeb;
+            border-color: #f59e0b;
+          }
+          100% {
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+          }
+        }
+        .pma-alert-exit-badge {
+          animation: pma-alert-badge-pop 160ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .pma-alert-updated-pulse {
+          animation: pma-alert-updated-pulse 1000ms ease-out;
+        }
         @media (prefers-reduced-motion: reduce) {
           .pulse-toast-host {
             transition: none !important;
           }
           .pulse-toast-item {
+            animation: none !important;
+          }
+          .pma-alert-exit-wrapper,
+          .pma-triage-detail-card {
+            transition: opacity 150ms ease, grid-template-rows 150ms ease !important;
+            transform: none !important;
+          }
+          .pma-alert-exit-card {
+            transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease !important;
+          }
+          .pma-alert-exit-badge,
+          .pma-alert-updated-pulse {
             animation: none !important;
           }
         }

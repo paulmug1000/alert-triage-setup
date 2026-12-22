@@ -9,6 +9,11 @@ import {
   computeMonthWindowBounds,
   classifyContractorRelatedExpenses,
 } from "../../services/contractorRelatedExpensesService.js";
+import {
+  prepareBlockForMonthMove,
+  reconcileDestPlaceholdersWithMovedBill,
+  isStaleOutgoingsAlertResolvedBySave,
+} from "../../utils/helpers.js";
 
 const ROOT = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
@@ -279,7 +284,197 @@ test("Cat186.5: API routing, static guards, AlertSelectionView, and OutgoingsDet
   assert.match(modalSrc, /\{\/\* Entries in \[Month\] list \*\/\}[\s\S]*?overflow:\s*"hidden",\s*flexShrink:\s*0/);
   assert.match(modalSrc, /\{\/\* Option B: Also found for \[Contractor\][\s\S]*?overflow:\s*"hidden",\s*flexShrink:\s*0/);
 
+  // Regression guard: Save expense button stays disabled/greyed out until form fields actually change
+  assert.match(modalSrc, /initialFormSnapshot/);
+  assert.match(modalSrc, /const hasFormChanges = useMemo\(/);
+  assert.match(modalSrc, /disabled=\{saving \|\| deleting \|\| !hasFormChanges\}/);
+
+  // Move to month contracts: batch update preserves topNote on both cells, blocks commissions,
+  // and only triggers onMoved when moving the alerted entry itself.
+  assert.match(modalSrc, /action:\s*"update_outgoing_notes_batch"/);
+  assert.match(modalSrc, /prepareBlockForMonthMove/);
+  assert.match(modalSrc, /topNote:\s*sourceTopNote/);
+  assert.match(modalSrc, /topNote:\s*destTopNote/);
+  assert.match(modalSrc, /if \(movingAlertedEntry \|\| resolvedByReconcile\)/);
+  assert.match(modalSrc, /Move to month\.\.\./);
+  assert.match(modalSrc, /const canMove = Boolean\(\s*!isActiveMonthLocked &&\s*!isCommissionBlock/);
+
   const alertSelSrc = readRel("components/AlertSelectionView.jsx");
-  assert.match(alertSelSrc, /deletedTarget\.sourceAlert \|\| deletedTarget\.sourceProactiveAlert/);
-  assert.match(alertSelSrc, /onSaved=\{\(\{ target, blocks, cellTotal, isAlertedEntry, updatedBlock \}\)/);
+  assert.match(alertSelSrc, /actionTarget\.sourceAlert \|\| actionTarget\.sourceProactiveAlert/);
+  assert.match(alertSelSrc, /onSaved=\{\(\{ target, blocks, cellTotal, isAlertedEntry, updatedBlock, resolvedAlert, resolutionMessage \}\)/);
+  assert.match(alertSelSrc, /onMoved=\{handleOutgoingsMoved\}/);
+  assert.match(alertSelSrc, /action:\s*"resolve_proactive_alert"/);
+  assert.match(alertSelSrc, /removeResolvedProactiveAlert\(alertKey, rowIndex\)/);
+  const triageViewSrc = readRel("components/TriageAnalysisView.jsx");
+  assert.match(triageViewSrc, /onMoved=\{\(movedTarget\)/);
+
+  // Adjacent month unlock, reconciliation, and auto-clear contracts
+  const outgoingsSvcSrc = readRel("services/workspacesOutgoingsService.js");
+  assert.match(outgoingsSvcSrc, /reconciledYms/);
+  assert.match(modalSrc, /reconcileDestPlaceholdersWithMovedBill/);
+  assert.match(modalSrc, /isStaleOutgoingsAlertResolvedBySave/);
+  assert.match(modalSrc, /resolvedByReconcile/);
+  assert.match(modalSrc, /isActiveMonthLocked = Boolean\(!isAdmin/);
+});
+
+test("Cat186.6: prepareBlockForMonthMove handles synced bills, placeholders, UNRECON-GAP, and commissions verbatim", () => {
+  const realBill = {
+    appId: "a1b2c3d4-1111-2222-3333-444455556666",
+    amount: 450,
+    description: "Real bill",
+    status: "Received",
+    recDate: "10-Nov-26",
+    payDate: "28-Nov-26",
+  };
+  const movedReal = prepareBlockForMonthMove(realBill, {
+    contractorName: "Scott Coello",
+    destMonthLabel: "Dec 26",
+    destPeriodYm: "2026-12",
+    destRecDate: "5-Dec-26",
+    destPayDate: "28-Dec-26",
+  });
+  assert.deepEqual(movedReal, realBill);
+
+  const phBlock = {
+    appId: "MANUAL-EXP-Nov-26-Scott-6029",
+    amount: 700,
+    description: "Scott Coello - Cribble expense",
+    status: "pending",
+    recDate: "5-Dec-26",
+    payDate: "28-Jan-27",
+  };
+  const movedPh = prepareBlockForMonthMove(phBlock, {
+    contractorName: "Scott Coello - Cribble",
+    destMonthLabel: "Dec 26",
+    destPeriodYm: "2026-12",
+    destRecDate: "5-Jan-27",
+    destPayDate: "28-Feb-27",
+  });
+  assert.equal(movedPh.appId, "MANUAL-EXP-Dec-26-Scott-6029");
+  assert.equal(movedPh.recDate, "5-Jan-27");
+  assert.equal(movedPh.payDate, "28-Feb-27");
+
+  const gapBlock = {
+    appId: "UNRECON-GAP-Nov-26-Scott-9999",
+    amount: 300,
+    description: "Manual/Unaccounted balance (Gap)",
+    status: "",
+    recDate: "5-Nov-26",
+    payDate: "28-Nov-26",
+  };
+  const movedGap = prepareBlockForMonthMove(gapBlock, {
+    contractorName: "Scott Coello",
+    destMonthLabel: "Jan 27",
+    destPeriodYm: "2027-01",
+    destRecDate: "5-Jan-27",
+    destPayDate: "28-Jan-27",
+    randomFn: () => 0.5,
+  });
+  assert.equal(movedGap.appId, "PLACE-EXP-Jan-27-Scott-5500");
+  assert.equal(movedGap.description, "Placeholder Entry - Scott Coello");
+  assert.equal(movedGap.recDate, "5-Jan-27");
+  assert.equal(movedGap.payDate, "28-Jan-27");
+
+  const commBlock = {
+    appId: "PLACE-COMM-1234",
+    amount: 250,
+    description: "Job commission",
+    status: "",
+    recDate: "5-Nov-26",
+    payDate: "28-Nov-26",
+  };
+  assert.equal(
+    prepareBlockForMonthMove(commBlock, {
+      contractorName: "Scott Coello",
+      destMonthLabel: "Dec 26",
+      destPeriodYm: "2026-12",
+      destRecDate: "5-Dec-26",
+      destPayDate: "28-Dec-26",
+    }),
+    commBlock
+  );
+});
+
+test("Cat186.7: reconcileDestPlaceholdersWithMovedBill clears matching placeholder, partially reduces larger placeholder, and skips real/commission blocks", () => {
+  // Exact £350 bill moved into Oct 26 with £350 alerted placeholder -> cleared
+  const exactRes = reconcileDestPlaceholdersWithMovedBill(
+    [
+      { appId: "PLACE-EXP-Oct-26-Fellt-1111", amount: 350, status: "", description: "Placeholder" },
+      { appId: "PLACE-COMM-9999", amount: 200, status: "", description: "Commission" },
+      { appId: "aaaa1111-2222-3333-4444-555566667777", amount: 500, status: "Paid", description: "Existing paid bill" },
+    ],
+    350,
+    { targetAlertAppId: "PLACE-EXP-Oct-26-Fellt-1111" }
+  );
+  assert.equal(exactRes.alertedPlaceholderCleared, true);
+  assert.deepEqual(exactRes.removedAppIds, ["PLACE-EXP-Oct-26-Fellt-1111"]);
+  assert.equal(exactRes.reducedEntries.length, 0);
+  assert.equal(exactRes.absorbedAmount, 350);
+  assert.equal(exactRes.remainingPlaceholderTotal, 0);
+  assert.equal(exactRes.reconciledBlocks.length, 2); // commission + paid bill untouched
+
+  // £350 bill against £500 alerted placeholder -> reduces to £150, alert not cleared
+  const partialRes = reconcileDestPlaceholdersWithMovedBill(
+    [{ appId: "PLACE-EXP-Oct-26-Fellt-2222", amount: 500, status: "", description: "Placeholder" }],
+    350,
+    { targetAlertAppId: "PLACE-EXP-Oct-26-Fellt-2222" }
+  );
+  assert.equal(partialRes.alertedPlaceholderCleared, false);
+  assert.equal(partialRes.removedAppIds.length, 0);
+  assert.deepEqual(partialRes.reducedEntries, [
+    { appId: "PLACE-EXP-Oct-26-Fellt-2222", previousAmount: 500, newAmount: 150 },
+  ]);
+  assert.equal(partialRes.absorbedAmount, 350);
+  assert.equal(partialRes.remainingPlaceholderTotal, 150);
+  assert.equal(partialRes.reconciledBlocks[0].amount, 150);
+
+  // Prioritizes targetAlertAppId over earlier non-alerted placeholder
+  const prioRes = reconcileDestPlaceholdersWithMovedBill(
+    [
+      { appId: "PLACE-EXP-Oct-26-Other-1111", amount: 350, status: "", description: "Other placeholder" },
+      { appId: "PLACE-EXP-Oct-26-Alert-2222", amount: 350, status: "", description: "Alerted placeholder" },
+    ],
+    350,
+    { targetAlertAppId: "PLACE-EXP-Oct-26-Alert-2222" }
+  );
+  assert.equal(prioRes.alertedPlaceholderCleared, true);
+  assert.deepEqual(prioRes.removedAppIds, ["PLACE-EXP-Oct-26-Alert-2222"]);
+  assert.equal(prioRes.reconciledBlocks[0].appId, "PLACE-EXP-Oct-26-Other-1111");
+});
+
+test("Cat186.8: isStaleOutgoingsAlertResolvedBySave detects £0 amount and future received date", () => {
+  const fixedNow = new Date(2026, 11, 22, 10, 0, 0); // 22 Dec 2026
+
+  const zeroRes = isStaleOutgoingsAlertResolvedBySave({
+    alertType: "stale_unrecon_gap",
+    updatedBlock: { amount: 0, recDate: "5-Dec-26" },
+    isAlertedEntry: true,
+    nowDate: fixedNow,
+  });
+  assert.equal(zeroRes.resolved, true);
+
+  const futureRes = isStaleOutgoingsAlertResolvedBySave({
+    alertType: "stale_unrecon_gap",
+    updatedBlock: { amount: 350, recDate: "5-Jan-27" },
+    isAlertedEntry: true,
+    nowDate: fixedNow,
+  });
+  assert.equal(futureRes.resolved, true);
+  assert.match(futureRes.resolution, /5-Jan-27/);
+
+  const pastRes = isStaleOutgoingsAlertResolvedBySave({
+    alertType: "stale_unrecon_gap",
+    updatedBlock: { amount: 350, recDate: "5-Dec-26" },
+    isAlertedEntry: true,
+    nowDate: fixedNow,
+  });
+  assert.equal(pastRes.resolved, false);
+
+  const siblingRes = isStaleOutgoingsAlertResolvedBySave({
+    alertType: "stale_unrecon_gap",
+    updatedBlock: { amount: 0, recDate: "5-Jan-27" },
+    isAlertedEntry: false,
+    nowDate: fixedNow,
+  });
+  assert.equal(siblingRes.resolved, false);
 });

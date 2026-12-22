@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
-import { BudgetSkeleton } from "./Skeleton";
+import { PmaBudgetSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
@@ -1407,7 +1407,7 @@ export default function Year0EditView({
 
       {/* LOADING SKELETON */}
       {selectedClient && (loading || (!year0Data?.hasYear0PL && pulling)) && !year0Data && !error && (
-        <BudgetSkeleton />
+        <PmaBudgetSkeleton />
       )}
 
       {/* EMPTY STATE WHEN NO YEAR 0 P&L LOADED */}

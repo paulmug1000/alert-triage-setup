@@ -4245,7 +4245,7 @@ export default function PortalJobsView({
 
       );
     }
-    return <PortalTableSkeleton title="Jobs" columns={7} />;
+    return <PortalTableSkeleton title="Jobs" columns={7} embedded={embedded || surface === "pma"} />;
   }
 
   const renderToolbarUtilityControls = () => (

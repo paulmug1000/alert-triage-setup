@@ -12,8 +12,11 @@ import {
   sanitizeSpreadsheetTerms,
   computeSnoozePresetIso,
   getAlertSnoozePresets,
+  recordRecentCustomSnooze,
 } from "../../utils/helpers";
 import { styles } from "../../utils/styles";
+import { formatSnoozeFeedback } from "../../utils/alertExitAnimation";
+import { toast } from "../../utils/toastManager";
 
 export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const {
@@ -30,11 +33,16 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
     sessionId, selectedClient, clientAlerts, setClientAlerts, setProcessedAlerts,
     setClientsWithFlags, resolvedNoActionFlags, setResolvedNoActionFlags, setScreen,
     handlePostClear, proactiveAlerts, setProactiveAlerts, setProactiveCountsByClient, clientNoActionAlerts,
-    setCurrentClientAlertIndex, markProactiveAlertDismissed
+    setCurrentClientAlertIndex, markProactiveAlertDismissed,
+    animateAlertExit, animateTriageCardExit,
   } = useTriage();
 
   const { user } = useAppGlobals();
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
+  const effectiveUserEmail =
+    user?.email ||
+    (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
+    "";
   const cleanText = (txt) => (isAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(stripRowInfo(String(txt ?? ""))));
 
   const closeModal = () => {
@@ -112,6 +120,17 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           setTaskActionError(cleanText(data?.error || "Failed to update snooze date."));
           return;
         }
+        const prevMs = snoozeModalEditMeta?.snoozedUntil
+          ? Date.parse(snoozeModalEditMeta.snoozedUntil)
+          : NaN;
+        const nextMs = Date.parse(snoozedUntil);
+        if (
+          !Number.isFinite(prevMs) ||
+          !Number.isFinite(nextMs) ||
+          Math.floor(prevMs / 60000) !== Math.floor(nextMs / 60000)
+        ) {
+          recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
+        }
         if (taskModalNote.trim()) {
           await fetch("/api/triage", {
             method: "POST",
@@ -124,7 +143,12 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
             }),
           }).catch(() => {});
         }
+        const { shortDate } = formatSnoozeFeedback({ snoozedUntil });
         closeModal();
+        toast.success(
+          shortDate ? `Snooze updated until ${shortDate}` : "Snooze date updated",
+          { id: "alert-action-feedback", duration: 3000 }
+        );
         void loadTasks("snoozed", true);
         refreshTaskCount?.(true);
         if (typeof onSnoozeUpdated === "function") onSnoozeUpdated(snoozeModalEditMeta.fingerprintHash, snoozedUntil);
@@ -161,12 +185,42 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         return;
       }
 
+      recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
+
       if (snoozedUntil && data.fingerprintHash && !data.snoozedHandled) {
         await fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "snooze_task", fingerprintHash: data.fingerprintHash, snoozedUntil }),
         }).catch(() => {});
       }
+
+      const snoozeFeedback = formatSnoozeFeedback({ snoozedUntil });
+      const runListExit = (target, onComplete) => {
+        if (typeof animateAlertExit === "function") {
+          return animateAlertExit(target, {
+            kind: "snoozed",
+            label: snoozeFeedback.badgeLabel,
+            toastMessage: snoozeFeedback.toastMessage,
+            onComplete,
+          });
+        }
+        toast.success(snoozeFeedback.toastMessage, { id: "alert-action-feedback", duration: 3000 });
+        onComplete();
+        return undefined;
+      };
+      const runDetailExit = (onComplete) => {
+        if (typeof animateTriageCardExit === "function") {
+          return animateTriageCardExit({
+            kind: "snoozed",
+            label: snoozeFeedback.badgeLabel,
+            toastMessage: snoozeFeedback.toastMessage,
+            onComplete,
+          });
+        }
+        toast.success(snoozeFeedback.toastMessage, { id: "alert-action-feedback", duration: 3000 });
+        onComplete();
+        return undefined;
+      };
 
       if (isInfo) {
         const na = taskModalAlert;
@@ -178,22 +232,16 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
 
         const typesToClear = new Set();
-        setClientsWithFlags(prev => (prev || []).map(c => {
-          if (c.clientName !== selectedClient?.clientName) return c;
-          const updatedCounts = { ...c.alertCounts };
-          const updatedFlags = { ...c.flags };
-          if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
-          const remainingOfType = (clientNoActionAlerts || []).filter(n =>
-            n.flagType === na.flagType && !newResolved.has(n.fingerprintHash || `${n.flagType}-${n.flagDetail || ""}`)
+        (clientNoActionAlerts || []).forEach(n => {
+          if (n.flagType !== na.flagType) return;
+          const remainingOfType = (clientNoActionAlerts || []).filter(item =>
+            item.flagType === na.flagType && !newResolved.has(item.fingerprintHash || `${item.flagType}-${item.flagDetail || ""}`)
           );
           if (remainingOfType.length === 0) {
-            updatedFlags[na.flagType] = false;
             typesToClear.add(na.flagType);
             newResolved.add(na.flagType);
           }
-          return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-        }));
-        setResolvedNoActionFlags(newResolved);
+        });
 
         if (sessionId && selectedClient) {
           fetch("/api/triage", {
@@ -221,82 +269,96 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
-        const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(item => {
-          const alertId = item.fingerprintHash || `${item.flagType}-${item.flagDetail || ""}`;
-          return (
-            resolvedSet.has(alertId) ||
-            (item.fingerprintHash && resolvedSet.has(item.fingerprintHash)) ||
-            (item.id && resolvedSet.has(item.id)) ||
-            (item.flagDetail && resolvedSet.has(`${item.flagType}-${item.flagDetail}`)) ||
-            resolvedSet.has(item.flagType)
-          );
-        });
+        runListExit(na, () => {
+          setClientsWithFlags(prev => (prev || []).map(c => {
+            if (c.clientName !== selectedClient?.clientName) return c;
+            const updatedCounts = { ...c.alertCounts };
+            const updatedFlags = { ...c.flags };
+            if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+            if (typesToClear.has(na.flagType)) updatedFlags[na.flagType] = false;
+            return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+          }));
+          setResolvedNoActionFlags(newResolved);
 
-        const allResolved = checkInfoDone(newResolved);
-        const remainingProactiveCount = (proactiveAlerts || []).filter(a => (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName).length;
-        if (allResolved && remainingProactiveCount === 0 && (clientAlerts || []).length === 0) {
-          handlePostClear([], newResolved);
-        } else {
-          setScreen("alertSelection");
-        }
+          const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(item => {
+            const alertId = item.fingerprintHash || `${item.flagType}-${item.flagDetail || ""}`;
+            return (
+              resolvedSet.has(alertId) ||
+              (item.fingerprintHash && resolvedSet.has(item.fingerprintHash)) ||
+              (item.id && resolvedSet.has(item.id)) ||
+              (item.flagDetail && resolvedSet.has(`${item.flagType}-${item.flagDetail}`)) ||
+              resolvedSet.has(item.flagType)
+            );
+          });
+
+          const allResolved = checkInfoDone(newResolved);
+          const remainingProactiveCount = (proactiveAlerts || []).filter(a => (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName).length;
+          if (allResolved && remainingProactiveCount === 0 && (clientAlerts || []).length === 0) {
+            handlePostClear([], newResolved);
+          } else {
+            setScreen("alertSelection");
+          }
+        });
       } else if (!taskModalIsProactive) {
         const alertId = `${taskModalAlert.sheetName}-${taskModalAlert.rowNumber}`;
         const uniqueId = taskModalAlert.fingerprintHash || `${taskModalAlert.flagType || taskModalAlert.type}-${alertId}`;
-        setProcessedAlerts(prev => new Set([...prev, uniqueId, alertId, taskModalAlert.fingerprintHash].filter(Boolean)));
 
         if (sessionId) {
           const alertIds = [alertId, uniqueId, taskModalAlert.fingerprintHash, taskModalAlert.id].filter(Boolean);
           fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove_alert", sessionId, alertIds }) }).catch(() => {});
         }
 
-        const updatedAlerts = (clientAlerts || []).filter(a => {
-          if (taskModalAlert.fingerprintHash && a.fingerprintHash && a.fingerprintHash === taskModalAlert.fingerprintHash) return false;
-          if (taskModalAlert.sheetName && taskModalAlert.rowNumber && a.sheetName === taskModalAlert.sheetName && String(a.rowNumber) === String(taskModalAlert.rowNumber)) return false;
-          const aUniqueId = a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`;
-          if (aUniqueId === uniqueId) return false;
-          return true;
-        });
-        setClientAlerts(updatedAlerts);
-
-        let ft = taskModalAlert.flagType || taskModalAlert.alertType || taskModalAlert.type || "";
-        if (ft === "invoice") ft = "invoiceDashboardDiscr";
-        if (ft === "expense" || ft === "expenseDashboardDiscr") {
-          ft = taskModalAlert.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr";
-        }
-        if (ft === "crm") ft = "crmPipeAppDiscr";
-
-        setClientsWithFlags(prev => (prev || []).map(c => {
-          if (c.clientName !== selectedClient?.clientName) return c;
-          const updatedCounts = { ...c.alertCounts };
-          const updatedFlags = { ...c.flags };
-          if (updatedCounts[ft] > 0) updatedCounts[ft]--;
-          if ((updatedCounts[ft] || 0) === 0) updatedFlags[ft] = false;
-          return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-        }));
-
         closeModal();
         setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
-        const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
-          const aId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-          return (
-            resolvedSet.has(aId) ||
-            (na.fingerprintHash && resolvedSet.has(na.fingerprintHash)) ||
-            (na.id && resolvedSet.has(na.id)) ||
-            (na.flagDetail && resolvedSet.has(`${na.flagType}-${na.flagDetail}`)) ||
-            resolvedSet.has(na.flagType)
-          );
-        });
-        const infoDone = checkInfoDone(resolvedNoActionFlags);
-        const remainingProactiveCount = (proactiveAlerts || []).filter(a => (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName).length;
+        runDetailExit(() => {
+          setProcessedAlerts(prev => new Set([...prev, uniqueId, alertId, taskModalAlert.fingerprintHash].filter(Boolean)));
+          const updatedAlerts = (clientAlerts || []).filter(a => {
+            if (taskModalAlert.fingerprintHash && a.fingerprintHash && a.fingerprintHash === taskModalAlert.fingerprintHash) return false;
+            if (taskModalAlert.sheetName && taskModalAlert.rowNumber && a.sheetName === taskModalAlert.sheetName && String(a.rowNumber) === String(taskModalAlert.rowNumber)) return false;
+            const aUniqueId = a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`;
+            if (aUniqueId === uniqueId) return false;
+            return true;
+          });
+          setClientAlerts(updatedAlerts);
 
-        setCurrentClientAlertIndex?.(0);
-        if (updatedAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-          handlePostClear([], resolvedNoActionFlags);
-        } else {
-          setScreen("alertSelection");
-        }
+          let ft = taskModalAlert.flagType || taskModalAlert.alertType || taskModalAlert.type || "";
+          if (ft === "invoice") ft = "invoiceDashboardDiscr";
+          if (ft === "expense" || ft === "expenseDashboardDiscr") {
+            ft = taskModalAlert.expenseCategoryType === "passthrough" ? "passThroughDashboardDiscr" : "contractorsDashboardDiscr";
+          }
+          if (ft === "crm") ft = "crmPipeAppDiscr";
+
+          setClientsWithFlags(prev => (prev || []).map(c => {
+            if (c.clientName !== selectedClient?.clientName) return c;
+            const updatedCounts = { ...c.alertCounts };
+            const updatedFlags = { ...c.flags };
+            if (updatedCounts[ft] > 0) updatedCounts[ft]--;
+            if ((updatedCounts[ft] || 0) === 0) updatedFlags[ft] = false;
+            return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+          }));
+
+          const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
+            const aId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+            return (
+              resolvedSet.has(aId) ||
+              (na.fingerprintHash && resolvedSet.has(na.fingerprintHash)) ||
+              (na.id && resolvedSet.has(na.id)) ||
+              (na.flagDetail && resolvedSet.has(`${na.flagType}-${na.flagDetail}`)) ||
+              resolvedSet.has(na.flagType)
+            );
+          });
+          const infoDone = checkInfoDone(resolvedNoActionFlags);
+          const remainingProactiveCount = (proactiveAlerts || []).filter(a => (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName).length;
+
+          setCurrentClientAlertIndex?.(0);
+          if (updatedAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
+            handlePostClear([], resolvedNoActionFlags);
+          } else {
+            setScreen("alertSelection");
+          }
+        });
       } else {
         const isAlertMatch = (a) => {
           if (!a || !taskModalAlert) return false;
@@ -323,44 +385,46 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           }).catch(() => {});
         }
 
-        const remainingProactiveForClient = (proactiveAlerts || []).filter(a => {
-          if (isAlertMatch(a)) return false;
-          return (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName;
-        }).length;
-
-        setProactiveAlerts(prev => {
-          const remaining = (prev || []).filter(a => !isAlertMatch(a));
-          const counts = {};
-          remaining.forEach(a => { const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName; if (cName) counts[cName] = (counts[cName] || 0) + 1; });
-          setProactiveCountsByClient(counts);
-          try {
-            localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-          } catch { }
-          return remaining;
-        });
-
         closeModal();
         setSnoozedTaskCount(prev => prev + 1);
         refreshTaskCount?.(true);
 
-        const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
-          const aId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-          return (
-            resolvedSet.has(aId) ||
-            (na.fingerprintHash && resolvedSet.has(na.fingerprintHash)) ||
-            (na.id && resolvedSet.has(na.id)) ||
-            (na.flagDetail && resolvedSet.has(`${na.flagType}-${na.flagDetail}`)) ||
-            resolvedSet.has(na.flagType)
-          );
-        });
-        const infoDone = checkInfoDone(resolvedNoActionFlags);
-        const actionableDone = (clientAlerts || []).length === 0;
+        runListExit(taskModalAlert, () => {
+          const remainingProactiveForClient = (proactiveAlerts || []).filter(a => {
+            if (isAlertMatch(a)) return false;
+            return (a.clientName || a.metadata?.clientName || a.metadata?.endClientName) === selectedClient?.clientName;
+          }).length;
 
-        if (actionableDone && infoDone && remainingProactiveForClient === 0) {
-          handlePostClear([], resolvedNoActionFlags);
-        } else {
-          setScreen("alertSelection");
-        }
+          setProactiveAlerts(prev => {
+            const remaining = (prev || []).filter(a => !isAlertMatch(a));
+            const counts = {};
+            remaining.forEach(a => { const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName; if (cName) counts[cName] = (counts[cName] || 0) + 1; });
+            setProactiveCountsByClient(counts);
+            try {
+              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+            } catch { }
+            return remaining;
+          });
+
+          const checkInfoDone = (resolvedSet) => (clientNoActionAlerts || []).every(na => {
+            const aId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+            return (
+              resolvedSet.has(aId) ||
+              (na.fingerprintHash && resolvedSet.has(na.fingerprintHash)) ||
+              (na.id && resolvedSet.has(na.id)) ||
+              (na.flagDetail && resolvedSet.has(`${na.flagType}-${na.flagDetail}`)) ||
+              resolvedSet.has(na.flagType)
+            );
+          });
+          const infoDone = checkInfoDone(resolvedNoActionFlags);
+          const actionableDone = (clientAlerts || []).length === 0;
+
+          if (actionableDone && infoDone && remainingProactiveForClient === 0) {
+            handlePostClear([], resolvedNoActionFlags);
+          } else {
+            setScreen("alertSelection");
+          }
+        });
       }
     } catch (e) {
       setTaskActionError(cleanText(e?.message || "Failed to snooze alert."));

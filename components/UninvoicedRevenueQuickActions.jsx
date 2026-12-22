@@ -154,7 +154,7 @@ export default function UninvoicedRevenueQuickActions({
           if (typeof onResolved === "function") {
             onResolved(alert, data);
           }
-        }, 750);
+        }, 220);
       } else {
         setStatusMsg({
           type: "success",

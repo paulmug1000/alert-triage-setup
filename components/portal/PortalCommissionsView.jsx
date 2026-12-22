@@ -542,7 +542,7 @@ export default function PortalCommissionsView({
       )}
 
       {loading && !data ? (
-        <PortalTableSkeleton title="Commissions" columns={6} />
+        <PortalTableSkeleton title="Commissions" columns={6} embedded={embedded || surface === "pma"} />
       ) : data && data.schemaReady === false ? (
         <div style={{ padding: "16px 20px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "13.5px" }}>
           {effectiveIsSysAdmin

@@ -106,7 +106,7 @@ export default function OutgoingsGapQuickActions({
         }
         setTimeout(() => {
           onResolved?.(alert, data);
-        }, 700);
+        }, 220);
       } else {
         onUpdated?.(alert, data);
       }

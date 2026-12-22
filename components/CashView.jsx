@@ -4,7 +4,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import EditClientSelector from "./EditClientSelector";
 import CashflowView from "./portal/CashflowView";
-import { MonthViewSkeleton } from "./Skeleton";
+import { PmaCashSkeleton } from "./Skeleton";
 import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../contexts/PulseCompareContext";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
@@ -12,7 +12,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 const CashEditView = dynamic(() => import("./CashEditView"), {
   ssr: false,
-  loading: () => <MonthViewSkeleton />,
+  loading: () => <PmaCashSkeleton standalone showKpis={false} containerVariant="standard" title="Cash" />,
 });
 
 export function unwrapPortalKeyData(payload) {

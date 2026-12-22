@@ -508,6 +508,48 @@ export function isPlaceholderInvoice(ref, status) {
 }
 
 /**
+ * Builds a Set of normalized reference variants for matching accounting invoice
+ * numbers (e.g. "INV-1542", "#1542", "001542") against Pulse slot refs.
+ */
+export function buildAllocatedInvoiceRefVariants(allocatedInvoiceNumbers = []) {
+  const out = new Set();
+  const list = Array.isArray(allocatedInvoiceNumbers)
+    ? allocatedInvoiceNumbers
+    : allocatedInvoiceNumbers
+      ? [allocatedInvoiceNumbers]
+      : [];
+  for (const raw of list) {
+    const exact = String(raw ?? "").replace(/^'/, "").trim().replace(/^#/, "").toLowerCase();
+    if (!exact) continue;
+    out.add(exact);
+    const stripped = exact.replace(/^(?:inv|si)[-\s#/_]*/i, "");
+    if (stripped.length >= 2) {
+      out.add(stripped);
+      const noZero = stripped.replace(/^0+(?=\d)/, "");
+      if (noZero.length >= 2) out.add(noZero);
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns true when a non-placeholder Pulse invoice slot ref matches any variant
+ * in an `allocatedRefVariantSet` built by `buildAllocatedInvoiceRefVariants`.
+ */
+export function matchesAllocatedInvoiceRef(slotRef, allocatedRefVariantSet) {
+  if (!slotRef || !allocatedRefVariantSet || allocatedRefVariantSet.size === 0) return false;
+  if (isPlaceholderInvoice(slotRef)) return false;
+  const exact = String(slotRef).replace(/^'/, "").trim().replace(/^#/, "").toLowerCase();
+  if (!exact) return false;
+  if (allocatedRefVariantSet.has(exact)) return true;
+  const stripped = exact.replace(/^(?:inv|si)[-\s#/_]*/i, "");
+  if (stripped.length >= 2 && allocatedRefVariantSet.has(stripped)) return true;
+  const noZero = stripped.replace(/^0+(?=\d)/, "");
+  if (noZero.length >= 2 && allocatedRefVariantSet.has(noZero)) return true;
+  return false;
+}
+
+/**
  * Classifies an invoice slot for `revenue_mismatch` calculations into:
  * - real/actual invoice (including drafts with real numbers & credit notes)
  * - automatic placeholder (`PLACE-INV-...`)
@@ -596,6 +638,248 @@ export function promoteEditedGapPlaceholderBlock(
     appId: nextAppId,
     description: nextDesc,
   };
+}
+
+export function prepareBlockForMonthMove(
+  block,
+  {
+    contractorName = "",
+    destMonthLabel = "",
+    destPeriodYm = "",
+    destRecDate = "",
+    destPayDate = "",
+    randomFn = Math.random,
+  } = {}
+) {
+  if (!block || typeof block !== "object") return block;
+  const rawAppId = String(block.appId || "").trim();
+  const idUpper = rawAppId.toUpperCase();
+  if (idUpper.startsWith("PLACE-COMM-")) return block;
+  if (!isPlaceholderExpense(rawAppId, block.description, block.status)) {
+    return { ...block };
+  }
+
+  let destDateStr = "";
+  const mMatch = String(destMonthLabel || "").match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
+  if (mMatch) {
+    const mIdx = GAP_PROMOTE_MONTH_NAMES.findIndex((x) => x.toLowerCase() === mMatch[1].toLowerCase());
+    if (mIdx >= 0) {
+      destDateStr = `${GAP_PROMOTE_MONTH_NAMES[mIdx]}-${mMatch[2].slice(-2)}`;
+    } else {
+      destDateStr = `${mMatch[1]}-${mMatch[2].slice(-2)}`;
+    }
+  } else {
+    const ymMatch = String(destPeriodYm || "").trim().match(/^(\d{4})-(\d{2})$/);
+    if (ymMatch) {
+      const mIdx = parseInt(ymMatch[2], 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        destDateStr = `${GAP_PROMOTE_MONTH_NAMES[mIdx]}-${ymMatch[1].slice(-2)}`;
+      }
+    }
+  }
+
+  const nextRecDate = destRecDate || block.recDate || "";
+  const nextPayDate = destPayDate || block.payDate || "";
+
+  if (isUnreconGapExpenseId(rawAppId)) {
+    const promoted = promoteEditedGapPlaceholderBlock(block, {
+      contractorName,
+      monthLabel: destMonthLabel,
+      periodYm: destPeriodYm,
+      generateId: (cName, dStr) => {
+        const cleanName = String(cName || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
+        const shortCode = cleanName.slice(0, 5) || "Vend";
+        const rand = Math.floor(1000 + randomFn() * 9000);
+        return `PLACE-EXP-${dStr || destDateStr || "Entry"}-${shortCode}-${rand}`;
+      },
+    });
+    return {
+      ...promoted,
+      recDate: nextRecDate,
+      payDate: nextPayDate,
+    };
+  }
+
+  let nextAppId = rawAppId;
+  if (destDateStr) {
+    const stampMatch = rawAppId.match(/^(PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY)-([A-Za-z]{3})-?(\d{2})([-_].*)?$/i);
+    if (stampMatch) {
+      nextAppId = `${stampMatch[1].toUpperCase()}-${destDateStr}${stampMatch[4] || ""}`;
+    }
+  }
+
+  return {
+    ...block,
+    appId: nextAppId,
+    recDate: nextRecDate,
+    payDate: nextPayDate,
+  };
+}
+
+const RECONCILE_EXCLUDED_STATUSES = new Set([
+  "paid",
+  "complete",
+  "received",
+  "part-paid (paid)",
+  "void",
+  "voided",
+  "deleted",
+  "cancelled",
+  "canceled",
+]);
+
+export function reconcileDestPlaceholdersWithMovedBill(
+  destBlocks,
+  movedBillAmount,
+  { targetAlertAppId = "" } = {}
+) {
+  const safeDest = Array.isArray(destBlocks) ? destBlocks : [];
+  const billAmt = Math.round((parseFloat(String(movedBillAmount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+  if (safeDest.length === 0 || billAmt <= 0.005) {
+    return {
+      reconciledBlocks: [...safeDest],
+      removedAppIds: [],
+      reducedEntries: [],
+      absorbedAmount: 0,
+      remainingPlaceholderTotal: 0,
+      alertedPlaceholderCleared: false,
+    };
+  }
+
+  const cleanTargetId = String(targetAlertAppId || "").trim();
+  const isCandidate = (b) => {
+    const appId = String(b?.appId || "").trim();
+    const idUpper = appId.toUpperCase();
+    if (idUpper.startsWith("PLACE-COMM-")) return false;
+    const stLower = String(b?.status || "").trim().toLowerCase();
+    if (RECONCILE_EXCLUDED_STATUSES.has(stLower)) return false;
+    const isPh = isPlaceholderExpense(appId, b?.description, b?.status) || isUnreconGapExpenseId(appId);
+    if (!isPh) return false;
+    const amt = Math.round((parseFloat(String(b?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+    return amt > 0.005;
+  };
+
+  const isAlertTargetMatch = (b) => {
+    if (!cleanTargetId) return false;
+    const appId = String(b?.appId || "").trim();
+    if (cleanTargetId === "UNRECON-GAP") return isUnreconGapExpenseId(appId);
+    return appId === cleanTargetId;
+  };
+
+  const candidates = [];
+  for (let i = 0; i < safeDest.length; i++) {
+    const b = safeDest[i];
+    if (!isCandidate(b)) continue;
+    const amt = Math.round((parseFloat(String(b?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+    const targetMatch = isAlertTargetMatch(b);
+    const exactAmtMatch = Math.abs(amt - billAmt) < 0.01;
+    candidates.push({ idx: i, amt, targetMatch, exactAmtMatch });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      reconciledBlocks: [...safeDest],
+      removedAppIds: [],
+      reducedEntries: [],
+      absorbedAmount: 0,
+      remainingPlaceholderTotal: 0,
+      alertedPlaceholderCleared: false,
+    };
+  }
+
+  candidates.sort((a, b) => {
+    if (a.targetMatch !== b.targetMatch) return a.targetMatch ? -1 : 1;
+    if (a.exactAmtMatch !== b.exactAmtMatch) return a.exactAmtMatch ? -1 : 1;
+    return a.idx - b.idx;
+  });
+
+  const matchedAlertIdx = candidates.find((c) => c.targetMatch)?.idx ?? -1;
+  const removedIndices = new Set();
+  const updatedAmounts = new Map();
+  const removedAppIds = [];
+  const reducedEntries = [];
+  let remaining = billAmt;
+  let absorbedAmount = 0;
+
+  for (const c of candidates) {
+    if (remaining <= 0.005) break;
+    const b = safeDest[c.idx];
+    if (c.amt <= remaining + 0.005) {
+      removedIndices.add(c.idx);
+      removedAppIds.push(String(b?.appId || "").trim());
+      absorbedAmount += c.amt;
+      remaining = Math.round(Math.max(0, remaining - c.amt) * 100) / 100;
+    } else {
+      const nextAmt = Math.round((c.amt - remaining) * 100) / 100;
+      updatedAmounts.set(c.idx, nextAmt);
+      reducedEntries.push({
+        appId: String(b?.appId || "").trim(),
+        previousAmount: c.amt,
+        newAmount: nextAmt,
+      });
+      absorbedAmount += remaining;
+      remaining = 0;
+    }
+  }
+
+  const reconciledBlocks = [];
+  let remainingPlaceholderTotal = 0;
+  for (let i = 0; i < safeDest.length; i++) {
+    if (removedIndices.has(i)) continue;
+    const orig = safeDest[i];
+    const nextBlk = updatedAmounts.has(i) ? { ...orig, amount: updatedAmounts.get(i) } : orig;
+    reconciledBlocks.push(nextBlk);
+    if (isCandidate(nextBlk)) {
+      const amt = Math.round((parseFloat(String(nextBlk?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+      remainingPlaceholderTotal += amt;
+    }
+  }
+  remainingPlaceholderTotal = Math.round(remainingPlaceholderTotal * 100) / 100;
+
+  const alertedPlaceholderCleared =
+    matchedAlertIdx >= 0
+      ? removedIndices.has(matchedAlertIdx)
+      : removedAppIds.length > 0 && remainingPlaceholderTotal <= 0.005;
+
+  return {
+    reconciledBlocks,
+    removedAppIds,
+    reducedEntries,
+    absorbedAmount: Math.round(absorbedAmount * 100) / 100,
+    remainingPlaceholderTotal,
+    alertedPlaceholderCleared,
+  };
+}
+
+export function isStaleOutgoingsAlertResolvedBySave({
+  alertType = "",
+  updatedBlock = null,
+  isAlertedEntry = false,
+  nowDate = new Date(),
+} = {}) {
+  if (!isAlertedEntry || !updatedBlock) return { resolved: false, resolution: "" };
+  if (alertType && alertType !== "stale_unrecon_gap") return { resolved: false, resolution: "" };
+
+  const amt = parseFloat(String(updatedBlock.amount ?? "").replace(/[£$€,\s]/g, ""));
+  if (Number.isFinite(amt) && amt <= 0.005) {
+    return { resolved: true, resolution: "Set contractor placeholder amount to £0.00" };
+  }
+
+  if (updatedBlock.recDate) {
+    const parsed = parseSheetDate(updatedBlock.recDate);
+    if (parsed && !Number.isNaN(parsed.getTime())) {
+      const refNow = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
+      const todayEnd = new Date(refNow.getFullYear(), refNow.getMonth(), refNow.getDate(), 23, 59, 59, 999);
+      if (parsed.getTime() > todayEnd.getTime()) {
+        return {
+          resolved: true,
+          resolution: `Updated expected received date to ${toSheetDateFormat(updatedBlock.recDate)}`,
+        };
+      }
+    }
+  }
+
+  return { resolved: false, resolution: "" };
 }
 
 export function isDraftInvoice(ref, status) {
@@ -1216,6 +1500,8 @@ export const PROACTIVE_TYPE_LABELS = {
   direct_costs_mismatch: "Direct costs / expenses mismatch",
   pipeline_confirmed_overlap: "Pipeline / Confirmed overlap",
   retainer_shrink_blocked: "Retainer row blocked from trimming",
+  retainer_schedule_anomaly: "Retainer billing schedule anomaly",
+  sheet_bridge_retainer_edit: "Direct sheet edit on retainer invoice",
   uninvoiced_new_job: "Uninvoiced new job",
   uninvoiced_revenue: "Uninvoiced revenue",
   deleted_invoice: "Deleted invoice",
@@ -1224,7 +1510,7 @@ export const PROACTIVE_TYPE_LABELS = {
   unreceived_expenses: "Unreceived expenses",
   autolog_error: "Automation error",
   infinite_loop: "Infinite loop / automation conflict",
-  stale_unrecon_gap: "Stale UNRECON-GAP expense",
+  stale_unrecon_gap: "Stale placeholder expenses",
   retroactive_outgoings_update: "Retroactive P&L outgoings update",
   unmapped_pl_category: "Unmapped P&L category",
   ye_journal_review: "Year-end journal review",
@@ -1400,6 +1686,7 @@ export const ADMIN_ONLY_PROACTIVE_TYPES = new Set([
   "crm_wipe",
   "pipeline_confirmed_overlap",
   "retainer_shrink_blocked",
+  "sheet_bridge_retainer_edit",
   "job_structure_error",
   "autolog_error",
   "infinite_loop",
@@ -1497,7 +1784,7 @@ export function sanitizeSpreadsheetTerms(text) {
     .replace(/\b(?:KeyInfo|PLComp|InvComp|DirComp|CRMComp|TimeComp|DataFromCRM|CRMList|DataChgAlert|AutoUpdates|OutgNotes|ConfCalcs|PipeCalcs|AppData|PLAdds|Year0Data|GPbyPL|RevenueConf|RevenuePipe|InvoicesSent|CashIncomingConf|CashIncomingPipe|ContrPayments|DataFromTime|ProjectsFromTime|InvFromApp|InvAppList|InvDashList|JnlsFromApp|JnlAppList|DirDashList|PLFromApp|Year0PLFromApp|RevComp|MgmtRep|StarterInv|GasExecLogs|AutoLog)(?:!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?)?\b/g, "Pulse configuration")
     .replace(/\b(?:master_sheet_grids|pulse_client_tab_blueprints|pulse_master_sync_configs|pulse_recon_configs|pulse_financial_configs)\b/g, "Pulse data store")
     .replace(/!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?/g, "")
-    .replace(/\bStale UNRECON-GAP expense(?:s)?\b/gi, "Overdue contractor balance")
+    .replace(/\bStale UNRECON-GAP expense(?:s)?\b/gi, "Stale placeholder expenses")
     .replace(/\bUNRECON-GAP\b/gi, "unreconciled balance")
     .replace(/\bIMPORTRANGE\b/gi, "data link")
     .replace(/\b(?:spreadsheet|workbook)s?\b/gi, "Pulse")
@@ -3195,7 +3482,9 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         : "Manual CRM override overdue";
     }
     case "revenue_mismatch":
-      return "Total invoiced does not match confirmed job revenue budget";
+      return m.mixedRetainerSplit?.isMixedRetainerInvoice
+        ? "Retainer invoice includes extra ad-hoc items"
+        : "Total invoiced does not match confirmed job revenue budget";
     case "direct_costs_mismatch":
       return "Total expenses do not match job direct cost budget";
     case "pipeline_confirmed_overlap":
@@ -3206,6 +3495,10 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return isAdmin
         ? "Retainer contract shrunk - excess child row could not be removed automatically"
         : "Retainer contract shrunk - excess billing period could not be removed automatically";
+    case "retainer_schedule_anomaly":
+      return alert.heading || m.heading || "Retainer billing schedule anomaly";
+    case "sheet_bridge_retainer_edit":
+      return "Direct sheet edit on retainer invoice";
     case "autolog_error": {
       const cleanSummary = String(m.summary || alert.heading || "")
         .replace(/^AutoLog\s+error:\s*/i, "")
@@ -4065,7 +4358,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
-  if (alertType === "retainer_invoice" || alertType === "retainer_shrink_blocked") {
+  if (alertType === "retainer_invoice" || alertType === "retainer_shrink_blocked" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit") {
     const rowNum = m.confirmedRow || alertOrNa.confirmedRow || (alertOrNa.detail && alertOrNa.detail.match(/Row\s*(\d+)/i)?.[1]);
     return {
       isOutgoings: false,
@@ -6735,6 +7028,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "deleted_invoice",
   "deleted_expense",
   "retainer_shrink_blocked",
+  "sheet_bridge_retainer_edit",
   "unmapped_pl_category",
   "ye_journal_review",
   "unlinked_commission_payee",
@@ -6876,6 +7170,156 @@ export function getAlertSnoozePresets(now = new Date()) {
       label: shortDate ? `${title} (${shortDate})` : title,
     };
   });
+}
+
+export const RECENT_CUSTOM_SNOOZES_STORAGE_PREFIX = "pma_recent_custom_snoozes";
+export const MAX_RECENT_CUSTOM_SNOOZES = 2;
+
+export function getRecentCustomSnoozesStorageKey(userEmail = "") {
+  const email = String(userEmail || "").trim().toLowerCase();
+  return email
+    ? `${RECENT_CUSTOM_SNOOZES_STORAGE_PREFIX}:${email}`
+    : RECENT_CUSTOM_SNOOZES_STORAGE_PREFIX;
+}
+
+function resolveRecentSnoozeEmail_(userEmail, storage) {
+  const email = String(userEmail || "").trim().toLowerCase();
+  if (email) return email;
+  if (!storage && typeof window !== "undefined") {
+    return String(window.__PULSE_SESSION_USER__?.email || "").trim().toLowerCase();
+  }
+  return "";
+}
+
+export function isBuiltInSnoozePresetDate(dateOrIso, now = new Date()) {
+  const ts =
+    dateOrIso instanceof Date
+      ? dateOrIso.getTime()
+      : Date.parse(String(dateOrIso || "").trim());
+  if (!Number.isFinite(ts)) return false;
+  const targetBucket = Math.floor(ts / 60000);
+  const presets = getAlertSnoozePresets(now);
+  return presets.some((p) => {
+    const presetTs = new Date(p.iso).getTime();
+    return Number.isFinite(presetTs) && Math.floor(presetTs / 60000) === targetBucket;
+  });
+}
+
+export function formatRecentCustomSnoozeLabel(isoStr, now = new Date()) {
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "";
+  const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const datePart = d.toLocaleDateString(
+    "en-GB",
+    d.getFullYear() === nowDate.getFullYear()
+      ? { day: "numeric", month: "short" }
+      : { day: "numeric", month: "short", year: "numeric" }
+  );
+  const timePart = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${datePart}, ${timePart}`;
+}
+
+export function normalizeRecentCustomSnoozes(entries, now = new Date(), limit = MAX_RECENT_CUSTOM_SNOOZES) {
+  const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const nowMs = nowDate.getTime();
+  const list = Array.isArray(entries) ? entries : [];
+  const seenBuckets = new Set();
+  const results = [];
+
+  for (const item of list) {
+    if (results.length >= limit) break;
+    const rawIso = typeof item === "string" ? item : item?.iso;
+    if (!rawIso) continue;
+    const d = new Date(rawIso);
+    if (Number.isNaN(d.getTime())) continue;
+    if (d.getTime() <= nowMs) continue;
+    const minuteBucket = Math.floor(d.getTime() / 60000);
+    if (seenBuckets.has(minuteBucket)) continue;
+    seenBuckets.add(minuteBucket);
+    const canonicalIso = new Date(minuteBucket * 60000).toISOString();
+    results.push({
+      key: `recent_${canonicalIso}`,
+      iso: canonicalIso,
+      label: formatRecentCustomSnoozeLabel(canonicalIso, nowDate),
+    });
+  }
+
+  return results;
+}
+
+export function getRecentCustomSnoozes({ userEmail = "", now = new Date(), storage = null } = {}) {
+  const store = storage || (typeof window !== "undefined" ? window.localStorage : null);
+  if (!store) return [];
+  const key = getRecentCustomSnoozesStorageKey(resolveRecentSnoozeEmail_(userEmail, storage));
+  let raw = null;
+  try {
+    raw = store.getItem(key);
+  } catch {
+    return [];
+  }
+  if (!raw) return [];
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    try {
+      store.removeItem(key);
+    } catch {}
+    return [];
+  }
+
+  const normalized = normalizeRecentCustomSnoozes(parsed, now, MAX_RECENT_CUSTOM_SNOOZES);
+  const nextIsos = normalized.map((x) => x.iso);
+  const exactMatch =
+    Array.isArray(parsed) &&
+    parsed.length === nextIsos.length &&
+    parsed.every((val, idx) => val === nextIsos[idx]);
+
+  if (!exactMatch) {
+    try {
+      if (nextIsos.length === 0) {
+        store.removeItem(key);
+      } else {
+        store.setItem(key, JSON.stringify(nextIsos));
+      }
+    } catch {}
+  }
+
+  return normalized;
+}
+
+export function recordRecentCustomSnooze(
+  isoStr,
+  { userEmail = "", now = new Date(), storage = null, skipBuiltInPresets = true } = {}
+) {
+  const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const d = new Date(isoStr);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getTime() <= nowDate.getTime() ||
+    (skipBuiltInPresets && isBuiltInSnoozePresetDate(d, nowDate))
+  ) {
+    return getRecentCustomSnoozes({ userEmail, now: nowDate, storage });
+  }
+
+  const canonicalIso = new Date(Math.floor(d.getTime() / 60000) * 60000).toISOString();
+  const existing = getRecentCustomSnoozes({ userEmail, now: nowDate, storage });
+  const next = normalizeRecentCustomSnoozes(
+    [canonicalIso, ...existing.map((x) => x.iso)],
+    nowDate,
+    MAX_RECENT_CUSTOM_SNOOZES
+  );
+
+  const store = storage || (typeof window !== "undefined" ? window.localStorage : null);
+  if (store) {
+    const key = getRecentCustomSnoozesStorageKey(resolveRecentSnoozeEmail_(userEmail, storage));
+    try {
+      store.setItem(key, JSON.stringify(next.map((x) => x.iso)));
+    } catch {}
+  }
+
+  return next;
 }
 
 export function formatAlertNoteDate(note, includeTime = true) {

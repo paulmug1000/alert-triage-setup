@@ -13,6 +13,7 @@ const {
   parsePostMonthEndAlertDays,
   isPlaceholderExpense,
   sanitizeSpreadsheetTerms,
+  PROACTIVE_TYPE_LABELS,
 } = await import("../../utils/helpers.js");
 const {
   checkUninvoicedRevenue_,
@@ -128,9 +129,11 @@ test("Cat184.1: SYSTEM_VERSION bumped to >= 3.030 and parsePostMonthEndAlertDays
   assert.equal(parsePostMonthEndAlertDays("150"), 90);
   assert.equal(parsePostMonthEndAlertDays("abc"), 5);
 
+  assert.equal(PROACTIVE_TYPE_LABELS.stale_unrecon_gap, "Stale placeholder expenses");
   const scrubbed = sanitizeSpreadsheetTerms("Stale UNRECON-GAP expense on Outgoings tab");
   assert.ok(!/UNRECON-GAP/i.test(scrubbed));
   assert.ok(!/\btab\b/i.test(scrubbed));
+  assert.equal(scrubbed, "Stale placeholder expenses on Outgoings");
 });
 
 test("Cat184.2: Static wiring checks for UI grace setting, PlaceInvoiceModal credit notes, and split card", () => {
@@ -168,6 +171,13 @@ test("Cat184.2: Static wiring checks for UI grace setting, PlaceInvoiceModal cre
     "utf8"
   );
   assert.ok(triageApi.includes('action === "quick_adjust_outgoings_gap"'));
+
+  const settingsView = fs.readFileSync(
+    path.join(process.cwd(), "components/SettingsView.jsx"),
+    "utf8"
+  );
+  assert.ok(settingsView.includes('name: "Stale placeholder expenses"'));
+  assert.ok(!settingsView.includes("Stale UNRECON-GAP expenses"));
 });
 
 test("Cat184.3: Fixed & Variable Retainer uninvoiced_revenue respects postMonthEndAlertDays and skips wholly unbilled periods", async () => {

@@ -2851,10 +2851,22 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         const nextSent = formatShortDateLocal_(srcSentDate);
         if (inv.send_date !== nextSent) {
           const oldSent = inv.send_date;
+          const oldSentDate = parseDateAny_(oldSent);
+          const isFixedRetainerChild =
+            Number(inv.row_offset) > 0 &&
+            String(loc.job?.job_type || "").toLowerCase().includes("retainer") &&
+            !/\bvariable\b/i.test(String(loc.job?.job_type || ""));
+          const shiftDays = oldSentDate ? calculateDaysBetween_(oldSentDate, srcSentDate) : 0;
           inv.send_date = nextSent;
           clearInvoiceSendDateFormulas_(inv);
           slotDirty = true;
           changeDetails.push(`SendDate: ${oldSent} -> ${nextSent}`);
+          if (isFixedRetainerChild && oldSentDate && Math.abs(shiftDays) >= 25) {
+            const pCode = loc.job?.project_code ? ` [${loc.job.project_code}]` : "";
+            logs.push(
+              `[Retainer Date Shift] Invoice ${srcInvNo} on ${loc.job.customer_name} | ${loc.job.job_name}${pCode} (RowOffset ${inv.row_offset}): send date shifted by ${shiftDays} days (${oldSent} -> ${nextSent}) to match accounting.`
+            );
+          }
         }
       }
 

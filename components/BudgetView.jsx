@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { BudgetSkeleton } from "./Skeleton";
+import { PmaBudgetSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
@@ -5216,7 +5216,7 @@ export default function BudgetView({
 
       {/* Main Loading Skeleton */}
       {(selectedClient || managedClient) && (loading || !budgetData) && !budgetData && !error && (
-        <BudgetSkeleton />
+        <PmaBudgetSkeleton />
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}

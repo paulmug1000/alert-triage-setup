@@ -3822,7 +3822,7 @@ export default function PortalOutgoingsView({
   }
 
   if (!outgoingsData) {
-    return <PortalTableSkeleton title={pageTitle} columns={7} />;
+    return <PortalTableSkeleton title={pageTitle} columns={7} embedded={embedded || surface === "pma"} />;
   }
 
   // Helper component to render an outgoings table (supports top-left label, total row, and delivery % column)
@@ -7334,7 +7334,7 @@ export default function PortalOutgoingsView({
               )}
             {effectiveContractorsSubMode === "jobs" ? (
               waitingForInitialDirectCostsCheck && !directCostsData ? (
-                <PortalTableSkeleton title="Job-based contractors" columns={8} />
+                <PortalTableSkeleton title="Job-based contractors" columns={8} embedded={embedded || surface === "pma"} />
               ) : (
                 <PortalDirectCostsView
                   mode="contractors"
@@ -7744,7 +7744,7 @@ export default function PortalOutgoingsView({
                 </div>
               </div>
             ) : isWaitingForInitialDirectCostsCheck ? (
-              <PortalTableSkeleton title="Contractors" columns={7} />
+              <PortalTableSkeleton title="Contractors" columns={7} embedded={embedded || surface === "pma"} />
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
                 {showContractorsSwitcher && (

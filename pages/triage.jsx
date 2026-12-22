@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import Head from "next/head";
 import { useRouter } from "next/router";
 import Spinner from "../components/Spinner";
-import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkeleton, PmaTasksSkeleton, PmaInvoicesTableSkeleton, PmaJobsTableSkeleton, PmaOutgoingsTableSkeleton, PmaSalariesSkeleton, PmaExpensesTableSkeleton, PmaNBToFindSkeleton, PmaVatSkeleton, PmaIntegrationsSkeleton, PmaSetupOverviewSkeleton, BudgetSkeleton } from "../components/Skeleton";
+import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkeleton, PmaTasksSkeleton, PmaInvoicesTableSkeleton, PmaJobsTableSkeleton, PmaOutgoingsTableSkeleton, PmaSalariesSkeleton, PmaExpensesTableSkeleton, PmaNBToFindSkeleton, PmaVatSkeleton, PmaIntegrationsSkeleton, PmaSetupOverviewSkeleton, PmaBudgetSkeleton, PmaCashSkeleton, PmaViewsSkeleton } from "../components/Skeleton";
 import TruncatedCode from "../components/TruncatedCode";
 import NavShell from "../components/NavShell";
 import PmaQuickSumBar from "../components/PmaQuickSumBar";
@@ -21,20 +21,20 @@ import AuthGateView from "../components/AuthGateView";
 // Secondary views code-split via next/dynamic to reduce PMA bundle size
 const AlertSelectionView = dynamic(() => import("../components/AlertSelectionView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
 const TriageAnalysisView = dynamic(() => import("../components/TriageAnalysisView"), { ssr: false, loading: () => <PmaAlertsSkeleton /> });
-const InvoicesView = dynamic(() => import("../components/InvoicesView"), { ssr: false, loading: () => <PmaInvoicesTableSkeleton /> });
-const OutgoingsView = dynamic(() => import("../components/OutgoingsView"), { ssr: false, loading: () => <PmaOutgoingsTableSkeleton /> });
+const InvoicesView = dynamic(() => import("../components/InvoicesView"), { ssr: false, loading: () => <PmaInvoicesTableSkeleton standalone /> });
+const OutgoingsView = dynamic(() => import("../components/OutgoingsView"), { ssr: false, loading: () => <PmaOutgoingsTableSkeleton standalone /> });
 const AlertUnassignedModalHost = dynamic(() => import("../components/inbox/AlertUnassignedModalHost"), { ssr: false });
-const JobsView = dynamic(() => import("../components/JobsView"), { ssr: false, loading: () => <PmaJobsTableSkeleton /> });
-const SalariesView = dynamic(() => import("../components/SalariesView"), { ssr: false, loading: () => <PmaSalariesSkeleton /> });
-const CommissionsView = dynamic(() => import("../components/CommissionsView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
-const ExpensesView = dynamic(() => import("../components/ExpensesView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton /> });
-const NBToFindView = dynamic(() => import("../components/NBToFindView"), { ssr: false, loading: () => <PmaNBToFindSkeleton /> });
-const BudgetView = dynamic(() => import("../components/BudgetView"), { ssr: false, loading: () => <BudgetSkeleton /> });
-const CashEditView = dynamic(() => import("../components/CashEditView"), { ssr: false, loading: () => <MonthViewSkeleton /> });
-const CashView = dynamic(() => import("../components/CashView"), { ssr: false, loading: () => <MonthViewSkeleton /> });
-const VATView = dynamic(() => import("../components/VATView"), { ssr: false, loading: () => <PmaVatSkeleton /> });
-const Year0EditView = dynamic(() => import("../components/Year0EditView"), { ssr: false, loading: () => <BudgetSkeleton /> });
-const ViewsScreen = dynamic(() => import("../components/ViewsScreen"), { ssr: false, loading: () => <MonthViewSkeleton /> });
+const JobsView = dynamic(() => import("../components/JobsView"), { ssr: false, loading: () => <PmaJobsTableSkeleton standalone /> });
+const SalariesView = dynamic(() => import("../components/SalariesView"), { ssr: false, loading: () => <PmaSalariesSkeleton standalone /> });
+const CommissionsView = dynamic(() => import("../components/CommissionsView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton standalone title="Commissions" /> });
+const ExpensesView = dynamic(() => import("../components/ExpensesView"), { ssr: false, loading: () => <PmaExpensesTableSkeleton standalone title="Expenses" /> });
+const NBToFindView = dynamic(() => import("../components/NBToFindView"), { ssr: false, loading: () => <PmaNBToFindSkeleton standalone /> });
+const BudgetView = dynamic(() => import("../components/BudgetView"), { ssr: false, loading: () => <PmaBudgetSkeleton standalone title="Budget" /> });
+const CashEditView = dynamic(() => import("../components/CashEditView"), { ssr: false, loading: () => <PmaCashSkeleton standalone showKpis={false} containerVariant="standard" title="Cash" /> });
+const CashView = dynamic(() => import("../components/CashView"), { ssr: false, loading: () => <PmaCashSkeleton standalone showKpis={true} containerVariant="compact1400" title="Cashflow forecast" /> });
+const VATView = dynamic(() => import("../components/VATView"), { ssr: false, loading: () => <PmaVatSkeleton standalone /> });
+const Year0EditView = dynamic(() => import("../components/Year0EditView"), { ssr: false, loading: () => <PmaBudgetSkeleton standalone title="Year 0" paddingBottom="60px" /> });
+const ViewsScreen = dynamic(() => import("../components/ViewsScreen"), { ssr: false, loading: () => <PmaViewsSkeleton /> });
 const AppLogView = dynamic(() => import("../components/AppLogView"), { loading: () => <PmaActivitySkeleton /> });
 const ActivityView = dynamic(() => import("../components/ActivityView"), { loading: () => <PmaActivitySkeleton /> });
 const IgnoredAlertsView = dynamic(() => import("../components/IgnoredAlertsView"), { loading: () => <PmaAlertsSkeleton /> });
@@ -137,8 +137,6 @@ function TriageSystemContent({
     assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient, addAssignedAppId,
     outgoingsPullPendingRef, allClientsMap, setAllClientsMap,
-    showDebugPanel, setShowDebugPanel, debugClientName, setDebugClientName,
-    debugResult, setDebugResult, debugLoading, setDebugLoading, runDebug,
     managedClient, setManagedClient, preloadClientData, invalidateCachedClientData, setUser
   } = appGlobals;
 
@@ -652,6 +650,7 @@ function TriageSystemContent({
   } = useTasks();
 
   const [snoozedRefreshKey, setSnoozedRefreshKey] = useState(0);
+  const [lastUpdatedSnooze, setLastUpdatedSnooze] = useState(null);
 
   const triageEngine = useTriageEngine({
     screen, setScreen, activeNav, assignedAppIds,
@@ -1928,32 +1927,83 @@ function TriageSystemContent({
   if (!hasMounted) {
     const ssrNav = initialNav || activeNav || "home";
     const hasSsrClients = Array.isArray(initialClients) && initialClients.length > 0;
+    const renderSsrHome = () => (hasSsrClients ? (
+      <HomeView
+        clients={initialClients}
+        integrationsData={initialIntegrations?.allClients || []}
+        user={user}
+        isAdmin={isAdmin}
+        isLoadingAlerts={true}
+        executionControls={isAdmin ? executionControls : null}
+        savingExecutionControl={isAdmin ? savingExecutionControl : null}
+        executionControlsError={isAdmin ? executionControlsError : ""}
+        onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
+      />
+    ) : (
+      <PmaHomeSkeleton />
+    ));
+    const renderSsrNavContent = (nav) => {
+      switch (nav) {
+        case "home":
+          return renderSsrHome();
+        case "alerts":
+          return <PmaAlertsSkeleton />;
+        case "notes":
+          return <PmaTasksSkeleton standalone />;
+        case "jobs":
+          return <PmaJobsTableSkeleton standalone />;
+        case "outgoings":
+        case "passthrough":
+          return <PmaOutgoingsTableSkeleton standalone />;
+        case "invoices":
+          return <PmaInvoicesTableSkeleton standalone />;
+        case "salaries":
+          return <PmaSalariesSkeleton standalone />;
+        case "commissions":
+          return <PmaExpensesTableSkeleton standalone title="Commissions" />;
+        case "expenses":
+          return <PmaExpensesTableSkeleton standalone title="Expenses" />;
+        case "nbtofind":
+          return <PmaNBToFindSkeleton standalone />;
+        case "budget":
+          return <PmaBudgetSkeleton standalone title="Budget" />;
+        case "year0":
+          return <PmaBudgetSkeleton standalone title="Year 0" paddingBottom="60px" />;
+        case "cash":
+          return <PmaCashSkeleton standalone showKpis={true} containerVariant="compact1400" title="Cashflow forecast" />;
+        case "taxes":
+        case "vat":
+          return <PmaVatSkeleton standalone />;
+        case "views":
+          return <PmaViewsSkeleton />;
+        case "integrations":
+          return <PmaIntegrationsSkeleton />;
+        case "activity":
+        case "appLog":
+          return <PmaActivitySkeleton />;
+        case "tools":
+        case "setup":
+        case "settings":
+        case "crosscheck":
+        case "clientTasks":
+        case "demoClients":
+        case "db":
+        case "help":
+          return <PmaSetupOverviewSkeleton standalone />;
+        default:
+          return renderSsrHome();
+      }
+    };
     return (
       <>
         <Head>
           <title key="title">{pageTitle}</title>
         </Head>
         <TriageProvider value={triageEngine}>
-          <SnoozeAlertModal onSnoozeUpdated={() => setSnoozedRefreshKey((k) => k + 1)} />
+          <SnoozeAlertModal onSnoozeUpdated={(fpHash) => { if (fpHash) setLastUpdatedSnooze({ hash: fpHash, at: Date.now() }); setSnoozedRefreshKey((k) => k + 1); }} />
           <AlertNotesModal />
           <NavShell activeNav={ssrNav} user={user} isAdmin={isAdmin} clients={initialClients}>
-            {ssrNav === "alerts" ? (
-              <PmaAlertsSkeleton />
-            ) : hasSsrClients ? (
-              <HomeView
-                clients={initialClients}
-                integrationsData={initialIntegrations?.allClients || []}
-                user={user}
-                isAdmin={isAdmin}
-                isLoadingAlerts={true}
-                executionControls={isAdmin ? executionControls : null}
-                savingExecutionControl={isAdmin ? savingExecutionControl : null}
-                executionControlsError={isAdmin ? executionControlsError : ""}
-                onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
-              />
-            ) : (
-              <PmaHomeSkeleton />
-            )}
+            {renderSsrNavContent(ssrNav)}
           </NavShell>
         </TriageProvider>
       </>
@@ -2101,6 +2151,7 @@ function TriageSystemContent({
             isAdmin={isAdmin}
             user={user}
             refreshKey={snoozedRefreshKey}
+            lastUpdatedSnooze={lastUpdatedSnooze}
             onSwitchToActiveAlerts={(clientName) => {
               handleSelectAlertsTab("alerts");
               if (clientName) {
@@ -2178,8 +2229,6 @@ function TriageSystemContent({
             error={error}
             getFlagName={getFlagName}
             PROACTIVE_TYPE_LABELS={PROACTIVE_TYPE_LABELS}
-            setScreen={setScreen}
-            loadIgnoredAlerts={loadIgnoredAlerts}
             user={user}
             managedClient={managedClient}
             onClearManagedClient={handleClearManagedClient}
@@ -2686,7 +2735,7 @@ function TriageSystemContent({
         onOpenHelpCentre={handleNavHelp}
         onJumpToSetting={handleJumpToSetting}
       >
-      <SnoozeAlertModal onSnoozeUpdated={() => setSnoozedRefreshKey((k) => k + 1)} />
+      <SnoozeAlertModal onSnoozeUpdated={(fpHash) => { if (fpHash) setLastUpdatedSnooze({ hash: fpHash, at: Date.now() }); setSnoozedRefreshKey((k) => k + 1); }} />
       <AlertNotesModal />
       <NavShell
         activeNav={activeNav}

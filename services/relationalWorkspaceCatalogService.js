@@ -42,6 +42,7 @@ import {
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   ALLOWED_JOBS_WRITE_MODES,
@@ -218,6 +219,41 @@ export async function assignInvoiceToJobDirect({
       let lastVRow = currVRow;
       let lastVSlot = currSlot;
 
+      const cnAllocByKey = new Map();
+      const cnLookupRefs = [];
+      for (const invItem of invoiceList) {
+        const amtCheck = parseFloat(String(invItem?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        const hasAlloc = Array.isArray(invItem?.allocatedInvoiceNumbers) && invItem.allocatedInvoiceNumbers.length > 0;
+        if ((amtCheck < -0.005 || Boolean(invItem?.isCreditNote)) && !hasAlloc) {
+          const rawNo = String(invItem?.invoiceNo || invItem?.ref || "").replace(/^#/, "").trim();
+          if (rawNo) cnLookupRefs.push(rawNo);
+        }
+      }
+      if (cnLookupRefs.length > 0) {
+        try {
+          const p12Status = await checkPhase12Stage2SchemaStatus({ supabase });
+          const selCols = p12Status.creditNoteMetaReady
+            ? "invoice_number, external_id, credit_note_meta, raw_row"
+            : "invoice_number, external_id, raw_row";
+          const { data: cnRows } = await supabase
+            .from("accounting_invoices")
+            .select(selCols)
+            .eq("client_id", sbCtx.clientId)
+            .eq("record_kind", "invoice")
+            .in("invoice_number", cnLookupRefs);
+          for (const row of cnRows || []) {
+            const meta = extractCreditNoteMetaFromInvoiceRow(row);
+            const allocs = Array.isArray(meta?.allocatedInvoiceNumbers)
+              ? meta.allocatedInvoiceNumbers.map((x) => String(x || "").trim()).filter(Boolean)
+              : [];
+            if (allocs.length > 0) {
+              const normNo = String(row.invoice_number || "").replace(/^#/, "").trim().toLowerCase();
+              if (normNo && !PROTOTYPE_KEYS.has(normNo)) cnAllocByKey.set(normNo, allocs);
+            }
+          }
+        } catch { /* non-blocking lookup */ }
+      }
+
       for (let i = 0; i < invoiceList.length; i++) {
         const inv = invoiceList[i];
         let tVRow = currVRow;
@@ -230,7 +266,13 @@ export async function assignInvoiceToJobDirect({
           invWasNewRow = true;
           if (firstNewVRow === null) firstNewVRow = tVRow;
         } else if (!(createNewRow && i === 0)) {
-          const invForSlot = inv?.invoiceNo ? inv : (inv?.ref ? { ...inv, invoiceNo: inv.ref } : inv);
+          const baseInvForSlot = inv?.invoiceNo ? inv : (inv?.ref ? { ...inv, invoiceNo: inv.ref } : inv);
+          const invNormKey = String(baseInvForSlot?.invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
+          const invForSlot =
+            (!Array.isArray(baseInvForSlot?.allocatedInvoiceNumbers) || baseInvForSlot.allocatedInvoiceNumbers.length === 0) &&
+            invNormKey && cnAllocByKey.has(invNormKey)
+              ? { ...baseInvForSlot, allocatedInvoiceNumbers: cnAllocByKey.get(invNormKey) }
+              : baseInvForSlot;
           const liveResolved = await resolveLiveInvoiceSlot_(
             null,
             sbCtx.clientSheetId || "",
@@ -2630,6 +2672,8 @@ export async function batchAssignOrUnassignJobItemsDirect({
         if (!existingSlot) {
           existingSlot = findAvailableSlotInGroup_(group, itemType, targetMonthKey, {
             keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot),
+            isCreditNote: itemType === "invoice" && Boolean(authItem.isCreditNote || Number(authItem.amount) < -0.005),
+            allocatedInvoiceNumbers: itemType === "invoice" && Array.isArray(authItem.allocatedInvoiceNumbers) ? authItem.allocatedInvoiceNumbers : [],
           });
         }
         const targetVRow = existingSlot ? existingSlot.rowNum : appendVirtualChildRow();
@@ -2977,8 +3021,55 @@ export async function moveAccountingItemToJobDirect({
       const dtStr = itemType === "invoice" ? s.send_date : s.received_date;
       const d = parseSheetDate(dtStr);
       const targetMonthKey = d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` : "";
-      return { rowOffset: p.rowOffset, slotNum: p.slotNum, trancheVals, targetMonthKey };
+      const isCreditNote = itemType === "invoice" && Number(trancheVals[0] || 0) < -0.005;
+      return {
+        rowOffset: p.rowOffset,
+        slotNum: p.slotNum,
+        trancheVals,
+        targetMonthKey,
+        isCreditNote,
+        accountingInvoiceId: itemType === "invoice" ? (s.accounting_invoice_id || null) : null,
+        invoiceRef: itemType === "invoice" ? String(s.invoice_ref || "").trim() : "",
+        allocatedInvoiceNumbers: [],
+      };
     });
+
+    if (itemType === "invoice" && preparedPlacements.some((p) => p.isCreditNote)) {
+      try {
+        const cnIds = preparedPlacements.filter((p) => p.isCreditNote && p.accountingInvoiceId).map((p) => p.accountingInvoiceId);
+        const cnRefs = preparedPlacements.filter((p) => p.isCreditNote && !p.accountingInvoiceId && p.invoiceRef).map((p) => p.invoiceRef.replace(/^#/, ""));
+        const p12Status = await checkPhase12Stage2SchemaStatus({ supabase });
+        const selCols = p12Status.creditNoteMetaReady
+          ? "id, invoice_number, credit_note_meta, raw_row"
+          : "id, invoice_number, raw_row";
+        const [byIdRes, byRefRes] = await Promise.all([
+          cnIds.length > 0
+            ? supabase.from("accounting_invoices").select(selCols).eq("client_id", sbCtx.clientId).in("id", cnIds)
+            : Promise.resolve({ data: [] }),
+          cnRefs.length > 0
+            ? supabase.from("accounting_invoices").select(selCols).eq("client_id", sbCtx.clientId).eq("record_kind", "invoice").in("invoice_number", cnRefs)
+            : Promise.resolve({ data: [] }),
+        ]);
+        const metaById = new Map();
+        const metaByRef = new Map();
+        for (const r of [...(byIdRes?.data || []), ...(byRefRes?.data || [])]) {
+          const meta = extractCreditNoteMetaFromInvoiceRow(r);
+          const allocs = Array.isArray(meta?.allocatedInvoiceNumbers)
+            ? meta.allocatedInvoiceNumbers.map((x) => String(x || "").trim()).filter(Boolean)
+            : [];
+          if (allocs.length > 0) {
+            if (r.id) metaById.set(r.id, allocs);
+            const refNorm = String(r.invoice_number || "").replace(/^#/, "").trim().toLowerCase();
+            if (refNorm && !PROTOTYPE_KEYS.has(refNorm)) metaByRef.set(refNorm, allocs);
+          }
+        }
+        for (const p of preparedPlacements) {
+          if (!p.isCreditNote) continue;
+          const refNorm = String(p.invoiceRef || "").replace(/^#/, "").trim().toLowerCase();
+          p.allocatedInvoiceNumbers = (p.accountingInvoiceId && metaById.get(p.accountingInvoiceId)) || metaByRef.get(refNorm) || [];
+        }
+      } catch { /* non-blocking lookup */ }
+    }
 
     const tgtReconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
@@ -2991,7 +3082,10 @@ export async function moveAccountingItemToJobDirect({
       skipCommit: true,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow }) => {
         for (const entry of preparedPlacements) {
-          const slotMatch = findAvailableSlotInGroup_(group, itemType, entry.targetMonthKey);
+          const slotMatch = findAvailableSlotInGroup_(group, itemType, entry.targetMonthKey, {
+            isCreditNote: entry.isCreditNote,
+            allocatedInvoiceNumbers: entry.allocatedInvoiceNumbers,
+          });
           const vRow = slotMatch ? slotMatch.rowNum : appendVirtualChildRow();
           const vSlot = slotMatch ? slotMatch.slotNum : 1;
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);

@@ -310,32 +310,6 @@ export function AppGlobalsProvider({ children }) {
     }
   };
 
-  const [showDebugPanel, setShowDebugPanel] = useState(false);
-  const [debugClientName, setDebugClientName] = useState("");
-  const [debugResult, setDebugResult] = useState(null);
-  const [debugLoading, setDebugLoading] = useState(false);
-
-  const runDebug = async () => {
-    try {
-      setDebugLoading(true);
-      setDebugResult(null);
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "debug_triage_state",
-          clientName: debugClientName.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
-      setDebugResult(data);
-    } catch (e) {
-      setDebugResult({ success: false, error: e.message });
-    } finally {
-      setDebugLoading(false);
-    }
-  };
-
   // ── PMA GLOBAL CLIENT DATA CACHE & PRIORITIZED BACKGROUND QUEUE ─────────
   const clientCacheStoreRef = useRef(null);
   if (!clientCacheStoreRef.current) {
@@ -919,11 +893,6 @@ export function AppGlobalsProvider({ children }) {
     clearAssignedAppIds,
     outgoingsPullPendingRef,
     allClientsMap, setAllClientsMap,
-    showDebugPanel, setShowDebugPanel,
-    debugClientName, setDebugClientName,
-    debugResult, setDebugResult,
-    debugLoading, setDebugLoading,
-    runDebug,
     managedClient, setManagedClient,
     getCacheEpoch,
     getCachedClientData,

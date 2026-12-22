@@ -651,7 +651,7 @@ function matchPulseExpenseDelivery_(label, pulseExpenseDeliveryMap) {
   return null;
 }
 
-function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
+export function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
   const rateRaw = parseFloat(ai?.currency_rate);
   const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
   const amt = toNum_(rawAmt);
@@ -662,7 +662,7 @@ function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
 // INVOICE SYNC & PAYROLL COMPONENT COMPARISON HELPERS
 // ============================================================================
 
-function parseCreditNoteMeta_(ai) {
+export function parseCreditNoteMeta_(ai) {
   const typeUpper = String(ai?.invoice_type || "").trim().toUpperCase();
   const isCreditNoteType = typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO";
   const meta = extractCreditNoteMetaFromInvoiceRow(ai);
@@ -673,7 +673,7 @@ function parseCreditNoteMeta_(ai) {
   return { isCreditNote, allocatedInvoiceNumbers };
 }
 
-function signedAcctInvAmount_(rawVal, ai) {
+export function signedAcctInvAmount_(rawVal, ai) {
   const n = toNum_(rawVal);
   const typeUpper = String(ai?.invoice_type || "").trim().toUpperCase();
   if (typeUpper === "ACCRECCREDIT" || typeUpper === "CREDITMEMO") {
@@ -682,7 +682,7 @@ function signedAcctInvAmount_(rawVal, ai) {
   return n;
 }
 
-function normalizeInvRefKeys_(rawRef) {
+export function normalizeInvRefKeys_(rawRef) {
   const exact = String(rawRef || "").trim().toLowerCase();
   const stripped = exact
     .replace(/^(inv|cn|cr|partner-com)[-_:\s]*/i, "")
@@ -701,7 +701,7 @@ function normalizeContactTokens_(name) {
   return { raw, tokens };
 }
 
-function contactNamesOverlap_(nameA, nameB) {
+export function contactNamesOverlap_(nameA, nameB) {
   const a = normalizeContactTokens_(nameA);
   const b = normalizeContactTokens_(nameB);
   if (!a.raw || !b.raw) return false;
@@ -710,7 +710,7 @@ function contactNamesOverlap_(nameA, nameB) {
   return a.tokens.some((tok) => b.tokens.includes(tok));
 }
 
-function buildMonthInvoiceComparison_(
+export function buildMonthInvoiceComparison_(
   monthPulseInvs = [],
   acctInvsMonth = [],
   isQbTool = false,
@@ -1403,10 +1403,13 @@ export function parseAccountingPlByYm({
 
 export async function evaluateClientAccountingCrossCheck(
   ctxOrClientId,
-  { includeYear0 = false, nowDate = new Date(), supabase = null } = {}
+  { includeYear0 = false, forceIncludeYm = "", nowDate = new Date(), supabase = null } = {}
 ) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
+  const cleanForceYm = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(forceIncludeYm || "").trim())
+    ? String(forceIncludeYm).trim()
+    : "";
 
   let clientRow = null;
   if (ctxOrClientId && typeof ctxOrClientId === "object" && ctxOrClientId.clientId) {
@@ -1483,7 +1486,7 @@ export async function evaluateClientAccountingCrossCheck(
       .eq("client_id", ctx.clientId)
       .in("statement_type", ["dashboard", "performance"])
       .limit(500),
-    includeYear0
+    includeYear0 || Boolean(cleanForceYm)
       ? sb
           .from("pulse_year0_lines")
           .select("row_index, line_label, fy0_months, raw_row")
@@ -1819,40 +1822,54 @@ export async function evaluateClientAccountingCrossCheck(
   }
 
   // Determine closed (`Actual`) historical months from Performance R2
+  // When `forceIncludeYm` is supplied (e.g. EoM Cross check), include that month even if still marked Forecast.
   const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
   const perfFlags = perfRows[2] || [];
   const closedMonthEntries = [];
   for (let m = 0; m < calMonths.length; m++) {
     const ym = calMonths[m]?.ym;
-    if (!ym || ym >= currentLondonYm) continue;
-    const flag = String(perfFlags[m] ?? "").trim().toLowerCase();
-    if (flag === "actual") {
-      closedMonthEntries.push({ ym, label: formatYmShortLabel_(ym), calIdx: m, isYear0: false });
-    }
+    if (!ym) continue;
+    const rawFlag = String(perfFlags[m] ?? "").trim();
+    const flag = rawFlag.toLowerCase();
+    const isForced = Boolean(cleanForceYm && ym === cleanForceYm);
+    if (!isForced && (ym >= currentLondonYm || flag !== "actual")) continue;
+    closedMonthEntries.push({
+      ym,
+      label: formatYmShortLabel_(ym),
+      calIdx: m,
+      isYear0: false,
+      isActualFlag: flag === "actual",
+      periodFlag: rawFlag || (flag === "actual" ? "Actual" : "Forecast"),
+    });
   }
 
-  // Optional Year 0 closed months (12 months before FY1 start)
+  // Optional Year 0 closed months (12 months before FY1 start; auto-enabled if forceIncludeYm precedes FY1)
+  const fy1StartCandidate = calMonths[0]?.ym || "";
+  const effectiveIncludeYear0 = Boolean(
+    includeYear0 || (cleanForceYm && fy1StartCandidate && /^\d{4}-\d{2}$/.test(fy1StartCandidate) && cleanForceYm < fy1StartCandidate)
+  );
   const year0ByRow = createSafeMap_();
-  if (includeYear0 && Array.isArray(year0Res?.data)) {
+  if (effectiveIncludeYear0 && Array.isArray(year0Res?.data)) {
     for (const r of year0Res.data) {
       year0ByRow[r.row_index] = Array.isArray(r.fy0_months) ? r.fy0_months : [];
     }
     const fy1Ym = calMonths[0]?.ym || "";
     if (fy1Ym && /^\d{4}-\d{2}$/.test(fy1Ym)) {
-      const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
-  const ccAcctInvCols = p12Status.creditNoteMetaReady
-    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
-    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
-  const ccEmpCols = p12Status.employeesMetadataReady
-    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
-    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
-  const [y1, m1] = fy1Ym.split("-").map(Number);
+      const [y1, m1] = fy1Ym.split("-").map(Number);
       const y0Entries = [];
       for (let i = 12; i >= 1; i--) {
         const dt = new Date(Date.UTC(y1, m1 - 1 - i, 1));
         const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
-        if (ym < currentLondonYm) {
-          y0Entries.push({ ym, label: formatYmShortLabel_(ym), calIdx: 12 - i, isYear0: true });
+        const isForcedY0 = Boolean(cleanForceYm && ym === cleanForceYm);
+        if (ym < currentLondonYm || isForcedY0) {
+          y0Entries.push({
+            ym,
+            label: formatYmShortLabel_(ym),
+            calIdx: 12 - i,
+            isYear0: true,
+            isActualFlag: true,
+            periodFlag: "Year 0",
+          });
         }
       }
       closedMonthEntries.unshift(...y0Entries);
@@ -2815,6 +2832,8 @@ export async function evaluateClientAccountingCrossCheck(
     drilldownsByYm[ym] = {
       ym,
       label,
+      isActualFlag: entry.isActualFlag !== false,
+      periodFlag: entry.periodFlag || "Actual",
       hasPl,
       hasBs: Boolean(bs),
       revPhasingJobs,
@@ -2920,6 +2939,8 @@ export async function evaluateClientAccountingCrossCheck(
       ym,
       label,
       isYear0,
+      isActualFlag: entry.isActualFlag !== false,
+      periodFlag: entry.periodFlag || "Actual",
       hasPl,
       hasBs: Boolean(bs),
       cells,

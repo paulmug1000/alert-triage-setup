@@ -27,16 +27,20 @@ const JOB_ID = "22222222-2222-4222-8222-222222222222";
 const ACC_INV_ID = "33333333-3333-4333-8333-333333333333";
 const EMP_ID = "44444444-4444-4444-8444-444444444444";
 
-test("Cat166.1: ALERT_TYPE_MANIFEST covers all 51 canonical alert types + 2 operational views", () => {
+test("Cat166.1: ALERT_TYPE_MANIFEST covers all 53 canonical alert types + 2 operational views", () => {
   const check = validateAlertTypeManifestCompleteness();
   assert.equal(check.ok, true, `Manifest incomplete: ${JSON.stringify(check)}`);
-  assert.equal(check.totalCount, 51);
-  assert.equal(check.expectedCount, 51);
+  assert.equal(check.totalCount, 53);
+  assert.equal(check.expectedCount, 53);
   assert.deepEqual(OPERATIONAL_ALERT_VIEWS, ["get_overdue_invoices", "get_stale_pipeline_jobs"]);
   assert.equal(ALERTS_SHADOW_BURNIN_REQUIRED_DAYS, 21);
   assert.equal(ALERT_TYPE_MANIFEST.invoiceDashboardDiscr.category, "discrepancy");
   assert.equal(ALERT_TYPE_MANIFEST.invoiceStaleUnsentChanges.category, "info");
   assert.equal(ALERT_TYPE_MANIFEST.uninvoiced_revenue.category, "proactive");
+  assert.equal(ALERT_TYPE_MANIFEST.retainer_schedule_anomaly.category, "proactive");
+  assert.equal(ALERT_TYPE_MANIFEST.retainer_schedule_anomaly.adminOnly, false);
+  assert.equal(ALERT_TYPE_MANIFEST.sheet_bridge_retainer_edit.category, "proactive");
+  assert.equal(ALERT_TYPE_MANIFEST.sheet_bridge_retainer_edit.adminOnly, true);
 });
 
 test("Cat166.2: Dual-key identity is rename-proof, row-shift-proof, and condition-sensitive", () => {

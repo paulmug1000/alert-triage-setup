@@ -32,6 +32,7 @@ import {
   isVariableRetainerRow,
   isFixedScheduleRetainer,
   computeInclusiveRetainerMonths,
+  toSheetDateFormat,
   sanitizeTriageOptionsForNonAdmin_,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";

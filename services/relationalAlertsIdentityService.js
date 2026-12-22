@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * RELATIONAL PULSE ALERTS — 51-TYPE MANIFEST & DUAL-KEY IDENTITY SERVICE
+ * RELATIONAL PULSE ALERTS — 53-TYPE MANIFEST & DUAL-KEY IDENTITY SERVICE
  * (`services/relationalAlertsIdentityService.js`)
  * ============================================================================
  * Separates alert identity from value-change detection:
@@ -12,8 +12,8 @@
  *   - `legacyFingerprintHash`: 16-char bridge hash from `buildAlertFingerprint`
  *     used for 1-to-1 shadow parity verification during the 21-day burn-in.
  *
- * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 51 canonical alert
- * types (8 actionable discrepancy + 8 informational AutoLog + 35 proactive)
+ * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 53 canonical alert
+ * types (8 actionable discrepancy + 8 informational AutoLog + 37 proactive)
  * verified statically by `scripts/check-stage-static-guards.mjs`.
  *
  * Strictly server-only (`AGENTS.md` Rules 13, 15).
@@ -81,7 +81,7 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   crmCopiedConfUnchecked: "autolog_info_line",
   crmCopiedConfDelete: "autolog_info_line",
 
-  // 35 Proactive check types
+  // 37 Proactive check types
   retainer_invoice: "retainer_invoice_due",
   crm_wipe: "client_scoped_key",
   crm_sync_blocked: "client_scoped_key",
@@ -93,6 +93,8 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   direct_costs_mismatch: "job_dc_mismatch",
   pipeline_confirmed_overlap: "job_pair_overlap",
   retainer_shrink_blocked: "retainer_shrink",
+  retainer_schedule_anomaly: "retainer_schedule_anomaly",
+  sheet_bridge_retainer_edit: "sheet_bridge_retainer_edit",
   uninvoiced_new_job: "job_single",
   uninvoiced_revenue: "job_single",
   deleted_invoice: "deleted_invoice",
@@ -141,7 +143,7 @@ export const ALERT_TYPE_MANIFEST = buildManifestEntries_();
 
 /**
  * Verifies 100% bidirectional parity between `ALERT_TYPE_MANIFEST` and the
- * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 35 proactive = 51).
+ * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 37 proactive = 53).
  */
 export function validateAlertTypeManifestCompleteness() {
   const expected = new Set([
@@ -626,6 +628,25 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
       const off = String(meta.childOffset ?? src.childOffset ?? meta.childRowNum ?? src.childRowNum ?? "0");
       if (fks.job_id) return `retainer_shrink:${fks.job_id}:${off}`;
       return `retainer_shrink_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "retainer_schedule_anomaly": {
+      const subKind = normStr_(meta.anomalyKind || src.anomalyKind || "schedule");
+      const invRef = normRef_(meta.invoiceRef || src.invoiceRef || "");
+      const ym = fks.period_ym || normStr_(meta.periodYm || src.periodYm || "");
+      if (fks.job_id) {
+        if (subKind === "full_month_date_shift" && invRef) return `retainer_sched:${fks.job_id}:${subKind}:${invRef}`;
+        if (subKind === "duplicate_month_invoices" && ym) return `retainer_sched:${fks.job_id}:${subKind}:${ym}`;
+        return `retainer_sched:${fks.job_id}:${subKind}`;
+      }
+      return `retainer_sched_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "sheet_bridge_retainer_edit": {
+      const invRef = normRef_(meta.invoiceRef || src.invoiceRef || "");
+      const off = String(meta.rowOffset ?? src.rowOffset ?? "0");
+      if (fks.job_id) return `bridge_ret_edit:${fks.job_id}:${invRef || off}`;
+      return `bridge_ret_edit_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
 
     case "job_pair_overlap": {

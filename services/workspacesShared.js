@@ -33,6 +33,8 @@ import {
   isFixedScheduleRetainer,
   escapeIlikeExact,
   resolveDirectCostPlaceholderVat,
+  buildAllocatedInvoiceRefVariants,
+  matchesAllocatedInvoiceRef,
 } from "../utils/helpers.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
@@ -2586,7 +2588,11 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   const incomingYm = toYm_(invoice?.sentDate || invoice?.sendDate);
 
   const invAmt = parseFloat(String(invoice?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
-  const isCreditNoteInv = invAmt < -0.005;
+  const isCreditNoteInv = invAmt < -0.005 || Boolean(invoice?.isCreditNote);
+  const rawAllocNums = Array.isArray(invoice?.allocatedInvoiceNumbers)
+    ? invoice.allocatedInvoiceNumbers
+    : (Array.isArray(options?.allocatedInvoiceNumbers) ? options.allocatedInvoiceNumbers : []);
+  const allocRefVariants = isCreditNoteInv ? buildAllocatedInvoiceRefVariants(rawAllocNums) : new Set();
   const invRefClean = String(invoice?.invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
   const isIncomingPlaceholder = !invRefClean || isAutoInvoicePlaceholderRef_(invRefClean) || String(invoice?.status || "").trim().toLowerCase() === "placeholder";
 
@@ -2613,6 +2619,17 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
         const rowDtYm = toYm_(rowArr[bc + 2]);
         if (rowDtYm !== null) {
           rowFallbackYm = rowDtYm;
+          break;
+        }
+      }
+    }
+    let rowMatchesAllocatedInvoice = false;
+    if (isMultiRowFixedRetainer && isCreditNoteInv && allocRefVariants.size > 0) {
+      for (let sCheck = 1; sCheck <= 3; sCheck++) {
+        const bc = sCheck === 1 ? 41 : sCheck === 2 ? 48 : 55;
+        const slotRef = String(rowArr[bc + 1] || "").trim();
+        if (slotRef && matchesAllocatedInvoiceRef(slotRef, allocRefVariants)) {
+          rowMatchesAllocatedInvoice = true;
           break;
         }
       }
@@ -2652,6 +2669,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
         isManualPlaceholder,
         isRealOccupied,
         monthMatches,
+        allocatedInvoiceMatch: Boolean(isCreditNoteInv && rowMatchesAllocatedInvoice),
         amtDiff: Math.abs(amt - invAmt),
         isRequested: rNum === Number(requestedRowNum) && s === Number(requestedSlotNum)
       });
@@ -2677,6 +2695,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
 
   const sortInvCandidates = (byAmtDiff) => (a, b) => {
     if (a.isRequested !== b.isRequested) return a.isRequested ? -1 : 1;
+    if (isCreditNoteInv && a.allocatedInvoiceMatch !== b.allocatedInvoiceMatch) return a.allocatedInvoiceMatch ? -1 : 1;
     if (isMultiRowFixedRetainer && a.monthMatches !== b.monthMatches) return a.monthMatches ? -1 : 1;
     if (byAmtDiff && a.amtDiff !== b.amtDiff) return a.amtDiff - b.amtDiff;
     return a.rowNum - b.rowNum || a.slotNum - b.slotNum;
@@ -2708,8 +2727,11 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
     return null;
   };
 
-  // Multi-row fixed retainers: prioritize matching-month child row before falling back to other child rows
+  // Multi-row fixed retainers: prioritize allocated-invoice row (for credit notes), then matching-month child row, before falling back to other child rows
   const chosenInv =
+    (isMultiRowFixedRetainer && isCreditNoteInv && allocRefVariants.size > 0
+      ? pickInvCandidate_(slotCandidates.filter(c => c.allocatedInvoiceMatch))
+      : null) ||
     (isMultiRowFixedRetainer && incomingYm !== null ? pickInvCandidate_(slotCandidates.filter(c => c.monthMatches)) : null) ||
     pickInvCandidate_(slotCandidates);
   if (chosenInv) {

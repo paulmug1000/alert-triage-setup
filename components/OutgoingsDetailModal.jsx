@@ -11,6 +11,9 @@ import {
   isPlaceholderExpense,
   isUnreconGapExpenseId,
   promoteEditedGapPlaceholderBlock,
+  prepareBlockForMonthMove,
+  reconcileDestPlaceholdersWithMovedBill,
+  isStaleOutgoingsAlertResolvedBySave,
   parseSheetDate,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
@@ -175,12 +178,57 @@ function formatIsoMonthShort(ym) {
   return `${mNames[idx]} ${m[1].slice(-2)}`;
 }
 
+function computeDefaultDatesForMonth(monthObjOrStr, invTimingStr = "Curr", payTimingStr = "Curr") {
+  const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let baseDate = null;
+  if (monthObjOrStr && typeof monthObjOrStr === "object" && monthObjOrStr.isoMonth) {
+    baseDate = parseSheetDate(`${monthObjOrStr.isoMonth}-01`);
+  }
+  if (!baseDate && monthObjOrStr) {
+    const rawStr = typeof monthObjOrStr === "object" ? (monthObjOrStr.label || "") : String(monthObjOrStr);
+    baseDate = parseSheetDate(rawStr.replace(/sept/i, "Sep"));
+  }
+  if (!baseDate) return { rec: "", pay: "" };
+
+  const yr = baseDate.getFullYear();
+  const mIdx = baseDate.getMonth();
+  const today = new Date();
+  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+
+  const recDate = new Date(yr, mIdx, 1);
+  if (String(invTimingStr || "Curr").trim().toLowerCase().includes("next")) {
+    recDate.setMonth(recDate.getMonth() + 1);
+  }
+  recDate.setDate(5);
+  if (recDate < currentMonthStart) {
+    recDate.setFullYear(today.getFullYear(), today.getMonth(), 5);
+  }
+
+  const payDate = new Date(yr, mIdx, 1);
+  if (String(payTimingStr || "Curr").trim().toLowerCase().includes("next")) {
+    payDate.setMonth(payDate.getMonth() + 1);
+  }
+  payDate.setDate(28);
+  if (payDate < currentMonthStart) {
+    const targetPayMonth = today.getDate() > 20 ? today.getMonth() + 1 : today.getMonth();
+    payDate.setFullYear(today.getFullYear(), targetPayMonth, 28);
+  }
+
+  const fmt = (d) => `${d.getDate()}-${mNames[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+  return { rec: fmt(recDate), pay: fmt(payDate) };
+}
+
+function isValidBatchColLetter(col) {
+  return /^[E-Z]$|^A[A-Z]$/.test(String(col || "").trim().toUpperCase());
+}
+
 export default function OutgoingsDetailModal({
   isOpen,
   target,
   onClose,
   onDeleted,
   onSaved,
+  onMoved,
   isAdmin = false
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
@@ -190,6 +238,12 @@ export default function OutgoingsDetailModal({
   const [amountVal, setAmountVal] = useState("");
   const [recDateVal, setRecDateVal] = useState("");
   const [payDateVal, setPayDateVal] = useState("");
+  const [initialFormSnapshot, setInitialFormSnapshot] = useState({
+    description: "",
+    amountVal: "",
+    recDateVal: "",
+    payDateVal: "",
+  });
   const [appIdVal, setAppIdVal] = useState("UNRECON-GAP");
   const [resolvedColLetter, setResolvedColLetter] = useState("");
   const [resolvedSheetRow, setResolvedSheetRow] = useState(null);
@@ -197,6 +251,7 @@ export default function OutgoingsDetailModal({
   const [resolvedMonthInfo, setResolvedMonthInfo] = useState(null);
   const [existingBlocks, setExistingBlocks] = useState([]);
   const [monthsList, setMonthsList] = useState([]);
+  const [reconciledYms, setReconciledYms] = useState([]);
   const [matchedContractorObj, setMatchedContractorObj] = useState(null);
   const [alertedColLetter, setAlertedColLetter] = useState("");
   const [activeColLetter, setActiveColLetter] = useState("");
@@ -210,6 +265,11 @@ export default function OutgoingsDetailModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deletedMessage, setDeletedMessage] = useState("");
+  const [movingMonthMode, setMovingMonthMode] = useState(false);
+  const [moveTargetCol, setMoveTargetCol] = useState("");
+  const [reconcileDestPlaceholder, setReconcileDestPlaceholder] = useState(true);
+  const [moving, setMoving] = useState(false);
+  const [movedMessage, setMovedMessage] = useState("");
   const [operationError, setOperationError] = useState("");
   const [viewingBillDetails, setViewingBillDetails] = useState(null);
 
@@ -265,20 +325,39 @@ export default function OutgoingsDetailModal({
 
   const hydrateEditorFromBlock = (blk, fallbackTarget = target, fallbackDates = { rec: "", pay: "" }) => {
     if (!blk) {
+      const nextDesc = fallbackTarget?.description || fallbackTarget?.contractor || "";
+      const nextAmt = fallbackTarget?.amount ? String(fallbackTarget.amount).replace(/^[£$€]\s*/, "").trim() : "";
+      const nextRec = fallbackTarget?.recDate || fallbackDates.rec || "";
+      const nextPay = fallbackTarget?.payDate || fallbackDates.pay || "";
       setAppIdVal(fallbackTarget?.appId || "UNRECON-GAP");
-      setDescription(fallbackTarget?.description || fallbackTarget?.contractor || "");
-      const rawAmt = fallbackTarget?.amount ? String(fallbackTarget.amount).replace(/^[£$€]\s*/, "").trim() : "";
-      setAmountVal(rawAmt);
-      setRecDateVal(fallbackTarget?.recDate || fallbackDates.rec || "");
-      setPayDateVal(fallbackTarget?.payDate || fallbackDates.pay || "");
+      setDescription(nextDesc);
+      setAmountVal(nextAmt);
+      setRecDateVal(nextRec);
+      setPayDateVal(nextPay);
+      setInitialFormSnapshot({
+        description: nextDesc,
+        amountVal: nextAmt,
+        recDateVal: nextRec,
+        payDateVal: nextPay,
+      });
       return;
     }
-    setAppIdVal(blk.appId || "UNRECON-GAP");
-    setDescription(blk.description || fallbackTarget?.contractor || "");
+    const nextDesc = blk.description || fallbackTarget?.contractor || "";
     const amtNum = parseAmtNum(blk.amount);
-    setAmountVal(blk.amount !== undefined && blk.amount !== null && String(blk.amount).trim() !== "" ? String(amtNum) : "");
-    setRecDateVal(blk.recDate || fallbackDates.rec || "");
-    setPayDateVal(blk.payDate || fallbackDates.pay || "");
+    const nextAmt = blk.amount !== undefined && blk.amount !== null && String(blk.amount).trim() !== "" ? String(amtNum) : "";
+    const nextRec = blk.recDate || fallbackDates.rec || "";
+    const nextPay = blk.payDate || fallbackDates.pay || "";
+    setAppIdVal(blk.appId || "UNRECON-GAP");
+    setDescription(nextDesc);
+    setAmountVal(nextAmt);
+    setRecDateVal(nextRec);
+    setPayDateVal(nextPay);
+    setInitialFormSnapshot({
+      description: nextDesc,
+      amountVal: nextAmt,
+      recDateVal: nextRec,
+      payDateVal: nextPay,
+    });
   };
 
   useEffect(() => {
@@ -287,6 +366,7 @@ export default function OutgoingsDetailModal({
       setAmountVal("");
       setRecDateVal("");
       setPayDateVal("");
+      setInitialFormSnapshot({ description: "", amountVal: "", recDateVal: "", payDateVal: "" });
       setAppIdVal("UNRECON-GAP");
       setResolvedColLetter("");
       setResolvedSheetRow(null);
@@ -294,6 +374,7 @@ export default function OutgoingsDetailModal({
       setResolvedMonthInfo(null);
       setExistingBlocks([]);
       setMonthsList([]);
+      setReconciledYms([]);
       setMatchedContractorObj(null);
       setAlertedColLetter("");
       setActiveColLetter("");
@@ -306,6 +387,11 @@ export default function OutgoingsDetailModal({
       setConfirmingDelete(false);
       setDeleting(false);
       setDeletedMessage("");
+      setMovingMonthMode(false);
+      setMoveTargetCol("");
+      setReconcileDestPlaceholder(true);
+      setMoving(false);
+      setMovedMessage("");
       setOperationError("");
       setViewingBillDetails(null);
       setRelatedLoading(false);
@@ -327,11 +413,18 @@ export default function OutgoingsDetailModal({
     setAmountVal(rawAmt);
     setRecDateVal(initRec);
     setPayDateVal(initPay);
+    setInitialFormSnapshot({
+      description: initDesc,
+      amountVal: rawAmt,
+      recDateVal: initRec,
+      payDateVal: initPay,
+    });
     setAppIdVal(initAppId);
     setResolvedOutgoingItemUuid(target.outgoingItemUuid || null);
     setResolvedMonthInfo(null);
     setExistingBlocks([]);
     setMonthsList([]);
+    setReconciledYms([]);
     setMatchedContractorObj(null);
     setAlertedBlockIdx(-1);
     setSelectedBlockIdx(-1);
@@ -340,6 +433,11 @@ export default function OutgoingsDetailModal({
     setConfirmingDelete(false);
     setDeleting(false);
     setDeletedMessage("");
+    setMovingMonthMode(false);
+    setMoveTargetCol("");
+    setReconcileDestPlaceholder(true);
+    setMoving(false);
+    setMovedMessage("");
     setOperationError("");
     setViewingBillDetails(null);
     setRelatedLoading(false);
@@ -371,46 +469,6 @@ export default function OutgoingsDetailModal({
 
     let cancelled = false;
 
-    const computeDefaultDatesForMonth = (monthObjOrStr, invTimingStr = "Curr", payTimingStr = "Curr") => {
-      const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      let baseDate = null;
-      if (monthObjOrStr && typeof monthObjOrStr === "object" && monthObjOrStr.isoMonth) {
-        baseDate = parseSheetDate(`${monthObjOrStr.isoMonth}-01`);
-      }
-      if (!baseDate && monthObjOrStr) {
-        const rawStr = typeof monthObjOrStr === "object" ? (monthObjOrStr.label || "") : String(monthObjOrStr);
-        baseDate = parseSheetDate(rawStr.replace(/sept/i, "Sep"));
-      }
-      if (!baseDate) return { rec: "", pay: "" };
-
-      const yr = baseDate.getFullYear();
-      const mIdx = baseDate.getMonth();
-      const today = new Date();
-      const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-
-      const recDate = new Date(yr, mIdx, 1);
-      if (String(invTimingStr || "Curr").trim().toLowerCase().includes("next")) {
-        recDate.setMonth(recDate.getMonth() + 1);
-      }
-      recDate.setDate(5);
-      if (recDate < currentMonthStart) {
-        recDate.setFullYear(today.getFullYear(), today.getMonth(), 5);
-      }
-
-      const payDate = new Date(yr, mIdx, 1);
-      if (String(payTimingStr || "Curr").trim().toLowerCase().includes("next")) {
-        payDate.setMonth(payDate.getMonth() + 1);
-      }
-      payDate.setDate(28);
-      if (payDate < currentMonthStart) {
-        const targetPayMonth = today.getDate() > 20 ? today.getMonth() + 1 : today.getMonth();
-        payDate.setFullYear(today.getFullYear(), targetPayMonth, 28);
-      }
-
-      const fmt = (d) => `${d.getDate()}-${mNames[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
-      return { rec: fmt(recDate), pay: fmt(payDate) };
-    };
-
     const hydrateFromSheet = async () => {
       setLoadingCellData(true);
       try {
@@ -429,6 +487,7 @@ export default function OutgoingsDetailModal({
         const months = Array.isArray(data.months) ? data.months : [];
         const allRows = [...(data.contractors || []), ...(data.extraOutgoingsRows || [])];
         setMonthsList(months);
+        setReconciledYms(Array.isArray(data.reconciledYms) ? data.reconciledYms : []);
 
         let col = "";
         let initialRow = target.rowNum ? parseInt(target.rowNum, 10) : null;
@@ -530,30 +589,53 @@ export default function OutgoingsDetailModal({
             if (matchedBlock) {
               if (matchedBlock.appId) setAppIdVal(matchedBlock.appId);
               if (!userEditedRef.current) {
+                const nextDesc = matchedBlock.description || target.description || target.contractor || "";
+                const nextAmt = matchedBlock.amount !== undefined && matchedBlock.amount !== null && String(matchedBlock.amount).trim() !== ""
+                  ? String(matchedBlock.amount)
+                  : (target.amount ? String(target.amount).replace(/^[£$€]\s*/, "").trim() : "");
+                const resolvedRec = matchedBlock.recDate || target.recDate || estDefaults.rec || "";
+                const resolvedPay = matchedBlock.payDate || target.payDate || estDefaults.pay || "";
                 if (matchedBlock.description) setDescription(matchedBlock.description);
                 if (matchedBlock.amount !== undefined && matchedBlock.amount !== null && String(matchedBlock.amount).trim() !== "") {
                   setAmountVal(String(matchedBlock.amount));
                 }
-                const resolvedRec = matchedBlock.recDate || target.recDate || estDefaults.rec;
-                const resolvedPay = matchedBlock.payDate || target.payDate || estDefaults.pay;
                 if (resolvedRec) setRecDateVal(resolvedRec);
                 if (resolvedPay) setPayDateVal(resolvedPay);
+                setInitialFormSnapshot({
+                  description: nextDesc,
+                  amountVal: nextAmt,
+                  recDateVal: resolvedRec,
+                  payDateVal: resolvedPay,
+                });
               }
             } else if (!userEditedRef.current) {
-              if (cellInfo.value) {
-                const parsedVal = parseAmtNum(cellInfo.value);
-                if (parsedVal > 0) setAmountVal(String(parsedVal));
-              }
-              const resolvedRec = target.recDate || estDefaults.rec;
-              const resolvedPay = target.payDate || estDefaults.pay;
+              const parsedVal = cellInfo.value ? parseAmtNum(cellInfo.value) : 0;
+              const nextAmt = parsedVal > 0
+                ? String(parsedVal)
+                : (target.amount ? String(target.amount).replace(/^[£$€]\s*/, "").trim() : "");
+              if (parsedVal > 0) setAmountVal(String(parsedVal));
+              const resolvedRec = target.recDate || estDefaults.rec || "";
+              const resolvedPay = target.payDate || estDefaults.pay || "";
               if (resolvedRec) setRecDateVal(resolvedRec);
               if (resolvedPay) setPayDateVal(resolvedPay);
+              setInitialFormSnapshot({
+                description: target.description || target.contractor || "",
+                amountVal: nextAmt,
+                recDateVal: resolvedRec,
+                payDateVal: resolvedPay,
+              });
             }
           } else if (!userEditedRef.current) {
-            const resolvedRec = target.recDate || estDefaults.rec;
-            const resolvedPay = target.payDate || estDefaults.pay;
+            const resolvedRec = target.recDate || estDefaults.rec || "";
+            const resolvedPay = target.payDate || estDefaults.pay || "";
             if (resolvedRec) setRecDateVal(resolvedRec);
             if (resolvedPay) setPayDateVal(resolvedPay);
+            setInitialFormSnapshot({
+              description: target.description || target.contractor || "",
+              amountVal: target.amount ? String(target.amount).replace(/^[£$€]\s*/, "").trim() : "",
+              recDateVal: resolvedRec,
+              payDateVal: resolvedPay,
+            });
           }
         } else {
           if (col) {
@@ -564,8 +646,16 @@ export default function OutgoingsDetailModal({
           if (matchedMonth) setResolvedMonthInfo(matchedMonth);
           if (!userEditedRef.current) {
             const estDefaults = computeDefaultDatesForMonth(matchedMonth || target.month, "Curr", "Curr");
+            const resolvedRec = target.recDate || estDefaults.rec || "";
+            const resolvedPay = target.payDate || estDefaults.pay || "";
             if (!target.recDate && estDefaults.rec) setRecDateVal(estDefaults.rec);
             if (!target.payDate && estDefaults.pay) setPayDateVal(estDefaults.pay);
+            setInitialFormSnapshot({
+              description: target.description || target.contractor || "",
+              amountVal: target.amount ? String(target.amount).replace(/^[£$€]\s*/, "").trim() : "",
+              recDateVal: resolvedRec,
+              payDateVal: resolvedPay,
+            });
           }
         }
       } catch (err) {
@@ -658,12 +748,44 @@ export default function OutgoingsDetailModal({
     isAdmin,
   ]);
 
+  const hasFormChanges = useMemo(() => {
+    if (String(description ?? "").trim() !== String(initialFormSnapshot.description ?? "").trim()) {
+      return true;
+    }
+    const curAmtStr = String(amountVal ?? "").trim();
+    const initAmtStr = String(initialFormSnapshot.amountVal ?? "").trim();
+    if (curAmtStr !== initAmtStr) {
+      if (!curAmtStr || !initAmtStr) return true;
+      const curNum = parseFloat(curAmtStr.replace(/[£$€,\s]/g, ""));
+      const initNum = parseFloat(initAmtStr.replace(/[£$€,\s]/g, ""));
+      if (Number.isFinite(curNum) && Number.isFinite(initNum)) {
+        if (Math.abs(curNum - initNum) > 0.0001) return true;
+      } else {
+        return true;
+      }
+    }
+    const normDate = (v) => (v ? toSheetDateFormat(v) : "");
+    if (normDate(recDateVal) !== normDate(initialFormSnapshot.recDateVal)) return true;
+    if (normDate(payDateVal) !== normDate(initialFormSnapshot.payDateVal)) return true;
+    return false;
+  }, [description, amountVal, recDateVal, payDateVal, initialFormSnapshot]);
+
+  const reconciledYmsSet = useMemo(() => new Set(reconciledYms), [reconciledYms]);
+
+  useEffect(() => {
+    userEditedRef.current = hasFormChanges;
+  }, [hasFormChanges]);
+
   useModalEscape(Boolean(isOpen && target), () => onClose?.(false), {
-    isSaving: Boolean(saving || deleting),
+    isSaving: Boolean(saving || deleting || moving),
     hasUnsavedChanges: () => Boolean(userEditedRef.current),
     onBeforeEscape: () => {
       if (viewingBillDetails) {
         setViewingBillDetails(null);
+        return true;
+      }
+      if (movingMonthMode) {
+        setMovingMonthMode(false);
         return true;
       }
       if (confirmingDelete) {
@@ -694,12 +816,18 @@ export default function OutgoingsDetailModal({
   const activeMonthLabel = activeMonthObj?.label || (isViewingAlertedMonth ? target.month : "") || "this month";
   const alertedMonthLabel = resolvedMonthInfo?.label || target.month || "alerted month";
   const activeTopNote = String(activeCellInfo?.topNote || "").trim();
+  const activePeriodYm = String(activeMonthObj?.isoMonth || (isViewingAlertedMonth ? resolvedPeriodYm : "")).trim();
+  const isActiveMonthLocked = Boolean(!isAdmin && activePeriodYm && reconciledYmsSet.has(activePeriodYm));
+  const canEditActiveMonth = !isActiveMonthLocked;
 
   const activeSummary = summarizeBlocks(activeCellInfo, activeBlocks, isAdmin);
 
   // Option A: Adjacent months strip (prev, alerted, next)
   const alertedMonthIdx = effectiveAlertedCol
     ? monthsList.findIndex((m) => m.colLetter === effectiveAlertedCol)
+    : -1;
+  const activeMonthIdx = activeColKey
+    ? monthsList.findIndex((m) => m.colLetter === activeColKey)
     : -1;
   const adjacentMonths = alertedMonthIdx >= 0 && matchedContractorObj?.cells
     ? [
@@ -709,10 +837,12 @@ export default function OutgoingsDetailModal({
       ].filter(Boolean)
     : [];
 
-  const selectedBlock = selectedBlockIdx >= 0 && selectedBlockIdx < existingBlocks.length
-    ? existingBlocks[selectedBlockIdx]
+  const selectedBlock = selectedBlockIdx >= 0 && selectedBlockIdx < activeBlocks.length
+    ? activeBlocks[selectedBlockIdx]
     : null;
-  const isSelectedAlertedEntry = alertedBlockIdx < 0 || selectedBlockIdx < 0 || selectedBlockIdx === alertedBlockIdx;
+  const isSelectedAlertedEntry = Boolean(
+    isViewingAlertedMonth && (alertedBlockIdx < 0 || selectedBlockIdx < 0 || selectedBlockIdx === alertedBlockIdx)
+  );
 
   const effectiveAppId = String(appIdVal || selectedBlock?.appId || (isSelectedAlertedEntry ? target.appId : "") || "").trim();
   const selectedMeta = classifyBlock(
@@ -723,21 +853,76 @@ export default function OutgoingsDetailModal({
   const isCommBaseBlock = effectiveAppId.toUpperCase().startsWith("PLACE-EXP-COMMBASE-");
   const isPaidBlock = selectedMeta.isPaid;
   const isRealBill = Boolean(effectiveAppId && !isPlaceholderExpense(effectiveAppId));
-  const isDescAmtRecLocked = isCommissionBlock || isPaidBlock || isRealBill;
-  const isPayDateLocked = isCommissionBlock || isPaidBlock;
+  const isDescAmtRecLocked = isActiveMonthLocked || isCommissionBlock || isPaidBlock || isRealBill;
+  const isPayDateLocked = isActiveMonthLocked || isCommissionBlock || isPaidBlock;
   const canViewDetails = isRealBill;
-  const canSave = Boolean(!isCommissionBlock && !isPaidBlock && resolvedClientInfo.clientId && (colLetter || resolvedPeriodYm) && (sheetRow || outgoingItemUuid));
-  const canDelete = Boolean(!isCommissionBlock && resolvedClientInfo.clientId && (colLetter || resolvedPeriodYm) && (sheetRow || outgoingItemUuid));
+  const canSave = Boolean(!isActiveMonthLocked && !isCommissionBlock && !isPaidBlock && resolvedClientInfo.clientId && (activeColKey || activePeriodYm) && (sheetRow || outgoingItemUuid));
+  const canDelete = Boolean(!isActiveMonthLocked && !isCommissionBlock && resolvedClientInfo.clientId && (activeColKey || activePeriodYm) && (sheetRow || outgoingItemUuid));
+  const movableMonths = monthsList.filter(
+    (m) => m?.colLetter && m.colLetter !== activeColKey && (isAdmin || !m.isoMonth || !reconciledYmsSet.has(m.isoMonth))
+  );
+  const defaultMoveCol =
+    (!isViewingAlertedMonth && effectiveAlertedCol && movableMonths.some((m) => m.colLetter === effectiveAlertedCol)
+      ? effectiveAlertedCol
+      : "") ||
+    (activeMonthIdx >= 0 && monthsList[activeMonthIdx + 1]?.colLetter && movableMonths.some((m) => m.colLetter === monthsList[activeMonthIdx + 1].colLetter)
+      ? monthsList[activeMonthIdx + 1].colLetter
+      : "") ||
+    (activeMonthIdx > 0 && monthsList[activeMonthIdx - 1]?.colLetter && movableMonths.some((m) => m.colLetter === monthsList[activeMonthIdx - 1].colLetter)
+      ? monthsList[activeMonthIdx - 1].colLetter
+      : "") ||
+    movableMonths[0]?.colLetter ||
+    "";
+  const selectedDestMonth =
+    movableMonths.find((m) => m.colLetter === moveTargetCol) || movableMonths[0] || null;
+  const destDefaultDates = selectedDestMonth
+    ? computeDefaultDatesForMonth(
+        selectedDestMonth,
+        matchedContractorObj?.invTiming || "Curr",
+        matchedContractorObj?.payTiming || "Curr"
+      )
+    : { rec: "", pay: "" };
+  const isDestAlertedMonth = Boolean(selectedDestMonth && effectiveAlertedCol && selectedDestMonth.colLetter === effectiveAlertedCol);
+  const destBlocksForPreview = selectedDestMonth
+    ? (isDestAlertedMonth
+        ? existingBlocks
+        : (Array.isArray(matchedContractorObj?.cells?.[selectedDestMonth.colLetter]?.blocks)
+            ? matchedContractorObj.cells[selectedDestMonth.colLetter].blocks
+            : []))
+    : [];
+  const alertedBlockForReconcile = alertedBlockIdx >= 0 && alertedBlockIdx < existingBlocks.length
+    ? existingBlocks[alertedBlockIdx]
+    : null;
+  const reconcilePreview = selectedMeta.isRealBill && selectedDestMonth
+    ? reconcileDestPlaceholdersWithMovedBill(destBlocksForPreview, parseAmtNum(selectedBlock?.amount), {
+        targetAlertAppId: isDestAlertedMonth ? (alertedBlockForReconcile?.appId || target.appId || "") : "",
+      })
+    : null;
+  const canReconcileDest = Boolean(reconcilePreview && reconcilePreview.absorbedAmount > 0.005);
+  const canMove = Boolean(
+    !isActiveMonthLocked &&
+      !isCommissionBlock &&
+      resolvedClientInfo.clientId &&
+      (sheetRow || outgoingItemUuid) &&
+      activeColKey &&
+      movableMonths.length > 0 &&
+      activeBlocks.length > 0 &&
+      selectedBlock
+  );
 
   const contractorDisplayName = target.contractor || matchedContractorObj?.name || "Contractor / overhead expense";
   const clientDisplayName = resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || "";
 
   const applyEntrySelection = (idx) => {
-    const blk = existingBlocks[idx];
+    const blk = activeBlocks[idx];
     if (!blk) return;
     setSelectedBlockIdx(idx);
     hydrateEditorFromBlock(blk, target);
     setConfirmingDelete(false);
+    setMovingMonthMode(false);
+    setMoveTargetCol("");
+    setReconcileDestPlaceholder(true);
+    setMovedMessage("");
     setOperationError("");
     setSavedMessage("");
     setDeletedMessage("");
@@ -746,7 +931,7 @@ export default function OutgoingsDetailModal({
   };
 
   const requestSelectEntry = (idx) => {
-    if (!isViewingAlertedMonth) return;
+    if (isActiveMonthLocked) return;
     if (idx === selectedBlockIdx) return;
     if (userEditedRef.current) {
       setSwitchWarning({
@@ -758,40 +943,79 @@ export default function OutgoingsDetailModal({
     applyEntrySelection(idx);
   };
 
+  const applyMonthSwitch = (nextCol) => {
+    const nextBlocks = nextCol === effectiveAlertedCol
+      ? existingBlocks
+      : (Array.isArray(matchedContractorObj?.cells?.[nextCol]?.blocks)
+          ? matchedContractorObj.cells[nextCol].blocks
+          : []);
+    const nextIdx = nextCol === effectiveAlertedCol
+      ? (alertedBlockIdx >= 0 && alertedBlockIdx < nextBlocks.length ? alertedBlockIdx : (nextBlocks.length > 0 ? 0 : -1))
+      : (nextBlocks.length > 0 ? 0 : -1);
+    setActiveColLetter(nextCol);
+    setSelectedBlockIdx(nextIdx);
+    hydrateEditorFromBlock(nextIdx >= 0 ? nextBlocks[nextIdx] : null, target);
+    setConfirmingDelete(false);
+    setMovingMonthMode(false);
+    setMoveTargetCol("");
+    setReconcileDestPlaceholder(true);
+    setMovedMessage("");
+    setSavedMessage("");
+    setDeletedMessage("");
+    setOperationError("");
+    setSwitchWarning(null);
+    userEditedRef.current = false;
+  };
+
   const requestSwitchMonth = (nextCol) => {
     if (!nextCol || nextCol === activeColKey) return;
     if (userEditedRef.current) {
       setSwitchWarning({
         message: "Save or discard your edits before switching months.",
+        onConfirm: () => applyMonthSwitch(nextCol),
+      });
+      return;
+    }
+    applyMonthSwitch(nextCol);
+  };
+
+  const requestStartMove = () => {
+    if (!canMove) return;
+    if (hasFormChanges) {
+      setSwitchWarning({
+        message: "Save or discard your edits before moving this entry.",
         onConfirm: () => {
           if (selectedBlock) {
             hydrateEditorFromBlock(selectedBlock, target);
           }
           userEditedRef.current = false;
+          setSwitchWarning(null);
           setConfirmingDelete(false);
           setOperationError("");
-          setSwitchWarning(null);
-          setActiveColLetter(nextCol);
+          setMoveTargetCol(defaultMoveCol);
+          setReconcileDestPlaceholder(true);
+          setMovingMonthMode(true);
         },
       });
       return;
     }
     setConfirmingDelete(false);
     setOperationError("");
-    setSwitchWarning(null);
-    setActiveColLetter(nextCol);
+    setMoveTargetCol(defaultMoveCol);
+    setReconcileDestPlaceholder(true);
+    setMovingMonthMode(true);
   };
 
-  const syncLocalContractorCell = (updatedBlocks, newCellTotal) => {
-    if (!effectiveAlertedCol) return;
+  const syncLocalContractorCell = (updatedBlocks, newCellTotal, targetCol = activeColKey) => {
+    if (!targetCol) return;
     setMatchedContractorObj((prev) => {
       if (!prev) return prev;
-      const prevCell = prev.cells?.[effectiveAlertedCol] || {};
+      const prevCell = prev.cells?.[targetCol] || {};
       return {
         ...prev,
         cells: {
           ...(prev.cells || {}),
-          [effectiveAlertedCol]: {
+          [targetCol]: {
             ...prevCell,
             blocks: updatedBlocks,
             numericValue: newCellTotal,
@@ -803,7 +1027,7 @@ export default function OutgoingsDetailModal({
   };
 
   const handleSaveOutgoings = async () => {
-    if (!canSave) return;
+    if (!canSave || !hasFormChanges) return;
     setSaving(true);
     setSavedMessage("");
     setOperationError("");
@@ -817,9 +1041,9 @@ export default function OutgoingsDetailModal({
       let promotedAppId = null;
       let updatedBlock = null;
 
-      if (existingBlocks && existingBlocks.length > 0) {
-        const idxToUpdate = selectedBlockIdx >= 0 && selectedBlockIdx < existingBlocks.length ? selectedBlockIdx : 0;
-        blocks = existingBlocks.map((b, i) => {
+      if (activeBlocks && activeBlocks.length > 0) {
+        const idxToUpdate = selectedBlockIdx >= 0 && selectedBlockIdx < activeBlocks.length ? selectedBlockIdx : 0;
+        blocks = activeBlocks.map((b, i) => {
           if (i !== idxToUpdate) return b;
           const bMeta = classifyBlock(b, isAdmin);
           const nextBlock = bMeta.isRealBill
@@ -839,8 +1063,8 @@ export default function OutgoingsDetailModal({
           if (!bMeta.isRealBill && isUnreconGapExpenseId(nextBlock.appId)) {
             const promoted = promoteEditedGapPlaceholderBlock(nextBlock, {
               contractorName: target.contractor || "",
-              monthLabel: resolvedMonthInfo?.label || target.month || "",
-              periodYm: resolvedPeriodYm,
+              monthLabel: activeMonthLabel || target.month || "",
+              periodYm: activePeriodYm,
             });
             promotedAppId = promoted.appId;
             updatedBlock = promoted;
@@ -861,8 +1085,8 @@ export default function OutgoingsDetailModal({
         if (isUnreconGapExpenseId(singleBlock.appId)) {
           singleBlock = promoteEditedGapPlaceholderBlock(singleBlock, {
             contractorName: target.contractor || "",
-            monthLabel: resolvedMonthInfo?.label || target.month || "",
-            periodYm: resolvedPeriodYm,
+            monthLabel: activeMonthLabel || target.month || "",
+            periodYm: activePeriodYm,
           });
           promotedAppId = singleBlock.appId;
         }
@@ -881,9 +1105,9 @@ export default function OutgoingsDetailModal({
           clientId: resolvedClientInfo.clientId,
           clientName: clientDisplayName,
           contractorName: target.contractor || description,
-          ...(sheetRow && colLetter ? { cellRef: `${colLetter}${sheetRow}` } : {}),
-          ...(colLetter ? { colLetter } : {}),
-          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
+          ...(sheetRow && activeColKey ? { cellRef: `${activeColKey}${sheetRow}` } : {}),
+          ...(activeColKey ? { colLetter: activeColKey } : {}),
+          ...(activePeriodYm ? { periodYm: activePeriodYm } : {}),
           ...(sheetRow ? { sheetRow } : {}),
           ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           cellTotal: newCellTotal,
@@ -895,20 +1119,38 @@ export default function OutgoingsDetailModal({
       if (!data.success) throw new Error(data.error || "Failed to update outgoings entry");
 
       if (promotedAppId) setAppIdVal(promotedAppId);
-      setExistingBlocks(blocks);
-      syncLocalContractorCell(blocks, newCellTotal);
+      if (isViewingAlertedMonth) setExistingBlocks(blocks);
+      syncLocalContractorCell(blocks, newCellTotal, activeColKey);
+      setInitialFormSnapshot({
+        description: updatedBlock?.description ?? (description.trim() || target.contractor || "Expense"),
+        amountVal: updatedBlock?.amount !== undefined && updatedBlock?.amount !== null
+          ? String(updatedBlock.amount)
+          : String(parsedAmount),
+        recDateVal: updatedBlock?.recDate ?? formattedRec,
+        payDateVal: updatedBlock?.payDate ?? formattedPay,
+      });
       userEditedRef.current = false;
       setSwitchWarning(null);
       setOperationError("");
+
+      const saveResolve = isStaleOutgoingsAlertResolvedBySave({
+        alertType: target.sourceProactiveAlert?.alertType || "",
+        updatedBlock,
+        isAlertedEntry: isSelectedAlertedEntry,
+      });
 
       if (typeof onSaved === "function") {
         try {
           onSaved({
             target,
-            blocks,
-            cellTotal: newCellTotal,
+            blocks: isViewingAlertedMonth ? blocks : existingBlocks,
+            cellTotal: isViewingAlertedMonth
+              ? newCellTotal
+              : Math.round(existingBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100,
             isAlertedEntry: isSelectedAlertedEntry,
             updatedBlock,
+            resolvedAlert: saveResolve.resolved,
+            resolutionMessage: saveResolve.resolution,
           });
         } catch (e) {
           console.error("OutgoingsDetailModal onSaved error:", e);
@@ -918,7 +1160,7 @@ export default function OutgoingsDetailModal({
       if (isSelectedAlertedEntry && typeof onClose === "function") {
         onClose(true);
       } else {
-        setSavedMessage("Entry updated");
+        setSavedMessage(saveResolve.resolved ? "Entry updated — alert cleared" : "Entry updated");
       }
     } catch (err) {
       const msg = "Error saving outgoings entry: " + (err?.message || "Unknown error");
@@ -935,12 +1177,12 @@ export default function OutgoingsDetailModal({
     setOperationError("");
 
     try {
-      const idxToRemove = selectedBlockIdx >= 0 && selectedBlockIdx < existingBlocks.length
+      const idxToRemove = selectedBlockIdx >= 0 && selectedBlockIdx < activeBlocks.length
         ? selectedBlockIdx
         : 0;
       const deletingAlertedEntry = isSelectedAlertedEntry;
-      const updatedBlocks = existingBlocks.length > 0
-        ? existingBlocks.filter((_, i) => i !== idxToRemove)
+      const updatedBlocks = activeBlocks.length > 0
+        ? activeBlocks.filter((_, i) => i !== idxToRemove)
         : [];
 
       const newCellTotal =
@@ -954,9 +1196,9 @@ export default function OutgoingsDetailModal({
           clientId: resolvedClientInfo.clientId,
           clientName: clientDisplayName,
           contractorName: target.contractor || description,
-          ...(sheetRow && colLetter ? { cellRef: `${colLetter}${sheetRow}` } : {}),
-          ...(colLetter ? { colLetter } : {}),
-          ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
+          ...(sheetRow && activeColKey ? { cellRef: `${activeColKey}${sheetRow}` } : {}),
+          ...(activeColKey ? { colLetter: activeColKey } : {}),
+          ...(activePeriodYm ? { periodYm: activePeriodYm } : {}),
           ...(sheetRow ? { sheetRow } : {}),
           ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           cellTotal: newCellTotal,
@@ -968,8 +1210,8 @@ export default function OutgoingsDetailModal({
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to delete outgoings entry");
 
-      setExistingBlocks(updatedBlocks);
-      syncLocalContractorCell(updatedBlocks, newCellTotal);
+      if (isViewingAlertedMonth) setExistingBlocks(updatedBlocks);
+      syncLocalContractorCell(updatedBlocks, newCellTotal, activeColKey);
       setConfirmingDelete(false);
       userEditedRef.current = false;
       setSwitchWarning(null);
@@ -981,8 +1223,8 @@ export default function OutgoingsDetailModal({
         setTimeout(() => {
           onClose(true);
         }, 600);
-      } else {
-        // Removed a sibling entry: never resolve/acknowledge the still-active alert
+      } else if (isViewingAlertedMonth) {
+        // Removed a sibling entry in the alerted month: never resolve the still-active alert
         let nextAlertedIdx = alertedBlockIdx;
         if (idxToRemove < alertedBlockIdx) {
           nextAlertedIdx = alertedBlockIdx - 1;
@@ -1007,12 +1249,228 @@ export default function OutgoingsDetailModal({
             console.error("OutgoingsDetailModal onSaved error:", e);
           }
         }
+      } else {
+        // Removed an entry in an adjacent month: leave alerted month & alert untouched
+        const nextIdx = updatedBlocks.length > 0 ? Math.min(idxToRemove, updatedBlocks.length - 1) : -1;
+        setSelectedBlockIdx(nextIdx);
+        hydrateEditorFromBlock(nextIdx >= 0 ? updatedBlocks[nextIdx] : null, target);
+        setDeletedMessage("Entry removed");
+        if (typeof onSaved === "function") {
+          try {
+            onSaved({
+              target,
+              blocks: existingBlocks,
+              cellTotal: Math.round(existingBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100,
+              isAlertedEntry: false,
+              updatedBlock: null,
+            });
+          } catch (e) {
+            console.error("OutgoingsDetailModal onSaved error:", e);
+          }
+        }
       }
     } catch (err) {
       const msg = "Error deleting outgoings entry: " + (err?.message || "Unknown error");
       setOperationError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleMoveToMonth = async () => {
+    if (!canMove || !selectedDestMonth || moving || saving || deleting) return;
+    setMoving(true);
+    setMovedMessage("");
+    setSavedMessage("");
+    setDeletedMessage("");
+    setOperationError("");
+
+    try {
+      const idxToMove = selectedBlockIdx >= 0 && selectedBlockIdx < activeBlocks.length
+        ? selectedBlockIdx
+        : 0;
+      const sourceBlock = activeBlocks[idxToMove];
+      if (!sourceBlock) throw new Error("Could not find the selected entry to move.");
+      const movingAlertedEntry = isSelectedAlertedEntry;
+      const remainingSourceBlocks = activeBlocks.filter((_, i) => i !== idxToMove);
+
+      const destCol = selectedDestMonth.colLetter;
+      const destPeriodYm = String(selectedDestMonth.isoMonth || "").trim();
+      const destMonthLabel = selectedDestMonth.label || formatIsoMonthShort(destPeriodYm);
+      const destCellInfo = matchedContractorObj?.cells?.[destCol] || null;
+      const destExistingBlocks = isDestAlertedMonth
+        ? existingBlocks
+        : (Array.isArray(destCellInfo?.blocks) ? destCellInfo.blocks : []);
+
+      const applyReconcile = Boolean(canReconcileDest && reconcileDestPlaceholder && reconcilePreview);
+      const destBaseBlocks = applyReconcile ? reconcilePreview.reconciledBlocks : destExistingBlocks;
+
+      const movedBlock = prepareBlockForMonthMove(sourceBlock, {
+        contractorName: target.contractor || matchedContractorObj?.name || "",
+        destMonthLabel,
+        destPeriodYm,
+        destRecDate: destDefaultDates.rec,
+        destPayDate: destDefaultDates.pay,
+      });
+      const nextDestBlocks = [...destBaseBlocks, movedBlock];
+
+      const newSourceTotal =
+        Math.round(remainingSourceBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
+      const newDestTotal =
+        Math.round(nextDestBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
+
+      const sourceTopNote = String(activeCellInfo?.topNote || "").trim();
+      const destTopNote = String(destCellInfo?.topNote || "").trim();
+      const contractorNamePayload = target.contractor || matchedContractorObj?.name || description;
+
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_outgoing_notes_batch",
+          clientId: resolvedClientInfo.clientId,
+          clientName: clientDisplayName,
+          updates: [
+            {
+              ...(sheetRow ? { sheetRow } : {}),
+              ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+              ...(isValidBatchColLetter(activeColKey) ? { colLetter: activeColKey } : {}),
+              ...(activePeriodYm ? { periodYm: activePeriodYm } : {}),
+              contractorName: contractorNamePayload,
+              blocks: remainingSourceBlocks,
+              topNote: sourceTopNote,
+            },
+            {
+              ...(sheetRow ? { sheetRow } : {}),
+              ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+              ...(isValidBatchColLetter(destCol) ? { colLetter: destCol } : {}),
+              ...(destPeriodYm ? { periodYm: destPeriodYm } : {}),
+              contractorName: contractorNamePayload,
+              blocks: nextDestBlocks,
+              topNote: destTopNote,
+            },
+          ],
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to move expense to destination month");
+      }
+
+      if (isViewingAlertedMonth) {
+        setExistingBlocks(remainingSourceBlocks);
+      } else if (isDestAlertedMonth) {
+        setExistingBlocks(nextDestBlocks);
+      }
+      setMatchedContractorObj((prev) => {
+        if (!prev) return prev;
+        const prevSrc = prev.cells?.[activeColKey] || {};
+        const prevDest = prev.cells?.[destCol] || {};
+        return {
+          ...prev,
+          cells: {
+            ...(prev.cells || {}),
+            [activeColKey]: {
+              ...prevSrc,
+              blocks: remainingSourceBlocks,
+              numericValue: newSourceTotal,
+              value: fmtMoney(newSourceTotal, currencySymbol),
+              topNote: sourceTopNote,
+            },
+            [destCol]: {
+              ...prevDest,
+              blocks: nextDestBlocks,
+              numericValue: newDestTotal,
+              value: fmtMoney(newDestTotal, currencySymbol),
+              topNote: destTopNote,
+            },
+          },
+        };
+      });
+
+      setMovingMonthMode(false);
+      setReconcileDestPlaceholder(true);
+      setConfirmingDelete(false);
+      setSwitchWarning(null);
+      setOperationError("");
+      userEditedRef.current = false;
+
+      const resolvedByReconcile = Boolean(
+        !movingAlertedEntry && isDestAlertedMonth && applyReconcile && reconcilePreview?.alertedPlaceholderCleared
+      );
+
+      if (movingAlertedEntry || resolvedByReconcile) {
+        const resolutionMessage = resolvedByReconcile
+          ? `Moved ${fmtMoney(parseAmtNum(sourceBlock.amount), currencySymbol)} bill from ${activeMonthLabel} to ${destMonthLabel} and cleared matching placeholder`
+          : `Moved expense from ${activeMonthLabel} to ${destMonthLabel}`;
+        setMovedMessage(
+          resolvedByReconcile
+            ? `Moved to ${destMonthLabel} — alert cleared`
+            : `Moved to ${destMonthLabel}`
+        );
+        onMoved?.({
+          ...target,
+          sheetRow,
+          fromMonth: alertedMonthLabel,
+          toMonth: destMonthLabel,
+          toPeriodYm: destPeriodYm,
+          movedBlock,
+          resolvedAlert: true,
+          resolutionMessage,
+        });
+        setTimeout(() => {
+          onClose(true);
+        }, 700);
+      } else {
+        if (isViewingAlertedMonth) {
+          let nextAlertedIdx = alertedBlockIdx;
+          if (idxToMove < alertedBlockIdx) {
+            nextAlertedIdx = alertedBlockIdx - 1;
+          }
+          if (nextAlertedIdx >= remainingSourceBlocks.length) {
+            nextAlertedIdx = remainingSourceBlocks.length - 1;
+          }
+          setAlertedBlockIdx(nextAlertedIdx);
+          setSelectedBlockIdx(nextAlertedIdx);
+          hydrateEditorFromBlock(nextAlertedIdx >= 0 ? remainingSourceBlocks[nextAlertedIdx] : null, target);
+        } else {
+          if (isDestAlertedMonth) {
+            const nextAlertedIdx = findAlertedBlockIndex(nextDestBlocks, target);
+            setAlertedBlockIdx(nextAlertedIdx);
+          }
+          const nextIdx = remainingSourceBlocks.length > 0 ? Math.min(idxToMove, remainingSourceBlocks.length - 1) : -1;
+          setSelectedBlockIdx(nextIdx);
+          hydrateEditorFromBlock(nextIdx >= 0 ? remainingSourceBlocks[nextIdx] : null, target);
+        }
+        setMovedMessage(`Entry moved to ${destMonthLabel}`);
+        if (typeof onSaved === "function") {
+          try {
+            const refreshedAlertedBlocks = isViewingAlertedMonth
+              ? remainingSourceBlocks
+              : (isDestAlertedMonth ? nextDestBlocks : existingBlocks);
+            const refreshedAlertedTotal = isViewingAlertedMonth
+              ? newSourceTotal
+              : (isDestAlertedMonth
+                  ? newDestTotal
+                  : Math.round(existingBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100);
+            onSaved({
+              target,
+              blocks: refreshedAlertedBlocks,
+              cellTotal: refreshedAlertedTotal,
+              isAlertedEntry: false,
+              updatedBlock: null,
+            });
+          } catch (e) {
+            console.error("OutgoingsDetailModal onSaved error:", e);
+          }
+        }
+      }
+    } catch (err) {
+      const msg = "Error moving expense: " + (err?.message || "Unknown error");
+      setOperationError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setMoving(false);
     }
   };
 
@@ -1314,12 +1772,12 @@ export default function OutgoingsDetailModal({
                 </div>
               )}
 
-              {/* Read-only preview notice when inspecting adjacent month */}
+              {/* Adjacent month context notice */}
               {!isViewingAlertedMonth && (
                 <div
                   style={{
-                    background: "#f0f9ff",
-                    border: "1px solid #bae6fd",
+                    background: isActiveMonthLocked ? "#fffbeb" : "#f0f9ff",
+                    border: isActiveMonthLocked ? "1px solid #fde68a" : "1px solid #bae6fd",
                     borderRadius: "8px",
                     padding: "8px 12px",
                     display: "flex",
@@ -1328,11 +1786,19 @@ export default function OutgoingsDetailModal({
                     gap: "10px",
                     flexWrap: "wrap",
                     fontSize: "12px",
-                    color: "#0369a1",
+                    color: isActiveMonthLocked ? "#92400e" : "#0369a1",
                   }}
                 >
                   <span>
-                    Previewing <strong>{activeMonthLabel}</strong> (read-only).
+                    {isActiveMonthLocked ? (
+                      <>
+                        Viewing <strong>{activeMonthLabel}</strong> (reconciled actuals — locked).
+                      </>
+                    ) : (
+                      <>
+                        Viewing <strong>{activeMonthLabel}</strong> (alert is in <strong>{alertedMonthLabel}</strong>).
+                      </>
+                    )}
                   </span>
                   <button
                     type="button"
@@ -1340,9 +1806,9 @@ export default function OutgoingsDetailModal({
                     style={{
                       padding: "4px 10px",
                       borderRadius: "5px",
-                      border: "1px solid #7dd3fc",
+                      border: isActiveMonthLocked ? "1px solid #fcd34d" : "1px solid #7dd3fc",
                       background: "#ffffff",
-                      color: "#0369a1",
+                      color: isActiveMonthLocked ? "#92400e" : "#0369a1",
                       fontSize: "11.5px",
                       fontWeight: "600",
                       cursor: "pointer",
@@ -1466,9 +1932,9 @@ export default function OutgoingsDetailModal({
                   <span style={{ fontSize: "12px", fontWeight: "700", color: "#1e293b" }}>
                     Entries in {activeMonthLabel} ({activeBlocks.length})
                   </span>
-                  {isViewingAlertedMonth && activeBlocks.length > 1 && (
+                  {canEditActiveMonth && activeBlocks.length > 1 && (
                     <span style={{ fontSize: "11px", color: "#64748b" }}>
-                      Click an entry to edit below
+                      Click an entry to select below
                     </span>
                   )}
                 </div>
@@ -1486,20 +1952,20 @@ export default function OutgoingsDetailModal({
                     {activeBlocks.map((b, idx) => {
                       const bMeta = classifyBlock(b, isAdmin);
                       const isAlertedRow = isViewingAlertedMonth && idx === alertedBlockIdx;
-                      const isSelectedRow = isViewingAlertedMonth && idx === selectedBlockIdx;
+                      const isSelectedRow = canEditActiveMonth && idx === selectedBlockIdx;
                       const showAppId = Boolean(bMeta.appId && (bMeta.isRealBill || isAdmin));
                       const bAmt = parseAmtNum(b?.amount);
 
                       return (
                         <div
                           key={`${bMeta.appId || "entry"}-${idx}`}
-                          onClick={isViewingAlertedMonth ? () => requestSelectEntry(idx) : undefined}
+                          onClick={canEditActiveMonth ? () => requestSelectEntry(idx) : undefined}
                           style={{
                             padding: "10px 14px",
                             borderBottom: idx < activeBlocks.length - 1 ? "1px solid #f1f5f9" : "none",
                             background: isSelectedRow ? "#eff6ff" : (isAlertedRow ? "#fffbeb" : "#ffffff"),
                             borderLeft: isSelectedRow ? "3px solid #2563eb" : (isAlertedRow ? "3px solid #f59e0b" : "3px solid transparent"),
-                            cursor: isViewingAlertedMonth ? "pointer" : "default",
+                            cursor: canEditActiveMonth ? "pointer" : "default",
                             display: "flex",
                             flexDirection: "column",
                             gap: "4px",
@@ -1608,10 +2074,10 @@ export default function OutgoingsDetailModal({
                 )}
               </div>
 
-              {/* Alerted-month editor */}
-              {isViewingAlertedMonth && (
+              {/* Selected-entry editor (enabled for unlocked months) */}
+              {canEditActiveMonth && (activeBlocks.length > 0 || isViewingAlertedMonth) && (
                 <>
-                  {(target.daysOverdue || target.weeksAgo) && (
+                  {isViewingAlertedMonth && (target.daysOverdue || target.weeksAgo) && (
                     <div
                       style={{
                         background: "#fffbeb",
@@ -1637,7 +2103,7 @@ export default function OutgoingsDetailModal({
                     </div>
                   )}
 
-                  {target.changes && target.changes.length > 0 && (
+                  {isViewingAlertedMonth && target.changes && target.changes.length > 0 && (
                     <div
                       style={{
                         background: "#f0f9ff",
@@ -1940,6 +2406,150 @@ export default function OutgoingsDetailModal({
                       </div>
                     )}
                   </div>
+                  {movingMonthMode && canMove && selectedDestMonth && (() => {
+                    const destMonthLabel = selectedDestMonth.label || formatIsoMonthShort(selectedDestMonth.isoMonth);
+                    return (
+                      <div
+                        style={{
+                          background: "#eff6ff",
+                          border: "1px solid #bfdbfe",
+                          borderRadius: "8px",
+                          padding: "12px 14px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "8px",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#1e3a8a" }}>
+                          Move entry to another month
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <label htmlFor="outgoings-move-dest-month" style={{ fontSize: "12px", color: "#1e40af", fontWeight: "600" }}>
+                            Destination month
+                          </label>
+                          <select
+                            id="outgoings-move-dest-month"
+                            aria-label="Destination month"
+                            value={selectedDestMonth.colLetter}
+                            onChange={(e) => {
+                              setMoveTargetCol(e.target.value);
+                              setReconcileDestPlaceholder(true);
+                            }}
+                            disabled={moving}
+                            style={{
+                              padding: "5px 9px",
+                              borderRadius: "6px",
+                              border: "1px solid #93c5fd",
+                              background: "#ffffff",
+                              color: "#0f172a",
+                              fontSize: "12.5px",
+                              fontWeight: "600",
+                            }}
+                          >
+                            {movableMonths.map((m) => {
+                              const mCell = matchedContractorObj?.cells?.[m.colLetter] || null;
+                              const mBlocks = Array.isArray(mCell?.blocks) ? mCell.blocks : [];
+                              const mSum = summarizeBlocks(mCell, mBlocks, isAdmin);
+                              const mLbl = m.label || formatIsoMonthShort(m.isoMonth);
+                              return (
+                                <option key={m.colLetter} value={m.colLetter}>
+                                  {`${mLbl} — ${fmtMoney(mSum.headlineTotal, currencySymbol)} (${mSum.shortBreakdown})`}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#1e40af", lineHeight: "1.4" }}>
+                          {isRealBill
+                            ? `Moves this bill from ${activeMonthLabel} to ${destMonthLabel} while keeping its accounting dates.`
+                            : `Dates will update for ${destMonthLabel} (Received: ${destDefaultDates.rec || "-"} · Pay date: ${destDefaultDates.pay || "-"}).`}
+                        </div>
+                        {canReconcileDest && reconcilePreview && (
+                          <div
+                            style={{
+                              padding: "8px 10px",
+                              borderRadius: "6px",
+                              background: "#ffffff",
+                              border: "1px solid #bfdbfe",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px",
+                            }}
+                          >
+                            <label
+                              style={{
+                                display: "flex",
+                                alignItems: "flex-start",
+                                gap: "8px",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                                color: "#0f172a",
+                                cursor: moving ? "default" : "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={reconcileDestPlaceholder}
+                                onChange={(e) => setReconcileDestPlaceholder(e.target.checked)}
+                                disabled={moving}
+                                style={{ marginTop: "2px" }}
+                              />
+                              <span>
+                                {reconcilePreview.removedAppIds.length > 0 && reconcilePreview.reducedEntries.length === 0
+                                  ? `Also clear matching placeholder in ${destMonthLabel} (${fmtMoney(reconcilePreview.absorbedAmount, currencySymbol)} → £0.00)`
+                                  : `Also reduce placeholder in ${destMonthLabel} by ${fmtMoney(reconcilePreview.absorbedAmount, currencySymbol)} (leaving ${fmtMoney(reconcilePreview.remainingPlaceholderTotal, currencySymbol)})`}
+                              </span>
+                            </label>
+                            {reconcileDestPlaceholder && isDestAlertedMonth && reconcilePreview.alertedPlaceholderCleared && (
+                              <div style={{ fontSize: "11.5px", color: "#15803d", fontWeight: "600", paddingLeft: "22px" }}>
+                                This resolves the {destMonthLabel} alert and will clear it automatically.
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            onClick={handleMoveToMonth}
+                            disabled={moving || saving || deleting}
+                            style={{
+                              padding: "6px 14px",
+                              borderRadius: "6px",
+                              border: "none",
+                              background: "#2563eb",
+                              color: "#ffffff",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: moving ? "wait" : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "6px",
+                            }}
+                          >
+                            {moving ? <><Spinner size={12} color="#ffffff" /> Moving...</> : "Confirm move"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMovingMonthMode(false)}
+                            disabled={moving}
+                            style={{
+                              padding: "6px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#475569",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </>
               )}
 
@@ -2337,25 +2947,51 @@ export default function OutgoingsDetailModal({
                   <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
                     {deletedMessage}
                   </span>
+                ) : movedMessage ? (
+                  <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
+                    {movedMessage}
+                  </span>
                 ) : savedMessage ? (
                   <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
                     {savedMessage}
                   </span>
-                ) : !isViewingAlertedMonth ? (
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>
-                    Read-only preview of {activeMonthLabel}
+                ) : isActiveMonthLocked ? (
+                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                    {activeMonthLabel} is reconciled and locked
                   </span>
                 ) : (
                   <span style={{ fontSize: "12px", color: "#64748b" }}>
                     {canSave
-                      ? (isAdmin ? "Edit fields above and click Save to update Outgoings" : "Edit fields above and click Save to update expense")
-                      : "Viewing expense record"}
+                      ? (hasFormChanges
+                          ? (isAdmin ? "Unsaved changes — click Save expense to update Outgoings" : "Unsaved changes — click Save expense to update")
+                          : "Edit fields above to enable saving")
+                      : (canMove ? `Select an action for this ${activeMonthLabel} entry` : "Viewing expense record")}
                   </span>
                 )}
               </div>
 
               <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                {isViewingAlertedMonth && canDelete && (
+                {canEditActiveMonth && canMove && !movingMonthMode && (
+                  <button
+                    type="button"
+                    onClick={requestStartMove}
+                    disabled={saving || deleting || moving}
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: "6px",
+                      border: "1px solid #bfdbfe",
+                      background: "#eff6ff",
+                      color: "#1d4ed8",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      cursor: saving || deleting || moving ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    Move to month...
+                  </button>
+                )}
+
+                {canEditActiveMonth && canDelete && (
                   confirmingDelete ? (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                       <button
@@ -2417,20 +3053,21 @@ export default function OutgoingsDetailModal({
                   )
                 )}
 
-                {isViewingAlertedMonth && canSave && (
+                {canEditActiveMonth && canSave && (
                   <button
                     type="button"
                     onClick={handleSaveOutgoings}
-                    disabled={saving || deleting}
+                    disabled={saving || deleting || !hasFormChanges}
+                    title={!hasFormChanges && !saving ? "Make a change to enable saving" : undefined}
                     style={{
                       padding: "6px 16px",
                       borderRadius: "6px",
                       border: "none",
-                      background: "#16a34a",
-                      color: "#ffffff",
+                      background: !hasFormChanges && !saving ? "#cbd5e1" : "#16a34a",
+                      color: !hasFormChanges && !saving ? "#64748b" : "#ffffff",
                       fontSize: "12px",
                       fontWeight: "600",
-                      cursor: saving ? "wait" : "pointer",
+                      cursor: saving ? "wait" : (!hasFormChanges ? "not-allowed" : "pointer"),
                       display: "inline-flex",
                       alignItems: "center",
                       gap: "6px"

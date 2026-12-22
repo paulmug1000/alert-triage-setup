@@ -32,7 +32,7 @@ export const PMA_EOM_SUBVIEW_LABELS = new Map([
   ["cash", "Cash balances"],
   ["cashflow_recon", "Cashflow recon"],
   ["push_outgoings", "Push outgoings"],
-  ["revenue_check", "Revenue check"],
+  ["revenue_check", "Cross check"],
   ["reporting", "Reporting"],
 ]);
 

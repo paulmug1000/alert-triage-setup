@@ -430,7 +430,7 @@ export default function InvoicesView({
               />
             </PulseNotesProvider>
           ) : (
-            <PortalTableSkeleton title="Invoices" columns={8} />
+            <PortalTableSkeleton title="Invoices" columns={8} embedded />
           )
         )}
       </div>

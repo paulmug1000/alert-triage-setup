@@ -568,7 +568,7 @@ export default function PortalDirectCostsView({
   }
 
   if (!data) {
-    return <PortalTableSkeleton title={sectionTitle} columns={8} />;
+    return <PortalTableSkeleton title={sectionTitle} columns={8} embedded={embedded} />;
   }
 
   const allDatesActive = isAllDatesDirectCostFilter(filterType);

@@ -709,7 +709,7 @@ export default function PortalInvoicesView({
   }
 
   if (!data) {
-    return <PortalTableSkeleton title="Invoices" columns={8} />;
+    return <PortalTableSkeleton title="Invoices" columns={8} embedded={embedded} />;
   }
 
   const allDatesActive = isAllDatesActionFilter(filterType);

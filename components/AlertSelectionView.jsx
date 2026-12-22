@@ -19,16 +19,20 @@ import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
 import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
+import ProactiveFinancialImpactNote from "./alerts/ProactiveFinancialImpactNote";
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import OutgoingsGapQuickActions from "./alerts/OutgoingsGapQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import AnimatedAlertExitWrapper, { getAlertExitCardStyle } from "./alerts/AnimatedAlertExitWrapper";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers";
+import { resolveProactiveJobTypeLabel } from "../utils/proactiveFinancialImpact";
 import { useBulkActions } from "../hooks/useBulkActions";
+import { useAlertExitMap } from "../hooks/useAlertExitMap";
 import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -40,8 +44,14 @@ import {
   getDiscrepancyAlertIdentityKey,
   getProactiveAlertIdentityKey,
 } from "../utils/alertIdentityKeys";
+import {
+  ALERT_EXIT_TOTAL_MS,
+  collectAlertExitKeys,
+  formatSnoozeFeedback,
+  getAlertExitState,
+} from "../utils/alertExitAnimation";
 import { toast } from "../utils/toastManager";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -92,6 +102,10 @@ export default function AlertSelectionView({
 }) {
   const auth = useAuth();
   const currentUser = user || auth.user;
+  const effectiveUserEmail =
+    currentUser?.email ||
+    (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
+    "";
   const isAdmin = propIsAdmin !== undefined
     ? propIsAdmin
     : !!(currentUser?.isAdmin || currentUser?.role === "Admin");
@@ -99,7 +113,7 @@ export default function AlertSelectionView({
   const [retainerSplitInvoice, setRetainerSplitInvoice] = useState(null);
   const [retainerChangeSendDates, setRetainerChangeSendDates] = useState(null);
   const [acknowledgingKey, setAcknowledgingKey] = useState(null);
-  const [exitingAlertKeys, setExitingAlertKeys] = useState(new Set());
+  const localExitMap = useAlertExitMap();
   const [selectedClassifications, setSelectedClassifications] = useState({});
   const [applyingClassification, setApplyingClassification] = useState({});
   const [classificationMsg, setClassificationMsg] = useState({});
@@ -131,8 +145,23 @@ export default function AlertSelectionView({
     acceptError, setAcceptError, selectAlert, resolvedNoActionFlags, setResolvedNoActionFlags,
     setClientsWithFlags, sessionId, autoClearFlags, handlePostClear, noActionAnalysis,
     noActionAnalysisLoading, analyzeNoActionFlag, setProcessedAlerts, allNoActionResolved,
-    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed, unmarkProactiveAlertDismissed
+    loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed, unmarkProactiveAlertDismissed,
+    exitingAlerts: ctxExitingAlerts,
+    updatedPulseKeys: ctxUpdatedPulseKeys,
+    isAlertExiting: ctxIsAlertExiting,
+    beginAlertExit: ctxBeginAlertExit,
+    clearAlertExit: ctxClearAlertExit,
+    animateAlertExit: ctxAnimateAlertExit,
+    pulseUpdatedAlerts: ctxPulseUpdatedAlerts,
   } = useTriage();
+
+  const exitingAlerts = ctxExitingAlerts || localExitMap.exitingAlerts;
+  const updatedPulseKeys = ctxUpdatedPulseKeys || localExitMap.updatedPulseKeys;
+  const isAlertExiting = ctxIsAlertExiting || localExitMap.isAlertExiting;
+  const beginAlertExit = ctxBeginAlertExit || localExitMap.beginAlertExit;
+  const clearAlertExit = ctxClearAlertExit || localExitMap.clearAlertExit;
+  const animateAlertExit = ctxAnimateAlertExit || localExitMap.animateAlertExit;
+  const pulseUpdatedAlerts = ctxPulseUpdatedAlerts || localExitMap.pulseUpdatedAlerts;
 
   const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
   useEffect(() => {
@@ -469,17 +498,21 @@ export default function AlertSelectionView({
     );
   };
 
-  const acknowledgeProactiveAlert = (alertKey, rowIndex) => {
+  const acknowledgeProactiveAlert = (alertKey, rowIndex, options = {}) => {
+    const alertData = proactiveAlerts.find(a => a.alertKey === alertKey || (rowIndex != null && a.rowIndex === rowIndex)) || null;
+    const activeTarget = alertData || { alertKey, rowIndex };
     const activeKey = alertKey || (rowIndex != null ? `row-${rowIndex}` : null);
-    if (!activeKey || exitingAlertKeys.has(activeKey)) return;
+    if ((!activeKey && !alertData) || isAlertExiting(activeTarget)) return;
 
     if (typeof document !== "undefined" && document.activeElement) {
       document.activeElement.blur();
     }
 
-    setExitingAlertKeys(prev => new Set([...prev, activeKey]));
+    const exitHandle = beginAlertExit(activeTarget, {
+      kind: options?.kind || "acknowledged",
+      label: options?.label || "Acknowledged",
+    });
 
-    const alertData = proactiveAlerts.find(a => a.alertKey === alertKey || (rowIndex != null && a.rowIndex === rowIndex)) || null;
     markProactiveAlertDismissed?.(alertData || alertKey, rowIndex);
 
     const matchesTargetAlert = (a) => {
@@ -520,11 +553,7 @@ export default function AlertSelectionView({
     const removeTimer = setTimeout(() => {
       if (ackFailed) return;
       removedFromList = true;
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        next.delete(activeKey);
-        return next;
-      });
+      clearAlertExit(exitHandle.keys, exitHandle.token);
 
       setProactiveAlerts(prev => {
         const remaining = prev.filter(a => !matchesTargetAlert(a));
@@ -536,7 +565,7 @@ export default function AlertSelectionView({
         pendingPostClear = false;
         triggerPostClearIfReady();
       }
-    }, 320);
+    }, ALERT_EXIT_TOTAL_MS);
 
     fetch("/api/triage", {
       method: "POST",
@@ -558,6 +587,10 @@ export default function AlertSelectionView({
         throw new Error(data?.error || "Could not acknowledge alert. Please try again.");
       }
       ackSucceeded = true;
+      toast.success(options?.toastMessage || "Alert acknowledged", {
+        id: "alert-action-feedback",
+        duration: 2800,
+      });
 
       if (sessionId) {
         const alertIdsToRemove = [
@@ -584,11 +617,7 @@ export default function AlertSelectionView({
       ackFailed = true;
       clearTimeout(removeTimer);
       unmarkProactiveAlertDismissed?.(alertData || alertKey, rowIndex);
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        next.delete(activeKey);
-        return next;
-      });
+      exitHandle.cancel();
       if (alertData) {
         setProactiveAlerts(prev => {
           const alreadyPresent = prev.some(a => matchesTargetAlert(a));
@@ -604,28 +633,49 @@ export default function AlertSelectionView({
     });
   };
 
-  /** Optimistically removes a resolved/deleted proactive alert and syncs counts and local cache. */
-  const removeResolvedProactiveAlert = (alertKey, rowIndex) => {
+  /** Optimistically animates out and removes a resolved/deleted/snoozed proactive alert, syncing counts and local cache. */
+  const removeResolvedProactiveAlert = (alertKey, rowIndex, options = {}) => {
     const resolvedAlertData = proactiveAlerts.find(a =>
       (rowIndex != null && a.rowIndex === rowIndex) || (alertKey && a.alertKey === alertKey)
     ) || null;
+    const activeTarget = resolvedAlertData || { alertKey, rowIndex };
+    if (isAlertExiting(activeTarget)) return;
+
     markProactiveAlertDismissed?.(resolvedAlertData || alertKey, rowIndex);
-    setProactiveAlerts(prev => {
-      const remaining = prev.filter(a => {
-        if (rowIndex != null && a.rowIndex != null) return a.rowIndex !== rowIndex;
-        if (alertKey && a.alertKey) return a.alertKey !== alertKey;
-        return true;
-      });
-      const counts = {};
-      remaining.forEach(a => {
-        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-        if (cName) counts[cName] = (counts[cName] || 0) + 1;
-      });
-      setProactiveCountsByClient(counts);
-      try {
-        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-      } catch { }
-      return remaining;
+    const kind = options?.kind || "actioned";
+    const label = options?.label || (kind === "snoozed" ? "Snoozed" : "Actioned");
+    const toastMessage = options?.toastMessage === false
+      ? null
+      : (options?.toastMessage || (kind === "snoozed" ? "Alert snoozed" : "Alert actioned"));
+
+    animateAlertExit(activeTarget, {
+      kind,
+      label,
+      toastMessage,
+      onComplete: () => {
+        setProactiveAlerts(prev => {
+          const remaining = prev.filter(a => {
+            if (rowIndex != null && a.rowIndex != null) return a.rowIndex !== rowIndex;
+            if (alertKey && a.alertKey) return a.alertKey !== alertKey;
+            return true;
+          });
+          const counts = {};
+          remaining.forEach(a => {
+            const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+            if (cName) counts[cName] = (counts[cName] || 0) + 1;
+          });
+          setProactiveCountsByClient(counts);
+          try {
+            localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+          } catch { }
+          const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+          const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+          if (selectedClient && clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
+            handlePostClear([], resolvedNoActionFlagsRef.current);
+          }
+          return remaining;
+        });
+      },
     });
   };
 
@@ -721,35 +771,12 @@ export default function AlertSelectionView({
       setClassificationMsg(prev => ({ ...prev, [alertKey]: "✓ Applied and synced!" }));
 
       setTimeout(() => {
-        setProactiveAlerts(prev => {
-          const remaining = prev.filter(a => {
-            if (alert.rowIndex != null && a.rowIndex != null) {
-              return a.rowIndex !== alert.rowIndex;
-            }
-            if (alertKey && a.alertKey) {
-              return a.alertKey !== alertKey;
-            }
-            return true;
-          });
-          const counts = {};
-          remaining.forEach(a => {
-            const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-            if (cName) counts[cName] = (counts[cName] || 0) + 1;
-          });
-          setProactiveCountsByClient(counts);
-          try {
-            localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-          } catch { }
-
-          const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-          const remainingProactiveCount = remainingClientProactive.length;
-          const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-          if (selectedClient && clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-            handlePostClear([], resolvedNoActionFlags);
-          }
-          return remaining;
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Applied",
+          toastMessage: "P&L category mapped",
         });
-      }, 1000);
+      }, 250);
     } catch (err) {
       setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -801,6 +828,11 @@ export default function AlertSelectionView({
       }
 
       setPartPaidMsg(prev => ({ ...prev, [alertKey]: `✓ Updated to ${data.formattedNewDate}!` }));
+      pulseUpdatedAlerts(alert);
+      toast.success("Expected payment date updated", {
+        id: "alert-action-feedback",
+        duration: 3000,
+      });
 
       setProactiveAlerts(prev => prev.map(a => {
         if (a.alertKey === alertKey) {
@@ -877,15 +909,11 @@ export default function AlertSelectionView({
         if (targetClientId) {
           invalidateCachedClientData(targetClientId);
         }
-        setExitingAlertKeys(prev => new Set([...prev, alertKey]));
-        setTimeout(() => {
-          setExitingAlertKeys(prev => {
-            const next = new Set(prev);
-            next.delete(alertKey);
-            return next;
-          });
-          removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
-        }, 320);
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Updated",
+          toastMessage: "CRM alert resolved",
+        });
       } else {
         setCrmOverrideFeedback(prev => ({
           ...prev,
@@ -940,15 +968,11 @@ export default function AlertSelectionView({
       }
 
       if (data.resolved) {
-        setExitingAlertKeys(prev => new Set([...prev, alertKey]));
-        setTimeout(() => {
-          setExitingAlertKeys(prev => {
-            const next = new Set(prev);
-            next.delete(alertKey);
-            return next;
-          });
-          removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
-        }, 320);
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Updated",
+          toastMessage: "CRM alert resolved",
+        });
       } else if (data.requiresClosedMonthConfirm) {
         setCrmCorrectionFeedback(prev => ({
           ...prev,
@@ -1008,15 +1032,11 @@ export default function AlertSelectionView({
 
       setConfirmOverrideCrmKey(null);
       if (data.resolved) {
-        setExitingAlertKeys(prev => new Set([...prev, alertKey]));
-        setTimeout(() => {
-          setExitingAlertKeys(prev => {
-            const next = new Set(prev);
-            next.delete(alertKey);
-            return next;
-          });
-          removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
-        }, 320);
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Updated",
+          toastMessage: "CRM alert resolved",
+        });
       } else if (data.stillBlocked) {
         setCrmBlockFeedback(prev => ({
           ...prev,
@@ -1095,33 +1115,12 @@ export default function AlertSelectionView({
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: successLabel }));
 
       setTimeout(() => {
-        setProactiveAlerts(prev => {
-          const remaining = prev.filter(a => {
-            if (alert.rowIndex != null && a.rowIndex != null) {
-              return a.rowIndex !== alert.rowIndex;
-            }
-            if (alertKey && a.alertKey) {
-              return a.alertKey !== alertKey;
-            }
-            return true;
-          });
-          const counts = {};
-          remaining.forEach(a => {
-            const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-            if (cName) counts[cName] = (counts[cName] || 0) + 1;
-          });
-          setProactiveCountsByClient(counts);
-          try {
-            localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-          } catch {}
-          const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-          const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-          if (selectedClient && clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
-            handlePostClear([], resolvedNoActionFlags);
-          }
-          return remaining;
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Updated",
+          toastMessage: "Salary forecast updated",
         });
-      }, 900);
+      }, 250);
     } catch (err) {
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -1175,30 +1174,10 @@ export default function AlertSelectionView({
         } catch (resolveErr) { console.error("Failed to mark alert resolved:", resolveErr); }
       }
 
-      setProactiveAlerts(prev => {
-        const remaining = prev.filter(a => {
-          if (alert.rowIndex != null && a.rowIndex != null) return a.rowIndex !== alert.rowIndex;
-          if (alert.alertKey && a.alertKey) return a.alertKey !== alert.alertKey;
-          if (alert.fingerprintHash && a.fingerprintHash) return a.fingerprintHash !== alert.fingerprintHash;
-          return true;
-        });
-        const counts = {};
-        remaining.forEach(a => {
-          const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-          if (cName) counts[cName] = (counts[cName] || 0) + 1;
-        });
-        setProactiveCountsByClient(counts);
-        try {
-          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-        } catch { }
-        const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-        const remainingProactiveCount = remainingClientProactive.length;
-
-        const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-        if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-          handlePostClear([], resolvedNoActionFlagsRef.current);
-        }
-        return remaining;
+      removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+        kind: "actioned",
+        label: "Updated",
+        toastMessage: "Marked as copied to confirmed",
       });
     } catch (err) {
       console.error("Failed to mark pipeline copied:", err);
@@ -1369,20 +1348,20 @@ export default function AlertSelectionView({
 
   const handleMarkNoActionResolved = (na) => {
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-    if (!alertId || exitingAlertKeys.has(alertId)) return;
+    if (!alertId || isAlertExiting(na, { fallbackKey: alertId })) return;
 
     if (typeof document !== "undefined" && document.activeElement) {
       document.activeElement.blur();
     }
 
-    setExitingAlertKeys(prev => new Set([...prev, alertId]));
+    const exitHandle = beginAlertExit(na, { kind: "acknowledged", label: "Acknowledged" });
+    toast.success("Alert acknowledged", {
+      id: "alert-action-feedback",
+      duration: 2800,
+    });
 
     setTimeout(() => {
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        next.delete(alertId);
-        return next;
-      });
+      clearAlertExit(exitHandle.keys, exitHandle.token);
 
       const newResolved = new Set(resolvedNoActionFlagsRef.current);
       newResolved.add(alertId);
@@ -1434,18 +1413,64 @@ export default function AlertSelectionView({
       if (allResolved && proactiveDone && clientAlerts.length === 0) {
         handlePostClear([], newResolved);
       }
-    }, 320);
+    }, ALERT_EXIT_TOTAL_MS);
   };
 
-  const handleOutgoingsDeleted = (deletedTarget) => {
-    if (!deletedTarget) return;
+  const resolveOutgoingsAlerts = (actionTarget, { resolution = "" } = {}) => {
+    if (!actionTarget) return;
     const handledKeys = new Set();
-    const sourceAlert = deletedTarget.sourceAlert || deletedTarget.sourceProactiveAlert;
+    const cName = actionTarget.clientName || actionTarget.client?.clientName || selectedClient?.clientName || "";
+    const resolvedClientId =
+      actionTarget.clientId ||
+      actionTarget.client?.clientId ||
+      selectedClient?.clientId ||
+      (cName && allClientsMap?.[cName]?.clientId) ||
+      "";
+
+    const clearProactiveAlert = (alertObj) => {
+      if (!alertObj) return;
+      const alertKey = alertObj.alertKey;
+      const rowIndex = alertObj.rowIndex;
+      if (resolution && alertKey) {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey,
+            rowIndex,
+            alertData: alertObj,
+            ...(resolvedClientId || alertObj.pulseClientId || alertObj.clientId
+              ? { clientId: resolvedClientId || alertObj.pulseClientId || alertObj.clientId }
+              : {}),
+            clientName: alertObj.clientName || cName,
+            sessionId: sessionId || "",
+            resolution,
+          }),
+        }).catch(() => {});
+        if (sessionId) {
+          fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "remove_alert",
+              sessionId,
+              alertId: alertKey,
+            }),
+          }).catch(() => {});
+        }
+        removeResolvedProactiveAlert(alertKey, rowIndex);
+      } else {
+        acknowledgeProactiveAlert(alertKey, rowIndex);
+      }
+    };
+
+    const sourceAlert = actionTarget.sourceAlert || actionTarget.sourceProactiveAlert;
     if (sourceAlert) {
       if (sourceAlert.alertKey || sourceAlert.alertType) {
         const k = sourceAlert.alertKey || (sourceAlert.rowIndex != null ? `row-${sourceAlert.rowIndex}` : null);
         if (k) handledKeys.add(k);
-        acknowledgeProactiveAlert(sourceAlert.alertKey, sourceAlert.rowIndex);
+        clearProactiveAlert(sourceAlert);
       } else if (sourceAlert.flagType) {
         const id = sourceAlert.fingerprintHash || `${sourceAlert.flagType}-${sourceAlert.flagDetail || ""}`;
         if (id) handledKeys.add(id);
@@ -1453,10 +1478,9 @@ export default function AlertSelectionView({
       }
     }
 
-    const cName = deletedTarget.clientName || deletedTarget.client?.clientName || selectedClient?.clientName;
-    const targetRowNum = deletedTarget.sheetRow ? Number(deletedTarget.sheetRow) : (deletedTarget.rowNum ? Number(deletedTarget.rowNum) : null);
-    const contractorName = String(deletedTarget.contractor || "").trim().toLowerCase();
-    const monthStr = String(deletedTarget.month || "").trim().toLowerCase();
+    const targetRowNum = actionTarget.sheetRow ? Number(actionTarget.sheetRow) : (actionTarget.rowNum ? Number(actionTarget.rowNum) : null);
+    const contractorName = String(actionTarget.contractor || "").trim().toLowerCase();
+    const monthStr = String(actionTarget.fromMonth || actionTarget.month || "").trim().toLowerCase();
 
     if (cName) {
       (proactiveAlerts || []).forEach(a => {
@@ -1465,11 +1489,12 @@ export default function AlertSelectionView({
           const aContractor = String(a.metadata?.contractor || a.contractor || "").trim().toLowerCase();
           const aMonth = String(a.metadata?.month || a.month || "").trim().toLowerCase();
           const k = a.alertKey || (a.rowIndex != null ? `row-${a.rowIndex}` : null);
-          const isRowMatch = targetRowNum && Number(aRowNum) === targetRowNum;
-          const isContractorMonthMatch = contractorName && monthStr && aContractor === contractorName && aMonth === monthStr;
+          const sameMonthOk = !monthStr || !aMonth || aMonth === monthStr;
+          const isRowMatch = Boolean(targetRowNum && Number(aRowNum) === targetRowNum && sameMonthOk);
+          const isContractorMonthMatch = Boolean(contractorName && monthStr && aContractor === contractorName && aMonth === monthStr);
           if ((isRowMatch || isContractorMonthMatch) && k && !handledKeys.has(k)) {
             handledKeys.add(k);
-            acknowledgeProactiveAlert(a.alertKey, a.rowIndex);
+            clearProactiveAlert(a);
           }
         }
       });
@@ -1481,8 +1506,9 @@ export default function AlertSelectionView({
           const naContractor = String(parsed?.contractor || "").trim().toLowerCase();
           const naMonth = String(parsed?.month || "").trim().toLowerCase();
           const id = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-          const isRowMatch = targetRowNum && Number(naRowNum) === targetRowNum;
-          const isContractorMonthMatch = contractorName && monthStr && naContractor === contractorName && naMonth === monthStr;
+          const sameMonthOk = !monthStr || !naMonth || naMonth === monthStr;
+          const isRowMatch = Boolean(targetRowNum && Number(naRowNum) === targetRowNum && sameMonthOk);
+          const isContractorMonthMatch = Boolean(contractorName && monthStr && naContractor === contractorName && naMonth === monthStr);
           if ((isRowMatch || isContractorMonthMatch) && id && !handledKeys.has(id)) {
             handledKeys.add(id);
             handleMarkNoActionResolved(na);
@@ -1490,6 +1516,20 @@ export default function AlertSelectionView({
         }
       });
     }
+  };
+
+  const handleOutgoingsDeleted = (deletedTarget) => {
+    resolveOutgoingsAlerts(deletedTarget, { resolution: "Deleted expense from Outgoings" });
+  };
+
+  const handleOutgoingsMoved = (movedTarget) => {
+    if (!movedTarget) return;
+    const cName = movedTarget.clientName || movedTarget.client?.clientName || selectedClient?.clientName;
+    const cacheKey = movedTarget.clientId || movedTarget.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
+    if (cacheKey) invalidateCachedClientData?.(cacheKey);
+    resolveOutgoingsAlerts(movedTarget, {
+      resolution: movedTarget.resolutionMessage || `Moved expense to ${movedTarget.toMonth || "another month"}`,
+    });
   };
 
   const getGroupSectionHeader = (type, groupAlerts) => {
@@ -1609,7 +1649,6 @@ export default function AlertSelectionView({
         return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
       }));
 
-      setClientAlerts(updatedAlerts);
       setBulkSelected(new Set());
       setBulkMode(false);
       setShowBulkIgnoreModal(false);
@@ -1617,9 +1656,17 @@ export default function AlertSelectionView({
       setBulkReviewAfterDate("");
       setBulkAlsoIgnoreInInbox(false);
 
-      if (updatedAlerts.length === 0 && allNoActionResolved()) {
-        handlePostClear([], resolvedNoActionFlags);
-      }
+      await animateAlertExit(alerts, {
+        kind: "ignored",
+        label: "Ignored",
+        toastMessage: `${alerts.length} alert${alerts.length === 1 ? "" : "s"} ignored`,
+        onComplete: () => {
+          setClientAlerts(updatedAlerts);
+          if (updatedAlerts.length === 0 && allNoActionResolved()) {
+            handlePostClear([], resolvedNoActionFlags);
+          }
+        },
+      });
     } catch (err) {
       setAcceptError(`Bulk ignore error: ${err.message}`);
     } finally {
@@ -1642,6 +1689,10 @@ export default function AlertSelectionView({
       });
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk task creation failed"); return; }
+
+      if (snoozedUntil) {
+        recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
+      }
 
       const hashesToRemove = new Set(alerts.map(a => getDiscrepancyAlertIdentityKey(a)));
       const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(getDiscrepancyAlertIdentityKey(a)));
@@ -1685,7 +1736,7 @@ export default function AlertSelectionView({
       setSnoozedTaskCount(prev => prev + tasksAdded);
       refreshTaskCount?.(true);
 
-      setClientAlerts(updatedAlerts);
+      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: alerts.length });
       setBulkSelected(new Set());
       setBulkMode(false);
       setShowBulkTaskModal(false);
@@ -1693,9 +1744,17 @@ export default function AlertSelectionView({
       setBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setBulkTaskSnoozeTime("07:00");
 
-      if (updatedAlerts.length === 0 && allNoActionResolved()) {
-        handlePostClear([], resolvedNoActionFlags);
-      }
+      await animateAlertExit(alerts, {
+        kind: "snoozed",
+        label: snoozeFb.badgeLabel,
+        toastMessage: snoozeFb.toastMessage,
+        onComplete: () => {
+          setClientAlerts(updatedAlerts);
+          if (updatedAlerts.length === 0 && allNoActionResolved()) {
+            handlePostClear([], resolvedNoActionFlags);
+          }
+        },
+      });
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -1711,16 +1770,15 @@ export default function AlertSelectionView({
       if (typeof document !== "undefined" && document.activeElement) {
         document.activeElement.blur();
       }
-      const alertIds = alerts.map(a => a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`);
-      setExitingAlertKeys(prev => new Set([...prev, ...alertIds]));
-
-      await new Promise(r => setTimeout(r, 320));
-
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        alertIds.forEach(id => next.delete(id));
-        return next;
+      const exitHandle = beginAlertExit(alerts, { kind: "acknowledged", label: "Acknowledged" });
+      toast.success(`${alerts.length} alert${alerts.length === 1 ? "" : "s"} acknowledged`, {
+        id: "alert-action-feedback",
+        duration: 2800,
       });
+
+      await new Promise(r => setTimeout(r, ALERT_EXIT_TOTAL_MS));
+
+      clearAlertExit(exitHandle.keys, exitHandle.token);
 
       const newResolved = new Set(resolvedNoActionFlags);
       alerts.forEach(a => newResolved.add(a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`));
@@ -1827,62 +1885,74 @@ export default function AlertSelectionView({
         return;
       }
 
-      resolvedNoActionFlagsRef.current = newResolved;
-      setResolvedNoActionFlags(newResolved);
-      const typesToClear = new Set();
-
-      setClientsWithFlags(prev => prev.map(c => {
-        if (c.clientName !== selectedClient?.clientName) return c;
-        const updatedCounts = { ...c.alertCounts };
-        const updatedFlags = { ...c.flags };
-
-        successfulAlerts.forEach(na => {
-          if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
-          const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
-          if (remainingOfType.length === 0) {
-            updatedFlags[na.flagType] = false;
-            typesToClear.add(na.flagType);
-          }
-        });
-        return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-      }));
-
-      if (sessionId && selectedClient && successfulAlerts.length > 0) {
-        const flagItems = successfulAlerts.map(na => {
-          const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-          return { flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId };
-        });
-
-        fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "bulk_resolve_noaction_flags",
-            sessionId,
-            clientName: selectedClient.clientName,
-            flags: flagItems,
-            clearedFlagKeys: Array.from(typesToClear),
-            preserveTaskStatus: true,
-          }),
-        }).catch(err => console.error("Failed to bulk resolve flags:", err));
+      if (snoozedUntil) {
+        recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
       }
 
-      setSnoozedTaskCount(prev => prev + successCount);
-      refreshTaskCount?.(true);
-
-      const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
-      const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
-      const proactiveDone = remainingClientProactive.length === 0;
-      if (allResolved && proactiveDone && clientAlerts.length === 0) {
-        handlePostClear([], newResolved);
-      }
-
+      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: successfulAlerts.length });
       setInfoBulkSelected(new Set());
       setInfoBulkMode(false);
       setShowInfoBulkTaskModal(false);
       setInfoBulkTaskNote("");
       setInfoBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setInfoBulkTaskSnoozeTime("07:00");
+
+      await animateAlertExit(successfulAlerts, {
+        kind: "snoozed",
+        label: snoozeFb.badgeLabel,
+        toastMessage: snoozeFb.toastMessage,
+        onComplete: () => {
+          resolvedNoActionFlagsRef.current = newResolved;
+          setResolvedNoActionFlags(newResolved);
+          const typesToClear = new Set();
+
+          setClientsWithFlags(prev => prev.map(c => {
+            if (c.clientName !== selectedClient?.clientName) return c;
+            const updatedCounts = { ...c.alertCounts };
+            const updatedFlags = { ...c.flags };
+
+            successfulAlerts.forEach(na => {
+              if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+              const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
+              if (remainingOfType.length === 0) {
+                updatedFlags[na.flagType] = false;
+                typesToClear.add(na.flagType);
+              }
+            });
+            return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+          }));
+
+          if (sessionId && selectedClient && successfulAlerts.length > 0) {
+            const flagItems = successfulAlerts.map(na => {
+              const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+              return { flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId };
+            });
+
+            fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "bulk_resolve_noaction_flags",
+                sessionId,
+                clientName: selectedClient.clientName,
+                flags: flagItems,
+                clearedFlagKeys: Array.from(typesToClear),
+                preserveTaskStatus: true,
+              }),
+            }).catch(err => console.error("Failed to bulk resolve flags:", err));
+          }
+
+          setSnoozedTaskCount(prev => prev + successCount);
+          refreshTaskCount?.(true);
+
+          const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
+          const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
+          const proactiveDone = remainingClientProactive.length === 0;
+          if (allResolved && proactiveDone && clientAlerts.length === 0) {
+            handlePostClear([], newResolved);
+          }
+        },
+      });
 
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
@@ -1895,14 +1965,14 @@ export default function AlertSelectionView({
     const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     const alertKeys = alerts.map(a => a.alertKey).filter(Boolean);
-    const activeKeys = alerts.map(a => a.alertKey || (a.rowIndex != null ? `row-${a.rowIndex}` : null)).filter(Boolean);
+    let exitHandle = null;
     try {
       setProactiveBulkSubmitting(true);
       if (typeof document !== "undefined" && document.activeElement) {
         document.activeElement.blur();
       }
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
-      setExitingAlertKeys(prev => new Set([...prev, ...activeKeys]));
+      exitHandle = beginAlertExit(alerts, { kind: "acknowledged", label: "Acknowledged" });
 
       const [res] = await Promise.all([
         fetch("/api/triage", {
@@ -1917,17 +1987,17 @@ export default function AlertSelectionView({
             sessionId,
           }),
         }),
-        new Promise(r => setTimeout(r, 320)),
+        new Promise(r => setTimeout(r, ALERT_EXIT_TOTAL_MS)),
       ]);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Could not acknowledge selected alerts. Please try again.");
       }
 
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        activeKeys.forEach(k => next.delete(k));
-        return next;
+      clearAlertExit(exitHandle.keys, exitHandle.token);
+      toast.success(`${alerts.length} alert${alerts.length === 1 ? "" : "s"} acknowledged`, {
+        id: "alert-action-feedback",
+        duration: 2800,
       });
 
       const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
@@ -1956,11 +2026,7 @@ export default function AlertSelectionView({
       setProactiveBulkMode(false);
     } catch (err) {
       alerts.forEach(a => unmarkProactiveAlertDismissed?.(a, a.rowIndex));
-      setExitingAlertKeys(prev => {
-        const next = new Set(prev);
-        activeKeys.forEach(k => next.delete(k));
-        return next;
-      });
+      exitHandle?.cancel();
       const rawMsg = err?.message || "Could not acknowledge selected alerts. Please try again.";
       const displayMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
       toast.error(displayMsg);
@@ -2025,6 +2091,10 @@ export default function AlertSelectionView({
         return;
       }
 
+      if (snoozedUntil) {
+        recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
+      }
+
       if (sessionId && removeIdsSet.size > 0) {
         fetch("/api/triage", {
           method: "POST",
@@ -2044,23 +2114,8 @@ export default function AlertSelectionView({
         if (a.fingerprintHash && successfulKeys.has(a.fingerprintHash)) return true;
         return false;
       };
-
-      const remaining = proactiveAlerts.filter(a => !isSuccessfulMatch(a));
-      const counts = {};
-      remaining.forEach(a => {
-        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-        if (cName) counts[cName] = (counts[cName] || 0) + 1;
-      });
-      setProactiveCountsByClient(counts);
-      setProactiveAlerts(remaining);
-      try {
-        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-      } catch { }
-      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-      const remainingProactiveCount = remainingClientProactive.length;
-
-      setSnoozedTaskCount(prev => prev + successCount);
-      refreshTaskCount?.(true);
+      const matchedAlerts = proactiveAlerts.filter(a => isSuccessfulMatch(a));
+      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: successCount });
 
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
@@ -2068,11 +2123,36 @@ export default function AlertSelectionView({
       setProactiveBulkTaskNote("");
       setProactiveBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setProactiveBulkTaskSnoozeTime("07:00");
+      setSnoozedTaskCount(prev => prev + successCount);
+      refreshTaskCount?.(true);
 
-      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-      if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-        handlePostClear([], resolvedNoActionFlags);
-      }
+      await animateAlertExit(matchedAlerts, {
+        kind: "snoozed",
+        label: snoozeFb.badgeLabel,
+        toastMessage: snoozeFb.toastMessage,
+        onComplete: () => {
+          setProactiveAlerts(prev => {
+            const remaining = prev.filter(a => !isSuccessfulMatch(a));
+            const counts = {};
+            remaining.forEach(a => {
+              const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+              if (cName) counts[cName] = (counts[cName] || 0) + 1;
+            });
+            setProactiveCountsByClient(counts);
+            try {
+              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+            } catch { }
+            const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+            const remainingProactiveCount = remainingClientProactive.length;
+
+            const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+            if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
+              handlePostClear([], resolvedNoActionFlags);
+            }
+            return remaining;
+          });
+        },
+      });
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -2137,33 +2217,24 @@ export default function AlertSelectionView({
     }));
   };
 
-  const handleInfoAlertSnoozed = (na) => {
+  const handleInfoAlertSnoozed = (na, _data, preset) => {
     if (!na) return;
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+    if (isAlertExiting(na, { fallbackKey: alertId })) return;
+
+    const snoozeFb = formatSnoozeFeedback({
+      snoozedUntil: preset?.iso,
+      presetLabel: preset?.label,
+    });
     const newResolved = new Set(resolvedNoActionFlagsRef.current);
     newResolved.add(alertId);
     if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
     if (na.id) newResolved.add(na.id);
     if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
     newResolved.add(na.flagType);
-    resolvedNoActionFlagsRef.current = newResolved;
-    setResolvedNoActionFlags(newResolved);
-
-    let clearedFlagType = false;
-    setClientsWithFlags(prev => prev.map(c => {
-      if (c.clientName !== selectedClient?.clientName) return c;
-      const updatedCounts = { ...(c.alertCounts || {}) };
-      const updatedFlags = { ...(c.flags || {}) };
-      if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
-      const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
-      if (remainingOfType.length === 0) {
-        updatedFlags[na.flagType] = false;
-        clearedFlagType = true;
-      }
-      return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-    }));
 
     if (sessionId && selectedClient) {
+      const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2172,25 +2243,56 @@ export default function AlertSelectionView({
           sessionId,
           clientName: selectedClient.clientName,
           flags: [{ flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId }],
-          clearedFlagKeys: clearedFlagType ? [na.flagType] : [],
+          clearedFlagKeys: remainingOfType.length === 0 ? [na.flagType] : [],
           preserveTaskStatus: true,
         }),
       }).catch(() => {});
     }
 
     setSnoozedTaskCount(prev => prev + 1);
-    const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
-    const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
-    if (allResolved && remainingClientProactive.length === 0 && clientAlerts.length === 0) {
-      handlePostClear([], newResolved);
-    }
+
+    animateAlertExit(na, {
+      kind: "snoozed",
+      label: snoozeFb.badgeLabel,
+      toastMessage: snoozeFb.toastMessage,
+      onComplete: () => {
+        resolvedNoActionFlagsRef.current = newResolved;
+        setResolvedNoActionFlags(newResolved);
+
+        setClientsWithFlags(prev => prev.map(c => {
+          if (c.clientName !== selectedClient?.clientName) return c;
+          const updatedCounts = { ...(c.alertCounts || {}) };
+          const updatedFlags = { ...(c.flags || {}) };
+          if (updatedCounts[na.flagType] > 0) updatedCounts[na.flagType]--;
+          const remainingOfType = clientNoActionAlerts.filter(n => n.flagType === na.flagType && !isNoActionResolved(n, newResolved));
+          if (remainingOfType.length === 0) {
+            updatedFlags[na.flagType] = false;
+          }
+          return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+        }));
+
+        const remainingClientProactive = proactiveAlerts.filter(a => a.clientName === selectedClient?.clientName);
+        const allResolved = clientNoActionAlerts.every(n => isNoActionResolved(n, newResolved) || isStaleInvoiceSuppressedByRetainerAlert(n, remainingClientProactive));
+        if (allResolved && remainingClientProactive.length === 0 && clientAlerts.length === 0) {
+          handlePostClear([], newResolved);
+        }
+      },
+    });
   };
 
-  const handleProactiveAlertSnoozed = (targetAlert) => {
+  const handleProactiveAlertSnoozed = (targetAlert, _data, preset) => {
     if (!targetAlert) return;
-    markProactiveAlertDismissed?.(targetAlert, targetAlert.rowIndex);
+    if (isAlertExiting(targetAlert)) return;
+    const snoozeFb = formatSnoozeFeedback({
+      snoozedUntil: preset?.iso,
+      presetLabel: preset?.label,
+    });
     setSnoozedTaskCount(prev => prev + 1);
-    removeResolvedProactiveAlert(targetAlert.alertKey, targetAlert.rowIndex);
+    removeResolvedProactiveAlert(targetAlert.alertKey, targetAlert.rowIndex, {
+      kind: "snoozed",
+      label: snoozeFb.badgeLabel,
+      toastMessage: snoozeFb.toastMessage,
+    });
   };
 
   const proactiveBulkSnooze = async (preset) => {
@@ -2224,30 +2326,39 @@ export default function AlertSelectionView({
       const succeededResults = (Array.isArray(data.results) ? data.results : []).filter(r => r && !r.error);
       const countCreated = succeededResults.length || Number(data.tasksAdded || alerts.length);
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
+      const snoozeFb = formatSnoozeFeedback({ snoozedUntil: snoozedUntilIso, count: countCreated });
 
       const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
-      const remaining = proactiveAlerts.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
-      const counts = {};
-      remaining.forEach(a => {
-        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-        if (cName) counts[cName] = (counts[cName] || 0) + 1;
-      });
-      setProactiveCountsByClient(counts);
-      setProactiveAlerts(remaining);
-      try {
-        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-      } catch { }
-
       setSnoozedTaskCount(prev => prev + countCreated);
       refreshTaskCount?.(true);
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
 
-      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-      if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
-        handlePostClear([], resolvedNoActionFlagsRef.current);
-      }
+      await animateAlertExit(alerts, {
+        kind: "snoozed",
+        label: snoozeFb.badgeLabel,
+        toastMessage: snoozeFb.toastMessage,
+        onComplete: () => {
+          setProactiveAlerts(prev => {
+            const remaining = prev.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
+            const counts = {};
+            remaining.forEach(a => {
+              const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+              if (cName) counts[cName] = (counts[cName] || 0) + 1;
+            });
+            setProactiveCountsByClient(counts);
+            try {
+              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+            } catch { }
+            const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+            const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+            if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
+              handlePostClear([], resolvedNoActionFlagsRef.current);
+            }
+            return remaining;
+          });
+        },
+      });
     } catch (err) {
       setAcceptError(`Bulk snooze error: ${err.message}`);
     } finally {
@@ -2900,7 +3011,9 @@ export default function AlertSelectionView({
             onRemoveResolvedProactiveAlert={removeResolvedProactiveAlert}
             onUpdateProactiveAlert={applyQuickAdjustProactivePatch}
             acknowledgingKey={acknowledgingKey}
-            exitingAlertKeys={exitingAlertKeys}
+            exitingAlerts={exitingAlerts}
+            updatedPulseKeys={updatedPulseKeys}
+            onPulseUpdatedAlert={pulseUpdatedAlerts}
             onNavInvoices={onNavInvoices}
             onNavOutgoings={onNavOutgoings}
             onNavPassThrough={onNavPassThrough}
@@ -2956,7 +3069,7 @@ export default function AlertSelectionView({
                             </button>
                           )}
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
                           {(() => {
                             const isInvoiceType = type === "invoiceDashboardDiscr";
                             if (isInvoiceType) {
@@ -2967,27 +3080,43 @@ export default function AlertSelectionView({
                               const renderGroup = (alerts, label, globalOffset) => alerts.length === 0 ? null : (
                                 <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
                                   <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
-                                  <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
                                       const selKey = getDiscrepancyAlertIdentityKey(alert, localIdx);
                                       const isChecked = bulkSelected.has(selKey);
+                                      const exitState = getAlertExitState(exitingAlerts, alert, selKey);
 
-                                      return bulkMode ? (
-                                        <div key={selKey} onClick={() => {
-                                          const newSel = new Set(bulkSelected);
-                                          if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
-                                          setBulkSelected(newSel);
-                                        }} style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box" }}>
-                                          <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                          <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
-                                        </div>
-                                      ) : (
-                                        <button className="triage-btn pma-alert-card" key={selKey} onClick={() => selectAlert(alert)}
-                                          style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s" }}
-                                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
-                                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}>
-                                          {renderAlertContent(alert)}
-                                        </button>
+                                      return (
+                                        <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={10}>
+                                          {({ badge, cardExitStyle, cardClassName }) =>
+                                            bulkMode ? (
+                                              <div
+                                                className={cardClassName}
+                                                onClick={() => {
+                                                  const newSel = new Set(bulkSelected);
+                                                  if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
+                                                  setBulkSelected(newSel);
+                                                }}
+                                                style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
+                                              >
+                                                <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
+                                                <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                                {badge}
+                                              </div>
+                                            ) : (
+                                              <button
+                                                className={`triage-btn pma-alert-card ${cardClassName}`}
+                                                onClick={() => selectAlert(alert)}
+                                                style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
+                                                onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
+                                                onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
+                                              >
+                                                {renderAlertContent(alert)}
+                                                {badge}
+                                              </button>
+                                            )
+                                          }
+                                        </AnimatedAlertExitWrapper>
                                       );
                                     })}
                                   </div>
@@ -3015,23 +3144,39 @@ export default function AlertSelectionView({
                             const alertBtns = groupAlerts.map((alert, idx) => {
                               const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                               const isChecked = bulkSelected.has(selKey);
+                              const exitState = getAlertExitState(exitingAlerts, alert, selKey);
 
-                              return bulkMode ? (
-                                <div key={selKey} onClick={() => {
-                                  const newSel = new Set(bulkSelected);
-                                  if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
-                                  setBulkSelected(newSel);
-                                }} style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box" }}>
-                                  <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                  <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
-                                </div>
-                              ) : (
-                                <button className="triage-btn pma-alert-card" key={selKey} onClick={() => selectAlert(alert)}
-                                  style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s" }}
-                                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
-                                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}>
-                                  {renderAlertContent(alert)}
-                                </button>
+                              return (
+                                <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={8}>
+                                  {({ badge, cardExitStyle, cardClassName }) =>
+                                    bulkMode ? (
+                                      <div
+                                        className={cardClassName}
+                                        onClick={() => {
+                                          const newSel = new Set(bulkSelected);
+                                          if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
+                                          setBulkSelected(newSel);
+                                        }}
+                                        style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
+                                      >
+                                        <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
+                                        <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                        {badge}
+                                      </div>
+                                    ) : (
+                                      <button
+                                        className={`triage-btn pma-alert-card ${cardClassName}`}
+                                        onClick={() => selectAlert(alert)}
+                                        style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
+                                        onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
+                                        onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
+                                      >
+                                        {renderAlertContent(alert)}
+                                        {badge}
+                                      </button>
+                                    )
+                                  }
+                                </AnimatedAlertExitWrapper>
                               );
                             });
                             const isInvoiceGroup = type === "invoiceDashboardDiscr";
@@ -3127,7 +3272,7 @@ export default function AlertSelectionView({
                           <span>{getFlagName(type)}</span>
                           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                         </h3>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
                           {groupAlerts.map((na) => {
                             const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
                             const isResolved = resolvedNoActionFlags.has(alertId);
@@ -3157,34 +3302,25 @@ export default function AlertSelectionView({
 
                             const cardTitle = getInfoCardTitle(na, parsed, getFlagName, isAdmin);
 
-                            const isExiting = exitingAlertKeys.has(alertId);
+                            const exitState = getAlertExitState(exitingAlerts, na, alertId);
+                            const isExiting = Boolean(exitState);
                             return (
-                              <div
-                                key={alertId}
-                                style={{
-                                  display: "grid",
-                                  gridTemplateRows: isExiting ? "0fr" : "1fr",
-                                  opacity: isExiting ? 0 : 1,
-                                  transform: isExiting ? "translateX(16px)" : "translateX(0)",
-                                  marginTop: isExiting ? "-10px" : 0,
-                                  transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
-                                  pointerEvents: isExiting ? "none" : "auto",
-                                  width: "100%",
-                                }}
-                              >
-                                <div style={{ minHeight: 0, overflow: "hidden" }}>
-                                  <div className="pma-alert-card" style={{
+                              <AnimatedAlertExitWrapper key={alertId} exitState={exitState} gapPx={12}>
+                                {({ badge, cardExitStyle, cardClassName }) => (
+                                  <div className={`pma-alert-card ${cardClassName}`} style={{
                                     padding: "14px 16px",
                                     borderRadius: "8px",
-                                    border: isExiting ? "1px solid #86efac" : (infoBulkMode && isBulkSelected ? "1px solid #7c3aed" : "1px solid #cbd5e1"),
-                                    background: isExiting ? "#f0fdf4" : (infoBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"),
+                                    border: infoBulkMode && isBulkSelected ? "1px solid #7c3aed" : "1px solid #cbd5e1",
+                                    background: infoBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff",
                                     display: "flex",
                                     flexDirection: "column",
                                     gap: "4px",
                                     boxSizing: "border-box",
                                     width: "100%",
                                     transition: "background-color 200ms ease, border-color 200ms ease",
+                                    ...cardExitStyle,
                                   }}>
+                                    {badge}
                                     <div className="pma-alert-card-title" style={{
                                       fontWeight: "600",
                                       fontSize: "13.5px",
@@ -3356,7 +3492,8 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
-                                          onSnoozed={() => handleInfoAlertSnoozed(na)}
+                                          exitState={exitState}
+                                          onSnoozed={(_a, data, preset) => handleInfoAlertSnoozed(na, data, preset)}
                                           onCustomTask={() => handleOpenSnoozeModal(na, false, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
@@ -3368,16 +3505,16 @@ export default function AlertSelectionView({
                                             ...styles.buttonSecondary,
                                             fontSize: "12px",
                                             padding: "4px 12px",
-                                            ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                            ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
                                         >
-                                          {isExiting ? "✓ Acknowledged" : "✓ Acknowledge"}
+                                          {exitState?.kind === "acknowledged" ? "✓ Acknowledged" : "✓ Acknowledge"}
                                         </button>
                                       </div>
                                     </div>
                                   </div>
-                                </div>
-                              </div>
+                                )}
+                              </AnimatedAlertExitWrapper>
                             );
                           })}
                         </div>
@@ -3509,30 +3646,20 @@ export default function AlertSelectionView({
                             </button>
                           )}
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
                           {groupAlerts.map((alert, idx) => {
                             const m = alert.metadata || {};
                             const cardKey = getProactiveAlertIdentityKey(alert, idx);
-                            const activeKey = getProactiveAlertIdentityKey(alert, idx);
-                            const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
+                            const exitState = getAlertExitState(exitingAlerts, alert, cardKey);
+                            const isExiting = Boolean(exitState);
+                            const isPulseUpdated = collectAlertExitKeys(alert).some(k => updatedPulseKeys.has(k));
                             const bulkKey = getProactiveAlertBulkKey(alert);
                             const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                             return (
-                              <div
-                                key={cardKey}
-                                style={{
-                                  display: "grid",
-                                  gridTemplateRows: isExiting ? "0fr" : "1fr",
-                                  opacity: isExiting ? 0 : 1,
-                                  transform: isExiting ? "translateX(16px)" : "translateX(0)",
-                                  marginTop: isExiting ? "-12px" : 0,
-                                  transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
-                                  pointerEvents: isExiting ? "none" : "auto",
-                                  width: "100%",
-                                }}
-                              >
-                                <div style={{ minHeight: 0, overflow: "hidden" }}>
-                                  <div className="pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : (proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"), boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
+                              <AnimatedAlertExitWrapper key={cardKey} exitState={exitState} gapPx={12} pulseHighlight={isPulseUpdated}>
+                                {({ badge, cardExitStyle, cardClassName }) => (
+                                  <div className={`pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
+                                    {badge}
                                     {proactiveBulkMode && (
                                       <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
                                         <input type="checkbox" checked={isBulkSelected} onChange={() => {
@@ -3623,6 +3750,7 @@ export default function AlertSelectionView({
                                               {effectiveMatchCase === "draft" && <div style={{ marginTop: "4px" }}>It likely just needs sending.</div>}
                                             </div>
                                           )}
+                                          <ProactiveFinancialImpactNote alert={alert} />
                                           {(confirmedRow || jobName) && (
                                             <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                                               {possibleMatchInvoiceNo ? (
@@ -3771,6 +3899,7 @@ export default function AlertSelectionView({
                                           return <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>;
                                         })()}
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>Over a month elapsed with zero real invoices sent.</div>
+                                        <ProactiveFinancialImpactNote alert={alert} />
                                         {(() => {
                                           const cName = alert.clientName || selectedClient?.clientName || "";
                                           const cInfo = getClientInfoForAlert(alert, cName);
@@ -3795,6 +3924,7 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                                         {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
+                                        <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                                         {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                           <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                                         )}
@@ -3826,6 +3956,7 @@ export default function AlertSelectionView({
                                         })()}
                                         {m.uninvoicedAmount && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(m.uninvoicedAmount).toFixed(2)} uninvoiced (placeholders and drafts excluded)</div>}
                                         {m.draftCount && parseInt(m.draftCount) > 0 && <div style={{ marginTop: "4px", color: "#d97706" }}>{m.draftCount} invoice{parseInt(m.draftCount) > 1 ? "s" : ""} totalling £{parseFloat(m.draftTotal || 0).toFixed(2)} {parseInt(m.draftCount) > 1 ? "have" : "has"} a reference but {parseInt(m.draftCount) > 1 ? "are" : "is"} still <strong>Draft</strong> (not yet sent) - not counted as invoiced above.</div>}
+                                        <ProactiveFinancialImpactNote alert={alert} />
                                         {(() => {
                                           const cName = alert.clientName || selectedClient?.clientName || "";
                                           const cInfo = getClientInfoForAlert(alert, cName);
@@ -3889,6 +4020,7 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                                          <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                                           {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                             <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                                           )}
@@ -3912,6 +4044,7 @@ export default function AlertSelectionView({
                                               {pCount} expense{pCount > 1 ? "s" : ""} totalling £{pTotal.toFixed(2)} {pCount > 1 ? "are placeholders - not counted as received above." : "is a placeholder - not counted as received above."}
                                             </div>
                                           )}
+                                          <ProactiveFinancialImpactNote alert={alert} />
                                           {(() => {
                                             const cName = alert.clientName || selectedClient?.clientName || "";
                                             const cInfo = getClientInfoForAlert(alert, cName);
@@ -4452,6 +4585,7 @@ export default function AlertSelectionView({
                                         <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                                          <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                                           {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                             <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                                           )}
@@ -4488,7 +4622,37 @@ export default function AlertSelectionView({
                                               </div>
                                             )
                                           )}
-                                          {!(alert.isRetainer || m.isRetainer) && (() => {
+                                          {(m.scheduleOverflow || alert.scheduleOverflow) && (
+                                            <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                              Schedule overflows contract by {m.overflowMonths ?? alert.overflowMonths ?? 1} month{(m.overflowMonths ?? alert.overflowMonths ?? 1) === 1 ? "" : "s"}
+                                            </div>
+                                          )}
+                                          {(m.mixedRetainerSplit?.isMixedRetainerInvoice || alert.mixedRetainerSplit?.isMixedRetainerInvoice) && (() => {
+                                            const split = m.mixedRetainerSplit || alert.mixedRetainerSplit;
+                                            return (
+                                              <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
+                                                <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                                  Invoice line breakdown
+                                                </div>
+                                                <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                                  {(split.retainerLines || []).map((ln, idx) => (
+                                                    <div key={`ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
+                                                      <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                                      <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                                    </div>
+                                                  ))}
+                                                  {(split.extraLines || []).map((ln, idx) => (
+                                                    <div key={`ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
+                                                      <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                                      <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            );
+                                          })()}
+                                          <ProactiveFinancialImpactNote alert={alert} />
+                                          {(!(alert.isRetainer || m.isRetainer) || ((alert.isFixedRetainerPeriod || m.isFixedRetainerPeriod) && !(alert.rechargedOnlyMismatch || m.rechargedOnlyMismatch))) && (() => {
                                             const cName = alert.clientName || selectedClient?.clientName || "";
                                             const cInfo = getClientInfoForAlert(alert, cName);
                                             const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
@@ -4535,6 +4699,7 @@ export default function AlertSelectionView({
                                           )}
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                                          <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                                           {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                             <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                                           )}
@@ -4552,6 +4717,7 @@ export default function AlertSelectionView({
                                             );
                                           })()}
                                           {diff && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>Difference: £{parseFloat(diff).toFixed(2)}</div>}
+                                          <ProactiveFinancialImpactNote alert={alert} />
                                           {!(alert.isRetainer || m.isRetainer) && (() => {
                                             const cName = alert.clientName || selectedClient?.clientName || "";
                                             const cInfo = getClientInfoForAlert(alert, cName);
@@ -4586,6 +4752,7 @@ export default function AlertSelectionView({
                                           <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Likelihood: <strong>{md.likelihood ? (parseFloat(md.likelihood) * 100).toFixed(0) + "%" : "(blank)"}</strong></div>
                                           <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>&quot;Copied to confirmed?&quot;: <strong>{md.copiedToConf || "(blank)"}</strong></div>
                                           <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>Expected fix: set Pipeline likelihood to 0% or mark &quot;Copied to confirmed?&quot; as Yes.</div>
+                                          <ProactiveFinancialImpactNote alert={alert} />
                                           {md.pipelineRow && (() => {
                                             const overlapKey = alert.alertKey || alert.rowIndex || md.pipelineRow;
                                             const isMarking = markingOverlapId === overlapKey;
@@ -4610,6 +4777,7 @@ export default function AlertSelectionView({
                                           <div style={{ color: "#0369a1", fontStyle: "italic" }}>
                                             A scheduled billing entry falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.
                                           </div>
+                                          <ProactiveFinancialImpactNote alert={alert} />
                                         </div>
                                       );
                                     })()}
@@ -4637,6 +4805,89 @@ export default function AlertSelectionView({
                                                 {fullDetails}
                                               </div>
                                             </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "retainer_schedule_anomaly" && (() => {
+                                      const md = alert.metadata || {};
+                                      const clientNm = md.endClientName || alert.endClientName || "";
+                                      const jNm = md.jobName || alert.jobName || "";
+                                      const pCode = md.projectCode || alert.projectCode || "";
+                                      const kind = md.anomalyKind || alert.anomalyKind || "";
+                                      const badgeLabel = kind === "schedule_overflow"
+                                        ? "Contract overflow"
+                                        : kind === "duplicate_month_invoices"
+                                          ? "Duplicate monthly invoices"
+                                          : kind === "full_month_date_shift"
+                                            ? "Full-month date shift"
+                                            : "Schedule review";
+                                      return (
+                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                            {badgeLabel}
+                                          </div>
+                                          {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
+                                          {jNm && <div><strong>Job:</strong> {jNm}{pCode ? ` [${pCode}]` : ""}</div>}
+                                          {(md.periodLabel || alert.periodLabel) && <div><strong>Billing period:</strong> {md.periodLabel || alert.periodLabel}</div>}
+                                          {(md.invoiceRef || alert.invoiceRef) && <div><strong>Invoice:</strong> {md.invoiceRef || alert.invoiceRef}</div>}
+                                          {alert.detail && <div style={{ marginTop: "2px", color: "#475569" }}>{alert.detail}</div>}
+                                          <ProactiveFinancialImpactNote alert={alert} />
+                                        </div>
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "sheet_bridge_retainer_edit" && (() => {
+                                      const md = alert.metadata || {};
+                                      const clientNm = md.endClientName || alert.endClientName || "";
+                                      const jNm = md.jobName || alert.jobName || "";
+                                      const pCode = md.projectCode || alert.projectCode || "";
+                                      const cName = alert.clientName || selectedClient?.clientName || "";
+                                      const cInfo = getClientInfoForAlert(alert, cName);
+                                      const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+                                      const split = md.mixedRetainerSplit || alert.mixedRetainerSplit;
+                                      return (
+                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
+                                            Admin only · Google Sheet edit
+                                          </div>
+                                          {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
+                                          {jNm && <div><strong>Job:</strong> {jNm}{pCode ? ` [${pCode}]` : ""}</div>}
+                                          {(md.invoiceRef || alert.invoiceRef) && <div><strong>Invoice:</strong> {md.invoiceRef || alert.invoiceRef}</div>}
+                                          {alert.detail && <div style={{ marginTop: "2px", color: "#475569" }}>{alert.detail}</div>}
+                                          {split?.isMixedRetainerInvoice && (
+                                            <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
+                                              <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                                Invoice line breakdown
+                                              </div>
+                                              <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                                {(split.retainerLines || []).map((ln, idx) => (
+                                                  <div key={`b-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
+                                                    <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                                    <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                                  </div>
+                                                ))}
+                                                {(split.extraLines || []).map((ln, idx) => (
+                                                  <div key={`b-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
+                                                    <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                                    <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          )}
+                                          {(md.primaryJobInvoiceId || alert.primaryJobInvoiceId) && (
+                                            <ProactiveJobQuickActions
+                                              alert={alert}
+                                              clientName={cName}
+                                              clientId={tClientId}
+                                              sessionId={sessionId}
+                                              isAdmin={isAdmin}
+                                              user={currentUser}
+                                              onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
+                                              onUpdated={(a, data) => applyQuickAdjustProactivePatch(a, data)}
+                                            />
                                           )}
                                         </div>
                                       );
@@ -4711,6 +4962,9 @@ export default function AlertSelectionView({
                                       <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
+                                        {(m.jobType || alert.jobType || m.isRetainer !== undefined || alert.isRetainer !== undefined) && (
+                                          <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
+                                        )}
                                         {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>{isCnDeleted ? "Credit note number:" : "Invoice ref:"}</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
                                         {(m.amount || alert.amount) && <div><strong>Amount:</strong> {formatSignedGbp(m.amount || alert.amount, { useCommas: false })}</div>}
                                         {(m.sentDate || alert.sentDate) && <div><strong>{isCnDeleted ? "Issue date:" : "Sent date:"}</strong> {m.sentDate || alert.sentDate}</div>}
@@ -4719,6 +4973,7 @@ export default function AlertSelectionView({
                                             ? `Credit note reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`
                                             : `Invoice reference appears in Pulse confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`}
                                         </div>
+                                        <ProactiveFinancialImpactNote alert={alert} />
                                       </div>
                                       );
                                     })()}
@@ -4736,6 +4991,7 @@ export default function AlertSelectionView({
                                         <div style={{ marginTop: "4px", color: "#c62828" }}>
                                           Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in {acctLabelExp}).
                                         </div>
+                                        <ProactiveFinancialImpactNote alert={alert} />
                                       </div>
                                       );
                                     })()}
@@ -5355,7 +5611,8 @@ export default function AlertSelectionView({
                                           sessionId={sessionId}
                                           isReadOnly={Boolean(currentUser?.isReadOnly)}
                                           refreshTaskCount={refreshTaskCount}
-                                          onSnoozed={() => handleProactiveAlertSnoozed(alert)}
+                                          exitState={exitState}
+                                          onSnoozed={(_a, data, preset) => handleProactiveAlertSnoozed(alert, data, preset)}
                                           onCustomTask={() => handleOpenSnoozeModal(alert, true)}
                                           buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
                                         />
@@ -5368,16 +5625,16 @@ export default function AlertSelectionView({
                                             ...styles.buttonSecondary,
                                             fontSize: "12px",
                                             padding: "4px 12px",
-                                            ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                            ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
                                         >
-                                          {isExiting ? "✓ Acknowledged" : "✓ Acknowledge"}
+                                          {exitState?.kind === "acknowledged" ? "✓ Acknowledged" : "✓ Acknowledge"}
                                         </button>
                                       </div>
                                     </div>
                                   </div>
-                                </div>
-                              </div>
+                                )}
+                              </AnimatedAlertExitWrapper>
                             );
                           })}
                         </div>
@@ -5772,9 +6029,10 @@ export default function AlertSelectionView({
                   .then((data) => {
                     if (!data?.success) return;
                     if (data.resolved) {
-                      removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex);
-                      toast.success(data.message || "Alert automatically cleared after saving job changes.", {
-                        id: "alert-revalidated",
+                      removeResolvedProactiveAlert(srcAlert.alertKey, srcAlert.rowIndex, {
+                        kind: "actioned",
+                        label: "Resolved",
+                        toastMessage: data.message || "Alert automatically cleared after saving job changes.",
                       });
                     } else if (data.updatedAlert) {
                       setProactiveAlerts((prev) =>
@@ -5807,11 +6065,17 @@ export default function AlertSelectionView({
               if (cacheKey) invalidateCachedClientData?.(cacheKey);
             }
           }}
-          onSaved={({ target, blocks, cellTotal, isAlertedEntry, updatedBlock }) => {
+          onSaved={({ target, blocks, cellTotal, isAlertedEntry, updatedBlock, resolvedAlert, resolutionMessage }) => {
             if (!target) return;
             const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
             const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
             if (cacheKey) invalidateCachedClientData?.(cacheKey);
+            if (resolvedAlert === true) {
+              resolveOutgoingsAlerts(target, {
+                resolution: resolutionMessage || "Updated expense details",
+              });
+              return;
+            }
             const srcAlert = target.sourceProactiveAlert || target.sourceAlert;
             if (srcAlert?.alertType === "stale_unrecon_gap" && Array.isArray(blocks)) {
               const realReceivedTotal = Math.round(
@@ -5853,6 +6117,7 @@ export default function AlertSelectionView({
             }
           }}
           onDeleted={handleOutgoingsDeleted}
+          onMoved={handleOutgoingsMoved}
           isAdmin={isAdmin}
         />
       )}

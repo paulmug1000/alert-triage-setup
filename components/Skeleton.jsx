@@ -617,17 +617,28 @@ export function MonthViewSkeleton() {
 /**
  * Composite Skeleton for the Cashflow Forecast View.
  */
-export function CashflowSkeleton({ showKpis = true } = {}) {
+export function CashflowSkeleton({ showKpis = true, embedded = false, hideActionBar = false } = {}) {
   return (
-    <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
+    <div
+      data-pulse-skeleton="true"
+      style={{
+        width: "100%",
+        maxWidth: embedded ? "100%" : "1440px",
+        margin: "0 auto",
+        padding: embedded ? "0 0 3rem" : "0 12px 3rem",
+        boxSizing: "border-box",
+      }}
+    >
       {/* Top Action Bar */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", padding: "0 4px" }}>
-        <Skeleton width="180px" height="24px" />
-        <div style={{ display: "flex", gap: "8px" }}>
-          <Skeleton width="34px" height="34px" circle={true} />
-          <Skeleton width="34px" height="34px" circle={true} />
+      {!hideActionBar && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", padding: "0 4px" }}>
+          <Skeleton width="180px" height="24px" />
+          <div style={{ display: "flex", gap: "8px" }}>
+            <Skeleton width="34px" height="34px" circle={true} />
+            <Skeleton width="34px" height="34px" circle={true} />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Top 4 Summary KPI Cards */}
       {showKpis && (
@@ -787,17 +798,28 @@ export function BreakdownViewSkeleton({ isCashflow = false }) {
 /**
  * Composite Skeleton for Portal Data Tables (Jobs, Contractors, Expenses, Salaries, NB to find).
  */
-export function PortalTableSkeleton({ title = "Loading...", columns = 6 }) {
+export function PortalTableSkeleton({ title = "Loading...", columns = 6, embedded = false }) {
   return (
-    <div data-pulse-skeleton="true" style={{ width: "100%", maxWidth: "1440px", margin: "0 auto", padding: "0 12px 3rem" }}>
+    <div
+      data-pulse-skeleton="true"
+      style={{
+        width: "100%",
+        maxWidth: embedded ? "100%" : "1440px",
+        margin: "0 auto",
+        padding: embedded ? "0 0 3rem" : "0 12px 3rem",
+        boxSizing: "border-box",
+      }}
+    >
       {/* Title & Filter Bar */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", padding: "0 4px" }}>
-        <Skeleton width="180px" height="24px" />
-        <div style={{ display: "flex", gap: "8px" }}>
-          <Skeleton width="120px" height="34px" borderRadius="6px" />
-          <Skeleton width="34px" height="34px" circle={true} />
+      {!embedded && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", padding: "0 4px" }}>
+          <Skeleton width="180px" height="24px" />
+          <div style={{ display: "flex", gap: "8px" }}>
+            <Skeleton width="120px" height="34px" borderRadius="6px" />
+            <Skeleton width="34px" height="34px" circle={true} />
+          </div>
         </div>
-      </div>
+      )}
 
       <SkeletonTable rows={8} columns={columns} />
     </div>
@@ -853,6 +875,68 @@ function PmaPageSkeletonShell({ children, style = {} }) {
   );
 }
 
+const PMA_DATA_1400_CONTAINER_STYLE = {
+  width: "100%",
+  maxWidth: "1400px",
+  margin: "0 auto",
+  padding: "20px 16px 110px",
+  boxSizing: "border-box",
+  fontFamily: "var(--font-pulse-sans)",
+};
+
+function PmaDataPageSkeletonShell({ children, variant = "compact1400", style = {} }) {
+  if (variant === "standard") {
+    return (
+      <PmaPageSkeletonShell style={{ padding: "20px 32px 110px", ...style }}>
+        {children}
+      </PmaPageSkeletonShell>
+    );
+  }
+  return (
+    <div
+      data-pulse-skeleton="true"
+      style={{ ...PMA_DATA_1400_CONTAINER_STYLE, ...style }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function PmaDataHeaderCardSkeleton({ title = "", marginBottom = "16px" }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "16px",
+        marginBottom,
+        background: "#ffffff",
+        padding: "16px 20px",
+        borderRadius: "8px",
+        boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+        border: "1px solid #e2e8f0",
+      }}
+    >
+      <div>
+        {title ? (
+          <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b" }}>
+            {title}
+          </h1>
+        ) : (
+          <Skeleton width="150px" height="22px" />
+        )}
+        <Skeleton width="130px" height="14px" style={{ marginTop: "6px", display: "block" }} />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <Skeleton width="84px" height="30px" borderRadius="6px" />
+        <Skeleton width="32px" height="30px" borderRadius="6px" />
+      </div>
+    </div>
+  );
+}
+
 /**
  * Composite Skeleton for the PMA Home Dashboard (HomeView.jsx).
  * Matches HomeView layout:
@@ -863,7 +947,7 @@ function PmaPageSkeletonShell({ children, style = {} }) {
  */
 export function PmaHomeSkeleton() {
   return (
-    <PmaPageSkeletonShell>
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
       {/* Page header */}
       <div style={{ background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)", marginBottom: "20px" }}>
         <h1 style={{ margin: 0, fontSize: "20px", fontWeight: "700", color: "#0F172A" }}>
@@ -1033,11 +1117,17 @@ export function PmaAlertsSkeleton() {
   return (
     <PmaPageSkeletonShell>
       {/* Header */}
-      <div style={{ background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)", marginBottom: "20px" }}>
-        <h1 style={{ fontSize: "20px", fontWeight: "700", color: "#0F172A", margin: "0 0 6px 0" }}>
-          Alerts
-        </h1>
-        <Skeleton width="280px" height="14px" />
+      <div style={{ background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)", marginBottom: "20px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+        <div>
+          <h1 style={{ fontSize: "20px", fontWeight: "700", color: "#0F172A", margin: "0 0 6px 0" }}>
+            Alerts
+          </h1>
+          <Skeleton width="280px" height="14px" />
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <Skeleton width="86px" height="32px" borderRadius="6px" />
+          <Skeleton width="90px" height="32px" borderRadius="6px" />
+        </div>
       </div>
 
       {/* Main alerts card */}
@@ -1077,11 +1167,6 @@ export function PmaAlertsSkeleton() {
             </div>
           ))}
         </div>
-
-        {/* Card footer bar */}
-        <div style={{ marginTop: "20px", paddingTop: "16px", borderTop: "1px solid #f1f5f9", display: "flex", justifyContent: "flex-end" }}>
-          <Skeleton width="130px" height="32px" borderRadius="6px" />
-        </div>
       </div>
     </PmaPageSkeletonShell>
   );
@@ -1108,7 +1193,7 @@ export function EditClientSelectorSkeleton({ count = 6 }) {
       </div>
 
       {/* Client List */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "10px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 240px), 1fr))", gap: "10px" }}>
         {Array.from({ length: count }).map((_, i) => (
           <div
             key={i}
@@ -1140,9 +1225,9 @@ export function EditClientSelectorSkeleton({ count = 6 }) {
  * - Header row matching column structure (Toggle, Status, Notes, Client, Job Name, Type, Revenue, Costs, GP, GP%, Actions)
  * - 8 realistic rows with 0 layout shift
  */
-export function PmaJobsTableSkeleton({ rows = 8 }) {
-  return (
-    <>
+export function PmaJobsTableSkeleton({ rows = 8, standalone = false } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%" }}>
     <div
       className="pma-jobs-desktop-table"
       style={{
@@ -1294,16 +1379,25 @@ export function PmaJobsTableSkeleton({ rows = 8 }) {
         }
       }
     `}</style>
-    </>
+    </div>
+  );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="standard">
+      <PmaDataHeaderCardSkeleton title="Jobs" />
+      {content}
+    </PmaDataPageSkeletonShell>
   );
 }
 
 /**
  * Composite Skeleton for InvoicesView.jsx (byJob subtab).
  */
-export function PmaInvoicesTableSkeleton({ cards = 5 }) {
-  return (
-    <div>
+export function PmaInvoicesTableSkeleton({ cards = 5, standalone = false } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%" }}>
       {/* Description banner silhouette */}
       <div
         style={{
@@ -1382,14 +1476,23 @@ export function PmaInvoicesTableSkeleton({ cards = 5 }) {
       </div>
     </div>
   );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="standard">
+      <PmaDataHeaderCardSkeleton title="Invoices" />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
 }
 
 /**
  * Composite Skeleton for OutgoingsView.jsx.
  */
-export function PmaOutgoingsTableSkeleton({ rows = 8 }) {
-  return (
-    <div>
+export function PmaOutgoingsTableSkeleton({ rows = 8, standalone = false, title = "" } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%" }}>
       {/* Controls Bar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
         <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
@@ -1448,14 +1551,23 @@ export function PmaOutgoingsTableSkeleton({ rows = 8 }) {
       </div>
     </div>
   );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="standard">
+      <PmaDataHeaderCardSkeleton title={title} />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
 }
 
 /**
  * Composite Skeleton for SalariesView.jsx.
  */
-export function PmaSalariesSkeleton() {
-  return (
-    <div style={{ display: "flex", gap: "20px", flexWrap: "wrap", alignItems: "flex-start" }}>
+export function PmaSalariesSkeleton({ standalone = false } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ display: "flex", gap: "20px", flexWrap: "wrap", alignItems: "flex-start", width: "100%" }}>
       {/* Left Column: Employee list */}
       <div
         style={{
@@ -1555,6 +1667,15 @@ export function PmaSalariesSkeleton() {
       </div>
     </div>
   );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="compact1400">
+      <PmaDataHeaderCardSkeleton title="Salaries & dividends" />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
 }
 
 /**
@@ -1593,9 +1714,9 @@ export function PmaRetainersTableSkeleton({ rows = 6 }) {
 /**
  * Composite Skeleton for ExpensesView.jsx.
  */
-export function PmaExpensesTableSkeleton({ rows = 8 }) {
-  return (
-    <div>
+export function PmaExpensesTableSkeleton({ rows = 8, standalone = false, title = "Expenses" } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%" }}>
       {/* Filter Bar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
         <div style={{ display: "flex", gap: "10px" }}>
@@ -1627,6 +1748,15 @@ export function PmaExpensesTableSkeleton({ rows = 8 }) {
         ))}
       </div>
     </div>
+  );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="compact1400">
+      <PmaDataHeaderCardSkeleton title={title} />
+      {content}
+    </PmaDataPageSkeletonShell>
   );
 }
 
@@ -1687,7 +1817,7 @@ export function PmaTasksSkeleton({ cards = 5, standalone = false }) {
   if (!standalone) return list;
 
   return (
-    <PmaPageSkeletonShell>
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
       <div style={{ marginBottom: "20px", background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" }}>
         <Skeleton width="110px" height="24px" style={{ marginBottom: "6px" }} />
         <Skeleton width="250px" height="14px" />
@@ -1746,7 +1876,7 @@ export function PmaSetupOverviewSkeleton({ rows = 6, standalone = false }) {
   if (!standalone) return table;
 
   return (
-    <PmaPageSkeletonShell>
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
       <div style={{ marginBottom: "20px", background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" }}>
         <Skeleton width="160px" height="24px" style={{ marginBottom: "6px" }} />
         <Skeleton width="280px" height="14px" />
@@ -1815,7 +1945,7 @@ export function PmaSetupDetailSkeleton() {
  */
 export function PmaIntegrationsSkeleton() {
   return (
-    <PmaPageSkeletonShell>
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
       {/* Top Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", flexWrap: "wrap", gap: "12px", background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" }}>
         <Skeleton width="240px" height="24px" />
@@ -1944,7 +2074,7 @@ export function PmaActivitySkeleton({ standalone = true }) {
   if (!standalone) return timelineCard;
 
   return (
-    <PmaPageSkeletonShell>
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
       {/* Header */}
       <div style={{ marginBottom: "20px", background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" }}>
         <Skeleton width="180px" height="24px" style={{ marginBottom: "6px" }} />
@@ -1971,10 +2101,10 @@ export function PmaActivitySkeleton({ standalone = true }) {
  * - 3 Top configuration cards (Target settings, Direct costs % settings, Forecast summary card)
  * - Main 15-column table (Metric / Calculation Step, 12 month columns, Total FY, Average)
  */
-export function PmaNBToFindSkeleton() {
+export function PmaNBToFindSkeleton({ standalone = false } = {}) {
   const monthLabels = ["Oct 26", "Nov 26", "Dec 26", "Jan 27", "Feb 27", "Mar 27", "Apr 27", "May 27", "Jun 27", "Jul 27", "Aug 27", "Sep 27"];
-  return (
-    <div style={{ marginTop: "8px" }}>
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%", marginTop: standalone ? 0 : "8px" }}>
       {/* 3 Top Configuration Cards */}
       <div
         style={{
@@ -2125,23 +2255,31 @@ export function PmaNBToFindSkeleton() {
       </div>
     </div>
   );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="compact1400">
+      <PmaDataHeaderCardSkeleton title="New business to find" />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
 }
 
 /**
  * Composite Skeleton for VATView.jsx.
  */
-export function PmaVatSkeleton() {
-  const monthLabels = ["Apr 26", "May 26", "Jun 26", "Jul 26", "Aug 26", "Sep 26", "Oct 26", "Nov 26", "Dec 26", "Jan 27", "Feb 27", "Mar 27"];
-  return (
-    <div style={{ marginTop: "8px" }}>
+export function PmaVatSkeleton({ standalone = false } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%", marginTop: standalone ? 0 : "8px" }}>
       {/* Settings summary strip */}
       <div
         style={{
           background: "#ffffff",
-          border: "1px solid #cbd5e1",
+          border: "1px solid #e2e8f0",
           borderRadius: "8px",
           padding: "12px 18px",
-          marginBottom: "18px",
+          marginBottom: "16px",
           display: "flex",
           gap: "24px",
           flexWrap: "wrap",
@@ -2158,47 +2296,54 @@ export function PmaVatSkeleton() {
           key={secIdx}
           style={{
             background: "#ffffff",
-            borderRadius: "8px",
-            border: "1px solid #cbd5e1",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
+            borderRadius: "10px",
+            border: "1px solid #e2e8f0",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
             overflow: "hidden",
-            marginBottom: "20px",
+            marginBottom: "18px",
           }}
         >
-          <div style={{ padding: "12px 16px", background: "#f8fafc", borderBottom: "1px solid #cbd5e1", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ padding: "10px 16px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <Skeleton width="210px" height="15px" />
             <Skeleton width="70px" height="12px" />
           </div>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+            <table style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "12px" }}>
+              <colgroup>
+                <col style={{ width: "20%" }} />
+                {Array.from({ length: 12 }).map((_, i) => (
+                  <col key={i} style={{ width: "6%" }} />
+                ))}
+                <col style={{ width: "8%" }} />
+              </colgroup>
               <thead>
-                <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
-                  <th style={{ padding: "10px 14px", textAlign: "left", width: "240px" }}>
-                    <Skeleton width="90px" height="13px" />
+                <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
+                  <th style={{ padding: "10px 12px", textAlign: "left" }}>
+                    <Skeleton width="42%" height="13px" />
                   </th>
-                  {monthLabels.map((_, i) => (
-                    <th key={i} style={{ padding: "10px 10px", width: "80px", textAlign: "right" }}>
-                      <Skeleton width="46px" height="13px" style={{ marginLeft: "auto" }} />
+                  {Array.from({ length: 12 }).map((_, i) => (
+                    <th key={i} style={{ padding: "10px 6px", textAlign: "right" }}>
+                      <Skeleton width="68%" height="13px" style={{ marginLeft: "auto" }} />
                     </th>
                   ))}
-                  <th style={{ padding: "10px 14px", width: "95px", textAlign: "right" }}>
-                    <Skeleton width="60px" height="13px" style={{ marginLeft: "auto" }} />
+                  <th style={{ padding: "10px 12px", textAlign: "right" }}>
+                    <Skeleton width="72%" height="13px" style={{ marginLeft: "auto" }} />
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {Array.from({ length: 6 }).map((_, rIdx) => (
                   <tr key={rIdx} style={{ borderBottom: rIdx === 5 ? "none" : "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "11px 14px" }}>
-                      <Skeleton width={rIdx >= 4 ? "140px" : "185px"} height="13px" />
+                    <td style={{ padding: "10px 12px" }}>
+                      <Skeleton width={rIdx >= 4 ? "62%" : "82%"} height="13px" />
                     </td>
-                    {monthLabels.map((_, cIdx) => (
-                      <td key={cIdx} style={{ padding: "11px 10px", textAlign: "right" }}>
-                        <Skeleton width="50px" height="13px" style={{ marginLeft: "auto" }} />
+                    {Array.from({ length: 12 }).map((_, cIdx) => (
+                      <td key={cIdx} style={{ padding: "10px 6px", textAlign: "right" }}>
+                        <Skeleton width="75%" height="13px" style={{ marginLeft: "auto" }} />
                       </td>
                     ))}
-                    <td style={{ padding: "11px 14px", textAlign: "right" }}>
-                      <Skeleton width="58px" height="13px" style={{ marginLeft: "auto" }} />
+                    <td style={{ padding: "10px 12px", textAlign: "right" }}>
+                      <Skeleton width="75%" height="13px" style={{ marginLeft: "auto" }} />
                     </td>
                   </tr>
                 ))}
@@ -2208,6 +2353,94 @@ export function PmaVatSkeleton() {
         </div>
       ))}
     </div>
+  );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="compact1400">
+      <PmaDataHeaderCardSkeleton title="Taxes" />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
+}
+
+/**
+ * Composite Skeleton for PMA BudgetView.jsx and Year0EditView.jsx.
+ */
+export function PmaBudgetSkeleton({ standalone = false, title = "Budget", paddingBottom = "110px" } = {}) {
+  const content = (
+    <div data-pulse-skeleton="true" style={{ width: "100%" }}>
+      <SkeletonTable rows={12} columns={7} colWidths={["24%", "12%", "12%", "12%", "13%", "13%", "14%"]} />
+    </div>
+  );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant="standard" style={{ padding: `20px 32px ${paddingBottom}` }}>
+      <PmaDataHeaderCardSkeleton title={title} marginBottom="20px" />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
+}
+
+/**
+ * Composite Skeleton for PMA CashView.jsx and CashEditView.jsx.
+ */
+export function PmaCashSkeleton({ standalone = false, showKpis = true, containerVariant = "compact1400", title = "Cashflow forecast" } = {}) {
+  const content = (
+    <CashflowSkeleton showKpis={showKpis} embedded hideActionBar />
+  );
+
+  if (!standalone) return content;
+
+  return (
+    <PmaDataPageSkeletonShell variant={containerVariant}>
+      <PmaDataHeaderCardSkeleton
+        title={title}
+        marginBottom={containerVariant === "standard" ? "20px" : "16px"}
+      />
+      {content}
+    </PmaDataPageSkeletonShell>
+  );
+}
+
+/**
+ * Composite Skeleton for PMA ViewsScreen.jsx.
+ */
+export function PmaViewsSkeleton() {
+  return (
+    <PmaPageSkeletonShell style={{ padding: "20px 32px 60px" }}>
+      <PmaDataHeaderCardSkeleton marginBottom="20px" />
+      <div
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          border: "1px solid #e2e8f0",
+          boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
+          overflow: "hidden",
+        }}
+      >
+        <div className="pma-views-content-inner" style={{ padding: "20px 48px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "18px" }}>
+            <Skeleton width="200px" height="24px" />
+            <div style={{ display: "flex", gap: "8px" }}>
+              <Skeleton width="34px" height="34px" circle={true} />
+              <Skeleton width="34px" height="34px" circle={true} />
+            </div>
+          </div>
+          <SkeletonCard padding="20px 24px" style={{ marginBottom: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "16px" }}>
+              <Skeleton width="180px" height="14px" />
+              <Skeleton width="140px" height="14px" />
+            </div>
+            <Skeleton width="100%" height="260px" borderRadius="6px" />
+          </SkeletonCard>
+          <SkeletonTable rows={6} columns={5} colWidths={["35%", "15%", "15%", "15%", "20%"]} />
+        </div>
+      </div>
+    </PmaPageSkeletonShell>
   );
 }
 

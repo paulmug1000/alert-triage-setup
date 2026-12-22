@@ -23,7 +23,7 @@ import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
-import { readEntityMetaField } from "./phase12SchemaStatus.js";
+import { checkPhase12Stage2SchemaStatus, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import {
   extractUncappedQuarantinedPlCategories_,
@@ -55,6 +55,8 @@ import {
   checkDirectCostsMismatch_,
   checkPipelineConfirmedOverlap_,
   checkRetainerShrinkBlocked_,
+  checkRetainerScheduleAnomalies_,
+  checkSheetBridgeRetainerEdits_,
   checkUninvoicedNewJobs_,
   checkUninvoicedRevenue_,
   checkDeletedInvoices_,
@@ -766,6 +768,7 @@ export async function preloadClientRelationalProactiveBundle(
     empRows,
     outgRows,
     contrEntryRows,
+    jobCommRows,
   ] = await Promise.all([
     includeJobs
       ? fetchAllPages_(() =>
@@ -826,6 +829,21 @@ export async function preloadClientRelationalProactiveBundle(
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+    includeJobs
+      ? (async () => {
+        try {
+          return await fetchAllPages_(() =>
+            supabase
+              .from("pulse_job_commissions")
+              .select("id, job_id, retainer_series_id, calc_basis, rate_pct, payee_display_name")
+              .eq("client_id", ctx.clientId)
+              .order("id", { ascending: true })
+          );
+        } catch {
+          return [];
+        }
+      })()
+      : Promise.resolve([]),
   ]);
 
   // Wave 3 (5 queries): rollups, statements, accounting invoices, P&L & KeyInfo
@@ -852,16 +870,22 @@ export async function preloadClientRelationalProactiveBundle(
         .in("row_index", [1, 2])
       : Promise.resolve({ data: [], error: null }),
     includeInvoices
-      ? fetchAllPages_(() =>
-        supabase
-          .from("accounting_invoices")
-          .select("id, external_id, sort_order, sheet_row_num, record_kind, invoice_type, contact_name, description, invoice_number, reference, amount_due, amount_paid, issue_date, due_date, status, sent_to_contact, fully_paid_date, total, sub_total, tax_total, currency_code, currency_rate, recharged_amount, line_items, raw_row")
-          .eq("client_id", ctx.clientId)
-          .eq("record_kind", "invoice")
-          .order("sort_order", { ascending: true, nullsFirst: false })
-          .order("sheet_row_num", { ascending: true })
-          .order("id", { ascending: true })
-      )
+      ? (async () => {
+        const p12Status = await checkPhase12Stage2SchemaStatus({ supabase }).catch(() => ({ creditNoteMetaReady: false }));
+        const acctInvSelectCols = p12Status?.creditNoteMetaReady
+          ? "id, external_id, sort_order, sheet_row_num, record_kind, invoice_type, contact_name, description, invoice_number, reference, amount_due, amount_paid, issue_date, due_date, status, sent_to_contact, fully_paid_date, total, sub_total, tax_total, currency_code, currency_rate, recharged_amount, line_items, credit_note_meta, raw_row"
+          : "id, external_id, sort_order, sheet_row_num, record_kind, invoice_type, contact_name, description, invoice_number, reference, amount_due, amount_paid, issue_date, due_date, status, sent_to_contact, fully_paid_date, total, sub_total, tax_total, currency_code, currency_rate, recharged_amount, line_items, raw_row";
+        return fetchAllPages_(() =>
+          supabase
+            .from("accounting_invoices")
+            .select(acctInvSelectCols)
+            .eq("client_id", ctx.clientId)
+            .eq("record_kind", "invoice")
+            .order("sort_order", { ascending: true, nullsFirst: false })
+            .order("sheet_row_num", { ascending: true })
+            .order("id", { ascending: true })
+        );
+      })()
       : Promise.resolve([]),
     includePl
       ? fetchAllPages_(() =>
@@ -1128,6 +1152,20 @@ export async function preloadClientRelationalProactiveBundle(
     ? buildOrderedPlFromAppColA_(plLinesRows || [])
     : [];
 
+  const commissionsByJobId = new Map();
+  const commissionsBySeriesId = new Map();
+  for (const c of Array.isArray(jobCommRows) ? jobCommRows : []) {
+    if (!c) continue;
+    if (c.job_id) {
+      if (!commissionsByJobId.has(c.job_id)) commissionsByJobId.set(c.job_id, []);
+      commissionsByJobId.get(c.job_id).push(c);
+    }
+    if (c.retainer_series_id) {
+      if (!commissionsBySeriesId.has(c.retainer_series_id)) commissionsBySeriesId.set(c.retainer_series_id, []);
+      commissionsBySeriesId.get(c.retainer_series_id).push(c);
+    }
+  }
+
   const bundleObj = {
     clientId: ctx.clientId,
     clientName: ctx.clientName,
@@ -1147,6 +1185,8 @@ export async function preloadClientRelationalProactiveBundle(
     expensesByJobId,
     retainerPeriodsByJobId,
     seriesById,
+    commissionsByJobId,
+    commissionsBySeriesId,
     bridgeByTab,
     employees,
     outgoingItems,
@@ -1660,6 +1700,8 @@ export async function runRelationalProactiveChecksForClient(
     dirMismatchAlerts,
     overlapAlerts,
     shrinkAlerts,
+    retainerSchedAlerts,
+    bridgeRetainerEditAlerts,
     uninvoicedNewAlerts,
     uninvoicedRevAlerts,
     deletedInvAlerts,
@@ -1693,6 +1735,8 @@ export async function runRelationalProactiveChecksForClient(
     checkDirectCostsMismatch_(clientName, clientSheetId, sharedData),
     checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData),
     checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData),
+    checkRetainerScheduleAnomalies_(clientName, masterSheetId, sharedData),
+    checkSheetBridgeRetainerEdits_(clientName, masterSheetId, sharedData),
     checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData),
     checkUninvoicedRevenue_(clientName, clientSheetId, sharedData),
     hasInvoice ? checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
@@ -1736,6 +1780,8 @@ export async function runRelationalProactiveChecksForClient(
     ...dirMismatchAlerts,
     ...overlapAlerts,
     ...shrinkAlerts,
+    ...retainerSchedAlerts,
+    ...bridgeRetainerEditAlerts,
     ...uninvoicedNewAlerts,
     ...uninvoicedRevAlerts,
     ...deletedInvAlerts,
@@ -1931,6 +1977,8 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkDirectCostsMismatch_(clientName, clientSheetId, sharedData),
     checkPipelineConfirmedOverlap_(clientName, clientSheetId, sharedData),
     checkRetainerShrinkBlocked_(clientName, masterSheetId, sharedData),
+    checkRetainerScheduleAnomalies_(clientName, masterSheetId, sharedData),
+    checkSheetBridgeRetainerEdits_(clientName, masterSheetId, sharedData),
     checkUninvoicedNewJobs_(clientName, clientSheetId, sharedData),
     checkUninvoicedRevenue_(clientName, clientSheetId, sharedData),
     hasInvoice ? checkDeletedInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),

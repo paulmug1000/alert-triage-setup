@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
-import { CashflowSkeleton } from "./Skeleton";
+import { PmaCashSkeleton } from "./Skeleton";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
@@ -1650,7 +1650,7 @@ export default function CashEditView({
 
       {/* ── LOADING / ERROR STATES ─────────────────────────────────────────────── */}
       {(loading || (!cashData && !error)) && !cashData && (
-        <CashflowSkeleton />
+        <PmaCashSkeleton showKpis={false} />
       )}
 
       {error && !cashData && (

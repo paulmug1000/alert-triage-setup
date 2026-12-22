@@ -117,11 +117,11 @@ export default function ToolsView({
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       const sub = p.get("subview");
-      if (sub && ["overview", "payroll", "time", "cash", "cashflow_recon", "push_outgoings", "revenue_check", "reporting"].includes(sub)) {
+      if (sub && ["overview", "payroll", "time", "cash", "cashflow_recon", "push_outgoings", "revenue_check", "cross_check", "reporting"].includes(sub)) {
         if ((sub === "reporting" || sub === "time") && !isAdmin) {
           return "overview";
         }
-        return sub;
+        return sub === "cross_check" ? "revenue_check" : sub;
       }
     }
     return "overview";
@@ -1881,7 +1881,7 @@ export default function ToolsView({
           ["cash", "Cash balances"],
           ["cashflow_recon", "Cashflow recon"],
           ["push_outgoings", "Push outgoings"],
-          ["revenue_check", "Revenue check"],
+          ["revenue_check", "Cross check"],
           ...(isAdmin ? [["reporting", "Reporting"]] : [])
         ].map(([key, label]) => {
           const clientQuery = managedClient?.clientName ? `&client=${encodeURIComponent(managedClient.clientName)}` : "";
@@ -2404,7 +2404,7 @@ export default function ToolsView({
                                 <button onClick={() => { setEomRevenueCheckClient(c.clientName); setEomSubView("revenue_check"); }}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Revenue check →
+                                  Cross check →
                                 </button>
                               )}
                               {t.linkedFunction === "alert_check" && (
@@ -2565,7 +2565,7 @@ export default function ToolsView({
                           <option value="alert_check">Alert Check (InvComp/DirComp/CRMComp)</option>
                           <option value="push_outgoings">Push Outgoings</option>
                           <option value="cashflow_recon">Cashflow Recon</option>
-                          <option value="revenue_check">Revenue Check</option>
+                          <option value="revenue_check">Cross check</option>
                         </select>
                         <label style={{ fontSize: "12px", color: "#666", display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" }}>
                           <input type="checkbox" checked={eomTemplateDraft.active} onChange={e => setEomTemplateDraft(d => ({ ...d, active: e.target.checked }))} />
@@ -2609,7 +2609,7 @@ export default function ToolsView({
                           {!tpl.active && <span style={{ marginLeft: "6px", fontSize: "10px", color: "#b45309" }}>(inactive)</span>}
                           {tpl.linkedFunction && (
                             <span style={{ marginLeft: "6px", fontSize: "10px", color: "#0066cc" }}>
-                              (linked: {({ salaries: "salaries", cash_balance: "cash balance", mark_actual: "mark actual", mark_nb_exclude: "exclude new business to find", create_backup: "create backup", alert_check: "alert check", time_import: "time import", push_outgoings: "push outgoings", cashflow_recon: "cashflow recon", revenue_check: "revenue check" }[tpl.linkedFunction]) || tpl.linkedFunction})
+                              (linked: {({ salaries: "salaries", cash_balance: "cash balance", mark_actual: "mark actual", mark_nb_exclude: "exclude new business to find", create_backup: "create backup", alert_check: "alert check", time_import: "time import", push_outgoings: "push outgoings", cashflow_recon: "cashflow recon", revenue_check: "cross check" }[tpl.linkedFunction]) || tpl.linkedFunction})
                             </span>
                           )}
                         </div>
@@ -2653,7 +2653,7 @@ export default function ToolsView({
                       <option value="alert_check">Alert Check (InvComp/DirComp/CRMComp)</option>
                       <option value="push_outgoings">Push Outgoings</option>
                       <option value="cashflow_recon">Cashflow Recon</option>
-                      <option value="revenue_check">Revenue Check</option>
+                      <option value="revenue_check">Cross check</option>
                     </select>
                   </div>
                   {eomNewTplLinkedFunction === "alert_check" && (
@@ -3234,7 +3234,7 @@ export default function ToolsView({
                         <button onClick={() => { setEomRevenueCheckClient(eomDetailClient); setEomSubView("revenue_check"); }}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Revenue check →
+                          Cross check →
                         </button>
                       )}
                       {t.linkedFunction === "alert_check" && (
@@ -4992,6 +4992,32 @@ export default function ToolsView({
           initialClient={eomRevenueCheckClient}
           onClearInitialClient={() => setEomRevenueCheckClient("")}
           onTaskMarkedDone={handleRevenueCheckTaskDone}
+          onTaskStatusChange={(cName, taskId, status) => handleEomStatusChange(taskId, status, cName)}
+          onOpenPayrollImport={() => setEomSubView("payroll")}
+          onOpenPushOutgoings={(cName) => { setEomPushOutgoingsClient(cName); setEomSubView("push_outgoings"); }}
+          onOpenSetup={(cName) => {
+            if (typeof window !== "undefined") {
+              window.location.href = `/pma?nav=setup${cName ? `&manage=${encodeURIComponent(cName)}` : ""}`;
+            }
+          }}
+          onMarkMonthActual={async (cName) => {
+            const client = (allOutgoingsClients || []).find((c) => c.clientName === cName);
+            if (!client) throw new Error("Client not found.");
+            const resp = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "eom_mark_month_actual",
+                ...(client.clientId ? { clientId: client.clientId } : {}),
+                clientName: cName,
+                workMonthKey: eomMonthKey,
+              }),
+            });
+            const d = await resp.json().catch(() => ({}));
+            if (!resp.ok || !d.success) {
+              throw new Error(d?.error || "Failed to mark month as actual.");
+            }
+          }}
           eomAllTasks={eomAllTasks}
           eomStatusOverrides={eomStatusOverrides}
           styles={styles}

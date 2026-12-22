@@ -2,14 +2,18 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useAlertExitMap } from "../../hooks/useAlertExitMap";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
+import AnimatedAlertExitWrapper from "./AnimatedAlertExitWrapper";
+import { collectAlertExitKeys, getAlertExitState } from "../../utils/alertExitAnimation";
 import {
   stripRowInfo,
   sanitizeSpreadsheetTerms,
   parseRetroactiveOutgoingsDetail,
   formatAlertNoteDate,
   computeSnoozePresetIso,
+  recordRecentCustomSnooze,
   ALERT_PRIORITY_META,
 } from "../../utils/helpers";
 import { toast, dismissToast } from "../../utils/toastManager";
@@ -23,6 +27,7 @@ export default function SnoozedAlertsTabView({
   user = null,
   onSwitchToActiveAlerts,
   refreshKey = 0,
+  lastUpdatedSnooze = null,
 }) {
   const isReadOnly = Boolean(user?.isReadOnly);
   const {
@@ -65,6 +70,18 @@ export default function SnoozedAlertsTabView({
   const [selectedHashes, setSelectedHashes] = useState(new Set());
   const [unsnoozingHash, setUnsnoozingHash] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
+  const {
+    exitingAlerts,
+    updatedPulseKeys,
+    animateAlertExit,
+    pulseUpdatedAlerts,
+  } = useAlertExitMap();
+
+  useEffect(() => {
+    if (lastUpdatedSnooze?.hash) {
+      pulseUpdatedAlerts(lastUpdatedSnooze.hash);
+    }
+  }, [lastUpdatedSnooze?.hash, lastUpdatedSnooze?.at, pulseUpdatedAlerts]);
 
   const [showBulkDateModal, setShowBulkDateModal] = useState(false);
   const [bulkSnoozeDate, setBulkSnoozeDate] = useState(() => computeSnoozePresetIso("1_week").slice(0, 10));
@@ -241,6 +258,10 @@ export default function SnoozedAlertsTabView({
         throw new Error(data?.error || "Failed to unsnooze alert.");
       }
 
+      await animateAlertExit(item, {
+        kind: "unsnoozed",
+        label: "Returned to alerts",
+      });
       setItems((prev) => prev.filter((x) => x.fingerprintHash !== item.fingerprintHash));
       setSelectedHashes((prev) => {
         if (!prev.has(item.fingerprintHash)) return prev;
@@ -283,6 +304,11 @@ export default function SnoozedAlertsTabView({
       }
 
       const removedSet = new Set(hashes);
+      const selectedItems = items.filter((x) => removedSet.has(x.fingerprintHash));
+      await animateAlertExit(selectedItems.length > 0 ? selectedItems : hashes, {
+        kind: "unsnoozed",
+        label: "Returned to alerts",
+      });
       setItems((prev) => prev.filter((x) => !removedSet.has(x.fingerprintHash)));
       setSelectedHashes(new Set());
       setSnoozedTaskCount?.((prev) => Math.max(0, (prev || 0) - hashes.length));
@@ -342,12 +368,20 @@ export default function SnoozedAlertsTabView({
         }
       }
 
+      recordRecentCustomSnooze(snoozedUntil, {
+        userEmail:
+          user?.email ||
+          (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
+          "",
+      });
+
       setShowBulkDateModal(false);
       setBulkSnoozeNote("");
       setBulkSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setBulkSnoozeTime("07:00");
       setSelectedHashes(new Set());
       await loadSnoozed(true);
+      pulseUpdatedAlerts(hashes);
       refreshTaskCount?.(true);
       setNotice({
         message: `Updated snooze date for ${hashes.length} alert${hashes.length === 1 ? "" : "s"}.`,
@@ -640,11 +674,13 @@ export default function SnoozedAlertsTabView({
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
             {filteredItems.map((item) => {
               const hash = item.fingerprintHash || item.alertKey;
               const isSelected = Boolean(item.fingerprintHash && selectedHashes.has(item.fingerprintHash));
               const isUnsnoozing = unsnoozingHash === item.fingerprintHash;
+              const exitState = getAlertExitState(exitingAlerts, item, hash);
+              const isPulseUpdated = collectAlertExitKeys(item).some((k) => updatedPulseKeys.has(k));
               const notes = getMergedNotes(item);
               const latestNotes = notes.slice(-2);
               const priorityMeta = item.priorityTier ? ALERT_PRIORITY_META[item.priorityTier] : null;
@@ -660,19 +696,23 @@ export default function SnoozedAlertsTabView({
               const detailText = cleanText(rawDetailText);
 
               return (
-                <div
-                  key={hash}
-                  style={{
-                    border: `1px solid ${item.isDueNow ? "#fca5a5" : isSelected ? "#f59e0b" : "#e2e8f0"}`,
-                    borderLeft: `4px solid ${item.isDueNow ? "#ef4444" : "#f59e0b"}`,
-                    borderRadius: "8px",
-                    padding: "12px 14px",
-                    background: item.isDueNow ? "#fffafa" : "#ffffff",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "8px",
-                  }}
-                >
+                <AnimatedAlertExitWrapper key={hash} exitState={exitState} gapPx={10} pulseHighlight={isPulseUpdated}>
+                  {({ badge, cardExitStyle, cardClassName }) => (
+                    <div
+                      className={cardClassName}
+                      style={{
+                        border: `1px solid ${item.isDueNow ? "#fca5a5" : isSelected ? "#f59e0b" : "#e2e8f0"}`,
+                        borderLeft: `4px solid ${item.isDueNow ? "#ef4444" : "#f59e0b"}`,
+                        borderRadius: "8px",
+                        padding: "12px 14px",
+                        background: item.isDueNow ? "#fffafa" : "#ffffff",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        ...cardExitStyle,
+                      }}
+                    >
+                      {badge}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
                     <div style={{ display: "flex", alignItems: "flex-start", gap: "10px", flex: "1 1 320px", minWidth: 0 }}>
                       {!isReadOnly && item.fingerprintHash && (
@@ -879,7 +919,9 @@ export default function SnoozedAlertsTabView({
                       )}
                     </div>
                   )}
-                </div>
+                    </div>
+                  )}
+                </AnimatedAlertExitWrapper>
               );
             })}
           </div>

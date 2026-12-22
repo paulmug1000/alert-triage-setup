@@ -8,6 +8,12 @@ import {
   formatSeenTimestamp,
   normalizeAlertNotesFromSnapshot,
   getReadableAlertTypeLabel,
+  getAlertSnoozePresets,
+  getRecentCustomSnoozesStorageKey,
+  formatRecentCustomSnoozeLabel,
+  getRecentCustomSnoozes,
+  recordRecentCustomSnooze,
+  MAX_RECENT_CUSTOM_SNOOZES,
 } from "../../utils/helpers.js";
 import { getPmaPageTitle } from "../../utils/pmaPageTitle.js";
 
@@ -381,4 +387,181 @@ test("Cat95.13: Ignored alerts sort newest-first across mixed timestamp formats 
     /a\.status === "superseded"\s*\?\s*["']⚠ Data changed since ignored["']/,
     "IgnoredAlertsView must not replace the ignored timestamp with the superseded notice"
   );
+});
+
+test("Cat95.14: AlertSnoozeMenu Last used custom snooze history keeps last 2 future timestamps per user and prunes expired entries", () => {
+  const createMockStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)); },
+      removeItem: (k) => { map.delete(k); },
+      _map: map,
+    };
+  };
+
+  const storage = createMockStorage();
+  const baseNow = new Date(2026, 11, 22, 9, 0, 0); // 22 Dec 2026 09:00 local
+  const alice = "alice@example.com";
+  const bob = "bob@example.com";
+  const aliceKey = getRecentCustomSnoozesStorageKey(alice);
+
+  assert.equal(MAX_RECENT_CUSTOM_SNOOZES, 2);
+
+  // Records two custom future date/times (newest first)
+  const dt1 = new Date(2026, 11, 24, 14, 30, 0).toISOString();
+  const dt2 = new Date(2026, 11, 27, 9, 15, 0).toISOString();
+  const dt3 = new Date(2027, 0, 4, 9, 0, 0).toISOString();
+
+  recordRecentCustomSnooze(dt1, { userEmail: alice, now: baseNow, storage });
+  const afterTwo = recordRecentCustomSnooze(dt2, { userEmail: alice, now: baseNow, storage });
+  assert.equal(afterTwo.length, 2);
+  assert.equal(afterTwo[0].iso, new Date(Math.floor(Date.parse(dt2) / 60000) * 60000).toISOString());
+  assert.equal(afterTwo[1].iso, new Date(Math.floor(Date.parse(dt1) / 60000) * 60000).toISOString());
+
+  // Re-selecting the 2nd entry deduplicates and promotes it to 1st
+  const promoted = recordRecentCustomSnooze(dt1, { userEmail: alice, now: baseNow, storage });
+  assert.equal(promoted.length, 2);
+  assert.equal(promoted[0].iso, new Date(Math.floor(Date.parse(dt1) / 60000) * 60000).toISOString());
+  assert.equal(promoted[1].iso, new Date(Math.floor(Date.parse(dt2) / 60000) * 60000).toISOString());
+
+  // Adding a 3rd evicts the oldest
+  const afterThree = recordRecentCustomSnooze(dt3, { userEmail: alice, now: baseNow, storage });
+  assert.equal(afterThree.length, 2);
+  assert.equal(afterThree[0].iso, new Date(Math.floor(Date.parse(dt3) / 60000) * 60000).toISOString());
+  assert.equal(afterThree[1].iso, new Date(Math.floor(Date.parse(dt1) / 60000) * 60000).toISOString());
+
+  // Per-user isolation
+  assert.deepEqual(getRecentCustomSnoozes({ userEmail: bob, now: baseNow, storage }), []);
+  recordRecentCustomSnooze(dt2, { userEmail: bob, now: baseNow, storage });
+  assert.equal(getRecentCustomSnoozes({ userEmail: bob, now: baseNow, storage }).length, 1);
+  assert.equal(getRecentCustomSnoozes({ userEmail: alice, now: baseNow, storage }).length, 2);
+
+  // Built-in preset at 07:00 is skipped by default, custom time on preset date is kept, non-preset 07:00 is kept
+  const tomorrowPresetIso = getAlertSnoozePresets(baseNow).find((p) => p.key === "tomorrow").iso;
+  const charlie = "charlie@example.com";
+  recordRecentCustomSnooze(new Date(tomorrowPresetIso).toISOString(), { userEmail: charlie, now: baseNow, storage });
+  assert.deepEqual(getRecentCustomSnoozes({ userEmail: charlie, now: baseNow, storage }), []);
+
+  const tomorrowCustomTime = new Date(2026, 11, 23, 14, 30, 0).toISOString();
+  const nonPresetSevenAm = new Date(2026, 11, 26, 7, 0, 0).toISOString();
+  recordRecentCustomSnooze(tomorrowCustomTime, { userEmail: charlie, now: baseNow, storage });
+  recordRecentCustomSnooze(nonPresetSevenAm, { userEmail: charlie, now: baseNow, storage });
+  assert.equal(getRecentCustomSnoozes({ userEmail: charlie, now: baseNow, storage }).length, 2);
+
+  // skipBuiltInPresets: false promotes even if matching a built-in preset
+  const forcePreset = recordRecentCustomSnooze(new Date(tomorrowPresetIso).toISOString(), {
+    userEmail: charlie,
+    now: baseNow,
+    storage,
+    skipBuiltInPresets: false,
+  });
+  assert.equal(
+    forcePreset[0].iso,
+    new Date(Math.floor(new Date(tomorrowPresetIso).getTime() / 60000) * 60000).toISOString()
+  );
+
+  // Expired entries are dropped immediately and pruned from storage
+  const afterDt1Passed = new Date(2026, 11, 24, 14, 31, 0);
+  const prunedOne = getRecentCustomSnoozes({ userEmail: alice, now: afterDt1Passed, storage });
+  assert.equal(prunedOne.length, 1);
+  assert.equal(prunedOne[0].iso, new Date(Math.floor(Date.parse(dt3) / 60000) * 60000).toISOString());
+  assert.equal(JSON.parse(storage.getItem(aliceKey)).length, 1);
+
+  const afterAllPassed = new Date(2027, 0, 4, 9, 1, 0);
+  assert.deepEqual(getRecentCustomSnoozes({ userEmail: alice, now: afterAllPassed, storage }), []);
+  assert.equal(storage.getItem(aliceKey), null);
+
+  // Label formatting: same year omits year, next year includes year, midnight uses 00:00 (not 24:00)
+  assert.equal(formatRecentCustomSnoozeLabel(new Date(2026, 11, 27, 14, 30, 0).toISOString(), baseNow), "27 Dec, 14:30");
+  assert.equal(formatRecentCustomSnoozeLabel(new Date(2027, 0, 4, 9, 0, 0).toISOString(), baseNow), "4 Jan 2027, 09:00");
+  assert.equal(formatRecentCustomSnoozeLabel(new Date(2026, 11, 27, 0, 0, 0).toISOString(), baseNow), "27 Dec, 00:00");
+
+  // Corrupt / non-array JSON handled safely
+  storage.setItem(getRecentCustomSnoozesStorageKey("corrupt@example.com"), "{bad json");
+  assert.deepEqual(getRecentCustomSnoozes({ userEmail: "corrupt@example.com", now: baseNow, storage }), []);
+  assert.equal(storage.getItem(getRecentCustomSnoozesStorageKey("corrupt@example.com")), null);
+
+  storage.setItem(getRecentCustomSnoozesStorageKey("obj@example.com"), JSON.stringify({ not: "an array" }));
+  assert.deepEqual(getRecentCustomSnoozes({ userEmail: "obj@example.com", now: baseNow, storage }), []);
+  assert.equal(storage.getItem(getRecentCustomSnoozesStorageKey("obj@example.com")), null);
+
+  // Static contract checks across menu & modals
+  const menuSrc = readRel("components/alerts/AlertSnoozeMenu.jsx");
+  assert.ok(menuSrc.includes("getRecentCustomSnoozes("), "AlertSnoozeMenu must read recent custom snoozes");
+  assert.ok(menuSrc.includes("recordRecentCustomSnooze("), "AlertSnoozeMenu must promote re-selected recent custom snoozes");
+  assert.ok(menuSrc.includes("useOptionalAppGlobals("), "AlertSnoozeMenu must read session user via useOptionalAppGlobals");
+  assert.ok(menuSrc.includes("That snooze time has already passed."), "AlertSnoozeMenu must guard expired entries clicked while open");
+
+  const presetsIdx = menuSrc.indexOf("presets.map(");
+  const lastUsedIdx = menuSrc.indexOf("Last used");
+  const customIdx = menuSrc.indexOf(">\n                  Custom\n");
+  assert.ok(presetsIdx > 0 && lastUsedIdx > presetsIdx && customIdx > lastUsedIdx, "Last used section must sit between presets and Custom");
+  assert.equal(/\b(spreadsheet|google sheet|master sheet|client sheet|recon sheet|workbook|importrange)\b/i.test(menuSrc), false);
+  assert.equal(/[\u{1F300}-\u{1FAFF}\u26A0\u2705\u274C]/u.test(menuSrc), false);
+
+  const modalSrc = readRel("components/alerts/SnoozeAlertModal.jsx");
+  assert.ok(modalSrc.includes("recordRecentCustomSnooze("), "SnoozeAlertModal must record custom snoozes");
+
+  const selectionSrc = readRel("components/AlertSelectionView.jsx");
+  assert.equal(
+    (selectionSrc.match(/recordRecentCustomSnooze\(/g) || []).length,
+    3,
+    "AlertSelectionView must record custom snoozes in all 3 bulk create handlers"
+  );
+
+  const snoozedTabSrc = readRel("components/alerts/SnoozedAlertsTabView.jsx");
+  assert.ok(snoozedTabSrc.includes("recordRecentCustomSnooze("), "SnoozedAlertsTabView must record bulk custom snooze date updates");
+});
+
+test("Cat95.15: PMA Alerts places Reload and Refresh in the title bar and removes the View ignored alerts footer and Debug controls", () => {
+  const clientViewSrc = readRel("components/ClientSelectionView.jsx");
+  assert.match(
+    clientViewSrc,
+    /const headerBarStyle = \{[\s\S]*?display:\s*"flex"[\s\S]*?justifyContent:\s*"space-between"/,
+    "ClientSelectionView must define headerBarStyle as a space-between flex bar"
+  );
+  assert.equal(
+    (clientViewSrc.match(/<div style=\{headerBarStyle\}>/g) || []).length,
+    3,
+    "ClientSelectionView must render headerBarStyle across all 3 non-skeleton states"
+  );
+  assert.equal(
+    (clientViewSrc.match(/\{headerActions\}/g) || []).length,
+    3,
+    "ClientSelectionView must render headerActions in all 3 non-skeleton state headers"
+  );
+  assert.ok(clientViewSrc.includes("reloadFromCache(false)"), "ClientSelectionView headerActions must wire Reload to reloadFromCache(false)");
+  assert.match(clientViewSrc, /isAdmin && \(\s*<button[\s\S]*?refreshTriage\(true\)/, "ClientSelectionView headerActions must gate Refresh behind isAdmin");
+  for (const forbidden of [
+    "View ignored alerts",
+    "showDebugPanel",
+    "debugPanel",
+    "cleanup_alert_memory",
+    "rehash_alert_memory",
+    "🔍 Debug",
+    "⚡ Reload",
+  ]) {
+    assert.equal(clientViewSrc.includes(forbidden), false, `ClientSelectionView must not contain "${forbidden}"`);
+  }
+
+  const triageSrc = readRel("pages/triage.jsx");
+  assert.equal(triageSrc.includes("showDebugPanel"), false, "pages/triage.jsx must not destructure showDebugPanel");
+  assert.equal(triageSrc.includes("runDebug"), false, "pages/triage.jsx must not destructure runDebug");
+  assert.equal(
+    triageSrc.includes("loadIgnoredAlerts={loadIgnoredAlerts}"),
+    false,
+    "pages/triage.jsx must not pass unused loadIgnoredAlerts prop to ClientSelectionView"
+  );
+
+  const globalsSrc = readRel("hooks/useAppGlobals.js");
+  assert.equal(globalsSrc.includes("showDebugPanel"), false, "hooks/useAppGlobals.js must not retain showDebugPanel");
+  assert.equal(globalsSrc.includes("runDebug"), false, "hooks/useAppGlobals.js must not retain runDebug");
+
+  const skelSrc = readRel("components/Skeleton.jsx");
+  const alertsSkelStart = skelSrc.indexOf("export function PmaAlertsSkeleton()");
+  const alertsSkelEnd = skelSrc.indexOf("export function ", alertsSkelStart + 1);
+  const alertsSkelSrc = skelSrc.slice(alertsSkelStart, alertsSkelEnd === -1 ? skelSrc.length : alertsSkelEnd);
+  assert.equal(alertsSkelSrc.includes("Card footer bar"), false, "PmaAlertsSkeleton must not render a footer bar");
+  assert.ok(alertsSkelSrc.includes('justifyContent: "space-between"'), "PmaAlertsSkeleton header must align action skeletons to the right");
 });

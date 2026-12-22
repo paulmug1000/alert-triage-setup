@@ -33,7 +33,7 @@ export function useIgnoredAlerts(setAcceptError) {
     }
   };
 
-  const unignoreAlert = async (fingerprintHash) => {
+  const unignoreAlert = async (fingerprintHash, { beforeRemove } = {}) => {
     try {
       setIsUnignoring(fingerprintHash);
       onError("");
@@ -50,13 +50,19 @@ export function useIgnoredAlerts(setAcceptError) {
       const data = await response.json();
       if (!data.success) {
         onError(`Failed to un-ignore alert: ${data.error || "Unknown error"}`);
-        return;
+        return false;
+      }
+
+      if (typeof beforeRemove === "function") {
+        await beforeRemove();
       }
 
       // Remove from local list
       setIgnoredAlerts(prev => prev.filter(a => a.fingerprintHash !== fingerprintHash));
+      return true;
     } catch (err) {
-      setAcceptError(`Error: ${err.message}`);
+      onError(`Error: ${err.message}`);
+      return false;
     } finally {
       setIsUnignoring(null);
     }

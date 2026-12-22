@@ -2798,6 +2798,7 @@ export default async function handler(req, res) {
         endClientName, jobName, projectCode, includeRecharged, newFeeRevenue, newRechargedExpenses,
         newDirectCosts, newStartDate, crmOverride, crmOverrideNote, confirmFormulaOverride,
         retainerPeriodId, periodIndex, rowOffset, periodYm,
+        jobInvoiceId, retainerAmount, extraAmount, extraJobName, extraStartDate, extraEndDate, extraProductLine, copyCommission,
         sessionId, alertKey, fingerprintHash,
       } = req.body || {};
       const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
@@ -2829,6 +2830,14 @@ export default async function handler(req, res) {
         periodIndex,
         rowOffset,
         periodYm,
+        jobInvoiceId,
+        retainerAmount,
+        extraAmount,
+        extraJobName,
+        extraStartDate,
+        extraEndDate,
+        extraProductLine,
+        copyCommission: copyCommission !== undefined ? Boolean(copyCommission) : true,
         isSysAdmin,
         canOverrideCrm,
         userEmail: sessionUser?.email || "user",

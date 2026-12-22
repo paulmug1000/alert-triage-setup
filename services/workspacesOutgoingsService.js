@@ -21,6 +21,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { getSettingsRedisKey } from "./clientSettingsService.js";
 import { redisClient } from "./redisClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import {
   getClientRelationalInputsLookup,
@@ -568,6 +569,44 @@ export async function handleGetOutgoings(req, res, sheets) {
           : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
       const useRelFinReads = isGridRetired || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
+      const loadReconciledYms = async () => {
+        if (!sbCtx?.clientId || !isSupabaseConfigured()) return [];
+        try {
+          const supabase = getSupabaseAdmin();
+          if (!supabase) return [];
+          const { data: reconRows, error } = await supabase
+            .from("bank_recon_periods")
+            .select("month_key, iso_month, is_complete, raw_cr2, completion_value")
+            .eq("client_id", sbCtx.clientId);
+          if (error || !Array.isArray(reconRows)) return [];
+          const ymSet = new Set();
+          for (const r of reconRows) {
+            const rawCr2Val = r?.raw_cr2 && typeof r.raw_cr2 === "object" ? r.raw_cr2.value : r?.raw_cr2;
+            const isRecon = Boolean(
+              r?.is_complete === true ||
+              String(r?.completion_value || "").trim().toUpperCase() === "TRUE" ||
+              rawCr2Val === true ||
+              String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
+            );
+            if (!isRecon) continue;
+            const iso = String(r?.iso_month || "").trim();
+            if (/^\d{4}-\d{2}$/.test(iso)) {
+              ymSet.add(iso);
+              continue;
+            }
+            const tab = String(r?.month_key || "").trim();
+            if (!/^\d{4}$/.test(tab)) continue;
+            const yy = parseInt(tab.slice(0, 2), 10);
+            const mm = tab.slice(2, 4);
+            ymSet.add(`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`);
+          }
+          return Array.from(ymSet).sort();
+        } catch {
+          return [];
+        }
+      };
+      const reconciledYmsPromise = loadReconciledYms();
+
       let headerCells = [];
       let contractorRows = [];
       let extraRows = [];
@@ -829,12 +868,14 @@ export async function handleGetOutgoings(req, res, sheets) {
         cells: makingUpCosCells,
       };
 
+      const reconciledYms = await reconciledYmsPromise;
       return {
         success: true,
         contractors: normalizedContractors,
         contractorCategories,
         extraOutgoingsRows,
         months,
+        reconciledYms,
         directCostsMode,
         contractorsMethod,
         isNotesMode,

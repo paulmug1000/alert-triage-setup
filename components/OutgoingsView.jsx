@@ -644,7 +644,7 @@ export default function OutgoingsView({
               )}
             </PulseNotesProvider>
           ) : (
-            <PortalTableSkeleton title={pageTitle} columns={8} />
+            <PortalTableSkeleton title={pageTitle} columns={8} embedded />
           )
         )}
       </div>

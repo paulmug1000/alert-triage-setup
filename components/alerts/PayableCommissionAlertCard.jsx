@@ -140,7 +140,7 @@ export default function PayableCommissionAlertCard({
         text: `Marked client informed for ${payeeName} (${fmtMoney(commissionAmount)}).`,
       });
       if (typeof onResolved === "function") {
-        setTimeout(() => onResolved(alert), 400);
+        setTimeout(() => onResolved(alert), 180);
       }
     } catch (err) {
       setFeedback({ type: "error", text: err?.message || "Failed to resolve alert." });

@@ -18,6 +18,7 @@ import PlaceInvoiceModal from "./PlaceInvoiceModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import { AlertActionStatusBadge, getAlertExitCardStyle } from "./alerts/AnimatedAlertExitWrapper";
 import MultiLineInvoiceSplitCard from "./alerts/MultiLineInvoiceSplitCard";
 import UnmappedCrmValueMappingCard from "./alerts/UnmappedCrmValueMappingCard";
 import { toast } from "../utils/toastManager";
@@ -26,6 +27,7 @@ import {
   buildAlertRemovalIds,
   getDiscrepancyAlertIdentityKey,
 } from "../utils/alertIdentityKeys";
+import { formatSnoozeFeedback } from "../utils/alertExitAnimation";
 import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
 import { evaluateRetainerDirectCostPlacementPrompt } from "../utils/retainerPlacementPromptHelpers";
 
@@ -55,6 +57,8 @@ export default function TriageAnalysisView({
     isIgnoring, ignoreAlert, sessionId, processedAlerts, setProcessedAlerts,
     allNoActionResolved, resolvedNoActionFlags, handlePostClear,
     navigateAlertByDelta,
+    triageCardExit,
+    animateTriageCardExit,
   } = useTriage();
 
   useEffect(() => {
@@ -277,6 +281,17 @@ export default function TriageAnalysisView({
           ...(targetClientName ? { clientName: targetClientName } : {})
         })
       }).catch(() => { });
+    }
+
+    const resolveToast = description || "Alert actioned";
+    if (typeof animateTriageCardExit === "function") {
+      await animateTriageCardExit({
+        kind: "actioned",
+        label: "Actioned",
+        toastMessage: resolveToast,
+      });
+    } else {
+      toast.success(resolveToast, { id: "alert-action-feedback", duration: 3000 });
     }
 
     const getAlertCategory = (a) => {
@@ -586,9 +601,6 @@ export default function TriageAnalysisView({
 
       setOutgoingsPickerOpen(false);
       setPlacementPrompt(null);
-      toast.success(`Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`, {
-        id: "triage-analysis-feedback",
-      });
       await handleResolveAlertAfterPlacement(alert, `Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`);
     } catch (err) {
       setAcceptError(`Error placing expense: ${err.message}`);
@@ -935,7 +947,22 @@ export default function TriageAnalysisView({
         <p style={styles.subtitle}>{selectedClient?.clientName} - Alert {progress} of {clientAlerts.length}</p>
       </div>
 
-      <div style={styles.card}>
+      <div
+        className="pma-triage-detail-card"
+        style={{
+          ...styles.card,
+          position: "relative",
+          ...getAlertExitCardStyle(triageCardExit),
+          opacity: triageCardExit?.phase === "collapsing" ? 0 : 1,
+          transform: triageCardExit?.phase === "collapsing" ? "translateX(24px) scale(0.985)" : "translateX(0) scale(1)",
+          transition: "background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, opacity 220ms ease, transform 220ms cubic-bezier(0.4, 0, 0.2, 1)",
+          pointerEvents: triageCardExit ? "none" : "auto",
+        }}
+      >
+        <AlertActionStatusBadge
+          exitState={triageCardExit}
+          style={{ position: "absolute", top: "14px", right: "18px", zIndex: 10 }}
+        />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }} title="Back to alerts (Esc)">
@@ -2456,52 +2483,64 @@ export default function TriageAnalysisView({
                                   targetClientId={targetClientId}
                                   targetClientName={selectedClient?.clientName || alert?.clientName || ""}
                                   sessionId={sessionId}
-                                  disabled={isAccepting || isCheckingCell}
+                                  disabled={isAccepting || isCheckingCell || Boolean(triageCardExit)}
                                   onSuccess={(resData) => {
                                     const targetCName = selectedClient?.clientName || alert?.clientName || "";
                                     if (targetCName && typeof invalidateCachedClientData === "function") {
                                       invalidateCachedClientData(targetCName);
                                     }
-                                    toast.success(resData?.message || "CRM mapping saved.", {
-                                      id: "triage-analysis-feedback",
-                                    });
-                                    const alertId = `${alert.sheetName}-${alert.rowNumber}`;
-                                    setProcessedAlerts(new Set([...processedAlerts, alertId]));
-                                    const resolvedFp = alert.fingerprintHash;
-                                    const updatedAlerts = clientAlerts
-                                      .filter((a, i) => {
-                                        if (i === currentClientAlertIndex) return false;
-                                        if (resolvedFp && a.fingerprintHash === resolvedFp) return false;
-                                        return true;
-                                      })
-                                      .map((a) => {
-                                        const isCrmSibling = a?.type === "crm" || a?.sheetName === "CRMComp" || String(a?.flagType || a?.alertType || "").startsWith("crm");
-                                        return isCrmSibling ? { ...a, options: null } : a;
-                                      });
-                                    setClientAlerts(updatedAlerts);
+                                    const commitCrmMapping = () => {
+                                      const alertId = `${alert.sheetName}-${alert.rowNumber}`;
+                                      setProcessedAlerts(new Set([...processedAlerts, alertId]));
+                                      const resolvedFp = alert.fingerprintHash;
+                                      const updatedAlerts = clientAlerts
+                                        .filter((a, i) => {
+                                          if (i === currentClientAlertIndex) return false;
+                                          if (resolvedFp && a.fingerprintHash === resolvedFp) return false;
+                                          return true;
+                                        })
+                                        .map((a) => {
+                                          const isCrmSibling = a?.type === "crm" || a?.sheetName === "CRMComp" || String(a?.flagType || a?.alertType || "").startsWith("crm");
+                                          return isCrmSibling ? { ...a, options: null } : a;
+                                        });
+                                      setClientAlerts(updatedAlerts);
 
-                                    const mappedFlagType = alert.flagType || alert.alertType || "crmConfDashDiscr";
-                                    setClientsWithFlags((prev) =>
-                                      prev.map((c) => {
-                                        if (c.clientName !== targetCName) return c;
-                                        const updatedCounts = { ...(c.alertCounts || {}) };
-                                        const updatedFlags = { ...(c.flags || {}) };
-                                        if (updatedCounts[mappedFlagType] > 0) updatedCounts[mappedFlagType]--;
-                                        if ((updatedCounts[mappedFlagType] || 0) === 0) updatedFlags[mappedFlagType] = false;
-                                        return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-                                      })
-                                    );
+                                      const mappedFlagType = alert.flagType || alert.alertType || "crmConfDashDiscr";
+                                      setClientsWithFlags((prev) =>
+                                        prev.map((c) => {
+                                          if (c.clientName !== targetCName) return c;
+                                          const updatedCounts = { ...(c.alertCounts || {}) };
+                                          const updatedFlags = { ...(c.flags || {}) };
+                                          if (updatedCounts[mappedFlagType] > 0) updatedCounts[mappedFlagType]--;
+                                          if ((updatedCounts[mappedFlagType] || 0) === 0) updatedFlags[mappedFlagType] = false;
+                                          return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+                                        })
+                                      );
 
-                                    if (updatedAlerts.length === 0) {
-                                      if (allNoActionResolved()) {
-                                        handlePostClear([], resolvedNoActionFlags);
+                                      if (updatedAlerts.length === 0) {
+                                        if (allNoActionResolved()) {
+                                          handlePostClear([], resolvedNoActionFlags);
+                                        } else {
+                                          setScreen("alertSelection");
+                                          setCurrentClientAlertIndex(0);
+                                        }
                                       } else {
                                         setScreen("alertSelection");
                                         setCurrentClientAlertIndex(0);
                                       }
+                                    };
+                                    if (typeof animateTriageCardExit === "function") {
+                                      animateTriageCardExit({
+                                        kind: "actioned",
+                                        label: "Mapping saved",
+                                        toastMessage: resData?.message || "CRM mapping saved",
+                                        onComplete: commitCrmMapping,
+                                      });
                                     } else {
-                                      setScreen("alertSelection");
-                                      setCurrentClientAlertIndex(0);
+                                      toast.success(resData?.message || "CRM mapping saved.", {
+                                        id: "alert-action-feedback",
+                                      });
+                                      commitCrmMapping();
                                     }
                                   }}
                                 />
@@ -2796,12 +2835,24 @@ export default function TriageAnalysisView({
                                           },
                                         }),
                                       }).catch(() => { });
-                                      const updatedAlerts = clientAlerts.filter((_, i) => i !== currentClientAlertIndex);
-                                      setClientAlerts(updatedAlerts);
-                                      if (updatedAlerts.length === 0) {
-                                        if (allNoActionResolved()) { handlePostClear([], resolvedNoActionFlags); }
-                                        else { setScreen("alertSelection"); setCurrentClientAlertIndex(0); }
-                                      } else { setScreen("alertSelection"); setCurrentClientAlertIndex(0); }
+                                      const finishReviewed = () => {
+                                        const updatedAlerts = clientAlerts.filter((_, i) => i !== currentClientAlertIndex);
+                                        setClientAlerts(updatedAlerts);
+                                        if (updatedAlerts.length === 0) {
+                                          if (allNoActionResolved()) { handlePostClear([], resolvedNoActionFlags); }
+                                          else { setScreen("alertSelection"); setCurrentClientAlertIndex(0); }
+                                        } else { setScreen("alertSelection"); setCurrentClientAlertIndex(0); }
+                                      };
+                                      if (typeof animateTriageCardExit === "function") {
+                                        animateTriageCardExit({
+                                          kind: "acknowledged",
+                                          label: "Reviewed",
+                                          toastMessage: "Alert marked as reviewed",
+                                          onComplete: finishReviewed,
+                                        });
+                                      } else {
+                                        finishReviewed();
+                                      }
                                     } else {
                                       setActiveOptionIdx(idx);
                                       const rmp = option.revenueMatchPrompt;
@@ -2815,7 +2866,7 @@ export default function TriageAnalysisView({
                                       }
                                     }
                                   }}
-                                  disabled={isAccepting || isCheckingCell}
+                                  disabled={isAccepting || isCheckingCell || Boolean(triageCardExit)}
                                   style={{
                                     marginTop: "14px",
                                     width: "100%",
@@ -3036,20 +3087,35 @@ export default function TriageAnalysisView({
 
         <div style={{ marginTop: "16px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <button className="triage-btn"
+            disabled={Boolean(triageCardExit)}
             onClick={() => {
-              const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
-              setClientAlerts(updatedAlerts);
-              setCurrentClientAlertIndex(0);
-              if (updatedAlerts.length === 0) {
-                if (allNoActionResolved()) { handlePostClear([], resolvedNoActionFlags); }
-                else setScreen("alertSelection");
-              } else { setScreen("alertSelection"); }
+              const finishSkip = () => {
+                const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
+                setClientAlerts(updatedAlerts);
+                setCurrentClientAlertIndex(0);
+                if (updatedAlerts.length === 0) {
+                  if (allNoActionResolved()) { handlePostClear([], resolvedNoActionFlags); }
+                  else setScreen("alertSelection");
+                } else { setScreen("alertSelection"); }
+              };
+              if (typeof animateTriageCardExit === "function") {
+                animateTriageCardExit({
+                  kind: "skipped",
+                  label: "Skipped",
+                  toastMessage: "Alert skipped",
+                  toastType: "info",
+                  onComplete: finishSkip,
+                });
+              } else {
+                finishSkip();
+              }
             }}
             style={{ ...styles.buttonSecondary, color: "#d97706", borderColor: "#d97706" }}
           >
             Skip alert
           </button>
           <button className="triage-btn"
+            disabled={Boolean(triageCardExit)}
             onClick={() => setShowIgnoreModal(true)}
             style={{ ...styles.buttonSecondary, color: "#c62828", borderColor: "#ef9a9a" }}
           >
@@ -3061,6 +3127,8 @@ export default function TriageAnalysisView({
             isInfo={false}
             sessionId={sessionId}
             isReadOnly={Boolean(effectiveUser?.isReadOnly)}
+            disabled={Boolean(triageCardExit)}
+            exitState={triageCardExit}
             refreshTaskCount={refreshTaskCount}
             buttonStyle={{
               ...styles.buttonSecondary,
@@ -3069,33 +3137,49 @@ export default function TriageAnalysisView({
               backgroundColor: "#ffffff",
             }}
             onCustomTask={() => openSnoozeModal(clientAlerts[currentClientAlertIndex], false)}
-            onSnoozed={(snoozedAlert) => {
+            onSnoozed={(snoozedAlert, _data, preset) => {
               const target = snoozedAlert || clientAlerts[currentClientAlertIndex];
               if (!target) return;
-              const uniqueId = getDiscrepancyAlertIdentityKey(target);
-              setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
-              setSnoozedTaskCount?.(prev => prev + 1);
-              const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
-              setClientAlerts(updatedAlerts);
-              const flagType = target.flagType || target.type;
-              setClientsWithFlags(prev => prev.map(c => {
-                if (c.clientName !== selectedClient?.clientName) return c;
-                const updatedCounts = { ...(c.alertCounts || {}) };
-                const updatedFlags = { ...(c.flags || {}) };
-                if (updatedCounts[flagType] > 0) updatedCounts[flagType]--;
-                if ((updatedCounts[flagType] || 0) === 0) updatedFlags[flagType] = false;
-                return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
-              }));
-              if (updatedAlerts.length === 0) {
-                if (allNoActionResolved()) {
-                  handlePostClear([], resolvedNoActionFlags);
+              const snoozeFb = formatSnoozeFeedback({
+                snoozedUntil: preset?.iso,
+                presetLabel: preset?.label,
+              });
+              const finishSnooze = () => {
+                const uniqueId = getDiscrepancyAlertIdentityKey(target);
+                setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
+                setSnoozedTaskCount?.(prev => prev + 1);
+                const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
+                setClientAlerts(updatedAlerts);
+                const flagType = target.flagType || target.type;
+                setClientsWithFlags(prev => prev.map(c => {
+                  if (c.clientName !== selectedClient?.clientName) return c;
+                  const updatedCounts = { ...(c.alertCounts || {}) };
+                  const updatedFlags = { ...(c.flags || {}) };
+                  if (updatedCounts[flagType] > 0) updatedCounts[flagType]--;
+                  if ((updatedCounts[flagType] || 0) === 0) updatedFlags[flagType] = false;
+                  return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+                }));
+                if (updatedAlerts.length === 0) {
+                  if (allNoActionResolved()) {
+                    handlePostClear([], resolvedNoActionFlags);
+                  } else {
+                    setScreen("alertSelection");
+                    setCurrentClientAlertIndex(0);
+                  }
                 } else {
                   setScreen("alertSelection");
                   setCurrentClientAlertIndex(0);
                 }
+              };
+              if (typeof animateTriageCardExit === "function") {
+                animateTriageCardExit({
+                  kind: "snoozed",
+                  label: snoozeFb.badgeLabel,
+                  toastMessage: snoozeFb.toastMessage,
+                  onComplete: finishSnooze,
+                });
               } else {
-                setScreen("alertSelection");
-                setCurrentClientAlertIndex(0);
+                finishSnooze();
               }
             }}
           />
@@ -4059,6 +4143,15 @@ export default function TriageAnalysisView({
               const targetAlert = deletedTarget?.sourceAlert || alert;
               if (targetAlert) {
                 handleResolveAlertAfterPlacement(targetAlert, "Deleted expense from Outgoings");
+              }
+            }}
+            onMoved={(movedTarget) => {
+              const targetAlert = movedTarget?.sourceAlert || alert;
+              if (targetAlert) {
+                handleResolveAlertAfterPlacement(
+                  targetAlert,
+                  movedTarget?.resolutionMessage || `Moved expense to ${movedTarget?.toMonth || "another month"}`
+                );
               }
             }}
             isAdmin={isAdmin}

@@ -1264,7 +1264,7 @@ export default function PortalNBToFindView({
   }
 
   if (!nbData && !activeDetail) {
-    return <PortalTableSkeleton title="New business to find" columns={6} />;
+    return <PortalTableSkeleton title="New business to find" columns={6} embedded={surface === "pma"} />;
   }
 
   const renderNoteControl = () => {

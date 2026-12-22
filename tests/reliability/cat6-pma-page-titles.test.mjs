@@ -77,7 +77,7 @@ test("getPmaPageTitle resolves Data screens, Views tabs, and EoM sub-views", () 
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "cash" }), "PMA - Cash balances");
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "cashflow_recon" }), "PMA - Cashflow recon");
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "push_outgoings" }), "PMA - Push outgoings");
-  assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "revenue_check" }), "PMA - Revenue check");
+  assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "revenue_check" }), "PMA - Cross check");
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "reporting", isAdmin: true }), "PMA - Reporting");
   assert.equal(getPmaPageTitle({ activeNav: "tools", eomSubView: "reporting", isAdmin: false }), "PMA - EoM");
 });

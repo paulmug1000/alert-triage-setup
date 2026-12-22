@@ -2609,7 +2609,11 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             {
               amount: alert.summary?.amount || 0,
               invoiceNo: alert.summary?.invoiceNo || "",
-              status: alert.summary?.status || "Sent"
+              sentDate: alert.summary?.sentDate || alert.summary?.date || "",
+              status: alert.summary?.status || "Sent",
+              allocatedInvoiceNumbers: Array.isArray(alert.allocatedInvoiceNumbers)
+                ? alert.allocatedInvoiceNumbers
+                : (Array.isArray(alert.summary?.allocatedInvoiceNumbers) ? alert.summary.allocatedInvoiceNumbers : []),
             },
             {
               preferRequestedIfValid: false,

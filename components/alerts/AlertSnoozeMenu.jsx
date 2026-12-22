@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
-import { getAlertSnoozePresets } from "../../utils/helpers";
+import {
+  getAlertSnoozePresets,
+  getRecentCustomSnoozes,
+  recordRecentCustomSnooze,
+} from "../../utils/helpers";
+import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
 
 const VIEWPORT_MARGIN = 12;
@@ -21,15 +26,22 @@ export default function AlertSnoozeMenu({
   onCustomTask,
   refreshTaskCount,
   disabled = false,
+  exitState = null,
   buttonStyle = {},
 }) {
   const [open, setOpen] = useState(false);
   const [busyPreset, setBusyPreset] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [menuPos, setMenuPos] = useState(null);
+  const [recentSnoozesVersion, setRecentSnoozesVersion] = useState(0);
   const containerRef = useRef(null);
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
+  const { user } = useOptionalAppGlobals();
+  const userEmail =
+    user?.email ||
+    (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
+    "";
 
   const computeMenuPos = useCallback(() => {
     if (typeof window === "undefined" || !buttonRef.current) return null;
@@ -104,10 +116,21 @@ export default function AlertSnoozeMenu({
 
   if (isReadOnly) return null;
 
+  void recentSnoozesVersion;
   const presets = open ? getAlertSnoozePresets() : [];
+  const recentCustomSnoozes = open ? getRecentCustomSnoozes({ userEmail }) : [];
 
-  const handleSelectPreset = async (preset) => {
+  const handleSelectPreset = async (preset, { isRecentCustom = false } = {}) => {
     if (!alert || busyPreset) return;
+    if (isRecentCustom) {
+      const targetMs = Date.parse(preset.iso);
+      if (!Number.isFinite(targetMs) || targetMs <= Date.now()) {
+        getRecentCustomSnoozes({ userEmail });
+        setRecentSnoozesVersion((v) => v + 1);
+        setErrorMsg("That snooze time has already passed.");
+        return;
+      }
+    }
     setBusyPreset(preset.key);
     setErrorMsg("");
     try {
@@ -133,10 +156,13 @@ export default function AlertSnoozeMenu({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to snooze alert.");
       }
+      if (isRecentCustom && snoozedUntil) {
+        recordRecentCustomSnooze(snoozedUntil, { userEmail, skipBuiltInPresets: false });
+      }
       setOpen(false);
       refreshTaskCount?.(true);
       if (typeof onSnoozed === "function") {
-        onSnoozed(alert, data);
+        onSnoozed(alert, data, preset);
       }
     } catch (err) {
       setErrorMsg(err?.message || "Failed to snooze.");
@@ -145,13 +171,16 @@ export default function AlertSnoozeMenu({
     }
   };
 
+  const isSnoozedExit = exitState?.kind === "snoozed";
+  const isBlockedByExit = Boolean(exitState);
+
   return (
     <div ref={containerRef} style={{ position: "relative", display: "inline-flex", alignItems: "stretch" }}>
       <button
         ref={buttonRef}
         type="button"
         className="triage-btn"
-        disabled={disabled || Boolean(busyPreset)}
+        disabled={disabled || Boolean(busyPreset) || isBlockedByExit}
         onClick={(e) => {
           e.stopPropagation();
           setErrorMsg("");
@@ -163,15 +192,15 @@ export default function AlertSnoozeMenu({
         }}
         style={{
           padding: "4px 12px",
-          backgroundColor: "#ffffff",
-          border: "1px solid #fcd34d",
+          backgroundColor: isSnoozedExit ? "#fef3c7" : "#ffffff",
+          border: `1px solid ${isSnoozedExit ? "#f59e0b" : "#fcd34d"}`,
           borderRadius: "6px",
-          color: "#b45309",
+          color: isSnoozedExit ? "#92400e" : "#b45309",
           fontSize: "12px",
           fontWeight: "600",
           lineHeight: "normal",
           boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)",
-          cursor: disabled || busyPreset ? "wait" : "pointer",
+          cursor: disabled || busyPreset || isBlockedByExit ? "wait" : "pointer",
           display: "inline-flex",
           alignItems: "center",
           gap: "5px",
@@ -180,7 +209,7 @@ export default function AlertSnoozeMenu({
         }}
         title="Snooze alert"
       >
-        {busyPreset ? <><Spinner size={11} color="#b45309" /> Snoozing...</> : "Snooze ▾"}
+        {isSnoozedExit ? "Snoozed" : busyPreset ? <><Spinner size={11} color="#b45309" /> Snoozing...</> : "Snooze ▾"}
       </button>
 
       {open && typeof document !== "undefined" &&
@@ -231,6 +260,46 @@ export default function AlertSnoozeMenu({
                 {busyPreset === p.key ? "Snoozing..." : p.label}
               </button>
             ))}
+            {recentCustomSnoozes.length > 0 && (
+              <>
+                <div style={{ height: "1px", backgroundColor: "#e2e8f0", margin: "2px 4px" }} />
+                <div
+                  style={{
+                    padding: "4px 10px 2px",
+                    fontSize: "10.5px",
+                    fontWeight: "600",
+                    color: "#64748b",
+                    letterSpacing: "0.02em",
+                  }}
+                >
+                  Last used
+                </div>
+                {recentCustomSnoozes.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={Boolean(busyPreset)}
+                    onClick={() => handleSelectPreset(item, { isRecentCustom: true })}
+                    style={{
+                      textAlign: "left",
+                      width: "100%",
+                      padding: "7px 10px",
+                      fontSize: "12px",
+                      fontWeight: "500",
+                      color: "#1e293b",
+                      backgroundColor: "transparent",
+                      border: "none",
+                      borderRadius: "5px",
+                      cursor: busyPreset ? "wait" : "pointer",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#fef3c7"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}
+                  >
+                    {busyPreset === item.key ? "Snoozing..." : item.label}
+                  </button>
+                ))}
+              </>
+            )}
             {typeof onCustomTask === "function" && (
               <>
                 <div style={{ height: "1px", backgroundColor: "#e2e8f0", margin: "2px 4px" }} />

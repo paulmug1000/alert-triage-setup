@@ -52,6 +52,30 @@ export default function ProactiveJobQuickActions({
   const isFixedRetainerPeriod = Boolean(m.isFixedRetainerPeriod || alert?.isFixedRetainerPeriod);
   const isRechargedOnlyMismatch = Boolean(m.rechargedOnlyMismatch || alert?.rechargedOnlyMismatch);
   const periodLabel = String(m.periodLabel || alert?.periodLabel || "this period").trim();
+  const mixedSplit = m.mixedRetainerSplit || alert?.mixedRetainerSplit || null;
+  const isMixedRetainerInvoice = Boolean(mixedSplit?.isMixedRetainerInvoice);
+  const primaryJobInvoiceId = String(m.primaryJobInvoiceId || alert?.primaryJobInvoiceId || "").trim();
+  const primaryInvoiceRef = String(m.primaryInvoiceRef || alert?.primaryInvoiceRef || m.invoiceRef || alert?.invoiceRef || "").trim();
+  const primaryInvoiceSendDate = String(m.primaryInvoiceSendDate || alert?.primaryInvoiceSendDate || "").trim();
+  const hasRetainerCommission = Boolean(m.hasRetainerCommission || alert?.hasRetainerCommission);
+  const retainerCommissionSummary = String(m.retainerCommissionSummary || alert?.retainerCommissionSummary || "").trim();
+  const overDiffNum = Math.max(0, parseFloat(m.diff ?? alert?.diff ?? 0) || 0);
+  const defaultRetainerKeep = isMixedRetainerInvoice
+    ? (parseFloat(mixedSplit.retainerTotal) || feeRevenue)
+    : Math.max(0.01, feeRevenue);
+  const defaultExtraAmt = isMixedRetainerInvoice
+    ? (parseFloat(mixedSplit.extraTotal) || overDiffNum)
+    : Math.max(0.01, Math.round((feeInvoiced - defaultRetainerKeep) * 100) / 100);
+  const showSplitPanel =
+    (alertType === "sheet_bridge_retainer_edit" || (alertType === "revenue_mismatch" && isFixedRetainerPeriod && !isRechargedOnlyMismatch)) &&
+    Boolean(primaryJobInvoiceId) &&
+    (isMixedRetainerInvoice || (feeInvoiced > feeRevenue + 1.0 && defaultExtraAmt > 1.0));
+  const initialSplitYm = (() => {
+    const rawYm = String(m.periodYm || alert?.periodYm || "").trim();
+    if (/^\d{4}-\d{2}$/.test(rawYm)) return rawYm;
+    const sendIso = toInputDateFormat(primaryInvoiceSendDate);
+    return /^\d{4}-\d{2}/.test(sendIso) ? sendIso.slice(0, 7) : new Date().toISOString().slice(0, 7);
+  })();
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const initialStartIso = toInputDateFormat(m.startDate || alert?.startDate || "") || todayIso;
@@ -62,6 +86,9 @@ export default function ProactiveJobQuickActions({
     (alertType === "unreceived_expenses" ? receivedExpenses : totalExpenses).toFixed(2)
   );
   const [pushStartDate, setPushStartDate] = useState(() => todayIso);
+  const [splitJobName, setSplitJobName] = useState(() => String(mixedSplit?.suggestedExtraLabel || "Additional hours"));
+  const [splitMonthYm, setSplitMonthYm] = useState(() => initialSplitYm);
+  const [splitCopyCommission, setSplitCopyCommission] = useState(true);
   const [busyMode, setBusyMode] = useState("");
   const [statusMsg, setStatusMsg] = useState(null);
   const [overridePrompt, setOverridePrompt] = useState(null);
@@ -71,11 +98,14 @@ export default function ProactiveJobQuickActions({
     setCustomRechargedInput(rechargedInvoiced.toFixed(2));
     setCustomDirectCostsInput((alertType === "unreceived_expenses" ? receivedExpenses : totalExpenses).toFixed(2));
     setPushStartDate(todayIso > initialStartIso ? todayIso : initialStartIso);
-  }, [alert?.alertKey, alertType, feeInvoiced, rechargedInvoiced, receivedExpenses, totalExpenses, todayIso, initialStartIso]);
+    setSplitJobName(String(mixedSplit?.suggestedExtraLabel || "Additional hours"));
+    setSplitMonthYm(initialSplitYm);
+    setSplitCopyCommission(true);
+  }, [alert?.alertKey, alertType, feeInvoiced, rechargedInvoiced, receivedExpenses, totalExpenses, todayIso, initialStartIso, mixedSplit?.suggestedExtraLabel, initialSplitYm]);
 
   if (isReadOnly) return null;
   if (alertType === "direct_costs_mismatch" && (alert?.isRetainer || m.isRetainer)) return null;
-  if (!["revenue_mismatch", "direct_costs_mismatch", "unreceived_expenses", "uninvoiced_new_job"].includes(alertType)) {
+  if (!["revenue_mismatch", "sheet_bridge_retainer_edit", "direct_costs_mismatch", "unreceived_expenses", "uninvoiced_new_job"].includes(alertType)) {
     return null;
   }
 
@@ -170,7 +200,7 @@ export default function ProactiveJobQuickActions({
         }
         setTimeout(() => {
           onResolved?.(alert, data);
-        }, 700);
+        }, 220);
       } else {
         setStatusMsg({ type: "success", text: okMsg });
         onUpdated?.(alert, data);
@@ -207,6 +237,100 @@ export default function ProactiveJobQuickActions({
         gap: "7px",
       }}
     >
+      {showSplitPanel && (() => {
+        const computeMonthBounds = (ym) => {
+          if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return { start: "", end: "" };
+          const [yy, mm] = ym.split("-").map(Number);
+          const lastDay = new Date(yy, mm, 0).getDate();
+          return {
+            start: `${yy}-${String(mm).padStart(2, "0")}-01`,
+            end: `${yy}-${String(mm).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+          };
+        };
+        const handleSplitSubmit = () => {
+          const { start, end } = computeMonthBounds(splitMonthYm);
+          submitAdjustment({
+            mode: "split_retainer_extra_to_project",
+            jobInvoiceId: primaryJobInvoiceId,
+            retainerAmount: Number(defaultRetainerKeep.toFixed(2)),
+            extraAmount: Number(defaultExtraAmt.toFixed(2)),
+            extraJobName: splitJobName.trim() || "Additional hours",
+            extraStartDate: start,
+            extraEndDate: end,
+            copyCommission: hasRetainerCommission ? splitCopyCommission : false,
+          });
+        };
+        return (
+          <div
+            style={{
+              padding: "7px 9px",
+              backgroundColor: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              borderRadius: "5px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+            }}
+          >
+            <div style={{ fontSize: "11px", fontWeight: "600", color: "#1e3a8a" }}>
+              Split extra to ad-hoc project
+              {primaryInvoiceRef ? ` (${primaryInvoiceRef}: £${defaultRetainerKeep.toFixed(2)} retainer + £${defaultExtraAmt.toFixed(2)} extra)` : ""}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                Project name:
+                <input
+                  type="text"
+                  value={splitJobName}
+                  onChange={(e) => setSplitJobName(e.target.value)}
+                  disabled={isBusy}
+                  maxLength={120}
+                  style={{ fontSize: "11px", padding: "3px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", width: "180px", backgroundColor: "#ffffff" }}
+                />
+              </label>
+              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                Month:
+                <input
+                  type="month"
+                  value={splitMonthYm}
+                  onChange={(e) => setSplitMonthYm(e.target.value)}
+                  disabled={isBusy}
+                  style={{ fontSize: "11px", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", backgroundColor: "#ffffff" }}
+                />
+              </label>
+            </div>
+            {hasRetainerCommission && (
+              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={splitCopyCommission}
+                  onChange={(e) => setSplitCopyCommission(e.target.checked)}
+                  disabled={isBusy}
+                />
+                Apply retainer commission{retainerCommissionSummary ? ` (${retainerCommissionSummary})` : ""}
+              </label>
+            )}
+            <div>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isBusy}
+                onClick={handleSplitSubmit}
+                style={{
+                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  backgroundColor: "#1d4ed8", color: "#ffffff", border: "1px solid #1e40af", borderRadius: "5px",
+                  cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
+                }}
+              >
+                {busyMode === "split_retainer_extra_to_project"
+                  ? "Splitting..."
+                  : `Split £${defaultExtraAmt.toFixed(2)} to ad-hoc project`}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {alertType === "revenue_mismatch" && (
         isFixedRetainerPeriod && !isRechargedOnlyMismatch ? (
           <>

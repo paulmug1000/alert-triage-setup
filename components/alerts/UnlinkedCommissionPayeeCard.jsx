@@ -158,7 +158,7 @@ export default function UnlinkedCommissionPayeeCard({
         text: `Linked "${aliasRaw}" and updated forecasts.`,
       });
       if (typeof onResolved === "function") {
-        setTimeout(() => onResolved(alert), 650);
+        setTimeout(() => onResolved(alert), 220);
       }
     } catch (err) {
       setFeedback({ type: "error", text: err?.message || "Failed to link payee." });

@@ -45,6 +45,8 @@ import {
   hasActiveAccountingIntegration,
   isFixedScheduleRetainer,
   isVariableRetainerRow,
+  buildAllocatedInvoiceRefVariants,
+  matchesAllocatedInvoiceRef,
 } from "../utils/helpers.js";
 import {
   resetInvoiceSlotFormatting_,
@@ -1515,11 +1517,26 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "", opti
   const isRetainer = isFixedScheduleRetainer(parentRow);
   const isMultiRowFixedRetainer = isRetainer && group.allRowNums.length > 1;
   const keepManualPlaceholders = Boolean(options?.keepManualPlaceholders);
+  const isCreditNote = Boolean(isInv && options?.isCreditNote);
+  const allocRefVariants = isCreditNote
+    ? buildAllocatedInvoiceRefVariants(options?.allocatedInvoiceNumbers || [])
+    : new Set();
 
   const candidates = [];
   for (const rNum of group.allRowNums) {
     const rowArr = group.allRows[rNum - 1] || [];
     const childInvMonthKey = toMonthKey_(normalizeStr_(rowArr[43]));
+    let rowMatchesAllocatedInv = false;
+    if (isCreditNote && allocRefVariants.size > 0) {
+      for (let sCheck = 1; sCheck <= 3; sCheck++) {
+        const scCheck = slotCols[sCheck];
+        const checkRef = normalizeStr_(rowArr[scCheck.base + 1]);
+        if (checkRef && matchesAllocatedInvoiceRef(checkRef, allocRefVariants)) {
+          rowMatchesAllocatedInv = true;
+          break;
+        }
+      }
+    }
     for (let s = 1; s <= 3; s++) {
       const sc = slotCols[s];
       if (isInv) {
@@ -1539,6 +1556,8 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "", opti
           isManual: isManualPh,
           isEmpty,
           monthKey: toMonthKey_(sent),
+          rowMonthKey: childInvMonthKey,
+          allocatedInvoiceMatch: Boolean(isCreditNote && rowMatchesAllocatedInv),
           isParentRow: rNum === group.parentRowNum,
         });
       } else {
@@ -1559,6 +1578,8 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "", opti
           isManual: isManualPh,
           isEmpty,
           monthKey: childInvMonthKey || toMonthKey_(rec),
+          rowMonthKey: childInvMonthKey,
+          allocatedInvoiceMatch: false,
           isParentRow: rNum === group.parentRowNum,
         });
       }
@@ -1572,8 +1593,27 @@ export function findAvailableSlotInGroup_(group, kind, targetMonthKey = "", opti
   if (isMultiRowFixedRetainer) {
     free = free.filter((c) => !c.isParentRow);
     if (isInv) {
-      free = free.filter((c) => c.slotNum === 1);
+      if (isCreditNote) {
+        free = free.filter((c) => c.isEmpty);
+      } else {
+        free = free.filter((c) => c.slotNum === 1);
+      }
     }
+  } else if (isInv && isCreditNote) {
+    free = free.filter((c) => c.isEmpty);
+  }
+
+  if (isInv && isCreditNote) {
+    const cnMatch =
+      free.find((c) => !c.isParentRow && c.allocatedInvoiceMatch && c.isEmpty) ||
+      (targetMonthKey
+        ? free.find((c) => !c.isParentRow && (c.monthKey === targetMonthKey || c.rowMonthKey === targetMonthKey) && c.isEmpty)
+        : null) ||
+      free.find((c) => !c.isParentRow && c.isEmpty) ||
+      free.find((c) => c.isEmpty) ||
+      null;
+    if (cnMatch) return cnMatch;
+    return null;
   }
 
   if (isInv && isRetainer && targetMonthKey) {
@@ -2166,6 +2206,8 @@ export async function batchAssignOrUnassignJobItems({
     if (!allocated) {
       allocated = await allocateSlotWithSpill_(sheets, cleanClientSheetId, group, itemType, targetMonthKey, {
         keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot),
+        isCreditNote: itemType === "invoice" && Boolean(authItem.isCreditNote || Number(authItem.amount) < -0.005),
+        allocatedInvoiceNumbers: itemType === "invoice" && Array.isArray(authItem.allocatedInvoiceNumbers) ? authItem.allocatedInvoiceNumbers : [],
       });
     }
     if (allocated.deferredWrites.length > 0) {

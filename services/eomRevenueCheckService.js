@@ -1501,6 +1501,7 @@ const REVENUE_EXPLANATION_TOOL = {
               type: "string",
               enum: [
                 "Revenue phasing",
+                "Accrual / unbilled WIP",
                 "Commission",
                 "Currency / FX difference",
                 "Missing invoice in accounting",

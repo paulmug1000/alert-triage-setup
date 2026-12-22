@@ -16,6 +16,7 @@ import {
 } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 import { alertsShareIdentity, getDiscrepancyAlertIdentityKey } from "../utils/alertIdentityKeys";
+import { useAlertExitMap, useTriageCardExit } from "./useAlertExitMap";
 
 export function useTriageEngine({
   screen,
@@ -53,6 +54,21 @@ export function useTriageEngine({
   const latestSystemHealthReqIdRef = useRef(0);
   const rerunningHealthChecksRef = useRef(false);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
+  const {
+    exitingAlerts,
+    updatedPulseKeys,
+    isAlertExiting,
+    beginAlertExit,
+    clearAlertExit,
+    clearAllAlertExits,
+    animateAlertExit,
+    pulseUpdatedAlerts,
+  } = useAlertExitMap();
+  const {
+    triageCardExit,
+    animateTriageCardExit,
+    resetTriageCardExit,
+  } = useTriageCardExit();
 
   const scopeClients = useCallback((clients) => {
     // Only Admin is an internal staff role able to see all clients
@@ -403,6 +419,8 @@ export function useTriageEngine({
   const refreshTriage = async (forceProactive = false) => {
     const isForced = forceProactive === true;
     dismissedProactiveKeysRef.current = new Set();
+    clearAllAlertExits();
+    resetTriageCardExit();
     try {
       setIsLoading(true);
       setRefreshStatus("Initializing background refresh...");
@@ -453,6 +471,8 @@ export function useTriageEngine({
   };
 
   const startTriage = async () => {
+    clearAllAlertExits();
+    resetTriageCardExit();
     try {
       setIsLoading(true);
       setError("");
@@ -615,6 +635,8 @@ export function useTriageEngine({
   const selectClient = async (client) => {
     const seq = ++selectClientSeqRef.current;
     selectAlertSeqRef.current++;
+    clearAllAlertExits();
+    resetTriageCardExit();
     try {
       console.log(`\n📍 selectClient called: ${client.clientName}`);
       setSelectingClient(client.clientName);
@@ -766,6 +788,7 @@ export function useTriageEngine({
   const selectAlert = async (alert, explicitIndex = null, opts = {}) => {
     if (!alert) return;
     const seq = ++selectAlertSeqRef.current;
+    resetTriageCardExit();
     setBulkMode(false);
     setBulkSelected(new Set());
     try {
@@ -1047,6 +1070,12 @@ export function useTriageEngine({
           body: JSON.stringify({ action: "remove_alert", sessionId, alertId }),
         }).catch(() => { });
       }
+
+      await animateTriageCardExit({
+        kind: option.matchType === "ignore" ? "ignored" : "actioned",
+        label: option.matchType === "ignore" ? "Ignored" : "Actioned",
+        toastMessage: option.matchType === "ignore" ? "Alert ignored" : "Alert actioned",
+      });
 
       const getAlertCategory = (a) => {
         if (!a) return "";
@@ -1429,6 +1458,12 @@ export function useTriageEngine({
         }).catch(() => { });
       }
 
+      await animateTriageCardExit({
+        kind: "ignored",
+        label: "Ignored",
+        toastMessage: "Alert ignored",
+      });
+
       const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
       setClientAlerts(updatedAlerts);
       setCurrentClientAlertIndex(0);
@@ -1667,6 +1702,17 @@ export function useTriageEngine({
     computeAlertCheckCount, analyzeNoActionFlag, ignoreAlert, loadProactiveAlerts, checkExistingTask,
     markProactiveAlertDismissed,
     unmarkProactiveAlertDismissed,
+    exitingAlerts,
+    updatedPulseKeys,
+    isAlertExiting,
+    beginAlertExit,
+    clearAlertExit,
+    clearAllAlertExits,
+    animateAlertExit,
+    pulseUpdatedAlerts,
+    triageCardExit,
+    animateTriageCardExit,
+    resetTriageCardExit,
     setScreen, isLoading, existingTaskBanner, setExistingTaskBanner
   };
 }

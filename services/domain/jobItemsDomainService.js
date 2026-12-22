@@ -25,6 +25,8 @@ import {
   resolveFixedRetainerPeriodTargetDirectCosts,
   resolveFixedRetainerPeriodTargetRevenue,
   inferRetainerDirectCostVatOverride,
+  buildAllocatedInvoiceRefVariants,
+  matchesAllocatedInvoiceRef,
 } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -1468,6 +1470,15 @@ export function resolveTargetInvoiceEntitySlot({
   const isMultiRowFixedRet = isConfTab && isFixedScheduleRetainerEntity(job, seriesRecord) && sortedPeriods.length > 0;
 
   const invAmt = parseMoney_(incomingInvoice?.amount);
+  const isCreditNoteInv = invAmt < -0.005 || Boolean(incomingInvoice?.isCreditNote);
+  const allocRefVariants = isCreditNoteInv
+    ? buildAllocatedInvoiceRefVariants(incomingInvoice?.allocatedInvoiceNumbers || [])
+    : new Set();
+  const allocIdSet = new Set(
+    isCreditNoteInv && Array.isArray(incomingInvoice?.allocatedInvoiceIds)
+      ? incomingInvoice.allocatedInvoiceIds.map((x) => String(x || "").trim()).filter(Boolean)
+      : []
+  );
   const invRefClean = normalizeStr_(incomingInvoice?.invoiceNo || incomingInvoice?.ref || incomingInvoice?.invoice_ref).toLowerCase();
   const isIncomingPlaceholder =
     isAutoInvoicePlaceholderRef(invRefClean) || normalizeStr_(incomingInvoice?.status).toLowerCase() === "placeholder";
@@ -1491,6 +1502,24 @@ export function resolveTargetInvoiceEntitySlot({
     if (byRef >= 0) return { action: "update", matchedIndex: byRef, item: invoices[byRef] };
   }
 
+  const allocatedRowOffsets = new Set();
+  const allocatedPeriodIds = new Set();
+  if (isCreditNoteInv && (allocRefVariants.size > 0 || allocIdSet.size > 0)) {
+    for (const inv of invoices || []) {
+      const refStr = normalizeStr_(inv?.invoice_ref);
+      const acctId = String(inv?.accounting_invoice_id || "").trim();
+      const hitRef = refStr && matchesAllocatedInvoiceRef(refStr, allocRefVariants);
+      const hitId = acctId && allocIdSet.has(acctId);
+      if (hitRef || hitId) {
+        const ro = Number(inv?.row_offset ?? 0) || 0;
+        if (!isMultiRowFixedRet || ro >= 1) {
+          allocatedRowOffsets.add(ro);
+          if (inv?.retainer_period_id) allocatedPeriodIds.add(inv.retainer_period_id);
+        }
+      }
+    }
+  }
+
   const candidates = (invoices || []).map((inv, idx) => {
     const cls = classifyInvoiceEntityTier(inv, isConfTab);
     const rOff = Number(inv.row_offset ?? 0) || 0;
@@ -1498,6 +1527,9 @@ export function resolveTargetInvoiceEntitySlot({
     const rowYm = toYmNum_(inv.send_date);
     const monthMatches = incomingYm !== null && rowYm !== null && rowYm === incomingYm;
     const isManual = !cls.ref && !cls.isAuto && (Math.abs(cls.amt) >= 0.005 || Math.abs(cls.rech) >= 0.005);
+    const allocatedInvoiceMatch =
+      isCreditNoteInv &&
+      (allocatedRowOffsets.has(rOff) || (inv?.retainer_period_id && allocatedPeriodIds.has(inv.retainer_period_id)));
     return {
       idx,
       inv,
@@ -1510,6 +1542,7 @@ export function resolveTargetInvoiceEntitySlot({
       isManual,
       isReal: cls.isReal,
       monthMatches,
+      allocatedInvoiceMatch: Boolean(allocatedInvoiceMatch),
       amtDiff: Math.abs(cls.amt - invAmt),
       isRequested:
         requestedRowOffset !== null &&
@@ -1532,9 +1565,12 @@ export function resolveTargetInvoiceEntitySlot({
     }
   }
 
-  const eligible = candidates.filter((c) => c.allowedForRet && (!isMultiRowFixedRet || c.sIdx === 0));
+  const eligible = candidates.filter((c) => c.allowedForRet && (!isMultiRowFixedRet || isCreditNoteInv || c.sIdx === 0));
   const sortCands = (byAmt) => (a, b) => {
     if (a.isRequested !== b.isRequested) return a.isRequested ? -1 : 1;
+    if (isCreditNoteInv && a.allocatedInvoiceMatch !== b.allocatedInvoiceMatch) {
+      return a.allocatedInvoiceMatch ? -1 : 1;
+    }
     if (isMultiRowFixedRet && incomingYm !== null && a.monthMatches !== b.monthMatches) {
       return a.monthMatches ? -1 : 1;
     }
@@ -1543,6 +1579,11 @@ export function resolveTargetInvoiceEntitySlot({
   };
 
   const pickFrom_ = (pool) => {
+    if (isCreditNoteInv) {
+      const pEmpty = pool.filter((c) => c.isEmpty).sort(sortCands(false));
+      if (pEmpty.length > 0) return pEmpty[0];
+      return null;
+    }
     if (!skipManualPlaceholders) {
       const p1 = pool.filter((c) => c.isManual && c.amtDiff <= invTol).sort(sortCands(true));
       if (p1.length > 0) return p1[0];
@@ -1559,16 +1600,27 @@ export function resolveTargetInvoiceEntitySlot({
   };
 
   const chosen =
+    (isMultiRowFixedRet && isCreditNoteInv && (allocatedRowOffsets.size > 0 || allocatedPeriodIds.size > 0)
+      ? pickFrom_(eligible.filter((c) => c.allocatedInvoiceMatch))
+      : null) ||
     (isMultiRowFixedRet && incomingYm !== null ? pickFrom_(eligible.filter((c) => c.monthMatches)) : null) ||
     pickFrom_(eligible);
   if (chosen) {
     return { action: "update", matchedIndex: chosen.idx, item: chosen.inv };
   }
 
-  // On multi-row Fixed Retainers, append to matching-month period if < 3 or first empty child slot
+  // On multi-row Fixed Retainers, append to allocated-invoice period (for credit notes), then matching-month period, else last period
   let targetPeriodId = null;
   if (isMultiRowFixedRet && sortedPeriods.length > 0) {
-    const matchedPeriod = sortedPeriods.find((p, pIdx) => {
+    const allocatedPeriod =
+      isCreditNoteInv && (allocatedPeriodIds.size > 0 || allocatedRowOffsets.size > 0)
+        ? sortedPeriods.find((p, pIdx) => {
+            if (allocatedPeriodIds.has(p.id)) return true;
+            const pOff = Number(p?.metadata?.sourceRowOffset) || pIdx + 1;
+            return allocatedRowOffsets.has(pOff);
+          })
+        : null;
+    const matchedPeriod = allocatedPeriod || sortedPeriods.find((p, pIdx) => {
       const pInv = (invoices || []).find((i) => i.retainer_period_id === p.id || (!i.retainer_period_id && Number(i.row_offset) === pIdx + 1));
       const pYm = toYmNum_(pInv?.send_date);
       return incomingYm !== null && pYm === incomingYm;

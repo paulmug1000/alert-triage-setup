@@ -6,9 +6,11 @@ import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
 import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
+import ProactiveFinancialImpactNote from "./alerts/ProactiveFinancialImpactNote";
 import ProactiveJobQuickActions from "./alerts/ProactiveJobQuickActions";
 import OutgoingsGapQuickActions from "./alerts/OutgoingsGapQuickActions";
 import AlertSnoozeMenu from "./alerts/AlertSnoozeMenu";
+import AnimatedAlertExitWrapper from "./alerts/AnimatedAlertExitWrapper";
 import UnallocatedCreditNoteCard from "./alerts/UnallocatedCreditNoteCard";
 import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
@@ -17,9 +19,12 @@ import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActua
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
+import { toast } from "../utils/toastManager";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers";
+import { resolveProactiveJobTypeLabel } from "../utils/proactiveFinancialImpact";
 import { getDiscrepancyAlertIdentityKey, getProactiveAlertIdentityKey } from "../utils/alertIdentityKeys";
+import { collectAlertExitKeys, getAlertExitState } from "../utils/alertExitAnimation";
 import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
@@ -61,7 +66,10 @@ export default function NonAdminAlertListView({
   onRemoveResolvedProactiveAlert,
   onUpdateProactiveAlert,
   acknowledgingKey,
+  exitingAlerts = null,
   exitingAlertKeys = new Set(),
+  updatedPulseKeys = new Set(),
+  onPulseUpdatedAlert,
   freqLabel,
   totalVisibleAlertsCount,
   onViewJob,
@@ -364,10 +372,20 @@ export default function NonAdminAlertListView({
       setClassificationMsg(prev => ({ ...prev, [alertKey]: "✓ Applied and synced!" }));
 
       setTimeout(() => {
-        if (typeof acknowledgeProactiveAlert === "function") {
-          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+        if (typeof onRemoveResolvedProactiveAlert === "function") {
+          onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+            kind: "actioned",
+            label: "Applied",
+            toastMessage: "P&L category mapped",
+          });
+        } else if (typeof acknowledgeProactiveAlert === "function") {
+          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex, {
+            kind: "actioned",
+            label: "Applied",
+            toastMessage: "P&L category mapped",
+          });
         }
-      }, 1000);
+      }, 250);
     } catch (err) {
       setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -419,6 +437,11 @@ export default function NonAdminAlertListView({
       }
 
       setPartPaidMsg(prev => ({ ...prev, [alertKey]: `✓ Updated to ${data.formattedNewDate}!` }));
+      onPulseUpdatedAlert?.(alert);
+      toast.success("Expected payment date updated", {
+        id: "alert-action-feedback",
+        duration: 3000,
+      });
     } catch (err) {
       setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -476,10 +499,20 @@ export default function NonAdminAlertListView({
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: successLabel }));
 
       setTimeout(() => {
-        if (typeof acknowledgeProactiveAlert === "function") {
-          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+        if (typeof onRemoveResolvedProactiveAlert === "function") {
+          onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+            kind: "actioned",
+            label: "Updated",
+            toastMessage: "Salary forecast updated",
+          });
+        } else if (typeof acknowledgeProactiveAlert === "function") {
+          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex, {
+            kind: "actioned",
+            label: "Updated",
+            toastMessage: "Salary forecast updated",
+          });
         }
-      }, 900);
+      }, 250);
     } catch (err) {
       setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
     } finally {
@@ -497,7 +530,7 @@ export default function NonAdminAlertListView({
             <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getGroupSectionHeader(type, groupAlerts)}
             </h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
               {(() => {
                 const isInvoiceType = type === "invoiceDashboardDiscr";
                 if (isInvoiceType) {
@@ -512,33 +545,39 @@ export default function NonAdminAlertListView({
                       <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>
                         {label}
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
                         {alerts.map((alert, idx) => {
                           const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
+                          const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, selKey);
                           return (
-                            <button
-                              className="triage-btn pma-alert-card"
-                              key={selKey}
-                              onClick={() => selectAlert(alert)}
-                              style={{
-                                ...styles.optionButton,
-                                display: "block",
-                                width: "100%",
-                                boxSizing: "border-box",
-                                textAlign: "left",
-                                padding: "14px 16px",
-                                border: "1px solid #cbd5e1",
-                                borderRadius: "8px",
-                                cursor: "pointer",
-                                backgroundColor: "#fff",
-                                fontSize: "13px",
-                                transition: "all 0.2s"
-                              }}
-                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}
-                            >
-                              {renderAlertContent(alert)}
-                            </button>
+                            <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={10}>
+                              {({ badge, cardExitStyle, cardClassName }) => (
+                                <button
+                                  className={`triage-btn pma-alert-card ${cardClassName}`}
+                                  onClick={() => selectAlert(alert)}
+                                  style={{
+                                    ...styles.optionButton,
+                                    display: "block",
+                                    width: "100%",
+                                    boxSizing: "border-box",
+                                    textAlign: "left",
+                                    padding: "14px 16px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "8px",
+                                    cursor: "pointer",
+                                    backgroundColor: "#fff",
+                                    fontSize: "13px",
+                                    transition: "all 0.2s",
+                                    ...cardExitStyle,
+                                  }}
+                                  onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
+                                  onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
+                                >
+                                  {renderAlertContent(alert)}
+                                  {badge}
+                                </button>
+                              )}
+                            </AnimatedAlertExitWrapper>
                           );
                         })}
                       </div>
@@ -569,30 +608,36 @@ export default function NonAdminAlertListView({
                   <>
                     {groupAlerts.map((alert, idx) => {
                       const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
+                      const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, selKey);
                       return (
-                        <button
-                          className="triage-btn pma-alert-card"
-                          key={selKey}
-                          onClick={() => selectAlert(alert)}
-                          style={{
-                            ...styles.optionButton,
-                            display: "block",
-                            width: "100%",
-                            boxSizing: "border-box",
-                            textAlign: "left",
-                            padding: "14px 16px",
-                            border: "1px solid #cbd5e1",
-                            borderRadius: "8px",
-                            cursor: "pointer",
-                            backgroundColor: "#fff",
-                            fontSize: "13px",
-                            transition: "all 0.2s"
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; }}
-                        >
-                          {renderAlertContent(alert)}
-                        </button>
+                        <AnimatedAlertExitWrapper key={selKey} exitState={exitState} gapPx={8}>
+                          {({ badge, cardExitStyle, cardClassName }) => (
+                            <button
+                              className={`triage-btn pma-alert-card ${cardClassName}`}
+                              onClick={() => selectAlert(alert)}
+                              style={{
+                                ...styles.optionButton,
+                                display: "block",
+                                width: "100%",
+                                boxSizing: "border-box",
+                                textAlign: "left",
+                                padding: "14px 16px",
+                                border: "1px solid #cbd5e1",
+                                borderRadius: "8px",
+                                cursor: "pointer",
+                                backgroundColor: "#fff",
+                                fontSize: "13px",
+                                transition: "all 0.2s",
+                                ...cardExitStyle,
+                              }}
+                              onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
+                              onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
+                            >
+                              {renderAlertContent(alert)}
+                              {badge}
+                            </button>
+                          )}
+                        </AnimatedAlertExitWrapper>
                       );
                     })}
                     {isContractorExpenseGroup && selectedClient && (
@@ -653,7 +698,7 @@ export default function NonAdminAlertListView({
             <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getFlagName(type)}
             </h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
               {groupAlerts.map(na => {
                 const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
                 const isResolved = resolvedNoActionFlags.has(alertId);
@@ -679,34 +724,25 @@ export default function NonAdminAlertListView({
                 const displayEndDate = rawDisplayEndDate ? formatJobEndDateDisplay(rawDisplayEndDate, rawDisplayEndDate) : "";
                 const cardTitle = getInfoCardTitle(na, parsed, getFlagName, false);
 
-                const isExiting = exitingAlertKeys.has(alertId);
+                const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, na, alertId);
+                const isExiting = Boolean(exitState);
                 return (
-                  <div
-                    key={alertId}
-                    style={{
-                      display: "grid",
-                      gridTemplateRows: isExiting ? "0fr" : "1fr",
-                      opacity: isExiting ? 0 : 1,
-                      transform: isExiting ? "translateX(16px)" : "translateX(0)",
-                      marginTop: isExiting ? "-10px" : 0,
-                      transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
-                      pointerEvents: isExiting ? "none" : "auto",
-                      width: "100%",
-                    }}
-                  >
-                    <div style={{ minHeight: 0, overflow: "hidden" }}>
-                      <div className="non-admin-alert-card pma-alert-card" style={{
+                  <AnimatedAlertExitWrapper key={alertId} exitState={exitState} gapPx={10}>
+                    {({ badge, cardExitStyle, cardClassName }) => (
+                      <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{
                         padding: "14px 16px",
                         borderRadius: "8px",
-                        border: isExiting ? "1px solid #86efac" : "1px solid #cbd5e1",
-                        background: isExiting ? "#f0fdf4" : "#ffffff",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
                         display: "flex",
                         flexDirection: "column",
                         gap: "4px",
                         boxSizing: "border-box",
                         width: "100%",
                         transition: "background-color 200ms ease, border-color 200ms ease",
+                        ...cardExitStyle,
                       }}>
+                        {badge}
                         <div className="pma-alert-card-title" style={{
                           fontWeight: "600",
                           fontSize: "13.5px",
@@ -856,8 +892,9 @@ export default function NonAdminAlertListView({
                               sessionId={sessionId}
                               isReadOnly={Boolean(user?.isReadOnly)}
                               refreshTaskCount={refreshTaskCount}
-                              onSnoozed={() => {
-                                if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na);
+                              exitState={exitState}
+                              onSnoozed={(_a, data, preset) => {
+                                if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na, data, preset);
                               }}
                               onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(na, false, true)}
                               buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
@@ -912,16 +949,16 @@ export default function NonAdminAlertListView({
                                 fontSize: "12px",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                               }}
                             >
-                              {isExiting ? "Acknowledged" : "Acknowledge"}
+                              {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
                             </button>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
+                    )}
+                  </AnimatedAlertExitWrapper>
                 );
               })}
             </div>
@@ -977,30 +1014,20 @@ export default function NonAdminAlertListView({
                 </button>
               )}
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-12px" }}>
               {groupAlerts.map((alert, idx) => {
                 const m = alert.metadata || {};
                 const cardKey = getProactiveAlertIdentityKey(alert, idx);
-                const activeKey = getProactiveAlertIdentityKey(alert, idx);
-                const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
+                const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, cardKey);
+                const isExiting = Boolean(exitState);
+                const isPulseUpdated = updatedPulseKeys instanceof Set && collectAlertExitKeys(alert).some(k => updatedPulseKeys.has(k));
                 const bulkKey = getProactiveAlertBulkKey(alert);
                 const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                 return (
-                  <div
-                    key={cardKey}
-                    style={{
-                      display: "grid",
-                      gridTemplateRows: isExiting ? "0fr" : "1fr",
-                      opacity: isExiting ? 0 : 1,
-                      transform: isExiting ? "translateX(16px)" : "translateX(0)",
-                      marginTop: isExiting ? "-12px" : 0,
-                      transition: "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 260ms ease",
-                      pointerEvents: isExiting ? "none" : "auto",
-                      width: "100%",
-                    }}
-                  >
-                    <div style={{ minHeight: 0, overflow: "hidden" }}>
-                      <div className="non-admin-alert-card pma-alert-card" style={{ border: isExiting ? "1px solid #86efac" : `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: isExiting ? "#f0fdf4" : (proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff"), boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease" }}>
+                  <AnimatedAlertExitWrapper key={cardKey} exitState={exitState} gapPx={12} pulseHighlight={isPulseUpdated}>
+                    {({ badge, cardExitStyle, cardClassName }) => (
+                      <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
+                        {badge}
                         {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
                           <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
                             <input
@@ -1098,6 +1125,7 @@ export default function NonAdminAlertListView({
                                   {effectiveMatchCase === "draft" && <div style={{ marginTop: "4px" }}>It likely just needs sending.</div>}
                                 </div>
                               )}
+                              <ProactiveFinancialImpactNote alert={alert} />
                               {jobName && (
                                 <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                                   {possibleMatchInvoiceNo ? (
@@ -1246,6 +1274,7 @@ export default function NonAdminAlertListView({
                                 return <div><strong>Revenue:</strong> £{parseFloat(revTotalStr).toFixed(2)}</div>;
                               })()}
                               <div style={{ marginTop: "4px", color: "#c62828" }}>Over a month elapsed with zero real invoices sent.</div>
+                              <ProactiveFinancialImpactNote alert={alert} />
                               {(() => {
                                 const cName = alert.clientName || selectedClient?.clientName || "";
                                 const cInfo = getClientInfoForAlert(alert, cName);
@@ -1277,6 +1306,7 @@ export default function NonAdminAlertListView({
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                             {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
+                            <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                             {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                               <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                             )}
@@ -1307,6 +1337,7 @@ export default function NonAdminAlertListView({
                             })()}
                             {m.uninvoicedAmount && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>£{parseFloat(m.uninvoicedAmount).toFixed(2)} uninvoiced (placeholders and drafts excluded)</div>}
                             {m.draftCount && parseInt(m.draftCount) > 0 && <div style={{ marginTop: "4px", color: "#d97706" }}>{m.draftCount} invoice{parseInt(m.draftCount) > 1 ? "s" : ""} totalling £{parseFloat(m.draftTotal || 0).toFixed(2)} {parseInt(m.draftCount) > 1 ? "have" : "has"} a reference but {parseInt(m.draftCount) > 1 ? "are" : "is"} still <strong>Draft</strong> (not yet sent) - not counted as invoiced above.</div>}
+                            <ProactiveFinancialImpactNote alert={alert} />
                             {(() => {
                               const cName = alert.clientName || selectedClient?.clientName || "";
                               const cInfo = getClientInfoForAlert(alert, cName);
@@ -1348,6 +1379,7 @@ export default function NonAdminAlertListView({
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                              <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                               {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                 <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                               )}
@@ -1371,6 +1403,7 @@ export default function NonAdminAlertListView({
                                   {pCount} expense{pCount > 1 ? "s" : ""} totalling £{pTotal.toFixed(2)} {pCount > 1 ? "are placeholders - not counted as received above." : "is a placeholder - not counted as received above."}
                                 </div>
                               )}
+                              <ProactiveFinancialImpactNote alert={alert} />
                               {(() => {
                                 const cName = alert.clientName || selectedClient?.clientName || "";
                                 const cInfo = getClientInfoForAlert(alert, cName);
@@ -1929,6 +1962,7 @@ export default function NonAdminAlertListView({
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                              <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                               {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                 <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                               )}
@@ -1965,7 +1999,37 @@ export default function NonAdminAlertListView({
                                   </div>
                                 )
                               )}
-                              {!(alert.isRetainer || m.isRetainer) && (() => {
+                              {(m.scheduleOverflow || alert.scheduleOverflow) && (
+                                <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                  Schedule overflows contract by {m.overflowMonths ?? alert.overflowMonths ?? 1} month{(m.overflowMonths ?? alert.overflowMonths ?? 1) === 1 ? "" : "s"}
+                                </div>
+                              )}
+                              {(m.mixedRetainerSplit?.isMixedRetainerInvoice || alert.mixedRetainerSplit?.isMixedRetainerInvoice) && (() => {
+                                const split = m.mixedRetainerSplit || alert.mixedRetainerSplit;
+                                return (
+                                  <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
+                                    <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                      Invoice line breakdown
+                                    </div>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                      {(split.retainerLines || []).map((ln, idx) => (
+                                        <div key={`na-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
+                                          <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                          <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                        </div>
+                                      ))}
+                                      {(split.extraLines || []).map((ln, idx) => (
+                                        <div key={`na-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
+                                          <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                          <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                              <ProactiveFinancialImpactNote alert={alert} />
+                              {(!(alert.isRetainer || m.isRetainer) || ((alert.isFixedRetainerPeriod || m.isFixedRetainerPeriod) && !(alert.rechargedOnlyMismatch || m.rechargedOnlyMismatch))) && (() => {
                                 const cName = alert.clientName || selectedClient?.clientName || "";
                                 const cInfo = getClientInfoForAlert(alert, cName);
                                 const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
@@ -2017,6 +2081,7 @@ export default function NonAdminAlertListView({
                               )}
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
+                              <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
                               {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
                                 <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                               )}
@@ -2034,6 +2099,7 @@ export default function NonAdminAlertListView({
                                 );
                               })()}
                               {diff && <div style={{ marginTop: "4px", fontWeight: "600", color: "#c62828" }}>Difference: £{parseFloat(diff).toFixed(2)}</div>}
+                              <ProactiveFinancialImpactNote alert={alert} />
                               {!(alert.isRetainer || m.isRetainer) && (() => {
                                 const cName = alert.clientName || selectedClient?.clientName || "";
                                 const cInfo = getClientInfoForAlert(alert, cName);
@@ -2074,6 +2140,35 @@ export default function NonAdminAlertListView({
                               <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Likelihood: <strong>{md.likelihood ? (parseFloat(md.likelihood) * 100).toFixed(0) + "%" : "(blank)"}</strong></div>
                               <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>&quot;Copied to confirmed?&quot;: <strong>{md.copiedToConf || "(blank)"}</strong></div>
                               <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>Expected fix: set Pipeline likelihood to 0% or mark &quot;Copied to confirmed?&quot; as Yes.</div>
+                              <ProactiveFinancialImpactNote alert={alert} />
+                            </div>
+                          );
+                        })()}
+
+                        {alert.alertType === "retainer_schedule_anomaly" && (() => {
+                          const md = alert.metadata || {};
+                          const clientNm = md.endClientName || alert.endClientName || "";
+                          const jNm = md.jobName || alert.jobName || "";
+                          const pCode = md.projectCode || alert.projectCode || "";
+                          const kind = md.anomalyKind || alert.anomalyKind || "";
+                          const badgeLabel = kind === "schedule_overflow"
+                            ? "Contract overflow"
+                            : kind === "duplicate_month_invoices"
+                              ? "Duplicate monthly invoices"
+                              : kind === "full_month_date_shift"
+                                ? "Full-month date shift"
+                                : "Schedule review";
+                          return (
+                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                {badgeLabel}
+                              </div>
+                              {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
+                              {jNm && <div><strong>Job:</strong> {jNm}{pCode ? ` [${pCode}]` : ""}</div>}
+                              {(md.periodLabel || alert.periodLabel) && <div><strong>Billing period:</strong> {md.periodLabel || alert.periodLabel}</div>}
+                              {(md.invoiceRef || alert.invoiceRef) && <div><strong>Invoice:</strong> {md.invoiceRef || alert.invoiceRef}</div>}
+                              {alert.detail && <div style={{ marginTop: "2px", color: "#475569" }}>{sanitizeSpreadsheetTerms(alert.detail)}</div>}
+                              <ProactiveFinancialImpactNote alert={alert} />
                             </div>
                           );
                         })()}
@@ -2085,6 +2180,7 @@ export default function NonAdminAlertListView({
                               {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
                               {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
                               <div style={{ color: "#0369a1", fontStyle: "italic" }}>A billing period falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.</div>
+                              <ProactiveFinancialImpactNote alert={alert} />
                             </div>
                           );
                         })()}
@@ -2171,6 +2267,9 @@ export default function NonAdminAlertListView({
                           <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
+                            {(m.jobType || alert.jobType || m.isRetainer !== undefined || alert.isRetainer !== undefined) && (
+                              <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
+                            )}
                             {(m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef) && <div><strong>{isCnDeleted ? "Credit note number:" : "Invoice ref:"}</strong> {m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef}</div>}
                             {(m.amount || alert.amount) && <div><strong>Amount:</strong> {formatSignedGbp(m.amount || alert.amount, { useCommas: false })}</div>}
                             {(m.sentDate || alert.sentDate) && <div><strong>{isCnDeleted ? "Issue date:" : "Sent date:"}</strong> {m.sentDate || alert.sentDate}</div>}
@@ -2179,6 +2278,7 @@ export default function NonAdminAlertListView({
                                 ? `Credit note reference appears in confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`
                                 : `Invoice reference appears in confirmed jobs but was not found in the accounting system (it may have been deleted or voided in ${acctLabelInv}).`}
                             </div>
+                            <ProactiveFinancialImpactNote alert={alert} />
                           </div>
                           );
                         })()}
@@ -2196,6 +2296,7 @@ export default function NonAdminAlertListView({
                             <div style={{ marginTop: "4px", color: "#c62828" }}>
                               Expense reference appears in Pulse but was not found in the accounting system (it may have been deleted or voided in {acctLabelExp}).
                             </div>
+                            <ProactiveFinancialImpactNote alert={alert} />
                           </div>
                           );
                         })()}
@@ -2754,9 +2855,10 @@ export default function NonAdminAlertListView({
                               sessionId={sessionId}
                               isReadOnly={Boolean(user?.isReadOnly)}
                               refreshTaskCount={refreshTaskCount}
-                              onSnoozed={() => {
+                              exitState={exitState}
+                              onSnoozed={(_a, data, preset) => {
                                 if (typeof onSnoozeProactiveAlert === "function") {
-                                  onSnoozeProactiveAlert(alert);
+                                  onSnoozeProactiveAlert(alert, data, preset);
                                 } else if (typeof onRemoveResolvedProactiveAlert === "function") {
                                   onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
                                 }
@@ -2815,16 +2917,16 @@ export default function NonAdminAlertListView({
                                 fontSize: "12px",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(isExiting ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                               }}
                             >
-                              {isExiting ? "Acknowledged" : "Acknowledge"}
+                              {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
                             </button>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
+                    )}
+                  </AnimatedAlertExitWrapper>
                 );
               })}
             </div>

@@ -2097,7 +2097,7 @@ export default function PortalSalariesView({
   }
 
   if (!salariesData) {
-    return <PortalTableSkeleton title="Salaries" columns={7} />;
+    return <PortalTableSkeleton title="Salaries" columns={7} embedded={surface === "pma"} />;
   }
 
   // Column width configuration for the 9 columns
@@ -2856,7 +2856,7 @@ export default function PortalSalariesView({
               onRetry={fetchMonthlyMatrix}
             />
           ) : effectiveMatrixLoading && !effectiveMatrixData ? (
-            <PortalTableSkeleton title="Monthly payroll costs" columns={8} />
+            <PortalTableSkeleton title="Monthly payroll costs" columns={8} embedded={surface === "pma"} />
           ) : (
             <SalariesMonthlyMatrix
               salariesData={effectiveMatrixData}
@@ -2898,7 +2898,7 @@ export default function PortalSalariesView({
               onRetry={fetchMonthlyMatrix}
             />
           ) : effectiveMatrixLoading && !effectiveMatrixData ? (
-            <PortalTableSkeleton title="Payroll breakdown" columns={10} />
+            <PortalTableSkeleton title="Payroll breakdown" columns={10} embedded={surface === "pma"} />
           ) : (
             <SalariesPayrollBreakdownTable
               salariesData={effectiveMatrixData}

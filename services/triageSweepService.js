@@ -15,6 +15,7 @@ import {
   replaceHandledAlertHashesCache,
   getHandledFingerprintHashes_,
   findPreviousIgnoreReason,
+  findSupersededIgnoredMemoryRows,
   normaliseArrayForFingerprint,
 } from "./alertMemory.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
@@ -5184,6 +5185,47 @@ export async function handleRunFlagSweep(req, res, sheets) {
             if (appendedRow?.status && appendedRow.status !== status && (appendedRow.status === "accepted" || appendedRow.status === "ignored" || appendedRow.status === "task")) {
               console.log(`  🛡️ Skipped raising ${item.clientName} / ${item.alertType} (${alert._fingerprint}) — already handled (${appendedRow.status})`);
               continue;
+            }
+
+            // Transition any superseded ignored rows for the exact same entity to "superseded"
+            // so stale ignored Draft rows do not linger alongside the newly raised alert.
+            try {
+              const excludeFps = new Set(currentItemFingerprints);
+              if (alert._fingerprint) excludeFps.add(alert._fingerprint);
+              if (alert._legacyFingerprint) excludeFps.add(alert._legacyFingerprint);
+              if (Array.isArray(alert._matchedLegacyFingerprints)) {
+                for (const h of alert._matchedLegacyFingerprints) {
+                  if (h) excludeFps.add(h);
+                }
+              }
+              const supersededIgnoredRows = findSupersededIgnoredMemoryRows(
+                memoryRows,
+                {
+                  ...alert,
+                  clientName: item.clientName,
+                  flagType: item.alertType,
+                  alertType: item.alertType,
+                },
+                { excludeFingerprints: excludeFps }
+              );
+              for (const supRow of supersededIgnoredRows) {
+                try {
+                  await updateAlertMemoryRow(sheets, acIdSweep, supRow.rowIndex, {
+                    ...supRow,
+                    status: "superseded",
+                    lastRechecked: detectedAtIso,
+                    preserveLastSeen: true,
+                  }, { skipPulseAlertsMirror: true });
+                  supRow.status = "superseded";
+                  const supClaimKey = getMemoryClaimKey(supRow);
+                  if (supClaimKey) claimedMemoryRowIndices.add(supClaimKey);
+                  console.log(`  🧹 SUPERSEDED ignored row ${supRow.rowIndex} (${supRow.fingerprintHash}) for ${item.clientName} in favour of ${alert._fingerprint}`);
+                } catch (supErr) {
+                  console.log(`  ⚠️ Failed to supersede ignored row ${supRow.fingerprintHash}: ${supErr.message}`);
+                }
+              }
+            } catch (supLookupErr) {
+              console.log(`  ⚠️ Superseded ignore lookup warning for ${item.clientName}/${item.alertType}: ${supLookupErr.message}`);
             }
 
             flagsRaised++;

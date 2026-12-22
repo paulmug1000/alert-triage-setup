@@ -294,6 +294,19 @@ export async function getAlertsBurnInTelemetryStatus({ supabase: injectedSb = nu
 }
 
 function shouldReplaceCanonicalAlert_(prev, next) {
+  const isRevivedOverIgnored_ = (candidate, ignoredRow) =>
+    ignoredRow.status === "ignored" &&
+    (candidate.status === "active" ||
+      candidate.status === "pending_automation" ||
+      candidate.status === "snoozed") &&
+    Boolean(candidate.hasPreviousIgnoreReason) &&
+    Boolean(candidate.fingerprintHash && ignoredRow.fingerprintHash) &&
+    candidate.fingerprintHash !== ignoredRow.fingerprintHash &&
+    (candidate.lastSeenMs || 0) > (ignoredRow.lastSeenMs || 0);
+
+  if (isRevivedOverIgnored_(next, prev)) return true;
+  if (isRevivedOverIgnored_(prev, next)) return false;
+
   const isSticky = (x) =>
     x.status === "ignored" ||
     x.status === "snoozed" ||
@@ -360,6 +373,8 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
       subjectKey: effectiveSubjectKey,
       status,
       ignoreReason,
+      fingerprintHash: String(r.fingerprint_hash || "").trim(),
+      hasPreviousIgnoreReason: Boolean(snap && typeof snap === "object" && snap.previousIgnoreReason),
       isLegacyGenericV1Accepted:
         ["invoice", "crm", "expense"].includes(String(r.alert_type || "").trim()) &&
         status === "accepted" &&

@@ -34,8 +34,28 @@ import {
 } from "../utils/portalUrlState";
 import { usePortalPopstateTick } from "../hooks/usePortalPopstateTick";
 import { toast, dismissToast } from "../utils/toastManager";
-import { findAutoScrollMonthIndex } from "../hooks/useMobilePortrait";
+import { useIsMobileViewport, findAutoScrollMonthIndex } from "../hooks/useMobilePortrait";
 import { PortalHeaderMobileOverflow } from "./portal/PortalMobileDrawer";
+
+function formatConciseMobileTaxLabel(label) {
+  const raw = String(label || "");
+  const lower = raw.trim().toLowerCase();
+  if (lower === "input vat on confirmed direct costs") return "Input VAT (direct costs)";
+  if (lower === "input vat on confirmed pass-through costs") return "Input VAT (pass-through)";
+  if (lower === "output vat on confirmed invoices") return "Output VAT (invoices)";
+  if (lower === "input vat on other expenses") return "Input VAT (expenses)";
+  if (lower === "input vat on contractors") return "Input VAT (contractors)";
+  if (lower === "input vat on direct costs") return "Input VAT (direct costs)";
+  if (lower === "input vat on pass-through costs") return "Input VAT (pass-through)";
+  if (lower === "output vat on invoices") return "Output VAT (invoices)";
+  if (lower === "dividends as salary (non-deductible)") return "Dividends as salary";
+  if (lower === "corporation tax (modelled)") return "Corp tax (modelled)";
+  if (lower === "corporation tax (actual)") return "Corp tax (actual)";
+  if (lower === "corporation tax transfer amount") return "Corp tax transfer";
+  if (lower === "non-operating income") return "Non-op. income";
+  if (lower === "non-operating expenses") return "Non-op. expenses";
+  return raw;
+}
 
 function absMonthToYm_(abs) {
   if (typeof abs !== "number" || !Number.isFinite(abs)) return "";
@@ -199,6 +219,8 @@ export default function VATView({
   const [showVatBillsSection, setShowVatBillsSection] = useState(false);
   const [showCorpTaxBillsSection, setShowCorpTaxBillsSection] = useState(false);
   const [showHmrcScheduleSection, setShowHmrcScheduleSection] = useState(false);
+  const [ctMobileSettingsOpen, setCtMobileSettingsOpen] = useState(false);
+  const isMobileLabels = useIsMobileViewport(640);
   const [taxHoverPopover, setTaxHoverPopover] = useState(null);
   const taxPopoverCloseTimerRef = useRef(null);
   const taxPopoverRef = useRef(null);
@@ -472,18 +494,6 @@ export default function VATView({
   const maxFyIdx = fyConfigs.length > 0 ? fyConfigs.length - 1 : 0;
 
   useEffect(() => {
-    if (!isPortal || typeof window === "undefined" || window.innerWidth > 768) return;
-    if (!taxesRootRef.current || !Array.isArray(currentFy?.monthCols) || currentFy.monthCols.length === 0) return;
-    const rawIdx = findAutoScrollMonthIndex(currentFy.monthCols.map((m) => m.label));
-    const activeMonthIdx = Math.min(currentFy.monthCols.length - 1, rawIdx > 0 ? rawIdx + 1 : 0);
-    const quarterStartIdx = Math.floor(activeMonthIdx / 3) * 3;
-    const scrollers = taxesRootRef.current.querySelectorAll(".taxes-vat-scroll");
-    scrollers.forEach((el) => {
-      el.scrollLeft = quarterStartIdx > 0 ? quarterStartIdx * 76 : 0;
-    });
-  }, [isPortal, selectedFyIdx, currentFy]);
-
-  useEffect(() => {
     if (!isPortal || !syncUrl || fyConfigs.length === 0) return;
     const params = readPortalSearchParams();
     const rawFy = params.get("fy");
@@ -573,6 +583,19 @@ export default function VATView({
     () => (Array.isArray(currentFyUnified?.monthStatuses) ? currentFyUnified.monthStatuses : []),
     [currentFyUnified?.monthStatuses]
   );
+
+  useEffect(() => {
+    if (!isPortal || typeof window === "undefined" || window.innerWidth > 768) return;
+    if (!taxesRootRef.current || !Array.isArray(currentFy?.monthCols) || currentFy.monthCols.length === 0) return;
+    const targetIdx = findAutoScrollMonthIndex(
+      currentFy.monthCols.map((m) => m.label),
+      currentFyMonthStatuses
+    );
+    const scrollers = taxesRootRef.current.querySelectorAll(".taxes-vat-scroll, .taxes-matrix-scroll");
+    scrollers.forEach((el) => {
+      el.scrollLeft = targetIdx > 0 ? targetIdx * 74 : 0;
+    });
+  }, [isPortal, selectedFyIdx, currentFy, currentFyMonthStatuses]);
 
   const isPassThroughMode = Boolean(vatData?.isPassThroughMode);
 
@@ -1395,6 +1418,7 @@ export default function VATView({
             )}
             {isTransfers && (
               <span
+                className="taxes-bills-transfers-pill"
                 style={{
                   fontSize: "11px",
                   fontWeight: 600,
@@ -1531,7 +1555,7 @@ export default function VATView({
           </div>
         )}
 
-        <div style={{ overflowX: "auto" }}>
+        <div className={isPortal ? "portal-desktop-table" : undefined} style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
             <thead>
               <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
@@ -1741,6 +1765,122 @@ export default function VATView({
             </tbody>
           </table>
         </div>
+
+        {isPortal && (
+          <div className="portal-mobile-card-list" style={{ padding: "10px 12px", flexDirection: "column", gap: "8px" }}>
+            {visibleBills.length === 0 ? (
+              <div style={{ padding: "12px 6px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                No tax periods available for this selection.
+              </div>
+            ) : (
+              visibleBills.map((b) => {
+                const ex = b.existingBill;
+                const statusLabel = !ex
+                  ? b.needsInitialConfirmation
+                    ? "Needs confirmation"
+                    : "Modelled"
+                  : ex.status === "paid"
+                    ? "Paid"
+                    : "Confirmed";
+                const schedSummary = formatBillScheduleSummary_(b, horizonMonths);
+                const varNeg = typeof b.variance === "number" && b.variance > 0.005;
+                const varPos = typeof b.variance === "number" && b.variance < -0.005;
+                return (
+                  <div
+                    key={`m_${b.taxType}_${b.periodKey}`}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "5px",
+                      padding: "10px 11px",
+                      borderRadius: "8px",
+                      border: ex ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
+                      background: ex ? "#f8fbff" : "#ffffff",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                      <div style={{ fontWeight: 700, color: "#0f172a" }}>
+                        {b.periodLabel}
+                        {ex?.reference && (
+                          <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, marginLeft: "6px" }}>
+                            Ref: {ex.reference}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: "10.5px",
+                          fontWeight: 700,
+                          padding: "2px 7px",
+                          borderRadius: "10px",
+                          whiteSpace: "nowrap",
+                          background:
+                            statusLabel === "Paid"
+                              ? "#dcfce7"
+                              : statusLabel === "Confirmed"
+                                ? "#dbeafe"
+                                : statusLabel === "Needs confirmation"
+                                  ? "#fef3c7"
+                                  : "#f1f5f9",
+                          color:
+                            statusLabel === "Paid"
+                              ? "#166534"
+                              : statusLabel === "Confirmed"
+                                ? "#1d4ed8"
+                                : statusLabel === "Needs confirmation"
+                                  ? "#92400e"
+                                  : "#64748b",
+                        }}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontVariantNumeric: "tabular-nums" }}>
+                      <span style={{ color: "#475569" }}>
+                        Modelled: <strong>{b.modelledAmount !== null && b.modelledAmount !== undefined ? formatMoney(b.modelledAmount) : "—"}</strong>
+                      </span>
+                      <span style={{ color: ex ? "#0047AB" : "#94a3b8", fontWeight: 700 }}>
+                        Actual: {ex ? formatMoney(ex.actualAmount) : "—"}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "11px", color: "#64748b" }}>
+                      <div style={{ minWidth: 0 }}>
+                        <span>Due: {schedSummary}</span>
+                        {ex && b.variance !== null && (
+                          <span style={{ marginLeft: "6px", fontWeight: 600, color: varNeg ? "#dc2626" : varPos ? "#15803d" : "#64748b" }}>
+                            ({b.variance > 0 ? "+" : ""}{formatMoney(b.variance)})
+                          </span>
+                        )}
+                      </div>
+                      {canEditCorpTax && (
+                        <button
+                          type="button"
+                          disabled={!schemaReady}
+                          onClick={() => setTaxBillModalCtx(b)}
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: "5px",
+                            border: `1px solid ${ex ? "#cbd5e1" : "#0047AB"}`,
+                            background: ex ? "#ffffff" : "#eff6ff",
+                            color: ex ? "#0f172a" : "#0047AB",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: schemaReady ? "pointer" : "not-allowed",
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {ex ? "Edit" : "Enter actual"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
           </>
         )}
       </div>
@@ -1751,9 +1891,9 @@ export default function VATView({
     <colgroup>
       <col className="taxes-sticky-col" style={{ width: "20%" }} />
       {currentFy.monthCols.map((m, mIdx) => (
-        <col key={m.colIdx ?? `col_${mIdx}`} style={{ width: "6%" }} />
+        <col key={m.colIdx ?? `col_${mIdx}`} className="taxes-month-col" style={{ width: "6%" }} />
       ))}
-      <col style={{ width: "8%" }} />
+      <col className="taxes-total-col" style={{ width: "8%" }} />
     </colgroup>
   );
 
@@ -1961,6 +2101,7 @@ export default function VATView({
         {isExpanded && (
         <div className="taxes-vat-scroll" style={{ overflowX: "auto" }}>
           <table
+            className="taxes-matrix-table"
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
@@ -1974,7 +2115,8 @@ export default function VATView({
                 const fyRow = row.fyData?.[currentFy.id] || { months: [], total: 0, isError: false };
                 const isTotal = Boolean(row.isTotalRow);
                 const rowBg = isTotal ? "#f8fafc" : "#ffffff";
-                const displayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
+                const rawDisplayLabel = formatPulseTaxRowLabel(row.label, { isPassThroughMode });
+                const displayLabel = isPortal && isMobileLabels ? formatConciseMobileTaxLabel(rawDisplayLabel) : rawDisplayLabel;
 
                 return (
                   <tr
@@ -2372,7 +2514,31 @@ export default function VATView({
           </div>
 
           {canManageTaxes && (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <>
+              {isPortal && (
+                <button
+                  type="button"
+                  className="taxes-ct-settings-toggle-mobile"
+                  onClick={() => setCtMobileSettingsOpen((prev) => !prev)}
+                  aria-expanded={ctMobileSettingsOpen}
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: ctMobileSettingsOpen ? "#eff6ff" : "#ffffff",
+                    color: ctMobileSettingsOpen ? "#0047AB" : "#334155",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {ctMobileSettingsOpen ? "Hide settings" : "Rate settings"}
+                </button>
+              )}
+              <div
+                className={isPortal ? (ctMobileSettingsOpen ? "taxes-ct-settings-controls is-open" : "taxes-ct-settings-controls") : undefined}
+                style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
+              >
               <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 <span>Tax mode:</span>
                 <select
@@ -2504,12 +2670,14 @@ export default function VATView({
                   {ctConfigFeedback.message}
                 </span>
               )}
-            </div>
+              </div>
+            </>
           )}
         </div>
 
-        <div style={{ overflowX: "auto" }}>
+        <div className="taxes-matrix-scroll" style={{ overflowX: "auto" }}>
           <table
+            className="taxes-matrix-table"
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
@@ -2548,7 +2716,7 @@ export default function VATView({
                         borderRight: "1px solid #e2e8f0",
                       }}
                     >
-                      {row.label}
+                      {isPortal && isMobileLabels ? formatConciseMobileTaxLabel(row.label) : row.label}
                     </td>
                     {currentFy.monthCols.map((m, mIdx) => {
                       const val = Number(row.months?.[mIdx]) || 0;
@@ -2832,8 +3000,9 @@ export default function VATView({
         </div>
 
         {/* Monthly matrix table */}
-        <div style={{ overflowX: "auto" }}>
+        <div className="taxes-matrix-scroll" style={{ overflowX: "auto" }}>
           <table
+            className="taxes-matrix-table"
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
@@ -2902,7 +3071,7 @@ export default function VATView({
                         lineHeight: 1.3,
                       }}
                     >
-                      <span>{displayLabel}</span>
+                      <span>{isPortal && isMobileLabels ? formatConciseMobileTaxLabel(displayLabel) : displayLabel}</span>
                     </td>
 
                     {fyRow.months.map((m, mIdx) => {
@@ -3745,7 +3914,7 @@ export default function VATView({
                 </div>
 
                 {/* Summary KPI strip */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", marginBottom: "14px" }}>
+                <div className="taxes-pot-summary-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", marginBottom: "14px" }}>
                   <div
                     {...bindPopover(setAsidePopoverCfg)}
                     style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
@@ -4727,7 +4896,8 @@ export default function VATView({
 
       <style jsx>{`
         .taxes-view-root :global(.portal-table-scroll-hint),
-        .taxes-view-root :global(.taxes-regime-subtitle-mobile) {
+        .taxes-view-root :global(.taxes-regime-subtitle-mobile),
+        .taxes-view-root :global(.taxes-ct-settings-toggle-mobile) {
           display: none;
         }
         .taxes-view-root :global(.portal-mobile-card-list) {
@@ -4750,6 +4920,9 @@ export default function VATView({
             color: #64748b;
             font-weight: 500;
             margin-bottom: 6px;
+          }
+          .is-portal-taxes :global(.portal-table-scroll-hint) {
+            display: none !important;
           }
           .taxes-view-root :global(.portal-desktop-table) {
             display: none !important;
@@ -4777,10 +4950,45 @@ export default function VATView({
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
+          .is-portal-taxes :global(.taxes-matrix-table) {
+            width: max-content !important;
+            min-width: 0 !important;
+          }
           .is-portal-taxes :global(.taxes-sticky-col) {
+            width: 134px !important;
+            min-width: 134px !important;
+            max-width: 134px !important;
             padding: 7px 8px !important;
             font-size: 11px !important;
             line-height: 1.25 !important;
+          }
+          .is-portal-taxes :global(.taxes-month-col) {
+            width: 74px !important;
+            min-width: 74px !important;
+            max-width: 74px !important;
+          }
+          .is-portal-taxes :global(.taxes-total-col) {
+            width: 86px !important;
+            min-width: 86px !important;
+            max-width: 86px !important;
+          }
+          .is-portal-taxes :global(.taxes-bills-transfers-pill) {
+            display: none !important;
+          }
+          .is-portal-taxes :global(.taxes-ct-settings-toggle-mobile) {
+            display: inline-flex !important;
+            align-items: center;
+          }
+          .is-portal-taxes :global(.taxes-ct-settings-controls) {
+            display: none !important;
+            width: 100%;
+          }
+          .is-portal-taxes :global(.taxes-ct-settings-controls.is-open) {
+            display: flex !important;
+          }
+          .is-portal-taxes :global(.taxes-pot-summary-grid) {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px !important;
           }
         }
       `}</style>

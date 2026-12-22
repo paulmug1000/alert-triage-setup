@@ -36,6 +36,8 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { readPortalSearchParams, syncPortalViewParams, formatFyParam, findFyIndexByParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useIsMobileViewport, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 export default function PerformanceFYView({
   clientName,
@@ -65,6 +67,8 @@ export default function PerformanceFYView({
   const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
+  const isMobileViewport = useIsMobileViewport(768);
+  const isMobileLabels = useIsMobileViewport(640);
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -213,6 +217,20 @@ export default function PerformanceFYView({
     });
     isSyncingScrollRef.current = false;
   };
+
+  useEffect(() => {
+    if (!isMobileViewport) return;
+    const hdrMonths = activeYear?.headerMonths || [];
+    const statuses = activeYear?.statusValues || activeYear?.monthStatuses || [];
+    if (hdrMonths.length === 0) return;
+    const targetIdx = findAutoScrollMonthIndex(hdrMonths, statuses);
+    const targetLeft = targetIdx > 0 ? targetIdx * 76 : 0;
+    isSyncingScrollRef.current = true;
+    [tableScrollRef, chartScrollRef, quartersScrollRef, halvesScrollRef].forEach((ref) => {
+      if (ref.current) ref.current.scrollLeft = targetLeft;
+    });
+    isSyncingScrollRef.current = false;
+  }, [isMobileViewport, clientName, activeYearIdx, activeYear?.headerMonths, activeYear?.statusValues, activeYear?.monthStatuses]);
 
   if (error && !data) {
     return <PortalErrorCard title="Unable to load performance data" error={error} onRetry={onRefresh} />;
@@ -1292,8 +1310,9 @@ export default function PerformanceFYView({
             width: "100%",
           }}
         >
-          <div style={{ width: "100%", minWidth: "980px" }}>
+          <div className="fy-period-outer" style={{ width: "100%", minWidth: "980px" }}>
             <div
+              className="fy-period-card"
               style={{
                 width: "92.2%",
                 background: "#ffffff",
@@ -1304,6 +1323,7 @@ export default function PerformanceFYView({
               }}
             >
               <table
+                className="fy-period-summary-table"
                 style={{
                   width: "100%",
                   borderCollapse: "separate",
@@ -1315,14 +1335,15 @@ export default function PerformanceFYView({
                 }}
               >
                 <colgroup>
-                  <col style={{ width: "20.6074%", minWidth: "20.6074%" }} />
+                  <col className="fy-col-first" style={{ width: "20.6074%", minWidth: "20.6074%" }} />
                   {headerMonths.map((_, idx) => (
-                    <col key={idx} style={{ width: "6.61605%", minWidth: "6.61605%" }} />
+                    <col key={idx} className="fy-col-month" style={{ width: "6.61605%", minWidth: "6.61605%" }} />
                   ))}
                 </colgroup>
                 <thead>
                   <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                     <th
+                      className="fy-col-first"
                       style={{
                         padding: "8px 10px",
                         textAlign: "left",
@@ -1455,6 +1476,7 @@ export default function PerformanceFYView({
                         }}
                       >
                         <td
+                          className="fy-col-first"
                           onClick={sumExpType ? toggleSumRow : undefined}
                           style={{
                             padding: isMarginRow ? "4px 10px" : "6px 10px",
@@ -1485,7 +1507,7 @@ export default function PerformanceFYView({
                               label={label}
                             />
                           )}
-                          {label}
+                          {isMobileLabels ? formatConciseMobileFinLabel(label) : label}
                         </td>
 
                         {periods.map((p) => {
@@ -1735,7 +1757,9 @@ export default function PerformanceFYView({
 
           {/* Action Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <PulseCompareTrigger variant="toolbar" />
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <PulseCompareTrigger variant="toolbar" />
+            </span>
             {(() => {
               const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
               const noteKey = buildScreenNoteKey("performance", fyStr);
@@ -1797,28 +1821,31 @@ export default function PerformanceFYView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleDownloadCSV}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
           </div>
         </div>
       </div>
@@ -1951,16 +1978,17 @@ export default function PerformanceFYView({
             }}
           >
             <colgroup>
-              <col style={{ width: "19%", minWidth: "19%" }} />
+              <col className="fy-col-first" style={{ width: "19%", minWidth: "19%" }} />
               {activeYear.headerMonths?.map((_, idx) => (
-                <col key={idx} style={{ width: "6.1%", minWidth: "6.1%" }} />
+                <col key={idx} className="fy-col-month" style={{ width: "6.1%", minWidth: "6.1%" }} />
               ))}
-              <col style={{ width: "7.8%", minWidth: "7.8%" }} />
+              <col className="fy-col-total" style={{ width: "7.8%", minWidth: "7.8%" }} />
             </colgroup>
             <thead>
               {/* Row 1: Month Names & FY Total Header (Signature Cobalt Blue #0047AB) */}
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 <th
+                  className="fy-col-first"
                   style={{
                     padding: "7px 10px",
                     textAlign: "left",
@@ -2161,6 +2189,7 @@ export default function PerformanceFYView({
                   >
                     {/* Sticky Line Item Column */}
                     <td
+                      className="fy-col-first"
                       onClick={expType ? toggleMainRow : undefined}
                       style={{
                         padding: rowStyle.isHeader ? "5px 10px" : isMarginRow ? "2px 10px" : "4.5px 10px",
@@ -2195,7 +2224,7 @@ export default function PerformanceFYView({
                           label={label}
                         />
                       )}
-                      {label}
+                      {isMobileLabels ? formatConciseMobileFinLabel(label) : label}
                     </td>
 
                     {/* 12 Monthly Value Columns */}
@@ -2523,6 +2552,7 @@ export default function PerformanceFYView({
                       thousandsSeparator={thousandsSeparator}
                       isLoading={!keyData && isLoading}
                       compareApi={compareApi}
+                      firstColClassName="fy-col-first"
                       buildSubCompareSnapshot={(node, mIdx, rawVal) => {
                         const pLbl =
                           mIdx === -1
@@ -2614,6 +2644,7 @@ export default function PerformanceFYView({
                           }}
                         >
                           <td
+                            className="fy-col-first"
                             style={{
                               padding: isPct ? "2px 10px 2px 20px" : isMajor ? "4.5px 10px" : "4.5px 10px 4.5px 16px",
                               color: rowColor,
@@ -2631,7 +2662,7 @@ export default function PerformanceFYView({
                             }}
                             title={br.label}
                           >
-                            {br.label}
+                            {isMobileLabels ? formatConciseMobileFinLabel(br.label) : br.label}
                           </td>
                           {fyHdrMonths.map((monthLabel, mIdx) => {
                             const isAct = String(fyStatuses[mIdx] || "").trim().toLowerCase() === "actual";
@@ -2743,17 +2774,47 @@ export default function PerformanceFYView({
         }
         @media (max-width: 768px) {
           .portal-table-scroll-hint {
-            display: block;
-            font-size: 11.5px;
-            color: #64748b;
-            font-weight: 500;
-            margin-bottom: -6px;
+            display: none !important;
           }
         }
         @media (max-width: 640px) {
           .portal-title-row h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
+          }
+          .fy-main-table {
+            width: max-content !important;
+            min-width: 0 !important;
+          }
+          .fy-col-first,
+          :global(.fy-col-first) {
+            width: 136px !important;
+            min-width: 136px !important;
+            max-width: 136px !important;
+            white-space: normal !important;
+            line-height: 1.2 !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+          }
+          .fy-col-month {
+            width: 76px !important;
+            min-width: 76px !important;
+            max-width: 76px !important;
+          }
+          .fy-col-total {
+            width: 88px !important;
+            min-width: 88px !important;
+            max-width: 88px !important;
+          }
+          .fy-period-outer {
+            min-width: 0 !important;
+            width: max-content !important;
+          }
+          .fy-period-card {
+            width: max-content !important;
+          }
+          .fy-period-summary-table {
+            width: max-content !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

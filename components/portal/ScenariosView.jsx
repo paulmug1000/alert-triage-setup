@@ -2374,7 +2374,7 @@ export default function ScenariosView({
                               }}
                               title={br.label}
                             >
-                              {br.label}
+                              {isMobileLabels ? formatConciseMobileFinLabel(br.label) : br.label}
                             </td>
                             {headerMonths.map((monthLabel, mIdx) => {
                               const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
@@ -2568,7 +2568,7 @@ export default function ScenariosView({
                               }}
                               title={isScenarioDataReady ? "Toggle all months" : "Loading scenario data"}
                             />
-                            <span>Include NB to find?</span>
+                            <span>{isMobileLabels ? "Include NB to find" : "Include NB to find?"}</span>
                           </div>
                         </td>
                         {headerMonths.map((_, mIdx) => {
@@ -2641,7 +2641,7 @@ export default function ScenariosView({
                             boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                           }}
                         >
-                          {adjRow.label}
+                          {isMobileLabels ? formatConciseMobileFinLabel(adjRow.label) : adjRow.label}
                         </td>
                         {headerMonths.map((_, mIdx) => {
                           const st = String(activeYear?.statusValues?.[mIdx] || "").trim().toLowerCase();
@@ -2755,7 +2755,7 @@ export default function ScenariosView({
           </div>
         </div>
 
-        <div style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
+        <div className="scenario-pipeline-desktop-wrap" style={{ overflowX: "auto", width: "100%", WebkitOverflowScrolling: "touch" }}>
           <table
             className="scenario-pipeline-table"
             style={{
@@ -3074,6 +3074,137 @@ export default function ScenariosView({
             </tbody>
           </table>
         </div>
+
+        {/* Mobile Pipeline Deal Cards (<= 768px) */}
+        <div className="scenario-pipeline-mobile-list">
+          {sortedPipelineJobs.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "8px 12px",
+                background: "#f1f5f9",
+                borderBottom: "1px solid #e2e8f0",
+                fontSize: "12px",
+                fontWeight: 600,
+                color: "#334155",
+              }}
+            >
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: isYear0 || unconfirmedJobs.length === 0 ? "not-allowed" : "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={allIncluded}
+                  disabled={isYear0 || unconfirmedJobs.length === 0}
+                  onChange={toggleAllIncluded}
+                  style={{ width: "15px", height: "15px", accentColor: "#0047AB", margin: 0 }}
+                />
+                <span>Include all</span>
+              </label>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: isYear0 || pipelineJobs.length === 0 ? "not-allowed" : "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={allConfirmed}
+                  disabled={isYear0 || pipelineJobs.length === 0}
+                  onChange={toggleAllConfirmed}
+                  style={{ width: "15px", height: "15px", accentColor: "#0047AB", margin: 0 }}
+                />
+                <span>Assume all conf.</span>
+              </label>
+            </div>
+          )}
+
+          {sortedPipelineJobs.length === 0 ? (
+            <div style={{ padding: "1.5rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+              {isJobsLoading ? "Loading pipeline deals..." : !keyData && error ? "Unable to load pipeline data." : "No pipeline deals found."}
+            </div>
+          ) : (
+            sortedPipelineJobs.map((job, idx) => {
+              const isConf = isJobInScenarioSet(confirmedJobIds, job);
+              const isUnchecked = isJobInScenarioSet(disabledJobIds, job);
+              const isIncluded = !isUnchecked && !isConf;
+              const isRetainer = String(job.projectRetainer || job.type || "").toLowerCase().includes("retain");
+              const typeBg = isRetainer ? "#dbeafe" : "#f3e8ff";
+              const typeColor = isRetainer ? "#1e40af" : "#6b21a8";
+              let likelihoodDisp = job.likelihood || "";
+              const parsedLikelihood = parseFloat(String(likelihoodDisp).replace("%", ""));
+              if (!isNaN(parsedLikelihood)) {
+                likelihoodDisp = `${Math.round(parsedLikelihood <= 1 && !String(job.likelihood).includes("%") ? parsedLikelihood * 100 : parsedLikelihood)}%`;
+              } else {
+                likelihoodDisp = "—";
+              }
+              const dcNum = parseMoney(job.directCosts || job.dcNum, thousandsSeparator);
+              return (
+                <div
+                  key={`m_${job.jobUuid || job.id || idx}`}
+                  style={{
+                    padding: "10px 12px",
+                    borderBottom: idx === sortedPipelineJobs.length - 1 ? "none" : "1px solid #e2e8f0",
+                    background: isConf ? "#f8fafc" : "#ffffff",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "5px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
+                    <div style={{ minWidth: 0, overflow: "hidden" }}>
+                      <div style={{ fontWeight: 700, fontSize: "13px", color: isConf ? "#64748b" : "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {job.client}
+                      </div>
+                      <div style={{ fontSize: "12px", color: "#475569", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {job.jobName}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: "right", flexShrink: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: "13.5px", color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                        {formatMoney(job.revenue || job.revNum, 0, currencySymbol, thousandsSeparator)}
+                      </div>
+                      <div style={{ fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                        {likelihoodDisp}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <span style={{ background: typeBg, color: typeColor, padding: "1px 6px", borderRadius: "999px", fontSize: "10px", fontWeight: 700 }}>
+                        {job.projectRetainer || (isRetainer ? "Retainer" : "Project")}
+                      </span>
+                      <span>
+                        {formatDateDisplay(job.startDate)} – {formatDateDisplay(job.endDate)}
+                      </span>
+                      {dcNum > 0.005 && (
+                        <span>· Costs {formatMoney(dcNum, 0, currencySymbol, thousandsSeparator)}</span>
+                      )}
+                    </div>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", fontWeight: 600, color: isConf ? "#94a3b8" : "#334155", cursor: isYear0 || isConf ? "not-allowed" : "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={isIncluded}
+                          disabled={isYear0 || isConf}
+                          onChange={() => toggleJobIncluded(job)}
+                          style={{ width: "15px", height: "15px", accentColor: "#0047AB", margin: 0 }}
+                        />
+                        <span>Include</span>
+                      </label>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", fontWeight: 600, color: "#334155", cursor: isYear0 ? "not-allowed" : "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={isConf}
+                          disabled={isYear0}
+                          onChange={() => toggleJobConfirmed(job)}
+                          style={{ width: "15px", height: "15px", accentColor: "#0047AB", margin: 0 }}
+                        />
+                        <span>Assume conf.</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
       )}
 
@@ -3211,7 +3342,8 @@ export default function ScenariosView({
       })()}
 
       <style jsx>{`
-        .portal-table-scroll-hint {
+        .portal-table-scroll-hint,
+        .scenario-pipeline-mobile-list {
           display: none;
         }
         @media (max-width: 1024px) {
@@ -3227,17 +3359,24 @@ export default function ScenariosView({
         }
         @media (max-width: 768px) {
           .portal-table-scroll-hint {
-            display: block;
-            font-size: 11.5px;
-            color: #64748b;
-            font-weight: 500;
-            margin-bottom: -6px;
+            display: none !important;
+          }
+          .scenario-pipeline-desktop-wrap {
+            display: none !important;
+          }
+          .scenario-pipeline-mobile-list {
+            display: flex !important;
+            flex-direction: column;
           }
         }
         @media (max-width: 640px) {
           .portal-title-row h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
+          }
+          .scenarios-main-table {
+            width: max-content !important;
+            min-width: 0 !important;
           }
           .scenario-col-first,
           :global(.scenario-col-first) {

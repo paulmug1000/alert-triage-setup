@@ -103,6 +103,8 @@ import {
   normalizeOutgoingMatchName,
   normalizeTxnCatKey,
 } from "../../utils/outgoingFyVisibilityHelpers";
+import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
+import { useIsMobileViewport, findAutoScrollMonthIndex } from "../../hooks/useMobilePortrait";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -394,6 +396,9 @@ export default function PortalOutgoingsView({
 
   // Modals for adding items in edit mode
   const [showAddContractorModal, setShowAddContractorModal] = useState(false);
+  const [mobileManageOpen, setMobileManageOpen] = useState(false);
+  const isPortalSurface = !embedded && surface !== "pma";
+  const isMobileViewport = useIsMobileViewport(768);
   const [addContractorDefaultCategory, setAddContractorDefaultCategory] = useState("");
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState(() => new Set());
@@ -2987,6 +2992,20 @@ export default function PortalOutgoingsView({
   const showMonthlyContractorsSection =
     category !== "contractors" || (hasMonthlyContractors && effectiveContractorsSubMode === "monthly");
 
+  useEffect(() => {
+    if (!isPortalSurface || !isMobileViewport || !quickSumScopeRef.current) return;
+    if (!Array.isArray(monthHeaders) || monthHeaders.length === 0) return;
+    if (category === "contractors" && effectiveContractorsSubMode === "jobs") return;
+    const recArr = outgoingsData?.reconciledMonths?.[selectedYear] || [];
+    const statuses = monthHeaders.map((_, idx) => (recArr[idx] ? "Actual" : "Forecast"));
+    const targetIdx = findAutoScrollMonthIndex(monthHeaders, statuses);
+    const targetLeft = targetIdx > 0 ? targetIdx * 74 : 0;
+    const wraps = quickSumScopeRef.current.querySelectorAll('[data-portal-scroll-wrap="true"]');
+    wraps.forEach((el) => {
+      el.scrollLeft = targetLeft;
+    });
+  }, [isPortalSurface, isMobileViewport, clientId, category, selectedYear, effectiveContractorsSubMode, monthHeaders, outgoingsData?.reconciledMonths]);
+
   const availableContractorMonthsForModal = useMemo(() => {
     if (category !== "contractors" || !outgoingsData) return [];
     const monthYmsMap = outgoingsData?.monthYms || {};
@@ -3864,6 +3883,7 @@ export default function PortalOutgoingsView({
       >
         <div data-portal-scroll-wrap="true" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%", contain: "layout style" }}>
           <table
+            className="outgoings-matrix-table"
             style={{
               width: "100%",
               minWidth: "860px",
@@ -3877,6 +3897,7 @@ export default function PortalOutgoingsView({
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 <th
+                  className="outgoings-sticky-col"
                   style={{
                     padding: "6px 8px",
                     textAlign: "left",
@@ -3894,6 +3915,7 @@ export default function PortalOutgoingsView({
 
                 {showDeliveryPct && (
                   <th
+                    className="outgoings-pct-col"
                     style={{
                       padding: "6px 6px",
                       textAlign: "center",
@@ -3914,6 +3936,7 @@ export default function PortalOutgoingsView({
                   return (
                     <th
                       key={idx}
+                      className="outgoings-month-col"
                       style={{
                         padding: "6px 4px",
                         textAlign: "right",
@@ -3949,6 +3972,7 @@ export default function PortalOutgoingsView({
                 })}
 
                 <th
+                  className="outgoings-total-col"
                   style={{
                     padding: "6px 8px",
                     textAlign: "right",
@@ -4100,6 +4124,7 @@ export default function PortalOutgoingsView({
                     >
                       {/* Line Item name */}
                       <td
+                        className="outgoings-sticky-col"
                         style={{
                           padding: "6px 8px",
                           fontWeight: 600,
@@ -4271,24 +4296,27 @@ export default function PortalOutgoingsView({
                           {(() => {
                             const rKey = buildRowNoteKey(item.name);
                             const rSum = getEntitySummary(rKey);
+                            const hasRowNote = Boolean((rSum?.count || 0) > 0 || (rSum?.openNotifyCount || 0) > 0 || (rSum?.unreadReplyCount || 0) > 0);
                             return (
-                              <PulseNoteTrigger
-                                variant="row"
-                                count={rSum?.count || 0}
-                                openNotifyCount={rSum?.openNotifyCount || 0}
-                                unreadReplyCount={rSum?.unreadReplyCount || 0}
-                                latestSnippet={rSum?.latestSnippet || ""}
-                                onClick={() =>
-                                  openNotes({
-                                    scopeType: "entity",
-                                    entityType: rowEntityType,
-                                    entityKey: rKey,
-                                    entityLabel: `${item.name} (${pageTitle.slice(0, -1) || pageTitle})`,
-                                    drawerTitle: `${pageTitle} notes`,
-                                    contextMeta: { category, itemName: item.name },
-                                  })
-                                }
-                              />
+                              <span className={hasRowNote ? undefined : "outgoings-note-empty"} style={{ display: "inline-flex", flexShrink: 0 }}>
+                                <PulseNoteTrigger
+                                  variant="row"
+                                  count={rSum?.count || 0}
+                                  openNotifyCount={rSum?.openNotifyCount || 0}
+                                  unreadReplyCount={rSum?.unreadReplyCount || 0}
+                                  latestSnippet={rSum?.latestSnippet || ""}
+                                  onClick={() =>
+                                    openNotes({
+                                      scopeType: "entity",
+                                      entityType: rowEntityType,
+                                      entityKey: rKey,
+                                      entityLabel: `${item.name} (${pageTitle.slice(0, -1) || pageTitle})`,
+                                      drawerTitle: `${pageTitle} notes`,
+                                      contextMeta: { category, itemName: item.name },
+                                    })
+                                  }
+                                />
+                              </span>
                             );
                           })()}
                           {(category === "contractors" || category === "expenses") && isUnusedRow && (
@@ -6395,29 +6423,31 @@ export default function PortalOutgoingsView({
         />
       )}
       {canManageContractors && unassignedContractorBills.length === 0 && ignoredContractorBills.length > 0 && (
-        <button
-          type="button"
-          onClick={() => {
-            setUnassignedContractorModalTab("ignored");
-            setUnassignedContractorModalOpen(true);
-          }}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            padding: "5px 11px",
-            borderRadius: "999px",
-            border: "1px solid #cbd5e1",
-            background: "#f8fafc",
-            color: "#475569",
-            fontSize: "12px",
-            fontWeight: 600,
-            cursor: "pointer",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {`Ignored (${ignoredContractorBills.length})`}
-        </button>
+        <span className="contractors-ignored-pill-desktop" style={{ display: "inline-flex" }}>
+          <button
+            type="button"
+            onClick={() => {
+              setUnassignedContractorModalTab("ignored");
+              setUnassignedContractorModalOpen(true);
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "5px 11px",
+              borderRadius: "999px",
+              border: "1px solid #cbd5e1",
+              background: "#f8fafc",
+              color: "#475569",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {`Ignored (${ignoredContractorBills.length})`}
+          </button>
+        </span>
       )}
     </div>
   );
@@ -6571,7 +6601,11 @@ export default function PortalOutgoingsView({
   );
 
   return (
-    <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div
+      ref={quickSumScopeRef}
+      className={isPortalSurface ? "is-portal-outgoings" : undefined}
+      style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
+    >
       {/* Deep Dive Popover for Expenses (only when not in edit mode) */}
       {category === "expenses" && !isEditing && (
         <DeepDivePopover
@@ -6785,34 +6819,49 @@ export default function PortalOutgoingsView({
             )}
 
             {(showMonthlyContractorsSection || (category === "contractors" && effectiveContractorsSubMode === "jobs" && hasJobBasedContractors)) && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
-                    jobCsvExportRef.current?.download?.();
-                  } else {
-                    handleDownloadCSV();
-                  }
-                }}
-                title="Download CSV"
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  padding: "6px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#0047AB",
-                  borderRadius: "50%",
-                }}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-              </button>
+              <>
+                <span className={isPortalSurface ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
+                        jobCsvExportRef.current?.download?.();
+                      } else {
+                        handleDownloadCSV();
+                      }
+                    }}
+                    title="Download CSV"
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                      padding: "6px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#0047AB",
+                      borderRadius: "50%",
+                    }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                  </button>
+                </span>
+                {isPortalSurface && (
+                  <PortalHeaderMobileOverflow
+                    onDownloadCsv={() => {
+                      if (category === "contractors" && effectiveContractorsSubMode === "jobs") {
+                        jobCsvExportRef.current?.download?.();
+                      } else {
+                        handleDownloadCSV();
+                      }
+                    }}
+                  />
+                )}
+              </>
             )}
 
             {embedded && typeof onToggleCollapse === "function" && !isEditing && (
@@ -7149,7 +7198,7 @@ export default function PortalOutgoingsView({
 
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     {!isReadOnly && (
-                      <>
+                      <div className="outgoings-desktop-actions" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <ExpensesPowerToolbarButtons
                           canManageExpenses={canManageExpenses}
                           isSaving={isSaving || bulkCopySaving}
@@ -7182,9 +7231,58 @@ export default function PortalOutgoingsView({
                           <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
                           <span>Add new expense category</span>
                         </button>
-                      </>
+                      </div>
                     )}
                     {renderShowUnusedPill()}
+                    {isPortalSurface && !isReadOnly && (
+                      <div className="outgoings-mobile-actions">
+                        {canManageExpenses ? (
+                          <button
+                            type="button"
+                            onClick={() => setMobileManageOpen(true)}
+                            disabled={isSaving || bulkCopySaving}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              background: "#0047AB",
+                              border: "none",
+                              color: "#ffffff",
+                              padding: "5px 11px",
+                              borderRadius: "6px",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <span>Manage</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowAddExpenseModal(true)}
+                            disabled={isSaving}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              background: "#0047AB",
+                              border: "none",
+                              color: "#ffffff",
+                              padding: "5px 11px",
+                              borderRadius: "6px",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <span>+ Add</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -7345,6 +7443,40 @@ export default function PortalOutgoingsView({
                   preserveContractorsModeParam={showContractorsSwitcher}
                   switcherSlot={renderDirectCostsSwitcherSlot()}
                   rightActionsSlot={!isReadOnly ? renderAddContractorButton() : null}
+                  hasModeSwitcher={showContractorsSwitcher}
+                  onMobileAddAction={
+                    !isReadOnly
+                      ? {
+                          label: "+ Add",
+                          onClick: () => {
+                            setAddContractorDefaultCategory("");
+                            setShowAddContractorModal(true);
+                          },
+                        }
+                      : null
+                  }
+                  externalUnassignedAction={
+                    canManageContractors && unassignedContractorBills.length > 0
+                      ? {
+                          count: unassignedContractorBills.length,
+                          onOpen: () => {
+                            setUnassignedContractorModalTab("unassigned");
+                            setUnassignedContractorModalOpen(true);
+                          },
+                        }
+                      : null
+                  }
+                  externalIgnoredAction={
+                    canManageContractors && ignoredContractorBills.length > 0
+                      ? {
+                          count: ignoredContractorBills.length,
+                          onOpen: () => {
+                            setUnassignedContractorModalTab("ignored");
+                            setUnassignedContractorModalOpen(true);
+                          },
+                        }
+                      : null
+                  }
                   csvExportRef={jobCsvExportRef}
                   clientName={clientName}
                   clientId={clientId}
@@ -7574,7 +7706,7 @@ export default function PortalOutgoingsView({
 
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                       {!isReadOnly && (
-                        <>
+                        <div className="outgoings-desktop-actions" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                           {renderAddContractorButton()}
                           <button
                             type="button"
@@ -7597,12 +7729,13 @@ export default function PortalOutgoingsView({
                           >
                             <span>Manage categories</span>
                           </button>
-                        </>
+                        </div>
                       )}
                       {renderShowUnusedPill()}
                       {contractorGrouping?.hasCategories && (
                         <button
                           type="button"
+                          className="outgoings-desktop-actions"
                           onClick={toggleAllCategories}
                           style={{
                             display: "flex",
@@ -7621,6 +7754,30 @@ export default function PortalOutgoingsView({
                         >
                           <span>{allCategoriesCollapsed ? "Expand all categories" : "Collapse all categories"}</span>
                         </button>
+                      )}
+                      {isPortalSurface && (!isReadOnly || contractorGrouping?.hasCategories || (canManageContractors && ignoredContractorBills.length > 0)) && (
+                        <div className="outgoings-mobile-actions">
+                          <button
+                            type="button"
+                            onClick={() => setMobileManageOpen(true)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              background: "#0047AB",
+                              border: "none",
+                              color: "#ffffff",
+                              padding: "5px 11px",
+                              borderRadius: "6px",
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <span>Manage</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -8189,8 +8346,206 @@ export default function PortalOutgoingsView({
         }
       `}</style>
 
+      <PortalMobileDrawer
+        isOpen={isPortalSurface && mobileManageOpen}
+        onClose={() => setMobileManageOpen(false)}
+        title={category === "contractors" ? "Manage contractors" : "Manage expenses"}
+        footer={
+          <button
+            type="button"
+            onClick={() => setMobileManageOpen(false)}
+            style={{
+              marginLeft: "auto",
+              padding: "8px 20px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#0047AB",
+              color: "#ffffff",
+              fontSize: "13px",
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            Done
+          </button>
+        }
+      >
+        {category === "expenses" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileManageOpen(false);
+                  setShowAddExpenseModal(true);
+                }}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #0047AB",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                + Add new expense category
+              </button>
+            )}
+            {canManageExpenses && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    openCopyModalWithOverrides();
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13.5px",
+                    fontWeight: 600,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  Copy expenses
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    loadPmaExpenses(false);
+                    setImportSpreadsheetOpen(true);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13.5px",
+                    fontWeight: 600,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  Import expenses
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {!isReadOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    setAddContractorDefaultCategory("");
+                    setShowAddContractorModal(true);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #0047AB",
+                    background: "#eff6ff",
+                    color: "#0047AB",
+                    fontSize: "13.5px",
+                    fontWeight: 700,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  + Add new contractor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    setShowCategoriesModal(true);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13.5px",
+                    fontWeight: 600,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  Manage categories
+                </button>
+              </>
+            )}
+            {contractorGrouping?.hasCategories && (
+              <button
+                type="button"
+                onClick={() => {
+                  toggleAllCategories();
+                  setMobileManageOpen(false);
+                }}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                {allCategoriesCollapsed ? "Expand all categories" : "Collapse all categories"}
+              </button>
+            )}
+            {canManageContractors && ignoredContractorBills.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileManageOpen(false);
+                  setUnassignedContractorModalTab("ignored");
+                  setUnassignedContractorModalOpen(true);
+                }}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                {`Ignored bills (${ignoredContractorBills.length})`}
+              </button>
+            )}
+          </div>
+        )}
+      </PortalMobileDrawer>
+
       <style jsx>{`
-        .portal-table-scroll-hint {
+        .portal-table-scroll-hint,
+        .outgoings-mobile-actions {
           display: none;
         }
         @media (max-width: 768px) {
@@ -8200,6 +8555,37 @@ export default function PortalOutgoingsView({
             color: #64748b;
             font-weight: 500;
             margin-bottom: -6px;
+          }
+          .is-portal-outgoings .portal-table-scroll-hint {
+            display: none !important;
+          }
+          .is-portal-outgoings .outgoings-desktop-actions,
+          .is-portal-outgoings .contractors-ignored-pill-desktop {
+            display: none !important;
+          }
+          .is-portal-outgoings .outgoings-mobile-actions {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+          }
+          .is-portal-outgoings .portal-subbar-row {
+            flex-wrap: nowrap !important;
+            gap: 8px !important;
+          }
+          .is-portal-outgoings .fy-table-scroll-wrapper {
+            position: relative;
+          }
+          .is-portal-outgoings .fy-table-scroll-wrapper::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            width: 18px;
+            pointer-events: none;
+            background: linear-gradient(to left, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0));
+            z-index: 7;
           }
           .portal-kpi-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -8220,10 +8606,55 @@ export default function PortalOutgoingsView({
           }
           .portal-contractors-switcher {
             max-width: 100% !important;
+            width: 100% !important;
           }
           .portal-contractors-switcher button {
-            padding: 5px 9px !important;
+            flex: 1 1 0 !important;
+            padding: 6px 8px !important;
             font-size: 12px !important;
+          }
+          .is-portal-outgoings :global(.outgoings-matrix-table) {
+            width: max-content !important;
+            min-width: 0 !important;
+          }
+          .is-portal-outgoings :global(.outgoings-sticky-col),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > th:first-child),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child) {
+            width: 138px !important;
+            min-width: 138px !important;
+            max-width: 138px !important;
+            white-space: normal !important;
+            padding: 6px 6px !important;
+            font-size: 11px !important;
+            line-height: 1.25 !important;
+          }
+          .is-portal-outgoings :global(.outgoings-sticky-col span),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > td:first-child span) {
+            white-space: normal !important;
+            overflow-wrap: break-word !important;
+          }
+          .is-portal-outgoings :global(.outgoings-month-col),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > td:not(:first-child):not(:last-child):not(.outgoings-pct-col)) {
+            width: 74px !important;
+            min-width: 74px !important;
+            max-width: 74px !important;
+          }
+          .is-portal-outgoings :global(.outgoings-pct-col) {
+            width: 62px !important;
+            min-width: 62px !important;
+            max-width: 62px !important;
+          }
+          .is-portal-outgoings :global(.outgoings-total-col),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > th:last-child),
+          .is-portal-outgoings :global(.outgoings-matrix-table tr > td:last-child) {
+            width: 84px !important;
+            min-width: 84px !important;
+            max-width: 84px !important;
+          }
+          .is-portal-outgoings :global([data-testid^="portal-contractor-grip-"]),
+          .is-portal-outgoings :global([data-testid^="portal-category-grip-"]),
+          .is-portal-outgoings :global(.outgoings-note-empty) {
+            display: none !important;
           }
         }
         @media (max-width: 479px) {

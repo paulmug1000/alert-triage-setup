@@ -38,6 +38,7 @@ import {
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
 import { filterIgnoredItemsForInboxDomain } from "../../utils/ignoredAccountingItemsHelpers";
+import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -108,6 +109,10 @@ export default function PortalDirectCostsView({
   initialFilterSeq = 0,
   onFilterChange = null,
   pmaHeaderActionsEl = null,
+  onMobileAddAction = null,
+  externalIgnoredAction = null,
+  externalUnassignedAction = null,
+  hasModeSwitcher = false,
 }) {
   const isContractorsSection = mode === "contractors";
   const viewSlug = isContractorsSection ? "contractors" : "passthrough";
@@ -139,6 +144,7 @@ export default function PortalDirectCostsView({
   const [sortBy, setSortBy] = useState("recDateAsc");
   const [showPrePulse, setShowPrePulse] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const [selectedModalRef, setSelectedModalRef] = useState(null); // { id, appIdKey }
   const [unassignedModalOpen, setUnassignedModalOpen] = useState(() => Boolean(initialFilter === "unassigned" && canAssignDirectCosts));
@@ -632,29 +638,34 @@ export default function PortalDirectCostsView({
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={handleDownloadCsv}
-        disabled={filteredItems.length === 0}
-        title="Download CSV"
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: filteredItems.length === 0 ? "not-allowed" : "pointer",
-          padding: "6px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
-          borderRadius: "50%",
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-      </button>
+      <span className={!embedded ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <button
+          type="button"
+          onClick={handleDownloadCsv}
+          disabled={filteredItems.length === 0}
+          title="Download CSV"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: filteredItems.length === 0 ? "not-allowed" : "pointer",
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </span>
+      {!embedded && (
+        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={filteredItems.length === 0} />
+      )}
 
       <PulseNoteTrigger
         variant="toolbar"
@@ -664,8 +675,40 @@ export default function PortalDirectCostsView({
     </div>
   );
 
+  const activeMobileFilterCount =
+    (!allDatesActive && periodPreset !== "all" ? 1 : 0) +
+    (showPrePulse ? 1 : 0) +
+    (sortBy !== "recDateAsc" ? 1 : 0);
+
+  const mobileUnassignedCount =
+    !hideEmbeddedInboxTray && canAssignDirectCosts
+      ? unassignedTrayItems.length
+      : Number(externalUnassignedAction?.count || 0);
+  const handleOpenMobileUnassigned = () => {
+    if (!hideEmbeddedInboxTray && canAssignDirectCosts) {
+      setUnassignedModalTab("unassigned");
+      setUnassignedModalOpen(true);
+    } else if (typeof externalUnassignedAction?.onOpen === "function") {
+      externalUnassignedAction.onOpen();
+    }
+  };
+  const mobileIgnoredCount =
+    !hideEmbeddedInboxTray && canAssignDirectCosts
+      ? domainIgnoredItems.length
+      : Number(externalIgnoredAction?.count || 0);
+  const handleOpenMobileIgnored = () => {
+    setMobileFiltersOpen(false);
+    if (!hideEmbeddedInboxTray && canAssignDirectCosts) {
+      setUnassignedModalTab("ignored");
+      setUnassignedModalOpen(true);
+    } else if (typeof externalIgnoredAction?.onOpen === "function") {
+      externalIgnoredAction.onOpen();
+    }
+  };
+
   return (
     <div
+      className={!embedded ? "is-portal-dc" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -960,6 +1003,7 @@ export default function PortalDirectCostsView({
       {switcherSlot && (
         <div
           className="portal-contractors-switcher-row"
+          data-inbox-only={!hasModeSwitcher ? "true" : undefined}
           style={{ display: "flex", alignItems: "center", width: "100%" }}
         >
           {switcherSlot}
@@ -967,7 +1011,7 @@ export default function PortalDirectCostsView({
       )}
 
       {/* Time Period Selector Bar */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+      <div className="portal-dc-top-controls-bar" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
           <div
             className="portal-dc-period-bar"
@@ -1242,7 +1286,7 @@ export default function PortalDirectCostsView({
             );
           })}
 
-          <span style={{ width: "1px", height: "18px", background: "#e2e8f0", margin: "0 2px" }} />
+          <span className="portal-filter-group-divider" style={{ width: "1px", height: "18px", background: "#e2e8f0", margin: "0 2px" }} />
 
           <button
             type="button"
@@ -1312,25 +1356,123 @@ export default function PortalDirectCostsView({
             borderRadius: "7px 7px 0 0",
           }}
         >
-          <DeferredSearchInput
-            type="text"
-            placeholder="Search supplier, description, reference or job..."
-            value={searchTerm}
-            onChange={(e) => {
-              setSearchTerm(e.target.value);
-              setCurrentPage(1);
-            }}
-            showClearButton
-            spinnerColor="#0047AB"
-            style={{
-              padding: "6px 10px",
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              fontSize: "13px",
-              width: "100%",
-              maxWidth: "360px",
-            }}
-          />
+          <div className="portal-dc-search-input-wrap" style={{ display: "flex", alignItems: "center", gap: "8px", flex: "1 1 280px", minWidth: 0 }}>
+            <DeferredSearchInput
+              type="text"
+              placeholder="Search supplier, description, reference or job..."
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCurrentPage(1);
+              }}
+              showClearButton
+              spinnerColor="#0047AB"
+              style={{
+                padding: "6px 10px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                fontSize: "13px",
+                width: "100%",
+                maxWidth: "360px",
+              }}
+            />
+            {!embedded && (
+              <div className="portal-dc-mobile-bar-btns">
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen(true)}
+                  aria-label="Open filters and sort"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    height: "34px",
+                    padding: "0 10px",
+                    borderRadius: "6px",
+                    border: activeMobileFilterCount > 0 ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                    background: activeMobileFilterCount > 0 ? "#eff6ff" : "#ffffff",
+                    color: activeMobileFilterCount > 0 ? "#0047AB" : "#334155",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                    cursor: "pointer",
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="4" y1="6" x2="20" y2="6" />
+                    <line x1="7" y1="12" x2="17" y2="12" />
+                    <line x1="10" y1="18" x2="14" y2="18" />
+                  </svg>
+                  <span>Filters</span>
+                  {activeMobileFilterCount > 0 && (
+                    <span
+                      style={{
+                        minWidth: "17px",
+                        height: "17px",
+                        padding: "0 5px",
+                        borderRadius: "999px",
+                        background: "#0047AB",
+                        color: "#ffffff",
+                        fontSize: "10.5px",
+                        fontWeight: 700,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {activeMobileFilterCount}
+                    </span>
+                  )}
+                </button>
+                {mobileUnassignedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenMobileUnassigned}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "999px",
+                      border: "1px solid #fdba74",
+                      background: "#fff7ed",
+                      color: "#c2410c",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {`Unassigned (${mobileUnassignedCount})`}
+                  </button>
+                )}
+                {onMobileAddAction && typeof onMobileAddAction.onClick === "function" && (
+                  <button
+                    type="button"
+                    onClick={onMobileAddAction.onClick}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      height: "34px",
+                      padding: "0 10px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#0047AB",
+                      color: "#ffffff",
+                      fontSize: "12.5px",
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {onMobileAddAction.label || "+ Add"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="portal-mobile-sort-row">
             <label
@@ -1373,7 +1515,7 @@ export default function PortalDirectCostsView({
             </select>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+          <div className="portal-dc-inline-summary" style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
             <span>
               <strong>{filteredSummary.count}</strong> {filteredSummary.count === 1 ? "cost" : "costs"}
               {" · "}
@@ -1982,6 +2124,14 @@ export default function PortalDirectCostsView({
                     )
                   : `job_expense:id:${normalizeDirectCostAppIdKey(it.appId || it.id)}`;
                 const noteSum = getEntitySummary(noteKey);
+                const nonBillInfo = !it.isPlaceholder && !it.isCreditNote
+                  ? getExpenseSourceTypeInfo(it.sourceType, data?.accountingTool)
+                  : null;
+                const hasActiveMobileNotes = Boolean(
+                  (noteSum?.count || 0) > 0 ||
+                  (noteSum?.openNotifyCount || 0) > 0 ||
+                  (noteSum?.unreadReplyCount || 0) > 0
+                );
 
                 return (
                   <div
@@ -1989,315 +2139,195 @@ export default function PortalDirectCostsView({
                     data-month-start-anchor={isContinuousAllTime && idx === monthStartAnchorIdx ? "true" : undefined}
                     onClick={() => setSelectedModalRef({ id: it.id, appIdKey: it.appIdKey })}
                     style={{
-                      padding: "12px 14px",
+                      padding: "10px 12px",
                       borderBottom: idx === paginatedItems.length - 1 ? "none" : "1px solid #e2e8f0",
                       background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
                       display: "flex",
                       flexDirection: "column",
-                      gap: "6px",
+                      gap: "4px",
                       cursor: "pointer",
                     }}
                   >
-                    {/* Top row: Supplier & pills | Amount */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+                    {/* Row 1: Supplier | Net amount */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, overflow: "hidden" }}>
                         {it.isPlaceholder ? (
                           <span
                             style={{
                               display: "inline-flex",
                               alignItems: "center",
-                              padding: "2px 8px",
-                              borderRadius: "12px",
-                              fontSize: "11px",
+                              padding: "1px 6px",
+                              borderRadius: "10px",
+                              fontSize: "10.5px",
                               fontWeight: 600,
                               background: "#f5f3ff",
                               color: "#6b21a8",
                               border: "1px solid #ddd6fe",
-                              lineHeight: 1.3,
+                              flexShrink: 0,
                             }}
                           >
                             Placeholder
                           </span>
                         ) : (
-                          <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.3 }}>
+                          <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {it.supplier || "—"}
                           </span>
                         )}
                         {it.isCreditNote && (
-                          <span
-                            style={{
-                              padding: "1px 6px",
-                              borderRadius: "10px",
-                              fontSize: "10px",
-                              fontWeight: 700,
-                              background: "#f3e8ff",
-                              color: "#7e22ce",
-                              border: "1px solid #e9d5ff",
-                            }}
-                          >
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#f3e8ff", color: "#7e22ce", flexShrink: 0 }}>
                             Credit note
                           </span>
                         )}
-                        {(() => {
-                          const nonBillInfo = !it.isPlaceholder && !it.isCreditNote
-                            ? getExpenseSourceTypeInfo(it.sourceType, data?.accountingTool)
-                            : null;
-                          if (!nonBillInfo?.isNonBill) return null;
-                          return (
-                            <span
-                              title={nonBillInfo.whereToFindHint}
-                              style={{
-                                padding: "1px 6px",
-                                borderRadius: "10px",
-                                fontSize: "10px",
-                                fontWeight: 700,
-                                background: "#fef3c7",
-                                color: "#92400e",
-                                border: "1px solid #fcd34d",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {nonBillInfo.badgeLabel}
-                            </span>
-                          );
-                        })()}
+                        {nonBillInfo?.isNonBill && (
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#fef3c7", color: "#92400e", flexShrink: 0 }}>
+                            {nonBillInfo.badgeLabel}
+                          </span>
+                        )}
                         {it.isMultiJobSplit && (
-                          <span
-                            style={{
-                              padding: "1px 6px",
-                              borderRadius: "10px",
-                              fontSize: "10px",
-                              fontWeight: 700,
-                              background: "#eff6ff",
-                              color: "#1d4ed8",
-                              border: "1px solid #bfdbfe",
-                            }}
-                          >
-                            Split ({it.attachedJobs.length} jobs)
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#eff6ff", color: "#1d4ed8", flexShrink: 0 }}>
+                            Split ({it.attachedJobs.length})
                           </span>
                         )}
                       </div>
-
-                      <div style={{ textAlign: "right", flexShrink: 0 }}>
-                        <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums" }}>
-                          {fmtMoney(it.netAmount, currencySymbol, thousandsSeparator)}
-                        </div>
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>
-                          {fmtMoney(it.grossAmount, currencySymbol, thousandsSeparator)} incl. VAT
-                        </div>
-                        {it.status === "Part-paid" && it.balanceNetAmount > 0.01 && (
-                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#b45309" }}>
-                            {fmtMoney(it.balanceNetAmount, currencySymbol, thousandsSeparator)} due
-                          </div>
-                        )}
-                        {it.isForeignCurrency && (
-                          <div style={{ fontSize: "10.5px", color: "#4338ca" }}>
-                            {fmtMoney(it.nativeNetAmount, nativeSym, thousandsSeparator)} {it.currencyCode}
-                          </div>
-                        )}
+                      <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                        {fmtMoney(it.netAmount, currencySymbol, thousandsSeparator)}
                       </div>
                     </div>
 
-                    {/* Status row */}
-                    <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                      <span
-                        style={{
-                          ...statusPill,
-                          padding: "2px 8px",
-                          borderRadius: "10px",
-                          fontSize: "11px",
-                          fontWeight: 700,
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {it.status}
-                      </span>
-                      {it.isOverdue && (
-                        <span
-                          style={{
-                            padding: "1px 6px",
-                            borderRadius: "8px",
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            background: "#fee2e2",
-                            color: "#991b1b",
-                            border: "1px solid #fecaca",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {it.overdueDays}d overdue
-                        </span>
-                      )}
-                      {it.isOverdueToReceive && (
-                        <span
-                          style={{
-                            padding: "1px 6px",
-                            borderRadius: "8px",
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            background: "#fffbeb",
-                            color: "#92400e",
-                            border: "1px solid #fde68a",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {it.overdueToReceiveDays}d to receive
-                        </span>
-                      )}
+                    {/* Row 2: Description / Job | Incl. VAT or balance */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontSize: "12px" }}>
+                      <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>
+                        {!it.isUnassigned && primaryAttJob ? (
+                          <span>
+                            {primaryAttJob.client ? `${primaryAttJob.client} · ` : ""}
+                            {primaryAttJob.displayJobName || primaryAttJob.jobName}
+                          </span>
+                        ) : (
+                          <span>{it.displayDescription || "—"}</span>
+                        )}
+                        {!it.isUnassigned && primaryAttJob && it.displayDescription && (
+                          <span style={{ color: "#64748b" }}> · {it.displayDescription}</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: "11px", color: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? "#b45309" : "#64748b", fontWeight: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? 600 : 400, whiteSpace: "nowrap", flexShrink: 0 }}>
+                        {it.status === "Part-paid" && it.balanceNetAmount > 0.01
+                          ? `${fmtMoney(it.balanceNetAmount, currencySymbol, thousandsSeparator)} due`
+                          : it.isForeignCurrency
+                            ? `${fmtMoney(it.nativeNetAmount, nativeSym, thousandsSeparator)} ${it.currencyCode}`
+                            : `${fmtMoney(it.grossAmount, currencySymbol, thousandsSeparator)} incl. VAT`}
+                      </div>
                     </div>
 
-                    {/* Description & Job summary */}
-                    {(it.displayDescription || it.secondaryDescription) && (
-                      <div style={{ fontSize: "12.5px", color: "#475569", lineHeight: 1.35 }}>
-                        <span>{it.displayDescription}</span>
-                        {it.secondaryDescription && (
-                          <span style={{ color: "#64748b", fontSize: "11.5px" }}> · {it.secondaryDescription}</span>
+                    {it.isUnassigned && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", paddingTop: "1px" }}>
+                        <span
+                          style={{
+                            display: "inline-block",
+                            padding: "1px 7px",
+                            borderRadius: "10px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
+                            color: it.isPrePulse ? "#475569" : "#c2410c",
+                            border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
+                          }}
+                        >
+                          {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
+                        </span>
+                        {canAssignDirectCosts && !it.isPrePulse && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAssignModalState({ items: [it], initialTargetJob: null });
+                            }}
+                            style={{
+                              padding: "1px 8px",
+                              borderRadius: "6px",
+                              border: "1px solid #93c5fd",
+                              background: "#eff6ff",
+                              color: "#0047AB",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Assign to job
+                          </button>
                         )}
                       </div>
                     )}
 
-                    <div>
-                      {it.isUnassigned ? (
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                          <span
-                            style={{
-                              display: "inline-block",
-                              padding: "2px 8px",
-                              borderRadius: "10px",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
-                              color: it.isPrePulse ? "#475569" : "#c2410c",
-                              border: it.isPrePulse ? "1px solid #cbd5e1" : "1px solid #fed7aa",
-                            }}
-                          >
-                            {it.isPrePulse ? "Pre-Pulse" : "Unassigned"}
-                          </span>
-                          {canAssignDirectCosts && !it.isPrePulse && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setAssignModalState({ items: [it], initialTargetJob: null });
-                              }}
-                              style={{
-                                padding: "2px 8px",
-                                borderRadius: "6px",
-                                border: "1px solid #93c5fd",
-                                background: "#eff6ff",
-                                color: "#0047AB",
-                                fontSize: "11px",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
-                            >
-                              Assign to job
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                          {it.attachedJobs.map((aj) => {
-                            const jobDateLabel =
-                              aj.dateRangeLabel ||
-                              formatJobDateRangeLabel({
-                                startDate: aj.startDate,
-                                endDate: aj.endDate,
-                                noEndDate: aj.noEndDate,
-                              });
-                            return (
-                              <div key={aj.jobId} style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b" }}>
-                                  {aj.client ? `${aj.client} · ` : ""}{aj.displayJobName || aj.jobName}
-                                </span>
-                                {jobDateLabel && (
-                                  <span
-                                    style={{
-                                      padding: "1px 6px",
-                                      borderRadius: "8px",
-                                      fontSize: "10.5px",
-                                      fontWeight: 600,
-                                      background: "#f1f5f9",
-                                      color: "#475569",
-                                      border: "1px solid #e2e8f0",
-                                    }}
-                                  >
-                                    {jobDateLabel}
-                                  </span>
-                                )}
-                                {aj.type === "Pipeline" && (
-                                  <span
-                                    style={{
-                                      padding: "1px 6px",
-                                      borderRadius: "8px",
-                                      fontSize: "10px",
-                                      fontWeight: 700,
-                                      background: "#e0f2fe",
-                                      color: "#0369a1",
-                                    }}
-                                  >
-                                    Pipeline
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Footer meta row + Touch-friendly Note trigger */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "11.5px", color: "#64748b" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <span>
-                          Received: {formatInvoiceDateDdMmmYy(it.recDate)}
-                          {it.recDate && it.status === "None" ? " (Expected)" : ""}
+                    {/* Row 3: Status + dates + active note trigger */}
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "3px", fontSize: "11.5px", color: "#64748b" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+                        <span
+                          style={{
+                            ...statusPill,
+                            padding: "1px 7px",
+                            borderRadius: "10px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {it.status}
                         </span>
-                        <span>·</span>
-                        <span>Days: {it.recDate ? `${it.daysToPay}d` : "—"}</span>
+                        {it.isOverdue && (
+                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>
+                            {it.overdueDays}d overdue
+                          </span>
+                        )}
+                        {it.isOverdueToReceive && (
+                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
+                            {it.overdueToReceiveDays}d to receive
+                          </span>
+                        )}
+                        <span>Rec {formatInvoiceDateDdMmmYy(it.recDate)}</span>
                         <span>·</span>
                         <span
                           style={{
-                            fontWeight: it.paymentDateKind === "actual" || it.isOverdue ? 700 : 500,
-                            color: it.paymentDateKind === "actual" ? "#15803d" : it.isOverdue ? "#b91c1c" : "#475569",
+                            fontWeight: it.paymentDateKind === "actual" || it.isOverdue ? 600 : 400,
+                            color: it.paymentDateKind === "actual" ? "#15803d" : it.isOverdue ? "#b91c1c" : "#64748b",
                           }}
                         >
-                          Pay: {formatInvoiceDateDdMmmYy(it.paymentDate)}
-                          {it.paymentDate && it.paymentDateKind === "due" ? " (Expected)" : ""}
+                          Pay {formatInvoiceDateDdMmmYy(it.paymentDate)}
                         </span>
                       </div>
 
-                      <PulseNoteTrigger
-                        variant="inline"
-                        label=""
-                        count={noteSum?.count || 0}
-                        openNotifyCount={noteSum?.openNotifyCount || 0}
-                        unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                        latestSnippet={noteSum?.latestSnippet || ""}
-                        onClick={() =>
-                          openNotes({
-                            scopeType: "entity",
-                            entityType: "job_expense",
-                            entityKey: noteKey,
-                            ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
-                            entityLabel: primaryRawJob
-                              ? buildJobExpenseNoteLabel(
-                                  primaryRawJob,
-                                  { desc: it.displayDescription || it.supplier, amount: it.netAmount, recDate: it.recDate },
-                                  primarySlotIndex + 1,
-                                  currencySymbol
-                                )
-                              : `${it.supplier || clientName} — ${it.displayDescription || "Direct cost"}`,
-                            drawerTitle: isContractorsSection ? "Contractor cost notes" : "Pass-through cost notes",
-                            contextMeta: {
-                              subView: viewSlug,
-                              appId: it.appId || "",
-                              amount: normalizeAmountFingerprint(it.netAmount),
-                              recDate: normalizeDateFingerprint(it.recDate),
-                            },
-                          })
-                        }
-                      />
+                      <span className={hasActiveMobileNotes ? undefined : "dc-mobile-note-empty"}>
+                        <PulseNoteTrigger
+                          variant="inline"
+                          label=""
+                          count={noteSum?.count || 0}
+                          openNotifyCount={noteSum?.openNotifyCount || 0}
+                          unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                          latestSnippet={noteSum?.latestSnippet || ""}
+                          onClick={() =>
+                            openNotes({
+                              scopeType: "entity",
+                              entityType: "job_expense",
+                              entityKey: noteKey,
+                              ...(primaryRawJob ? { parentEntityKey: buildJobNoteKey(primaryRawJob) } : {}),
+                              entityLabel: primaryRawJob
+                                ? buildJobExpenseNoteLabel(
+                                    primaryRawJob,
+                                    { desc: it.displayDescription || it.supplier, amount: it.netAmount, recDate: it.recDate },
+                                    primarySlotIndex + 1,
+                                    currencySymbol
+                                  )
+                                : `${it.supplier || clientName} — ${it.displayDescription || "Direct cost"}`,
+                              drawerTitle: isContractorsSection ? "Contractor cost notes" : "Pass-through cost notes",
+                              contextMeta: {
+                                subView: viewSlug,
+                                appId: it.appId || "",
+                                amount: normalizeAmountFingerprint(it.netAmount),
+                                recDate: normalizeDateFingerprint(it.recDate),
+                              },
+                            })
+                          }
+                        />
+                      </span>
                     </div>
                   </div>
                 );
@@ -2429,9 +2459,258 @@ export default function PortalDirectCostsView({
         />
       )}
 
+      <PortalMobileDrawer
+        isOpen={!embedded && mobileFiltersOpen}
+        onClose={() => setMobileFiltersOpen(false)}
+        title="Filters & sort"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodPreset("thisMonth");
+                setCustomFrom("");
+                setCustomTo("");
+                setSortBy("recDateAsc");
+                setShowPrePulse(false);
+                setCurrentPage(1);
+              }}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              style={{
+                padding: "8px 20px",
+                borderRadius: "6px",
+                border: "none",
+                background: "#0047AB",
+                color: "#ffffff",
+                fontSize: "13px",
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Done
+            </button>
+          </>
+        }
+      >
+        <div
+          style={{
+            padding: "8px 12px",
+            borderRadius: "8px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            fontSize: "12.5px",
+            color: "#475569",
+          }}
+        >
+          <strong>{filteredSummary.count}</strong> {filteredSummary.count === 1 ? "cost" : "costs"}
+          {" · "}
+          <strong style={{ color: "#0047AB" }}>
+            {fmtMoney(filteredSummary.totalNet, currencySymbol, thousandsSeparator)}
+          </strong>{" "}
+          excl. VAT
+          {" "}
+          <span>({fmtMoney(filteredSummary.totalGross, currencySymbol, thousandsSeparator)} incl. VAT)</span>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          <label htmlFor={`portal-dc-drawer-period-${viewSlug}`} style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+            Time period
+          </label>
+          <select
+            id={`portal-dc-drawer-period-${viewSlug}`}
+            value={periodPreset}
+            disabled={allDatesActive}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              if (nextVal === "all") pendingAllTimeScrollRef.current = true;
+              setPeriodPreset(nextVal);
+              setCurrentPage(1);
+            }}
+            style={{
+              width: "100%",
+              padding: "9px 10px",
+              borderRadius: "8px",
+              border: "1px solid #cbd5e1",
+              background: allDatesActive ? "#f1f5f9" : "#ffffff",
+              color: allDatesActive ? "#64748b" : "#0f172a",
+              fontSize: "13.5px",
+              fontWeight: 600,
+            }}
+          >
+            {PERIOD_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {allDatesActive && (
+            <span style={{ fontSize: "11.5px", color: "#1d4ed8", fontWeight: 600 }}>
+              Showing all time for this filter
+            </span>
+          )}
+          {!allDatesActive && periodPreset === "custom" && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", marginTop: "4px" }}>
+              <DateInput
+                value={customFrom}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomFrom(e.target.value);
+                  setCurrentPage(1);
+                }}
+                aria-label="From date"
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+              />
+              <DateInput
+                value={customTo}
+                outputFormat="iso"
+                onChange={(e) => {
+                  setCustomTo(e.target.value);
+                  setCurrentPage(1);
+                }}
+                aria-label="To date"
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          <label htmlFor={`portal-dc-drawer-sort-${viewSlug}`} style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+            Sort by
+          </label>
+          <select
+            id={`portal-dc-drawer-sort-${viewSlug}`}
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value);
+              setCurrentPage(1);
+            }}
+            style={{
+              width: "100%",
+              padding: "9px 10px",
+              borderRadius: "8px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#0f172a",
+              fontSize: "13.5px",
+              fontWeight: 600,
+            }}
+          >
+            <option value="recDateAsc">Received date (oldest first)</option>
+            <option value="recDateDesc">Received date (newest first)</option>
+            <option value="amountDesc">Amount (highest first)</option>
+            <option value="amountAsc">Amount (lowest first)</option>
+            <option value="vendorAsc">Supplier (A–Z)</option>
+            <option value="vendorDesc">Supplier (Z–A)</option>
+            <option value="jobNameAsc">Job name (A–Z)</option>
+            <option value="statusAsc">Status</option>
+            <option value="daysToPayDesc">Days to pay (highest first)</option>
+            <option value="paymentDateAsc">Payment date (oldest first)</option>
+            <option value="paymentDateDesc">Payment date (newest first)</option>
+          </select>
+        </div>
+
+        {showPrePulseToggle && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Display options</div>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                padding: "10px 12px",
+                borderRadius: "8px",
+                border: `1px solid ${showPrePulse ? "#93c5fd" : "#e2e8f0"}`,
+                background: showPrePulse ? "#eff6ff" : "#f8fafc",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                color: showPrePulse ? "#0047AB" : "#334155",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showPrePulse}
+                onChange={(e) => {
+                  setShowPrePulse(e.target.checked);
+                  setCurrentPage(1);
+                }}
+                style={{ width: "16px", height: "16px", accentColor: "#0047AB", margin: 0 }}
+              />
+              <span>Show pre-Pulse costs</span>
+            </label>
+          </div>
+        )}
+
+        {(mobileUnassignedCount > 0 || mobileIgnoredCount > 0) && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Assignment inbox</div>
+            {mobileUnassignedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileFiltersOpen(false);
+                  handleOpenMobileUnassigned();
+                }}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #fdba74",
+                  background: "#fff7ed",
+                  color: "#c2410c",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                {`Unassigned bills (${mobileUnassignedCount})`}
+              </button>
+            )}
+            {mobileIgnoredCount > 0 && (
+              <button
+                type="button"
+                onClick={handleOpenMobileIgnored}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                {`Ignored bills (${mobileIgnoredCount})`}
+              </button>
+            )}
+          </div>
+        )}
+      </PortalMobileDrawer>
+
       <style jsx>{`
         .portal-mobile-sort-row,
-        .portal-mobile-card-list {
+        .portal-mobile-card-list,
+        .portal-dc-mobile-bar-btns {
           display: none;
         }
         @media (max-width: 768px) {
@@ -2448,6 +2727,47 @@ export default function PortalDirectCostsView({
             gap: 8px;
             width: 100%;
           }
+          .portal-filter-group-divider {
+            display: none !important;
+          }
+          .portal-filter-pills {
+            overflow-x: auto !important;
+            flex-wrap: nowrap !important;
+            white-space: nowrap !important;
+            width: 100% !important;
+            padding-bottom: 4px !important;
+            -webkit-overflow-scrolling: touch !important;
+          }
+          .portal-filter-pills > * {
+            flex-shrink: 0 !important;
+          }
+          .is-portal-dc .portal-dc-top-controls-bar,
+          .is-portal-dc .portal-mobile-sort-row,
+          .is-portal-dc .portal-dc-inline-summary,
+          .is-portal-dc .portal-contractors-switcher-row[data-inbox-only="true"] {
+            display: none !important;
+          }
+          .is-portal-dc .portal-filter-container {
+            padding: 0 !important;
+            border: none !important;
+            background: transparent !important;
+          }
+          .is-portal-dc .portal-dc-mobile-bar-btns {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+          }
+          .is-portal-dc .portal-dc-search-input-wrap {
+            flex-wrap: nowrap !important;
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .is-portal-dc .portal-dc-search-input-wrap > :global(div:has(> input)) {
+            flex: 1 1 0% !important;
+            min-width: 0 !important;
+            max-width: none !important;
+          }
           .portal-kpi-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             gap: 8px !important;
@@ -2461,6 +2781,9 @@ export default function PortalDirectCostsView({
           }
         }
         @media (max-width: 640px) {
+          .is-portal-dc .dc-mobile-note-empty {
+            display: none !important;
+          }
           .portal-action-bar h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
@@ -2481,19 +2804,8 @@ export default function PortalDirectCostsView({
           .portal-filter-container {
             padding: 0.6rem 0.75rem !important;
           }
-          .portal-filter-pills {
-            overflow-x: auto !important;
-            flex-wrap: nowrap !important;
-            white-space: nowrap !important;
-            width: 100% !important;
-            padding-bottom: 4px !important;
-            -webkit-overflow-scrolling: touch !important;
-          }
-          .portal-filter-pills > * {
-            flex-shrink: 0 !important;
-          }
           .portal-list-search-bar {
-            padding: 0.65rem 0.75rem !important;
+            padding: 0.6rem 0.75rem !important;
           }
           .portal-list-search-bar :global(input:not([type="checkbox"])) {
             max-width: 100% !important;

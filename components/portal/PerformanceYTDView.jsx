@@ -44,6 +44,8 @@ import {
   parseMonthLabelToYm,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useIsMobileViewport, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 export default function PerformanceYTDView({
   clientName,
@@ -71,6 +73,8 @@ export default function PerformanceYTDView({
   const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
+  const isMobileViewport = useIsMobileViewport(768);
+  const isMobileLabels = useIsMobileViewport(640);
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
@@ -254,6 +258,16 @@ export default function PerformanceYTDView({
       endMonth: formatMonthParam(activeYear?.headerMonths, endMonthIdx - 1),
     });
   }, [dataReady, urlHydratedKey, hydrateKey, activeYear, endMonthIdx]);
+
+  useEffect(() => {
+    if (!isMobileViewport) return;
+    const len = Math.min(endMonthIdx, activeYear?.headerMonths?.length || 0);
+    const targetLeft = len > 2 ? Math.max(0, len - 2) * 76 : 0;
+    isSyncingScrollRef.current = true;
+    if (tableScrollRef.current) tableScrollRef.current.scrollLeft = targetLeft;
+    if (chartScrollRef.current) chartScrollRef.current.scrollLeft = targetLeft;
+    isSyncingScrollRef.current = false;
+  }, [isMobileViewport, clientName, activeYearIdx, endMonthIdx, activeYear?.headerMonths?.length]);
 
   // Parse numerical money string (e.g. "£45,270", "€45.270,50" -> 45270.5)
   const parseNum = (val) => {
@@ -871,7 +885,9 @@ export default function PerformanceYTDView({
 
           {/* Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <PulseCompareTrigger variant="toolbar" />
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <PulseCompareTrigger variant="toolbar" />
+            </span>
             {(() => {
               const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
               const noteKey = buildScreenNoteKey("performance", fyStr);
@@ -934,28 +950,31 @@ export default function PerformanceYTDView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleDownloadCSV}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
           </div>
         </div>
       </div>
@@ -1039,6 +1058,7 @@ export default function PerformanceYTDView({
             </span>
           )}
           <span
+            className="ytd-period-badge-desktop"
             style={{
               padding: "2px 8px",
               borderRadius: "10px",
@@ -1103,9 +1123,9 @@ export default function PerformanceYTDView({
           <colgroup>
             <col className="ytd-col-first" style={{ width: "200px", minWidth: "200px", maxWidth: "200px" }} />
             {displayedMonths.map((_, idx) => (
-              <col key={idx} style={{ width: "82px", minWidth: "82px", maxWidth: "82px" }} />
+              <col key={idx} className="ytd-col-month" style={{ width: "82px", minWidth: "82px", maxWidth: "82px" }} />
             ))}
-            <col style={{ width: "96px", minWidth: "96px", maxWidth: "96px" }} />
+            <col className="ytd-col-total" style={{ width: "96px", minWidth: "96px", maxWidth: "96px" }} />
           </colgroup>
           <thead>
             {/* Header Row: Line item, displayed months, YTD total */}
@@ -1346,7 +1366,7 @@ export default function PerformanceYTDView({
                         label={label}
                       />
                     )}
-                    {label}
+                    {isMobileLabels ? formatConciseMobileFinLabel(label) : label}
                   </td>
 
                   {/* Monthly Value Columns */}
@@ -1804,7 +1824,7 @@ export default function PerformanceYTDView({
                           }}
                           title={br.label}
                         >
-                          {br.label}
+                          {isMobileLabels ? formatConciseMobileFinLabel(br.label) : br.label}
                         </td>
                         {displayedMonths.map((monthLabel, mIdx) => {
                           const isAct = String(ytdStatuses[mIdx] || "").trim().toLowerCase() === "actual";
@@ -1897,11 +1917,7 @@ export default function PerformanceYTDView({
         }
         @media (max-width: 768px) {
           .portal-table-scroll-hint {
-            display: block;
-            font-size: 11.5px;
-            color: #64748b;
-            font-weight: 500;
-            margin-bottom: -6px;
+            display: none !important;
           }
         }
         @media (max-width: 640px) {
@@ -1909,11 +1925,28 @@ export default function PerformanceYTDView({
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
+          .ytd-period-badge-desktop {
+            display: none !important;
+          }
           .ytd-col-first,
           :global(.ytd-col-first) {
-            width: 145px !important;
-            min-width: 145px !important;
-            max-width: 145px !important;
+            width: 136px !important;
+            min-width: 136px !important;
+            max-width: 136px !important;
+            white-space: normal !important;
+            line-height: 1.2 !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+          }
+          .ytd-col-month {
+            width: 76px !important;
+            min-width: 76px !important;
+            max-width: 76px !important;
+          }
+          .ytd-col-total {
+            width: 88px !important;
+            min-width: 88px !important;
+            max-width: 88px !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

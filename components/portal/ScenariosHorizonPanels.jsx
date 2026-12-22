@@ -490,134 +490,221 @@ export function ScenariosMultiYearPlanners({
           </div>
 
           {openHires && (
-            <div style={{ marginTop: "12px", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <div style={{ marginTop: "12px" }}>
               {roleHires.length === 0 ? (
                 <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
                   No planned roles yet. Add a role to model multi-year salary, employer NIC (13.8%), and pension (3%) costs across P&L and cashflow.
                 </div>
               ) : (
-                <table style={{ width: "100%", minWidth: "820px", borderCollapse: "collapse", fontSize: "12px" }}>
-                  <thead>
-                    <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
-                      <th style={{ padding: "8px" }}>Role title</th>
-                      <th style={{ padding: "8px" }}>Team</th>
-                      <th style={{ padding: "8px", textAlign: "right" }}>Annual salary</th>
-                      <th style={{ padding: "8px", textAlign: "right" }}>Headcount</th>
-                      <th style={{ padding: "8px", textAlign: "right" }}>NIC %</th>
-                      <th style={{ padding: "8px", textAlign: "right" }}>Pension %</th>
-                      <th style={{ padding: "8px" }}>Start month</th>
-                      <th style={{ padding: "8px" }}>End month</th>
-                      <th style={{ padding: "8px", textAlign: "right" }}>Monthly cost</th>
-                      <th style={{ padding: "8px" }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <>
+                  <div className="scen-planner-desktop-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                    <table style={{ width: "100%", minWidth: "820px", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <thead>
+                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
+                          <th style={{ padding: "8px" }}>Role title</th>
+                          <th style={{ padding: "8px" }}>Team</th>
+                          <th style={{ padding: "8px", textAlign: "right" }}>Annual salary</th>
+                          <th style={{ padding: "8px", textAlign: "right" }}>Headcount</th>
+                          <th style={{ padding: "8px", textAlign: "right" }}>NIC %</th>
+                          <th style={{ padding: "8px", textAlign: "right" }}>Pension %</th>
+                          <th style={{ padding: "8px" }}>Start month</th>
+                          <th style={{ padding: "8px" }}>End month</th>
+                          <th style={{ padding: "8px", textAlign: "right" }}>Monthly cost</th>
+                          <th style={{ padding: "8px" }}></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {roleHires.map((h) => {
+                          const upd = (patch) =>
+                            setRoleHires((prev) => prev.map((x) => (x.id === h.id ? { ...x, ...patch } : x)));
+                          return (
+                            <tr key={h.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px 8px" }}>
+                                <input
+                                  type="text"
+                                  value={h.title}
+                                  onChange={(e) => upd({ title: e.target.value })}
+                                  style={{ ...INPUT_STYLE, width: "150px" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={h.category}
+                                  onChange={(e) => upd({ category: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  <option value="delivery">Delivery staff</option>
+                                  <option value="overhead">Non-delivery staff</option>
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <input
+                                  type="number"
+                                  value={h.annualSalary}
+                                  onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })}
+                                  style={{ ...INPUT_STYLE, width: "92px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.5"
+                                  value={h.headcount}
+                                  onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })}
+                                  style={{ ...INPUT_STYLE, width: "60px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={h.employerNicPct}
+                                  onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })}
+                                  style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={h.employerPensionPct}
+                                  onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })}
+                                  style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={h.startYm}
+                                  onChange={(e) => upd({ startYm: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  {monthOptions.map((mo) => (
+                                    <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={h.endYm}
+                                  onChange={(e) => upd({ endYm: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  <option value="">Ongoing</option>
+                                  {monthOptions.map((mo) => (
+                                    <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB" }}>
+                                {fmtMoney(computeRoleHireMonthlyCost(h))}
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => setRoleHires((prev) => prev.filter((x) => x.id !== h.id))}
+                                  style={{
+                                    border: "none",
+                                    background: "transparent",
+                                    color: "#b91c1c",
+                                    fontSize: "12px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="scen-planner-mobile-list">
                     {roleHires.map((h) => {
                       const upd = (patch) =>
                         setRoleHires((prev) => prev.map((x) => (x.id === h.id ? { ...x, ...patch } : x)));
                       return (
-                        <tr key={h.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                          <td style={{ padding: "6px 8px" }}>
+                        <div
+                          key={`m_${h.id}`}
+                          style={{
+                            padding: "10px",
+                            borderRadius: "8px",
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "8px",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                             <input
                               type="text"
                               value={h.title}
                               onChange={(e) => upd({ title: e.target.value })}
-                              style={{ ...INPUT_STYLE, width: "150px" }}
+                              aria-label="Role title"
+                              style={{ ...INPUT_STYLE, flex: 1, minWidth: 0, fontWeight: 600 }}
                             />
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={h.category}
-                              onChange={(e) => upd({ category: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              <option value="delivery">Delivery staff</option>
-                              <option value="overhead">Non-delivery staff</option>
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            <input
-                              type="number"
-                              value={h.annualSalary}
-                              onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })}
-                              style={{ ...INPUT_STYLE, width: "92px", textAlign: "right" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.5"
-                              value={h.headcount}
-                              onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })}
-                              style={{ ...INPUT_STYLE, width: "60px", textAlign: "right" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={h.employerNicPct}
-                              onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })}
-                              style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={h.employerPensionPct}
-                              onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })}
-                              style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={h.startYm}
-                              onChange={(e) => upd({ startYm: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              {monthOptions.map((mo) => (
-                                <option key={mo.ym} value={mo.ym}>{mo.label}</option>
-                              ))}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={h.endYm}
-                              onChange={(e) => upd({ endYm: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              <option value="">Ongoing</option>
-                              {monthOptions.map((mo) => (
-                                <option key={mo.ym} value={mo.ym}>{mo.label}</option>
-                              ))}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB" }}>
-                            {fmtMoney(computeRoleHireMonthlyCost(h))}
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                              {fmtMoney(computeRoleHireMonthlyCost(h))}/m
+                            </span>
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Team</span>
+                              <select value={h.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                <option value="delivery">Delivery staff</option>
+                                <option value="overhead">Non-delivery staff</option>
+                              </select>
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Annual salary</span>
+                              <input type="number" value={h.annualSalary} onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Headcount</span>
+                              <input type="number" min="0" step="0.5" value={h.headcount} onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>NIC % / Pension %</span>
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" }}>
+                                <input type="number" step="0.1" value={h.employerNicPct} onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
+                                <input type="number" step="0.1" value={h.employerPensionPct} onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
+                              </div>
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Start month</span>
+                              <select value={h.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                {monthOptions.map((mo) => (
+                                  <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>End month</span>
+                              <select value={h.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                <option value="">Ongoing</option>
+                                {monthOptions.map((mo) => (
+                                  <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end" }}>
                             <button
                               type="button"
                               onClick={() => setRoleHires((prev) => prev.filter((x) => x.id !== h.id))}
-                              style={{
-                                border: "none",
-                                background: "transparent",
-                                color: "#b91c1c",
-                                fontSize: "12px",
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
                             >
                               Remove
                             </button>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -670,109 +757,198 @@ export function ScenariosMultiYearPlanners({
         </div>
 
         {openRec && (
-          <div style={{ marginTop: "12px", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <div style={{ marginTop: "12px" }}>
             {recurringAdjustments.length === 0 ? (
               <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
                 No recurring items yet. Add recurring revenue or expense changes spanning multiple months or financial years.
               </div>
             ) : (
-              <table style={{ width: "100%", minWidth: "700px", borderCollapse: "collapse", fontSize: "12px" }}>
-                <thead>
-                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
-                    <th style={{ padding: "8px" }}>Description</th>
-                    <th style={{ padding: "8px" }}>Category</th>
-                    <th style={{ padding: "8px", textAlign: "right" }}>Monthly amount</th>
-                    <th style={{ padding: "8px" }}>Start month</th>
-                    <th style={{ padding: "8px" }}>End month</th>
-                    <th style={{ padding: "8px" }}></th>
-                  </tr>
-                </thead>
-                <tbody>
+              <>
+                <div className="scen-planner-desktop-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+                  <table style={{ width: "100%", minWidth: "700px", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
+                        <th style={{ padding: "8px" }}>Description</th>
+                        <th style={{ padding: "8px" }}>Category</th>
+                        <th style={{ padding: "8px", textAlign: "right" }}>Monthly amount</th>
+                        <th style={{ padding: "8px" }}>Start month</th>
+                        <th style={{ padding: "8px" }}>End month</th>
+                        <th style={{ padding: "8px" }}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recurringAdjustments
+                        .filter((r) => !isSenior || (r.category !== "delStaff" && r.category !== "nonDelStaff"))
+                        .map((r) => {
+                          const upd = (patch) =>
+                            setRecurringAdjustments((prev) => prev.map((x) => (x.id === r.id ? { ...x, ...patch } : x)));
+                          return (
+                            <tr key={r.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                              <td style={{ padding: "6px 8px" }}>
+                                <input
+                                  type="text"
+                                  value={r.label}
+                                  onChange={(e) => upd({ label: e.target.value })}
+                                  style={{ ...INPUT_STYLE, width: "180px" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={r.category}
+                                  onChange={(e) => upd({ category: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  <option value="rev">Confirmed revenue</option>
+                                  <option value="delExp">Other expenses - delivery</option>
+                                  <option value="nonDelExp">Other expenses - non-delivery</option>
+                                  {!isSenior && <option value="delStaff">Staff costs - delivery</option>}
+                                  {!isSenior && <option value="nonDelStaff">Staff costs - non-delivery</option>}
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <input
+                                  type="number"
+                                  value={r.monthlyAmount}
+                                  onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })}
+                                  style={{ ...INPUT_STYLE, width: "105px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={r.startYm}
+                                  onChange={(e) => upd({ startYm: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  {monthOptions.map((mo) => (
+                                    <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px" }}>
+                                <select
+                                  value={r.endYm}
+                                  onChange={(e) => upd({ endYm: e.target.value })}
+                                  style={INPUT_STYLE}
+                                >
+                                  <option value="">Ongoing</option>
+                                  {monthOptions.map((mo) => (
+                                    <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => setRecurringAdjustments((prev) => prev.filter((x) => x.id !== r.id))}
+                                  style={{
+                                    border: "none",
+                                    background: "transparent",
+                                    color: "#b91c1c",
+                                    fontSize: "12px",
+                                    fontWeight: 600,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="scen-planner-mobile-list">
                   {recurringAdjustments
                     .filter((r) => !isSenior || (r.category !== "delStaff" && r.category !== "nonDelStaff"))
                     .map((r) => {
                       const upd = (patch) =>
                         setRecurringAdjustments((prev) => prev.map((x) => (x.id === r.id ? { ...x, ...patch } : x)));
                       return (
-                        <tr key={r.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                          <td style={{ padding: "6px 8px" }}>
-                            <input
-                              type="text"
-                              value={r.label}
-                              onChange={(e) => upd({ label: e.target.value })}
-                              style={{ ...INPUT_STYLE, width: "180px" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={r.category}
-                              onChange={(e) => upd({ category: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              <option value="rev">Confirmed revenue</option>
-                              <option value="delExp">Other expenses - delivery</option>
-                              <option value="nonDelExp">Other expenses - non-delivery</option>
-                              {!isSenior && <option value="delStaff">Staff costs - delivery</option>}
-                              {!isSenior && <option value="nonDelStaff">Staff costs - non-delivery</option>}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            <input
-                              type="number"
-                              value={r.monthlyAmount}
-                              onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })}
-                              style={{ ...INPUT_STYLE, width: "105px", textAlign: "right" }}
-                            />
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={r.startYm}
-                              onChange={(e) => upd({ startYm: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              {monthOptions.map((mo) => (
-                                <option key={mo.ym} value={mo.ym}>{mo.label}</option>
-                              ))}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px" }}>
-                            <select
-                              value={r.endYm}
-                              onChange={(e) => upd({ endYm: e.target.value })}
-                              style={INPUT_STYLE}
-                            >
-                              <option value="">Ongoing</option>
-                              {monthOptions.map((mo) => (
-                                <option key={mo.ym} value={mo.ym}>{mo.label}</option>
-                              ))}
-                            </select>
-                          </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>
+                        <div
+                          key={`m_${r.id}`}
+                          style={{
+                            padding: "10px",
+                            borderRadius: "8px",
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "8px",
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={r.label}
+                            onChange={(e) => upd({ label: e.target.value })}
+                            aria-label="Adjustment description"
+                            style={{ ...INPUT_STYLE, width: "100%", fontWeight: 600 }}
+                          />
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Category</span>
+                              <select value={r.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                <option value="rev">Confirmed revenue</option>
+                                <option value="delExp">Other expenses - delivery</option>
+                                <option value="nonDelExp">Other expenses - non-delivery</option>
+                                {!isSenior && <option value="delStaff">Staff costs - delivery</option>}
+                                {!isSenior && <option value="nonDelStaff">Staff costs - non-delivery</option>}
+                              </select>
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Monthly amount</span>
+                              <input type="number" value={r.monthlyAmount} onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>Start month</span>
+                              <select value={r.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                {monthOptions.map((mo) => (
+                                  <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                              <span>End month</span>
+                              <select value={r.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                                <option value="">Ongoing</option>
+                                {monthOptions.map((mo) => (
+                                  <option key={mo.ym} value={mo.ym}>{mo.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end" }}>
                             <button
                               type="button"
                               onClick={() => setRecurringAdjustments((prev) => prev.filter((x) => x.id !== r.id))}
-                              style={{
-                                border: "none",
-                                background: "transparent",
-                                color: "#b91c1c",
-                                fontSize: "12px",
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
                             >
                               Remove
                             </button>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                       );
                     })}
-                </tbody>
-              </table>
+                </div>
+              </>
             )}
           </div>
         )}
       </div>
       <style jsx>{`
+        .scen-planner-mobile-list {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .scen-planner-desktop-table {
+            display: none !important;
+          }
+          .scen-planner-mobile-list {
+            display: flex !important;
+            flex-direction: column;
+            gap: 10px;
+          }
+        }
         @media (max-width: 640px) {
           .scenarios-planner-card {
             padding: 12px !important;
@@ -931,7 +1107,7 @@ export function ScenariosCashRunwayPanel({
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
               Cashflow forecast
             </h3>
-            <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748b" }}>
+            <p className="scen-runway-desc" style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748b" }}>
               Baseline cash reflects the cashflow forecast (excluding NB to find). Scenario deltas include collection lag on revenue, payroll, supplier and direct costs (+VAT), quarterly VAT settlements, and corporation tax.
             </p>
           </div>
@@ -1173,6 +1349,9 @@ export function ScenariosCashRunwayPanel({
         @media (max-width: 640px) {
           .scenarios-runway-card {
             padding: 12px !important;
+          }
+          .scen-runway-desc {
+            display: none !important;
           }
           .scenarios-runway-kpis {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;

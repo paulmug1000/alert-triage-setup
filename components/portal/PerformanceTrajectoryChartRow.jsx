@@ -206,6 +206,7 @@ export default function PerformanceTrajectoryChartRow({
       }}
     >
       <table
+        className="perf-traj-table"
         style={{
           width: layout === "fy" ? "100%" : "max-content",
           minWidth: layout === "fy" ? "980px" : undefined,
@@ -218,6 +219,7 @@ export default function PerformanceTrajectoryChartRow({
       >
         <colgroup>
           <col
+            className="traj-col-first"
             style={{
               ...(layout === "fy"
                 ? { width: "19%", minWidth: "19%" }
@@ -227,6 +229,7 @@ export default function PerformanceTrajectoryChartRow({
           {months.map((_, idx) => (
             <col
               key={idx}
+              className="traj-col-month"
               style={{
                 ...(layout === "fy"
                   ? { width: "6.1%", minWidth: "6.1%" }
@@ -235,6 +238,7 @@ export default function PerformanceTrajectoryChartRow({
             />
           ))}
           <col
+            className="traj-col-total"
             style={{
               ...(layout === "fy"
                 ? { width: "7.8%", minWidth: "7.8%" }
@@ -246,6 +250,7 @@ export default function PerformanceTrajectoryChartRow({
           <tr>
             {/* Left Column: Y-Axis Ticks (width: 19% on FY, 240px on YTD), clean without box border */}
             <td
+              className="traj-col-first"
               style={{
                 padding: 0,
                 verticalAlign: "top",
@@ -299,6 +304,7 @@ export default function PerformanceTrajectoryChartRow({
             {/* Center Month Zone: colSpan={months.length} (width: 73.2% on FY, N*96px on YTD), no borders */}
             <td
               colSpan={months.length}
+              className="traj-col-center"
               style={{
                 padding: 0,
                 verticalAlign: "top",
@@ -318,6 +324,7 @@ export default function PerformanceTrajectoryChartRow({
                 }}
               >
                 <svg
+                  className="traj-svg"
                   viewBox={`0 0 ${svgW} ${svgH}`}
                   preserveAspectRatio="none"
                   style={{
@@ -801,6 +808,34 @@ export default function PerformanceTrajectoryChartRow({
         </tbody>
       </table>
       <style jsx>{`
+        @media (max-width: 640px) {
+          .perf-traj-table {
+            width: max-content !important;
+            min-width: 0 !important;
+          }
+          .traj-col-first {
+            width: 136px !important;
+            min-width: 136px !important;
+            max-width: 136px !important;
+          }
+          .traj-col-month {
+            width: 76px !important;
+            min-width: 76px !important;
+            max-width: 76px !important;
+          }
+          .traj-col-total {
+            width: 88px !important;
+            min-width: 88px !important;
+            max-width: 88px !important;
+          }
+          .traj-col-center {
+            width: ${months.length * 76}px !important;
+            min-width: ${months.length * 76}px !important;
+          }
+          .traj-svg {
+            width: ${months.length * 76}px !important;
+          }
+        }
         @media (orientation: landscape) and (max-width: 1024px) {
           .fy-chart-scroll-wrapper {
             margin: 38px 0 0 0 !important;

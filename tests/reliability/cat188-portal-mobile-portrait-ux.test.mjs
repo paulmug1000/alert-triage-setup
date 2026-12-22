@@ -13,11 +13,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.055", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.056", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.055,
-    `Expected SYSTEM_VERSION >= 3.055, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.056,
+    `Expected SYSTEM_VERSION >= 3.056, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -186,4 +186,112 @@ test("Cat188.6: All new and modified mobile portrait files contain zero decorati
     false,
     "PortalMobileDrawer.jsx must contain zero Rule 13 spreadsheet terms"
   );
+});
+
+test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractors, Expenses, Taxes, Scenarios, and FY/YTD Performance", () => {
+  // Extended concise labels
+  assert.equal(formatConciseMobileFinLabel("Corporation tax (modelled)"), "Corp tax (modelled)");
+  assert.equal(formatConciseMobileFinLabel("Corporation tax (actual)"), "Corp tax (actual)");
+  assert.equal(formatConciseMobileFinLabel("Addl. non-delivery staff costs"), "Addl. non-del. staff");
+  assert.equal(formatConciseMobileFinLabel("Dividends as salary (non-deductible)"), "Dividends as salary");
+
+  // Invoices
+  const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
+  assert.ok(
+    invSrc.includes("is-portal-invoices") &&
+      invSrc.includes("PortalMobileDrawer") &&
+      invSrc.includes('title="Filters & sort"') &&
+      invSrc.includes("PortalHeaderMobileOverflow") &&
+      invSrc.includes('id="portal-invoices-mobile-sort"'),
+    "PortalInvoicesView must wire mobile Filters & sort drawer, header overflow, and preserve #portal-invoices-mobile-sort"
+  );
+
+  // Direct costs (job-based contractors & pass-through)
+  const dcSrc = readRel("components/portal/PortalDirectCostsView.jsx");
+  assert.ok(
+    dcSrc.includes("is-portal-dc") &&
+      dcSrc.includes("PortalMobileDrawer") &&
+      dcSrc.includes('title="Filters & sort"') &&
+      dcSrc.includes("PortalHeaderMobileOverflow"),
+    "PortalDirectCostsView must wire mobile Filters & sort drawer and header overflow"
+  );
+
+  // Outgoings (monthly contractors & expenses)
+  const outSrc = readRel("components/portal/PortalOutgoingsView.jsx");
+  assert.ok(
+    outSrc.includes("is-portal-outgoings") &&
+      outSrc.includes('"Manage contractors"') &&
+      outSrc.includes('"Manage expenses"') &&
+      outSrc.includes(".is-portal-outgoings .portal-table-scroll-hint") &&
+      outSrc.includes("findAutoScrollMonthIndex"),
+    "PortalOutgoingsView must wire Manage drawers, hide scroll hint on mobile, and auto-scroll"
+  );
+
+  // Taxes
+  const vatSrc = readRel("components/VATView.jsx");
+  assert.ok(
+    vatSrc.includes(".is-portal-taxes :global(.portal-table-scroll-hint)") &&
+      vatSrc.includes("taxes-matrix-table") &&
+      vatSrc.includes("taxes-pot-summary-grid") &&
+      vatSrc.includes("taxes-ct-settings-toggle-mobile") &&
+      vatSrc.includes("taxes-bills-transfers-pill"),
+    "VATView must hide scroll hint on mobile, use matrix column sizing, 2x2 pot grid, and mobile bill cards"
+  );
+
+  // Scenarios
+  const scenSrc = readRel("components/portal/ScenariosView.jsx");
+  const scenPanelsSrc = readRel("components/portal/ScenariosHorizonPanels.jsx");
+  assert.ok(
+    scenSrc.includes("scenario-pipeline-mobile-list") &&
+      scenSrc.includes("scenario-pipeline-desktop-wrap") &&
+      scenSrc.includes("width: max-content !important;") &&
+      scenPanelsSrc.includes("scen-planner-mobile-list") &&
+      scenPanelsSrc.includes("scen-planner-desktop-table"),
+    "Scenarios must convert pipeline table and planners into mobile cards and fit 3 complete months"
+  );
+
+  // FY & YTD Performance + Trajectory chart
+  const fySrc = readRel("components/portal/PerformanceFYView.jsx");
+  const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
+  const trajSrc = readRel("components/portal/PerformanceTrajectoryChartRow.jsx");
+  assert.ok(
+    fySrc.includes("PortalHeaderMobileOverflow") &&
+      fySrc.includes("formatConciseMobileFinLabel") &&
+      fySrc.includes("findAutoScrollMonthIndex") &&
+      fySrc.includes(".fy-col-first") &&
+      fySrc.includes(".fy-period-summary-table"),
+    "PerformanceFYView must wire header overflow, concise labels, auto-scroll, and mobile column classes"
+  );
+  assert.ok(
+    ytdSrc.includes("PortalHeaderMobileOverflow") &&
+      ytdSrc.includes("formatConciseMobileFinLabel") &&
+      ytdSrc.includes("ytd-period-badge-desktop") &&
+      ytdSrc.includes(".ytd-col-month"),
+    "PerformanceYTDView must wire header overflow, concise labels, single-row subbar, and mobile column classes"
+  );
+  assert.ok(
+    trajSrc.includes("perf-traj-table") &&
+      trajSrc.includes("traj-col-first") &&
+      trajSrc.includes("months.length * 76"),
+    "PerformanceTrajectoryChartRow must align mobile column geometry with 136px + 76px tables"
+  );
+
+  // Emoji & Rule 11 check across all Wave 2 modified files
+  const wave2Files = [
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+    "components/portal/PortalOutgoingsView.jsx",
+    "components/VATView.jsx",
+    "components/portal/ScenariosView.jsx",
+    "components/portal/ScenariosHorizonPanels.jsx",
+    "components/portal/PerformanceFYView.jsx",
+    "components/portal/PerformanceYTDView.jsx",
+    "components/portal/PerformanceTrajectoryChartRow.jsx",
+  ];
+  const emojiRe = /[\u{1F300}-\u{1FAFF}]/u;
+  for (const rel of wave2Files) {
+    const src = readRel(rel);
+    assert.equal(emojiRe.test(src), false, `${rel} must not contain decorative emojis`);
+    assert.equal(src.includes("Sort By "), false, `${rel} must use sentence-case "Sort by"`);
+  }
 });

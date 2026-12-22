@@ -1027,6 +1027,185 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
   }
 }
 
+function normDiscrepancyRef_(v) {
+  return String(v || "").trim().toLowerCase().replace(/^['#]+/, "").replace(/\s+/g, "");
+}
+
+function stripDiscrepancyPrefix_(r) {
+  return String(r || "").replace(/^[a-z]+[-_/]+/i, "");
+}
+
+function escapeRegexForSuperseded_(s) {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Finds previously ignored discrepancy rows in `alert_memory` that represent the
+ * exact same underlying entity as a newly raised changed discrepancy alert so
+ * the sweep can transition them to `status = "superseded"` (preserving
+ * `ignore_reason` history) instead of leaving stale `ignored` duplicates.
+ */
+export function findSupersededIgnoredMemoryRows(memoryRows, alert, { excludeFingerprints = null } = {}) {
+  try {
+    if (!Array.isArray(memoryRows) || memoryRows.length === 0 || !alert) return [];
+
+    const alertFp = alert.fingerprintHash || (alert._fingerprint ? alert._fingerprint : null);
+    const alertClient = (alert.clientName || "").toLowerCase().trim();
+    const alertType = (alert.type || alert.flagType || alert.alertType || "").toLowerCase().trim();
+    const alertFlagType = (alert.flagType || alert.alertType || "").trim();
+    const alertFlagLower = alertFlagType.toLowerCase();
+
+    const isAlertInv = alertType.includes("inv") || alertFlagLower.includes("inv");
+    const isAlertExp =
+      alertType.includes("exp") ||
+      alertType.includes("dir") ||
+      alertType.includes("cost") ||
+      alertType.includes("contractor") ||
+      alertType.includes("passthrough") ||
+      alertFlagLower.includes("exp") ||
+      alertFlagLower.includes("contractor") ||
+      alertFlagLower.includes("passthrough");
+    const isAlertCrm = alertType.includes("crm") || alertFlagLower.includes("crm");
+    if (!isAlertInv && !isAlertExp && !isAlertCrm) return [];
+
+    const alertInvNo = isAlertInv
+      ? normDiscrepancyRef_(alert.summary?.invoiceNo || alert.invoiceNo || alert.data?.accounting?.[5] || "")
+      : "";
+    const alertInvStripped = stripDiscrepancyPrefix_(alertInvNo);
+    const alertTxId = isAlertExp
+      ? normDiscrepancyRef_(
+          alert.summary?.transactionId ||
+          alert.summary?.appId ||
+          alert.transactionId ||
+          alert.appId ||
+          alert.data?.accounting?.[6] ||
+          ""
+        )
+      : "";
+    const alertRef = isAlertExp
+      ? normDiscrepancyRef_(alert.summary?.reference || alert.reference || alert.data?.accounting?.[3] || "")
+      : "";
+    const alertSupplier = isAlertExp
+      ? String(alert.summary?.supplier || alert.summary?.client || alert.supplier || alert.data?.accounting?.[1] || "")
+          .toLowerCase()
+          .trim()
+      : "";
+    const crmIdentity = isAlertCrm ? extractCrmComparisonSnapshot(alert) : null;
+
+    const matched = [];
+    for (const row of memoryRows) {
+      if (!row || row.status !== "ignored") continue;
+      if ((row.clientName || "").toLowerCase().trim() !== alertClient) continue;
+      const rowFp = String(row.fingerprintHash || "").trim();
+      if (!rowFp || (alertFp && rowFp === alertFp)) continue;
+      if (excludeFingerprints instanceof Set && excludeFingerprints.has(rowFp)) continue;
+
+      const rowType = (row.alertType || "").toLowerCase().trim();
+      const isRowInv = rowType.includes("inv");
+      const isRowExp =
+        rowType.includes("exp") ||
+        rowType.includes("dir") ||
+        rowType.includes("cost") ||
+        rowType.includes("contractor") ||
+        rowType.includes("passthrough");
+      const isRowCrm = rowType.includes("crm");
+      if (
+        rowType !== alertFlagLower &&
+        !(isRowInv && isAlertInv) &&
+        !(isRowExp && isAlertExp) &&
+        !(isRowCrm && isAlertCrm)
+      ) {
+        continue;
+      }
+
+      let snap = null;
+      if (row.dataSnapshot) {
+        try {
+          snap = JSON.parse(row.dataSnapshot);
+        } catch {
+          snap = null;
+        }
+      }
+      const snapData = snap?.summary || snap || {};
+
+      let isMatch = false;
+      if (isAlertInv && isRowInv) {
+        const snapInvNo = normDiscrepancyRef_(
+          snapData?.invoiceNo || snapData?.ref || snap?.data?.accounting?.[5] || ""
+        );
+        const snapInvStripped = stripDiscrepancyPrefix_(snapInvNo);
+        if (alertInvNo && snapInvNo) {
+          if (
+            alertInvNo === snapInvNo ||
+            (alertInvStripped.length >= 3 &&
+              /\d/.test(alertInvStripped) &&
+              alertInvStripped === snapInvStripped)
+          ) {
+            isMatch = true;
+          }
+        } else if (!snapInvNo && alertInvNo) {
+          const token = alertInvStripped.length >= 3 ? alertInvStripped : alertInvNo;
+          if (token.length >= 3) {
+            const re = new RegExp(
+              `(?:^|\\b)(?:invoice|credit\\s+note|inv)\\s+#?(?:[a-z]+[-_/]+)?${escapeRegexForSuperseded_(token)}\\b`,
+              "i"
+            );
+            if (re.test(String(row.alertSummary || ""))) {
+              isMatch = true;
+            }
+          }
+        }
+      } else if (isAlertExp && isRowExp) {
+        const snapTxId = normDiscrepancyRef_(
+          snapData?.transactionId ||
+          snapData?.appId ||
+          snap?.transactionId ||
+          snap?.appId ||
+          snap?.data?.accounting?.[6] ||
+          ""
+        );
+        if (alertTxId && snapTxId) {
+          if (alertTxId === snapTxId) isMatch = true;
+        } else if (!alertTxId && !snapTxId && alertRef) {
+          const snapRef = normDiscrepancyRef_(
+            snapData?.reference || snapData?.ref || snap?.reference || snap?.data?.accounting?.[3] || ""
+          );
+          const snapSupplier = String(
+            snapData?.supplier || snapData?.client || snapData?.clientName || snap?.data?.accounting?.[1] || ""
+          )
+            .toLowerCase()
+            .trim();
+          if (snapRef && snapRef === alertRef && alertSupplier && snapSupplier && alertSupplier === snapSupplier) {
+            isMatch = true;
+          }
+        }
+      } else if (isAlertCrm && isRowCrm && crmIdentity && crmIdentity.jobName) {
+        const snapFlagType = String(snap?.flagType || "").trim();
+        const snapJobName = String(snap?.crmJobName || "").toLowerCase().trim();
+        const snapEndClient = String(snap?.crmEndClient || "").toLowerCase().trim();
+        if (
+          snapFlagType &&
+          alertFlagType &&
+          snapFlagType === alertFlagType &&
+          snapJobName &&
+          snapJobName === crmIdentity.jobName.toLowerCase().trim() &&
+          (!crmIdentity.clientName ||
+            !snapEndClient ||
+            snapEndClient === crmIdentity.clientName.toLowerCase().trim())
+        ) {
+          isMatch = true;
+        }
+      }
+
+      if (isMatch) matched.push(row);
+    }
+
+    return matched;
+  } catch {
+    return [];
+  }
+}
+
 export function compressOptionsJSON_(jsonStr) {
   if (!jsonStr) return jsonStr;
   try {

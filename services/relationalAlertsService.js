@@ -33,7 +33,11 @@ import {
   NON_UNIQUE_CRM_EXT_ID_RE,
   deriveAlertSubjectAndCondition,
 } from "./relationalAlertsIdentityService.js";
-import { normaliseForFingerprint } from "./alertMemory.js";
+import {
+  buildAlertFingerprintLegacy,
+  extractCrmComparisonSnapshot,
+  normaliseForFingerprint,
+} from "./alertMemory.js";
 import { isActiveClientRow, matchesClientName } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -1018,6 +1022,91 @@ function proactiveLegacyDatesMatch_(a, snap) {
   return true;
 }
 
+function buildDiscrepancyIgnoreChangeReason_(oldPayload, alert, derived) {
+  try {
+    const snap = oldPayload && typeof oldPayload === "object" ? oldPayload : {};
+    if (Object.keys(snap).length === 0) return "alert re-raised with updated data";
+    const snapData = snap.summary && typeof snap.summary === "object" ? snap.summary : snap;
+    const alertObjSummary = alert?.summary && typeof alert.summary === "object" ? alert.summary : {};
+    const acct = Array.isArray(alert?.data?.accounting) ? alert.data.accounting : [];
+    const isInv = String(derived?.alertType || "").toLowerCase().includes("inv");
+
+    const changes = [];
+    const snapAmt = parseFloat(String(snapData.amount ?? snap?.data?.accounting?.[3] ?? "").replace(/[£$€,]/g, "")) || null;
+    const currentAmtRaw = alertObjSummary.amount ?? alert?.amount ?? (isInv ? acct[3] : undefined);
+    const currentAmt = parseFloat(String(currentAmtRaw ?? "").replace(/[£$€,]/g, "")) || null;
+    if (snapAmt !== null && currentAmt !== null && Math.abs(snapAmt - currentAmt) > 0.005) {
+      changes.push(`amount changed from £${snapAmt.toFixed(2)} to £${currentAmt.toFixed(2)}`);
+    }
+
+    const snapVAT = parseFloat(String(snapData.vatIncluded ?? snapData.vatAmount ?? snap?.data?.accounting?.[4] ?? "").replace(/[£$€,]/g, "")) || null;
+    const currentVATRaw = alertObjSummary.vatIncluded ?? alertObjSummary.vatAmount ?? alert?.vatIncluded ?? (isInv ? acct[4] : undefined);
+    const currentVAT = parseFloat(String(currentVATRaw ?? "").replace(/[£$€,]/g, "")) || null;
+    if (snapVAT !== null && currentVAT !== null && Math.abs(snapVAT - currentVAT) > 0.005) {
+      changes.push(`VAT changed from £${snapVAT.toFixed(2)} to £${currentVAT.toFixed(2)}`);
+    }
+
+    const snapStatus = String(snapData.status ?? (isInv ? snap?.data?.accounting?.[9] : "") ?? "").trim();
+    const currentStatus = String(alertObjSummary.status ?? alert?.status ?? (isInv ? acct[9] : "") ?? "").trim();
+    if (snapStatus && currentStatus && snapStatus !== currentStatus) {
+      changes.push(`status changed from "${snapStatus}" to "${currentStatus}"`);
+    }
+
+    const snapSent = String(snapData.sentDate ?? (isInv ? snap?.data?.accounting?.[6] : "") ?? "").trim();
+    const currentSent = String(alertObjSummary.sentDate ?? alert?.sentDate ?? (isInv ? acct[6] : "") ?? "").trim();
+    if (snapSent && currentSent && snapSent !== currentSent) {
+      changes.push(`sent date changed from "${snapSent}" to "${currentSent}"`);
+    }
+
+    const snapPaid = String(snapData.datePaid ?? (isInv ? snap?.data?.accounting?.[8] : "") ?? "").trim();
+    const currentPaid = String(alertObjSummary.datePaid ?? alert?.datePaid ?? (isInv ? acct[8] : "") ?? "").trim();
+    if (snapPaid !== currentPaid) {
+      changes.push(`date paid changed from "${snapPaid || "none"}" to "${currentPaid || "none"}"`);
+    }
+
+    const snapClient = String(snapData.client ?? snapData.clientName ?? (isInv ? snap?.data?.accounting?.[0] : "") ?? "").trim();
+    const currentClient = String(alertObjSummary.client ?? alertObjSummary.contactName ?? alert?.client ?? (isInv ? acct[0] : "") ?? "").trim();
+    if (snapClient && currentClient && snapClient !== currentClient) {
+      changes.push(`client changed from "${snapClient}" to "${currentClient}"`);
+    }
+
+    const snapJob = String(snapData.job ?? snapData.jobName ?? (isInv ? snap?.data?.accounting?.[1] : "") ?? "").trim();
+    const currentJob = String(alertObjSummary.job ?? alertObjSummary.jobName ?? (isInv ? acct[1] : "") ?? "").trim();
+    if (snapJob && currentJob && snapJob !== currentJob) {
+      changes.push(`job changed from "${snapJob}" to "${currentJob}"`);
+    }
+
+    const alertTypeLower = String(derived?.alertType || "").toLowerCase();
+    if (alertTypeLower.startsWith("crm") && snap.crmFields) {
+      const crmIdentity = extractCrmComparisonSnapshot(alert);
+      if (crmIdentity?.fields) {
+        const FIELD_LABELS = {
+          revenue: "Revenue",
+          directCosts: "Direct costs",
+          startDate: "Start date",
+          endDate: "End date",
+          likelihood: "% Likelihood",
+        };
+        for (const key of Object.keys(FIELD_LABELS)) {
+          const before = snap.crmFields[key];
+          const after = crmIdentity.fields[key];
+          if (!before || !after) continue;
+          if (before.crm && after.crm && before.crm !== after.crm) {
+            changes.push(`${FIELD_LABELS[key]} (CRM) changed from "${before.crm}" to "${after.crm}"`);
+          }
+          if (before.dashboard && after.dashboard && before.dashboard !== after.dashboard) {
+            changes.push(`${FIELD_LABELS[key]} (dashboard) changed from "${before.dashboard}" to "${after.dashboard}"`);
+          }
+        }
+      }
+    }
+
+    return changes.length > 0 ? changes.join("; ") : "underlying data updated";
+  } catch {
+    return "underlying data updated";
+  }
+}
+
 function evaluateTimestampNewer_(newTs, oldTs) {
   if (!newTs) return false;
   if (!oldTs) return true;
@@ -1266,12 +1355,21 @@ export async function reconcileClientPulseAlerts(
       const { alert, derived } = entry;
       const fpSet = new Set();
       if (derived.legacyFingerprintHash) fpSet.add(derived.legacyFingerprintHash);
+      if (alert?._fingerprint) fpSet.add(String(alert._fingerprint).trim());
       if (alert?._legacyFingerprint) fpSet.add(String(alert._legacyFingerprint).trim());
       if (Array.isArray(alert?._matchedLegacyFingerprints)) {
         for (const h of alert._matchedLegacyFingerprints) {
           if (h) fpSet.add(String(h).trim());
         }
       }
+      const computedLegacyFp = buildAlertFingerprintLegacy({
+        ...alert,
+        clientName,
+        alertType: derived.alertType,
+        flagType: derived.alertType,
+      });
+      if (computedLegacyFp) fpSet.add(computedLegacyFp);
+      entry.fpSet = fpSet;
 
       const candidates = existingRows.filter((row) => {
         if (claimedExistingRows.has(row)) return false;
@@ -1396,7 +1494,19 @@ export async function reconcileClientPulseAlerts(
       }
     }
 
-    for (const { alert, derived, existing: preMatched } of derivedAlerts) {
+    const emptyDiscCondHash = item.category === "discrepancy"
+      ? deriveAlertSubjectAndCondition(
+          { alertType: item.alertType },
+          {
+            clientId,
+            clientName,
+            alertTypeOverride: item.alertType,
+            categoryOverride: "discrepancy",
+          }
+        ).conditionHash
+      : "";
+
+    for (const { alert, derived, existing: preMatched, fpSet } of derivedAlerts) {
       const compositeKey = `${derived.alertType}|${derived.subjectKey}`;
       const existing = preMatched || byTypeSubject.get(compositeKey) || null;
 
@@ -1534,12 +1644,38 @@ export async function reconcileClientPulseAlerts(
           const evalRes = evaluateProactiveAcceptedSituationChange_(alert, oldPayload, { isLegacyMatch });
           situationChanged = evalRes.situationChanged;
           revivalChanges = evalRes.changes;
+        } else if (derived.category === "discrepancy") {
+          const fpMatchesExisting = Boolean(
+            existing.legacy_fingerprint_hash &&
+            fpSet instanceof Set &&
+            fpSet.has(existing.legacy_fingerprint_hash)
+          );
+          const hasRealHandledCond = Boolean(
+            existing.handled_condition_hash &&
+            existing.handled_condition_hash !== emptyDiscCondHash
+          );
+          const condMatchesExisting = Boolean(
+            hasRealHandledCond && existing.handled_condition_hash === derived.conditionHash
+          );
+          situationChanged = !(fpMatchesExisting || condMatchesExisting);
         }
 
         if (situationChanged) {
           const prevIgnore = existing.ignore_reason
-            ? { ignoreReason: existing.ignore_reason, changeReason: "underlying data updated" }
+            ? {
+                ignoreReason: existing.ignore_reason,
+                changeReason:
+                  derived.category === "discrepancy"
+                    ? buildDiscrepancyIgnoreChangeReason_(oldPayload, alert, derived)
+                    : "underlying data updated",
+              }
             : existing.previous_ignore_reason;
+          if (prevIgnore) {
+            snapshotClean.previousIgnoreReason = prevIgnore;
+          }
+          if (derived.category === "discrepancy" && existing.status === "accepted" && !existing.ignore_reason) {
+            existing.was_accepted = true;
+          }
           const rawReason = revivalChanges.length > 0 ? revivalChanges.join("; ") : "Underlying figures changed";
           const changeReason = rawReason.charAt(0).toUpperCase() + rawReason.slice(1);
           const prevAck = derived.category === "proactive" && existing.status === "accepted"
@@ -1560,6 +1696,13 @@ export async function reconcileClientPulseAlerts(
           );
           migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           existing.status = resurfacedStatus;
+          existing.ignore_reason = "";
+          existing.review_after_date = "";
+          existing.handled_condition_hash = "";
+          existing.permanently_ignored_in_inbox = false;
+          if (derived.category === "discrepancy") {
+            existing.first_seen_at = nowIso;
+          }
           existing.previous_ignore_reason = prevIgnore || null;
           existing.previous_ack_info = prevAck || null;
           existing.condition_hash = derived.conditionHash;

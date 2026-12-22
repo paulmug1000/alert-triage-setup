@@ -129,5 +129,13 @@ export function formatConciseMobileFinLabel(label) {
   if (lower === "staff costs to income %") return "Staff % of income";
   if (lower === "new business to find revenue") return "NB to find revenue";
   if (lower === "new business to find income") return "NB to find income";
+  if (lower === "corporation tax (modelled)") return "Corp tax (modelled)";
+  if (lower === "corporation tax (actual)") return "Corp tax (actual)";
+  if (lower === "non-operating income") return "Non-op. income";
+  if (lower === "non-operating expenses") return "Non-op. expenses";
+  if (lower === "addl. delivery staff costs") return "Addl. delivery staff";
+  if (lower === "addl. non-delivery staff costs") return "Addl. non-del. staff";
+  if (lower === "addl. non-delivery expenses") return "Addl. non-del. expenses";
+  if (lower === "dividends as salary (non-deductible)") return "Dividends as salary";
   return raw;
 }

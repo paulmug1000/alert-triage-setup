@@ -21,6 +21,7 @@ import {
   notifyShadowAlertsRuntimeError,
 } from "../../services/alertsParityWatchdogService.js";
 import { resetPulseAlertsSchemaStatusCache } from "../../services/pulseAlertsSchemaStatus.js";
+import { findSupersededIgnoredMemoryRows } from "../../services/alertMemory.js";
 
 const CLIENT_ID = "11111111-1111-4111-8111-111111111111";
 const JOB_ID = "22222222-2222-4222-8222-222222222222";
@@ -1301,4 +1302,257 @@ test("Cat166.12: Non-unique CRM external_id ('UPDATE') never collides, active be
   assert.equal(proRows.length, 1);
   assert.equal(proRows[0].subject_key, `job:${recreatedJobId}`);
   assert.equal(proRows[0].status, "active");
+});
+
+test("Cat166.13: Ignored Draft invoice changing amount/status resurfaces to pending_automation, marks superseded alert_memory row, and maintains 0-diff shadow parity", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  const invId = "368e520d-fa11-44b9-ba9d-36c648e42117";
+  const fpOld = "43dc40fe8319acf1";
+  const fpNew = "21a8c9dc3ab677fd";
+
+  const memoryRows = [
+    {
+      id: "de830479-9be9-4601-8f9f-38611df4a0de",
+      fingerprintHash: fpOld,
+      alertType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      alertSummary: "Invoice 1239 • £17,040.00 + VAT • Gong cha Ltd • Draft",
+      status: "ignored",
+      ignoreReason: "Draft",
+      lastSeen: "2026-12-07T21:03:46.980Z",
+      dataSnapshot: JSON.stringify({
+        alertType: "invoice",
+        invoiceNo: "1239",
+        amount: "17040",
+        vatIncluded: "3408",
+        status: "Draft",
+        sentDate: "7-Dec-26",
+        datePaid: "",
+        client: "Gong cha Ltd",
+        job: "December 26 - PO GCG-2025-0017",
+        flagType: "invoiceDashboardDiscr",
+      }),
+    },
+    {
+      id: "11111111-0000-4000-8000-000000000012",
+      fingerprintHash: "fp-inv-12",
+      alertType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      alertSummary: "Invoice 12 • £500.00",
+      status: "ignored",
+      ignoreReason: "Old",
+      dataSnapshot: JSON.stringify({ alertType: "invoice", invoiceNo: "12", status: "Draft" }),
+    },
+    {
+      id: "11111111-0000-4000-8000-000000012390",
+      fingerprintHash: "fp-inv-12390",
+      alertType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      alertSummary: "Invoice 12390 • £900.00",
+      status: "ignored",
+      ignoreReason: "Old",
+      dataSnapshot: JSON.stringify({ alertType: "invoice", invoiceNo: "12390", status: "Draft" }),
+    },
+    {
+      id: "22222222-0000-4000-8000-000000001239",
+      fingerprintHash: "fp-inv-accepted",
+      alertType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      alertSummary: "Invoice 1239 • Accepted",
+      status: "accepted",
+      ignoreReason: "",
+      dataSnapshot: JSON.stringify({ alertType: "invoice", invoiceNo: "1239", status: "Draft" }),
+    },
+    {
+      id: "33333333-0000-4000-8000-000000001239",
+      fingerprintHash: "fp-inv-excluded",
+      alertType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      alertSummary: "Invoice RV-1239 • Excluded",
+      status: "ignored",
+      ignoreReason: "Keep",
+      dataSnapshot: JSON.stringify({ alertType: "invoice", invoiceNo: "RV-1239", status: "Draft" }),
+    },
+  ];
+
+  const sentAlert = {
+    type: "invoice",
+    flagType: "invoiceDashboardDiscr",
+    alertType: "invoiceDashboardDiscr",
+    clientName: "Rascal Test",
+    _fingerprint: fpNew,
+    entityMeta: { accountingId: invId, domain: "inv", entityType: "accounting_invoice" },
+    summary: {
+      invoiceNo: "RV-1239",
+      amount: 59507.5,
+      vatIncluded: 11901.5,
+      status: "Sent",
+      sentDate: "7-Dec-26",
+      datePaid: "",
+      client: "Gong cha Ltd",
+      job: "December 26 - PO GCG-2025-0017",
+      summary: "Invoice RV-1239 • GBP59,507.50 + VAT • Gong cha Ltd • Sent",
+    },
+    data: {
+      accounting: ["Gong cha Ltd", "December 26 - PO GCG-2025-0017", "71409", "59507.5", "11901.5", "RV-1239", "7-Dec-26", "31-Dec-26", "", "Sent", "GBP"],
+      confirmed: [],
+      flags: ["1"],
+    },
+  };
+
+  // 1. Strict matching: matches "1239" vs "RV-1239", never matches "12", "12390", accepted, or excluded hashes
+  const supMatches = findSupersededIgnoredMemoryRows(memoryRows, sentAlert, {
+    excludeFingerprints: new Set(["fp-inv-excluded"]),
+  });
+  assert.deepEqual(supMatches.map((r) => r.fingerprintHash), [fpOld]);
+
+  // 2. Relational reconcile resurfaces ignored Draft -> pending_automation with changeReason
+  const oldDerived = deriveAlertSubjectAndCondition(
+    {
+      type: "invoice",
+      flagType: "invoiceDashboardDiscr",
+      clientName: "Rascal Test",
+      fingerprintHash: fpOld,
+      entityMeta: { accountingId: invId, domain: "inv", entityType: "accounting_invoice" },
+      data: {
+        accounting: ["Gong cha Ltd", "December 26 - PO GCG-2025-0017", "20448", "17040", "3408", "1239", "7-Dec-26", "31-Dec-26", "", "Draft", "GBP"],
+        confirmed: [],
+        flags: ["1"],
+      },
+    },
+    { clientId: CLIENT_ID, clientName: "Rascal Test" }
+  );
+
+  const oldSnapJson = JSON.stringify({
+    alertType: "invoice",
+    invoiceNo: "1239",
+    amount: "17040",
+    vatIncluded: "3408",
+    status: "Draft",
+    sentDate: "7-Dec-26",
+    datePaid: "",
+    client: "Gong cha Ltd",
+    job: "December 26 - PO GCG-2025-0017",
+    flagType: "invoiceDashboardDiscr",
+  });
+
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Rascal Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [
+        { id: invId, client_id: CLIENT_ID, invoice_number: "RV-1239", external_id: "xero-1239", record_kind: "invoice" },
+      ],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [
+        {
+          id: "d85323a5-8d27-4e64-aeeb-4389e0ba38e1",
+          client_id: CLIENT_ID,
+          client_name: "Rascal Test",
+          category: "discrepancy",
+          alert_type: "invoiceDashboardDiscr",
+          subject_key: `acc_inv:${invId}`,
+          condition_hash: oldDerived.conditionHash,
+          handled_condition_hash: oldDerived.conditionHash,
+          legacy_fingerprint_hash: fpOld,
+          status: "ignored",
+          ignore_reason: "Draft",
+          review_after_date: "",
+          snoozed_until: null,
+          task_note: "",
+          further_notes: [],
+          beyond_legacy_grid_cap: false,
+          was_accepted: false,
+          permanently_ignored_in_inbox: false,
+          first_seen_at: "2026-12-07T14:00:36.864Z",
+          last_seen_at: "2026-12-07T21:03:46.980Z",
+          payload: JSON.parse(oldSnapJson),
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [
+        {
+          id: "de830479-9be9-4601-8f9f-38611df4a0de",
+          fingerprint_hash: fpOld,
+          alert_type: "invoiceDashboardDiscr",
+          client_name: "Rascal Test",
+          alert_summary: "Invoice 1239 • £17,040.00 + VAT • Draft",
+          status: "ignored",
+          ignore_reason: "Draft",
+          last_seen: "2026-12-07T21:03:46.980Z",
+          data_snapshot: oldSnapJson,
+          category: "discrepancy",
+        },
+      ],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  const nowIso = "2026-12-22T12:40:43.605Z";
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Rascal Test",
+    nowIso,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: Date.parse(nowIso) - 3600_000 },
+    sweepItems: [
+      {
+        clientName: "Rascal Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [sentAlert],
+      },
+    ],
+  });
+
+  const { data: paAfter } = await sb
+    .from("pulse_alerts")
+    .select("status, ignore_reason, handled_condition_hash, legacy_fingerprint_hash, previous_ignore_reason, payload")
+    .eq("client_id", CLIENT_ID)
+    .single();
+  assert.equal(paAfter.status, "pending_automation");
+  assert.equal(paAfter.ignore_reason, "");
+  assert.equal(paAfter.handled_condition_hash, "");
+  assert.equal(paAfter.legacy_fingerprint_hash, fpNew);
+  assert.equal(paAfter.previous_ignore_reason?.ignoreReason, "Draft");
+  assert.ok(paAfter.previous_ignore_reason?.changeReason?.includes("£17040.00 to £59507.50"));
+  assert.ok(paAfter.previous_ignore_reason?.changeReason?.includes('"Draft" to "Sent"'));
+
+  // 3. Even before fpOld is flipped to "superseded", parity watchdog prefers newer revived row carrying previousIgnoreReason
+  await sb.from("alert_memory").insert({
+    id: "c1ab0af2-244c-4c26-a08e-8eb274478a58",
+    fingerprint_hash: fpNew,
+    alert_type: "invoiceDashboardDiscr",
+    client_name: "Rascal Test",
+    alert_summary: sentAlert.summary.summary,
+    status: "pending_automation",
+    ignore_reason: "",
+    last_seen: "2026-12-22T12:40:53.741Z",
+    data_snapshot: JSON.stringify({
+      ...sentAlert,
+      previousIgnoreReason: paAfter.previous_ignore_reason,
+    }),
+    category: "discrepancy",
+  });
+
+  const parityBeforeFlip = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
+  assert.equal(parityBeforeFlip.parityReport.results[0].matched, true);
+  assert.equal(parityBeforeFlip.parityReport.results[0].mismatchCount, 0);
+
+  // 4. After fpOld is marked "superseded", parity remains clean (0 diffs)
+  await sb.from("alert_memory").update({ status: "superseded" }).eq("fingerprint_hash", fpOld);
+  const parityAfterFlip = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
+  assert.equal(parityAfterFlip.parityReport.results[0].matched, true);
+  assert.equal(parityAfterFlip.parityReport.results[0].mismatchCount, 0);
 });

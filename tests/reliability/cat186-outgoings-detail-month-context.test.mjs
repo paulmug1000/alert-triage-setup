@@ -271,6 +271,14 @@ test("Cat186.5: API routing, static guards, AlertSelectionView, and OutgoingsDet
   assert.match(modalSrc, /isAdmin \? "UNRECON-GAP" : "Unreconciled balance"/);
   assert.doesNotMatch(modalSrc, /Confirmed tab/);
 
+  // Regression guard: scrollable bodyRef must be a normal block scroll container (not flex column)
+  // and overflow:hidden section cards must declare flexShrink: 0 so Flexbox never clips them vertically.
+  const bodyRefMatch = modalSrc.match(/ref=\{bodyRef\}[\s\S]*?style=\{\{([\s\S]*?)\}\}/);
+  assert.ok(bodyRefMatch, "bodyRef scroll container style found");
+  assert.doesNotMatch(bodyRefMatch[1], /flexDirection:\s*["']column["']/);
+  assert.match(modalSrc, /\{\/\* Entries in \[Month\] list \*\/\}[\s\S]*?overflow:\s*"hidden",\s*flexShrink:\s*0/);
+  assert.match(modalSrc, /\{\/\* Option B: Also found for \[Contractor\][\s\S]*?overflow:\s*"hidden",\s*flexShrink:\s*0/);
+
   const alertSelSrc = readRel("components/AlertSelectionView.jsx");
   assert.match(alertSelSrc, /deletedTarget\.sourceAlert \|\| deletedTarget\.sourceProactiveAlert/);
   assert.match(alertSelSrc, /onSaved=\{\(\{ target, blocks, cellTotal, isAlertedEntry, updatedBlock \}\)/);

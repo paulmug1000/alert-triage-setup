@@ -1174,9 +1174,6 @@ export default function OutgoingsDetailModal({
             minHeight: 0,
             overflowY: "auto",
             padding: mobileViewport ? "14px 16px" : "18px 24px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "14px",
             overscrollBehavior: "contain"
           }}
         >
@@ -1199,7 +1196,7 @@ export default function OutgoingsDetailModal({
               isAdmin={isAdmin}
             />
           ) : (
-            <>
+            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               {/* Dirty edit switch guard */}
               {switchWarning && (
                 <div
@@ -1451,6 +1448,7 @@ export default function OutgoingsDetailModal({
                   border: "1px solid #e2e8f0",
                   borderRadius: "8px",
                   overflow: "hidden",
+                  flexShrink: 0,
                 }}
               >
                 <div
@@ -1953,6 +1951,7 @@ export default function OutgoingsDetailModal({
                     border: "1px solid #e2e8f0",
                     borderRadius: "8px",
                     overflow: "hidden",
+                    flexShrink: 0,
                   }}
                 >
                   <button
@@ -2274,7 +2273,7 @@ export default function OutgoingsDetailModal({
                   )}
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
 

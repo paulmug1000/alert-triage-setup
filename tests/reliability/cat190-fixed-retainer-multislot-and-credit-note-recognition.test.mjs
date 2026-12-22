@@ -230,6 +230,13 @@ test("Cat190.5: Migration formula rewriter preserves parent tail, is idempotent,
   const first = rewriteConfCalcsRow2Formulas({ eq2: sampleEq, es2: sampleEs, et2: "=0", hp2: "=0", hr2: "=0" });
   assert.equal(first.changed, true);
   assert.ok(first.eq2.includes('IF(AL2="", "", "PARENT_EQ_TAIL")'));
+  assert.ok(first.eq2.includes("ARRAYFORMULA(ROW($A$1:A1))"), "EQ2 must wrap ROW range inside ARRAYFORMULA");
+  assert.ok(
+    first.eq2.includes('ARRAYFORMULA(($A$1:A1=A2)*($B$1:B1=B2)*($AJ$1:AJ1="")*(ROW($A$1:A1)>p_row))'),
+    "EQ2 must wrap m_cond range math inside ARRAYFORMULA"
+  );
+  assert.ok(first.eq2.includes("SUMPRODUCT(m_cond"), "EQ2 must accumulate prev_span via SUMPRODUCT");
+  assert.ok(!first.eq2.includes("HSTACK(ROW("), "EQ2 must not use un-wrapped HSTACK(ROW(...))");
   assert.ok(first.es2.includes('IF(OR(EQ2="", ER2=""), 0, "PARENT_ES_TAIL")'));
   assert.ok(first.hp2.includes("$ES2>0"));
   assert.ok(first.hr2.includes("$ES2>0"));

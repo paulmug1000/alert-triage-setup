@@ -135,7 +135,7 @@ function extractTopLevelIfArg(formula, targetIndex) {
 }
 
 export function buildConfCalcsEq2Formula(parentTail) {
-  return `=IF(AJ2="",\n  LET(\n    slot_a, N(AP2)-N(AU2),\n    slot_b, N(AW2)-N(BB2),\n    slot_c, N(BD2)-N(BI2),\n    net_fee, slot_a+slot_b+slot_c,\n    pos_fee, MAX(0,slot_a)+MAX(0,slot_b)+MAX(0,slot_c),\n    IF(OR(pos_fee>0, ABS(net_fee)>0),\n      IFERROR(\n        LET(\n          p_match, FILTER(HSTACK(ROW($A$1:A1), $EQ$1:EQ1, $AG$1:AG1), $A$1:A1=A2, $B$1:B1=B2, $AJ$1:AJ1="Retainer"),\n          p_row, CHOOSEROWS(INDEX(p_match, , 1), -1),\n          p_start, CHOOSEROWS(INDEX(p_match, , 2), -1),\n          p_rev, CHOOSEROWS(INDEX(p_match, , 3), -1),\n          m_cond, ($A$1:A1=A2)*($B$1:B1=B2)*($AJ$1:AJ1="")*(ROW($A$1:A1)>p_row),\n          prev_span, IF(SUM(m_cond)=0, 0, SUM(ARRAYFORMULA(LET(\n            f_ap, FILTER($AP$1:AP1, m_cond=1),\n            f_au, FILTER($AU$1:AU1, m_cond=1),\n            f_aw, FILTER($AW$1:AW1, m_cond=1),\n            f_bb, FILTER($BB$1:BB1, m_cond=1),\n            f_bd, FILTER($BD$1:BD1, m_cond=1),\n            f_bi, FILTER($BI$1:BI1, m_cond=1),\n            p_slot_a, IF(ISNUMBER(f_ap), f_ap, 0) - IF(ISNUMBER(f_au), f_au, 0),\n            p_slot_b, IF(ISNUMBER(f_aw), f_aw, 0) - IF(ISNUMBER(f_bb), f_bb, 0),\n            p_slot_c, IF(ISNUMBER(f_bd), f_bd, 0) - IF(ISNUMBER(f_bi), f_bi, 0),\n            p_net, p_slot_a + p_slot_b + p_slot_c,\n            p_pos, IF(p_slot_a>0, p_slot_a, 0) + IF(p_slot_b>0, p_slot_b, 0) + IF(p_slot_c>0, p_slot_c, 0),\n            IF(p_net>0, p_net, p_pos)\n          )))),\n          prev_m, IF(p_rev > 0, ROUND(prev_span / p_rev), 0),\n          IF(p_start > 0,\n            IF(pos_fee > 0,\n              EDATE(p_start, prev_m),\n              IF(ISNUMBER(AR2), EOMONTH(AR2,-1)+1, IF(ISNUMBER(AY2), EOMONTH(AY2,-1)+1, IF(ISNUMBER(BF2), EOMONTH(BF2,-1)+1, EDATE(p_start, MAX(0, prev_m-1)))))\n            ),\n            ""\n          )\n        ),\n        ""\n      ),\n      ""\n    )\n  ),\n  ${parentTail}\n)`;
+  return `=IF(AJ2="",\n  LET(\n    slot_a, N(AP2)-N(AU2),\n    slot_b, N(AW2)-N(BB2),\n    slot_c, N(BD2)-N(BI2),\n    net_fee, slot_a+slot_b+slot_c,\n    pos_fee, MAX(0,slot_a)+MAX(0,slot_b)+MAX(0,slot_c),\n    IF(OR(pos_fee>0, ABS(net_fee)>0),\n      IFERROR(\n        LET(\n          p_rows, FILTER(ARRAYFORMULA(ROW($A$1:A1)), $A$1:A1=A2, $B$1:B1=B2, $AJ$1:AJ1="Retainer"),\n          p_row, MAX(p_rows),\n          p_start, INDEX($EQ$1:EQ1, p_row),\n          p_rev, INDEX($AG$1:AG1, p_row),\n          m_cond, ARRAYFORMULA(($A$1:A1=A2)*($B$1:B1=B2)*($AJ$1:AJ1="")*(ROW($A$1:A1)>p_row)),\n          p_slot_a, ARRAYFORMULA(IF(ISNUMBER($AP$1:AP1), $AP$1:AP1, 0) - IF(ISNUMBER($AU$1:AU1), $AU$1:AU1, 0)),\n          p_slot_b, ARRAYFORMULA(IF(ISNUMBER($AW$1:AW1), $AW$1:AW1, 0) - IF(ISNUMBER($BB$1:BB1), $BB$1:BB1, 0)),\n          p_slot_c, ARRAYFORMULA(IF(ISNUMBER($BD$1:BD1), $BD$1:BD1, 0) - IF(ISNUMBER($BI$1:BI1), $BI$1:BI1, 0)),\n          p_net, ARRAYFORMULA(p_slot_a + p_slot_b + p_slot_c),\n          p_pos, ARRAYFORMULA(IF(p_slot_a>0, p_slot_a, 0) + IF(p_slot_b>0, p_slot_b, 0) + IF(p_slot_c>0, p_slot_c, 0)),\n          prev_span, SUMPRODUCT(m_cond, ARRAYFORMULA(IF(p_net>0, p_net, p_pos))),\n          prev_m, IF(p_rev > 0, ROUND(prev_span / p_rev), 0),\n          IF(p_start > 0,\n            IF(pos_fee > 0,\n              EDATE(p_start, prev_m),\n              IF(ISNUMBER(AR2), EOMONTH(AR2,-1)+1, IF(ISNUMBER(AY2), EOMONTH(AY2,-1)+1, IF(ISNUMBER(BF2), EOMONTH(BF2,-1)+1, EDATE(p_start, MAX(0, prev_m-1)))))\n            ),\n            ""\n          )\n        ),\n        ""\n      ),\n      ""\n    )\n  ),\n  ${parentTail}\n)`;
 }
 
 export function buildConfCalcsEs2Formula(parentTail) {
@@ -246,6 +246,7 @@ async function processSpreadsheetTarget({ rawSheets, target, apply, sb, calcMod 
     revConfChangedCount: 0,
     baselineErrors: 0,
     postErrors: 0,
+    verifiedActiveChildRows: 0,
     dbChangedCells: 0,
     dbChangedSamples: [],
     note: "",
@@ -468,6 +469,52 @@ async function processSpreadsheetTarget({ rawSheets, target, apply, sb, calcMod 
     out.note += `Post-write fatal errors: ${postErrs.slice(0, 5).join(", ")}`;
     return out;
   }
+
+  // Fail-closed active fixed-retainer child-row evaluation check (prevents silent IFERROR -> "" regressions)
+  const childCheckRes = await rawSheets.spreadsheets.values.batchGet({
+    spreadsheetId,
+    ranges: ["Confirmed!A2:BI450", "ConfCalcs!EQ2:EW450"],
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const confCheckRows = childCheckRes.data.valueRanges?.[0]?.values || [];
+  const ccCheckRows = childCheckRes.data.valueRanges?.[1]?.values || [];
+  const seenRetainerParents = new Set();
+  const brokenChildRows = [];
+  let verifiedChildCount = 0;
+  for (let i = 0; i < confCheckRows.length; i++) {
+    const cr = confCheckRows[i] || [];
+    const ccr = ccCheckRows[i] || [];
+    const cust = String(cr[0] || "").trim().toLowerCase();
+    const job = String(cr[1] || "").trim().toLowerCase();
+    const aj = String(cr[35] || "").trim();
+    const eqVal = ccr[0];
+    const esVal = ccr[2];
+    const key = `${cust}|${job}`;
+    if (aj.toLowerCase() === "retainer") {
+      if (typeof eqVal === "number" && eqVal > 0 && (cust || job)) {
+        seenRetainerParents.add(key);
+      }
+      continue;
+    }
+    if (aj !== "" || !seenRetainerParents.has(key)) continue;
+    const s1 = (Number(cr[41]) || 0) - (Number(cr[46]) || 0);
+    const s2 = (Number(cr[48]) || 0) - (Number(cr[53]) || 0);
+    const s3 = (Number(cr[55]) || 0) - (Number(cr[60]) || 0);
+    if (Math.abs(s1) > 0.005 || Math.abs(s2) > 0.005 || Math.abs(s3) > 0.005) {
+      if (typeof eqVal === "number" && eqVal > 0 && Number(esVal) >= 1) {
+        verifiedChildCount++;
+      } else {
+        brokenChildRows.push(`R${i + 2}(${cr[0]}|${cr[1]}:EQ=${JSON.stringify(eqVal)},ES=${JSON.stringify(esVal)})`);
+      }
+    }
+  }
+  out.verifiedActiveChildRows = verifiedChildCount;
+  if (brokenChildRows.length > 0) {
+    out.status = "error";
+    out.note += `Silent child-row fallback detected (${brokenChildRows.length}): ${brokenChildRows.slice(0, 5).join(", ")}. `;
+    return out;
+  }
+  out.note += `Child rows verified: ${verifiedChildCount}. `;
 
   // Persist pure-relational v5 recalculation for DB client & verify 0 drift
   if (isDbClient && clientId && calcMod) {

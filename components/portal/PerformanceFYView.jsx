@@ -221,6 +221,7 @@ export default function PerformanceFYView({
   const autoScrolledKeyRef = useRef("");
 
   const syncHorizontalScroll = (sourceRef) => {
+    if (typeof window !== "undefined" && window.innerWidth <= 640) return;
     if (isSyncingScrollRef.current || !sourceRef?.current) return;
     isSyncingScrollRef.current = true;
     const nextLeft = sourceRef.current.scrollLeft;
@@ -246,8 +247,9 @@ export default function PerformanceFYView({
     const targetIdx = findAutoScrollMonthIndex(hdrMonths, statuses);
     const targetLeft = targetIdx > 0 ? Math.round(targetIdx * colW) : 0;
     isSyncingScrollRef.current = true;
-    [tableScrollRef, chartScrollRef, quartersScrollRef, halvesScrollRef].forEach((ref) => {
-      if (ref.current) ref.current.scrollLeft = targetLeft;
+    if (tableScrollRef.current) tableScrollRef.current.scrollLeft = targetLeft;
+    [chartScrollRef, quartersScrollRef, halvesScrollRef].forEach((ref) => {
+      if (ref.current) ref.current.scrollLeft = 0;
     });
     isSyncingScrollRef.current = false;
   }, [clientName, activeYearIdx, activeYear?.headerMonths?.length]);
@@ -1394,6 +1396,7 @@ export default function PerformanceFYView({
                         <span>{p.label}</span>
                         {p.rangeLabel && (
                           <span
+                            className="fy-period-range-lbl"
                             style={{
                               marginLeft: "5px",
                               fontSize: "10.5px",
@@ -1554,6 +1557,7 @@ export default function PerformanceFYView({
                             return (
                               <td
                                 key={p.key}
+                                className="fy-period-data-td"
                                 colSpan={p.span}
                                 onClick={(e) => {
                                   if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
@@ -1591,6 +1595,7 @@ export default function PerformanceFYView({
                             return (
                               <td
                                 key={p.key}
+                                className="fy-period-data-td"
                                 colSpan={p.span}
                                 onClick={(e) => {
                                   if (sumSnap && compareApi?.shouldInterceptCellClick(e)) {
@@ -1610,6 +1615,7 @@ export default function PerformanceFYView({
                               >
                                 <CompareSelectionBadge order={sumSelOrder} isMajor={false} />
                                 <div
+                                  className="fy-period-margin-pill"
                                   style={{
                                     display: "inline-block",
                                     minWidth: "54px",
@@ -1634,6 +1640,7 @@ export default function PerformanceFYView({
                           return (
                             <td
                               key={p.key}
+                              className="fy-period-data-td"
                               colSpan={p.span}
                               onMouseDown={(e) => {
                                 if (sumSnap) compareApi?.handleCompareMouseDown?.(e, sumSnap);
@@ -2870,34 +2877,73 @@ export default function PerformanceFYView({
             border-radius: 8px !important;
             box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
             width: 100% !important;
-            -webkit-overflow-scrolling: touch;
+            max-width: 100% !important;
+            overflow-x: hidden !important;
           }
           .perf-fy-view-root :global(.fy-period-outer) {
             min-width: 0 !important;
-            width: calc(var(--fy-sticky-w, 135px) + 12 * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
-            background: #f8fafc !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            background: transparent !important;
           }
           .perf-fy-view-root :global(.fy-period-card) {
-            width: calc(var(--fy-sticky-w, 135px) + 12 * var(--fy-month-w, 76px)) !important;
-            overflow: visible !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            overflow: hidden !important;
             border: none !important;
             border-radius: 0 !important;
             box-shadow: none !important;
           }
           .perf-fy-view-root :global(.fy-period-summary-table) {
-            width: calc(var(--fy-sticky-w, 135px) + 12 * var(--fy-month-w, 76px)) !important;
-            min-width: calc(var(--fy-sticky-w, 135px) + 12 * var(--fy-month-w, 76px)) !important;
-            max-width: calc(var(--fy-sticky-w, 135px) + 12 * var(--fy-month-w, 76px)) !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
           }
-          .perf-fy-view-root :global(.fy-period-summary-table tr > th:last-child),
-          .perf-fy-view-root :global(.fy-period-summary-table tr > td:last-child) {
-            border-right: 1px solid #e2e8f0 !important;
+          .perf-fy-view-root :global(.fy-period-summary-table .fy-col-first) {
+            width: 104px !important;
+            min-width: 104px !important;
+            max-width: 104px !important;
+            padding-left: 8px !important;
+            padding-right: 4px !important;
+            font-size: 10.5px !important;
+            line-height: 1.2 !important;
+            white-space: normal !important;
+          }
+          .perf-fy-view-root :global(.fy-period-summary-table .fy-col-month) {
+            width: calc((100% - 104px) / 12) !important;
+            min-width: 0 !important;
+            max-width: none !important;
           }
           .perf-fy-view-root :global(.fy-period-th),
           .perf-fy-view-root :global(.fy-period-td) {
-            width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
-            min-width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
-            max-width: calc(var(--period-span, 3) * var(--fy-month-w, 76px)) !important;
+            width: calc(var(--period-span, 3) * (100% - 104px) / 12) !important;
+            min-width: 0 !important;
+            max-width: none !important;
+            padding: 5px 2px !important;
+            white-space: normal !important;
+            line-height: 1.2 !important;
+          }
+          .perf-fy-view-root :global(.fy-period-range-lbl) {
+            display: block !important;
+            margin-left: 0 !important;
+            margin-top: 1px !important;
+            font-size: 8.5px !important;
+            white-space: nowrap !important;
+          }
+          .perf-fy-view-root :global(.fy-period-td) {
+            font-size: 9.5px !important;
+            padding: 3px 2px !important;
+          }
+          .perf-fy-view-root :global(.fy-period-summary-table tbody td:not(.fy-col-first)) {
+            padding-left: 2px !important;
+            padding-right: 2px !important;
+            font-size: 10.5px !important;
+          }
+          .perf-fy-view-root :global(.fy-period-margin-pill) {
+            min-width: 38px !important;
+            padding: 1.5px 5px !important;
+            font-size: 10px !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

@@ -572,6 +572,7 @@ export default function PerformanceTrajectoryChartRow({
                     return (
                       <span
                         key={`r-hdot-${i}`}
+                        className="traj-data-dot"
                         title={`${months[i]}: ${revenueLabel} ${formatShortMoney(pt.val)}`}
                         style={{
                           position: "absolute",
@@ -596,6 +597,7 @@ export default function PerformanceTrajectoryChartRow({
                     return (
                       <span
                         key={`gp-hdot-${i}`}
+                        className="traj-data-dot"
                         title={`${months[i]}: Gross profit ${formatShortMoney(pt.val)}`}
                         style={{
                           position: "absolute",
@@ -620,6 +622,7 @@ export default function PerformanceTrajectoryChartRow({
                     return (
                       <span
                         key={`op-hdot-${i}`}
+                        className="traj-data-dot"
                         title={`${months[i]}: Operating profit ${formatShortMoney(pt.val)}`}
                         style={{
                           position: "absolute",
@@ -654,6 +657,11 @@ export default function PerformanceTrajectoryChartRow({
                 >
                   {months.map((m, i) => {
                     const isAct = i <= lastActualIdx;
+                    const fullLbl = String(m || "").trim();
+                    const shortLbl =
+                      months.length > 6
+                        ? fullLbl.replace(/[\s\-/']+\d{2,4}$/, "")
+                        : fullLbl;
                     return (
                       <span
                         key={`x-hlbl-${i}`}
@@ -667,7 +675,14 @@ export default function PerformanceTrajectoryChartRow({
                           fontFamily: "var(--font-pulse-sans)",
                         }}
                       >
-                        {String(m || "").trim()}
+                        {shortLbl !== fullLbl ? (
+                          <>
+                            <span className="traj-xlbl-desktop">{fullLbl}</span>
+                            <span className="traj-xlbl-mobile">{shortLbl}</span>
+                          </>
+                        ) : (
+                          fullLbl
+                        )}
                       </span>
                     );
                   })}
@@ -680,12 +695,12 @@ export default function PerformanceTrajectoryChartRow({
                       position: "absolute",
                       top: "14px",
                       left: `${((hoveredIdx + 0.5) / months.length) * 100}%`,
-                      transform:
-                        hoveredIdx === 0
-                          ? "translateX(-15%)"
-                          : hoveredIdx === months.length - 1
-                          ? "translateX(-85%)"
-                          : "translateX(-50%)",
+                      transform: (() => {
+                        const pct = (hoveredIdx + 0.5) / months.length;
+                        if (pct <= 0.22) return "translateX(-10%)";
+                        if (pct >= 0.78) return "translateX(-90%)";
+                        return "translateX(-50%)";
+                      })(),
                       background: "rgba(255, 255, 255, 0.98)",
                       backdropFilter: "blur(8px)",
                       border: "1px solid #cbd5e1",
@@ -865,40 +880,65 @@ export default function PerformanceTrajectoryChartRow({
       </div>
 
       <style jsx>{`
+        .traj-xlbl-mobile {
+          display: none;
+        }
         @media (max-width: 640px) {
           .fy-chart-outer-block {
             width: 100% !important;
             max-width: 100% !important;
             margin-top: 20px !important;
           }
+          .fy-chart-scroll-wrapper {
+            width: 100% !important;
+            max-width: 100% !important;
+            overflow-x: hidden !important;
+          }
           .perf-traj-table {
-            width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
-            min-width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
-            max-width: calc(var(--fy-sticky-w, 135px) + ${months.length} * var(--fy-month-w, 76px) + var(--fy-total-w, 76px)) !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
           }
           .traj-col-first {
-            width: var(--fy-sticky-w, 135px) !important;
-            min-width: var(--fy-sticky-w, 135px) !important;
-            max-width: var(--fy-sticky-w, 135px) !important;
-          }
-          .traj-col-month {
-            width: var(--fy-month-w, 76px) !important;
-            min-width: var(--fy-month-w, 76px) !important;
-            max-width: var(--fy-month-w, 76px) !important;
+            width: 48px !important;
+            min-width: 48px !important;
+            max-width: 48px !important;
+            position: static !important;
+            z-index: auto !important;
+            background: transparent !important;
           }
           .traj-col-total {
-            width: var(--fy-total-w, 76px) !important;
-            min-width: var(--fy-total-w, 76px) !important;
-            max-width: var(--fy-total-w, 76px) !important;
+            width: 4px !important;
+            min-width: 4px !important;
+            max-width: 4px !important;
+          }
+          .traj-col-month {
+            width: calc((100% - 52px) / ${months.length}) !important;
+            min-width: 0 !important;
+            max-width: none !important;
           }
           .traj-col-center {
-            width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
-            min-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
-            max-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+            width: calc(100% - 52px) !important;
+            min-width: 0 !important;
+            max-width: none !important;
           }
           .traj-svg {
-            width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
-            min-width: calc(${months.length} * var(--fy-month-w, 76px)) !important;
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .traj-data-dot {
+            width: 6px !important;
+            height: 6px !important;
+            border-width: 1.5px !important;
+          }
+          .traj-xlbl-desktop {
+            display: none !important;
+          }
+          .traj-xlbl-mobile {
+            display: inline !important;
+          }
+          .traj-x-labels span {
+            font-size: 8.5px !important;
           }
           .traj-badge-actual,
           .traj-badge-forecast {

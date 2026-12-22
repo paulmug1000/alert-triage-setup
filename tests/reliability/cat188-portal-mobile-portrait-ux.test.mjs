@@ -14,11 +14,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.059", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.060", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.059,
-    `Expected SYSTEM_VERSION >= 3.059, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.060,
+    `Expected SYSTEM_VERSION >= 3.060, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -274,9 +274,11 @@ test("Cat188.7: Wave 2 mobile portrait optimisations across Invoices, Contractor
   assert.ok(
     trajSrc.includes("perf-traj-table") &&
       trajSrc.includes("traj-col-first") &&
-      trajSrc.includes("var(--fy-month-w") &&
-      trajSrc.includes('className="traj-x-labels"'),
-    "PerformanceTrajectoryChartRow must align mobile column geometry with pure CSS variables and HTML X-axis labels"
+      trajSrc.includes("calc((100% - 52px) /") &&
+      trajSrc.includes("overflow-x: hidden !important;") &&
+      trajSrc.includes('className="traj-x-labels"') &&
+      trajSrc.includes("traj-xlbl-mobile"),
+    "PerformanceTrajectoryChartRow must fit 100% full-width with zero mobile scroll and HTML X-axis labels"
   );
 
   // Emoji & Rule 11 check across all Wave 2 modified files
@@ -335,7 +337,7 @@ test("Cat188.8: Wave 3 & 4 pure-CSS zero-reflow matrix sizing, HTML trajectory o
     "PerformanceTrajectoryChartRow must render un-squashed HTML overlay labels/badges/dots with zero JS resize props"
   );
 
-  // FY Performance: pure-CSS container-type sizing, CSS-toggled labels, :global() Quarters/Halves scoping, pre-paint layout effect
+  // FY Performance: pure-CSS container-type sizing, CSS-toggled labels, :global() full-width Quarters/Halves aligned with each other, pre-paint layout effect
   const fySrc = readRel("components/portal/PerformanceFYView.jsx");
   assert.ok(
     !fySrc.includes("useMobileMatrixColSizes") &&
@@ -345,12 +347,15 @@ test("Cat188.8: Wave 3 & 4 pure-CSS zero-reflow matrix sizing, HTML trajectory o
       fySrc.includes("perf-lbl-mobile") &&
       fySrc.includes("useIsomorphicLayoutEffect") &&
       fySrc.includes("autoScrolledKeyRef") &&
+      fySrc.includes("if (typeof window !== \"undefined\" && window.innerWidth <= 640) return;") &&
       fySrc.includes(".perf-fy-view-root :global(.fy-period-summary-table)") &&
       fySrc.includes(".perf-fy-view-root :global(.fy-period-th)") &&
       fySrc.includes(".perf-fy-view-root :global(.fy-period-td)") &&
-      fySrc.includes("overflow: visible !important;") &&
-      fySrc.includes("var(--period-span, 3) * var(--fy-month-w, 76px)"),
-    "PerformanceFYView must use zero-reflow pure-CSS sizing, dual-span labels, one-shot layout scroll, and :global() Quarters/Halves rules"
+      fySrc.includes("overflow-x: hidden !important;") &&
+      fySrc.includes(".perf-fy-view-root :global(.fy-period-range-lbl)") &&
+      fySrc.includes(".perf-fy-view-root :global(.fy-period-margin-pill)") &&
+      fySrc.includes("calc(var(--period-span, 3) * (100% - 104px) / 12)"),
+    "PerformanceFYView must use zero-reflow sizing, decoupled mobile scroll, and full-width Quarters/Halves aligned to 104px + span*(100%-104px)/12"
   );
 
   // YTD Performance: pure-CSS container-type sizing, CSS-toggled labels, pre-paint layout effect

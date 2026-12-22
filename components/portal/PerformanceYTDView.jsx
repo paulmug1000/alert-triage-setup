@@ -175,6 +175,7 @@ export default function PerformanceYTDView({
   const autoScrolledKeyRef = useRef("");
 
   const handleTableScroll = () => {
+    if (typeof window !== "undefined" && window.innerWidth <= 640) return;
     if (isSyncingScrollRef.current) return;
     isSyncingScrollRef.current = true;
     if (chartScrollRef.current && tableScrollRef.current) {
@@ -184,6 +185,7 @@ export default function PerformanceYTDView({
   };
 
   const handleChartScroll = () => {
+    if (typeof window !== "undefined" && window.innerWidth <= 640) return;
     if (isSyncingScrollRef.current) return;
     isSyncingScrollRef.current = true;
     if (tableScrollRef.current && chartScrollRef.current) {
@@ -288,7 +290,7 @@ export default function PerformanceYTDView({
         : 0;
     isSyncingScrollRef.current = true;
     if (tableScrollRef.current) tableScrollRef.current.scrollLeft = targetLeft;
-    if (chartScrollRef.current) chartScrollRef.current.scrollLeft = targetLeft;
+    if (chartScrollRef.current) chartScrollRef.current.scrollLeft = 0;
     isSyncingScrollRef.current = false;
   }, [clientName, activeYearIdx, endMonthIdx, activeYear?.headerMonths?.length]);
 
@@ -2031,7 +2033,7 @@ export default function PerformanceYTDView({
             padding-right: 6px !important;
           }
         }
-        @media (orientation: landscape) and (max-height: 600px) {
+        @media (orientation: landscape) and (max-height: 600px) and (min-width: 641px) {
           .perf-ytd-view-root :global(.fy-table-scroll-wrapper),
           .perf-ytd-view-root :global(.fy-chart-scroll-wrapper) {
             margin: 0 !important;

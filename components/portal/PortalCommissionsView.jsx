@@ -10,6 +10,7 @@ import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewp
 import { readPortalSearchParams, syncPortalViewParams } from "../../utils/portalUrlState";
 import { downloadCsv, sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel } from "../../utils/helpers";
 import { toast, dismissToast } from "../../utils/toastManager";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 const TRIGGER_LABELS = {
   on_client_payment: "When client pays invoice",
@@ -158,6 +159,7 @@ export default function PortalCommissionsView({
   const [busyInstId, setBusyInstId] = useState(null);
   const [confirmDeleteAgrId, setConfirmDeleteAgrId] = useState(null);
   const [deletingAgrId, setDeletingAgrId] = useState(null);
+  const [openMobileMenuAgrId, setOpenMobileMenuAgrId] = useState(null);
 
   useEffect(() => {
     if (!syncUrl || typeof window === "undefined") {
@@ -490,34 +492,66 @@ export default function PortalCommissionsView({
         </svg>
       </button>
 
-      <button
-        type="button"
-        onClick={handleDownloadCsv}
-        disabled={filteredInstalments.length === 0}
-        title="Download CSV"
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: filteredInstalments.length === 0 ? "default" : "pointer",
-          padding: "6px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: filteredInstalments.length === 0 ? "#94a3b8" : "#0047AB",
-          borderRadius: "50%",
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-      </button>
+      <span className={effectiveSurface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <button
+          type="button"
+          onClick={handleDownloadCsv}
+          disabled={filteredInstalments.length === 0}
+          title="Download CSV"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: filteredInstalments.length === 0 ? "default" : "pointer",
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: filteredInstalments.length === 0 ? "#94a3b8" : "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </span>
+      {effectiveSurface !== "pma" && !isReadOnly && (
+        <button
+          type="button"
+          className="comm-mobile-add-btn"
+          onClick={() => {
+            setModalDeal(null);
+            setModalOpen(true);
+          }}
+          style={{
+            background: "#0047AB",
+            color: "#ffffff",
+            border: "none",
+            borderRadius: "7px",
+            padding: "5px 10px",
+            fontSize: "12.5px",
+            fontWeight: 700,
+            cursor: "pointer",
+            fontFamily: "inherit",
+            whiteSpace: "nowrap",
+          }}
+        >
+          + Add
+        </button>
+      )}
+      {effectiveSurface !== "pma" && (
+        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={filteredInstalments.length === 0} />
+      )}
     </div>
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+    <div
+      className={effectiveSurface !== "pma" ? "is-portal-commissions" : undefined}
+      style={{ display: "flex", flexDirection: "column", gap: "14px" }}
+    >
       {!hideHeader && pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
       {!hideHeader && !pmaHeaderActionsEl && (
         <div className="portal-page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
@@ -665,12 +699,12 @@ export default function PortalCommissionsView({
 
           {/* Section Switcher Tabs */}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <div className="comm-section-switcher" style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
               {[
-                { id: "agreements", label: `Agreements by deal (${agreements.length})` },
-                { id: "schedule", label: `Instalment schedule (${instalments.length})` },
+                { id: "agreements", label: `Agreements by deal (${agreements.length})`, mobileLabel: `Deals (${agreements.length})` },
+                { id: "schedule", label: `Instalment schedule (${instalments.length})`, mobileLabel: `Schedule (${instalments.length})` },
                 ...(canManageConfig
-                  ? [{ id: "settings", label: "Defaults & aliases", badge: summary.unlinkedCount > 0 ? summary.unlinkedCount : 0 }]
+                  ? [{ id: "settings", label: "Defaults & aliases", mobileLabel: "Settings", badge: summary.unlinkedCount > 0 ? summary.unlinkedCount : 0 }]
                   : []),
               ].map((item) => {
                 const active = section === item.id;
@@ -691,10 +725,13 @@ export default function PortalCommissionsView({
                       fontFamily: "inherit",
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: "6px",
+                      justifyContent: "center",
+                      gap: "5px",
+                      whiteSpace: "nowrap",
                     }}
                   >
-                    <span>{item.label}</span>
+                    <span className="comm-label-desktop">{item.label}</span>
+                    <span className="comm-label-mobile">{item.mobileLabel}</span>
                     {item.badge > 0 && (
                       <span
                         style={{
@@ -707,7 +744,8 @@ export default function PortalCommissionsView({
                           border: active ? "1px solid rgba(255,255,255,0.35)" : "1px solid #fecaca",
                         }}
                       >
-                        {item.badge} unlinked
+                        <span className="comm-label-desktop">{item.badge} unlinked</span>
+                        <span className="comm-label-mobile">{item.badge}</span>
                       </span>
                     )}
                   </button>
@@ -770,8 +808,8 @@ export default function PortalCommissionsView({
 
           {/* Search, Filter & Add Commission Bar (directly above table list) */}
           {section !== "settings" && (
-          <div className="portal-subbar-row" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "10px 14px" }}>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 320px", minWidth: 0 }}>
+          <div className="portal-subbar-row comm-filter-bar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "10px 14px" }}>
+            <div className="comm-filter-inputs" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", flex: "1 1 320px", minWidth: 0 }}>
               <DeferredSearchInput
                 resetKey={clientId || clientName || ""}
                 value={searchTerm}
@@ -824,6 +862,7 @@ export default function PortalCommissionsView({
             {!isReadOnly && (
               <button
                 type="button"
+                className="comm-desktop-add-btn"
                 onClick={() => {
                   setModalDeal(null);
                   setModalOpen(true);
@@ -1249,14 +1288,24 @@ export default function PortalCommissionsView({
                 ? filteredAgreements.map((agr) => {
                   const instCount = Number(agr.instalmentCount) || 0;
                   const isRet = Boolean(agr.isRetainer || agr.retainerSeriesId);
+                  const menuOpen = openMobileMenuAgrId === agr.id;
                   return (
-                  <div key={agr.id} className="portal-mobile-card" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div
+                    key={agr.id}
+                    className="portal-mobile-card"
+                    onClick={() => {
+                      if (confirmDeleteAgrId === agr.id) return;
+                      openModalForAgreement(agr);
+                    }}
+                    style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "6px", cursor: "pointer", position: "relative" }}
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                      <div>
+                      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                         {onNavigateToJob && (agr.jobId || agr.retainerSeriesId || agr.jobName) ? (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation();
                               onNavigateToJob({
                                 jobId: agr.jobId || null,
                                 retainerSeriesId: agr.retainerSeriesId || null,
@@ -1264,8 +1313,8 @@ export default function PortalCommissionsView({
                                 customerName: agr.customerName,
                                 jobName: agr.jobName,
                                 stage: agr.tabType || "confirmed",
-                              })
-                            }
+                              });
+                            }}
                             style={{ background: "none", border: "none", padding: 0, textAlign: "left", fontWeight: 700, fontSize: "14px", color: "#0047AB", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)" }}
                           >
                             {agr.jobName || "Untitled job"}
@@ -1273,11 +1322,40 @@ export default function PortalCommissionsView({
                         ) : (
                           <div style={{ fontWeight: 700, fontSize: "14px", color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
                         )}
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>{agr.payeeDisplayName} ({formatPayeeType(agr.payeeType)})</div>
+                        <div style={{ fontSize: "12px", color: "#64748b", marginTop: "1px" }}>{agr.payeeDisplayName} ({formatPayeeType(agr.payeeType)})</div>
                       </div>
-                      <div style={{ textAlign: "right" }}>
-                        <strong style={{ fontSize: "14px", color: "#1e293b" }}>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</strong>
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>{instCount} {instCount === 1 ? "instalment" : "instalments"}</div>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", flexShrink: 0 }}>
+                        <div style={{ textAlign: "right" }}>
+                          <strong style={{ fontSize: "14px", color: "#1e293b", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</strong>
+                          <div style={{ fontSize: "11px", color: "#64748b" }}>{instCount} {instCount === 1 ? "instalment" : "instalments"}</div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Agreement actions"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMobileMenuAgrId((prev) => (prev === agr.id ? null : agr.id));
+                          }}
+                          style={{
+                            width: "26px",
+                            height: "26px",
+                            borderRadius: "999px",
+                            border: "none",
+                            background: menuOpen ? "#f1f5f9" : "transparent",
+                            color: "#475569",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <circle cx="12" cy="5" r="2" />
+                            <circle cx="12" cy="12" r="2" />
+                            <circle cx="12" cy="19" r="2" />
+                          </svg>
+                        </button>
                       </div>
                     </div>
                     <div style={{ fontSize: "12px", color: "#475569", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
@@ -1290,47 +1368,61 @@ export default function PortalCommissionsView({
                       {agr.jobStartDate ? <span>{`· ${fmtPulseDate(agr.jobStartDate)}`}</span> : null}
                       {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#475569" }}>
+                    <div style={{ fontSize: "12px", color: "#64748b" }}>
                       {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
                     </div>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-                      <button
-                        type="button"
-                        onClick={() => openModalForAgreement(agr)}
-                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600 }}
+                    {(menuOpen || confirmDeleteAgrId === agr.id) && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ display: "flex", justifyContent: "flex-end", gap: "8px", paddingTop: "6px", borderTop: "1px solid #f1f5f9" }}
                       >
-                        {isReadOnly ? "View" : "Edit"}
-                      </button>
-                      {!isReadOnly && (
-                        confirmDeleteAgrId === agr.id ? (
+                        {confirmDeleteAgrId === agr.id ? (
                           <>
+                            <span style={{ fontSize: "12px", color: "#b91c1c", fontWeight: 600, marginRight: "auto", alignSelf: "center" }}>Delete agreement?</span>
                             <button
                               type="button"
                               disabled={deletingAgrId === agr.id}
                               onClick={() => handleDeleteAgreement(agr.id)}
-                              style={{ padding: "5px 10px", borderRadius: "6px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "12px", fontWeight: 600 }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
                             >
                               {deletingAgrId === agr.id ? "Deleting..." : "Confirm"}
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteAgrId(null)}
-                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12px" }}
+                              onClick={() => {
+                                setConfirmDeleteAgrId(null);
+                                setOpenMobileMenuAgrId(null);
+                              }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12px", cursor: "pointer" }}
                             >
                               Cancel
                             </button>
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteAgrId(agr.id)}
-                            style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "12px", fontWeight: 600 }}
-                          >
-                            Delete
-                          </button>
-                        )
-                      )}
-                    </div>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMobileMenuAgrId(null);
+                                openModalForAgreement(agr);
+                              }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                            >
+                              {isReadOnly ? "View" : "Edit"}
+                            </button>
+                            {!isReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAgrId(agr.id)}
+                                style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                   );
                 })
@@ -1372,6 +1464,10 @@ export default function PortalCommissionsView({
       )}
 
       <style>{`
+        .comm-mobile-add-btn,
+        .comm-label-mobile {
+          display: none;
+        }
         .portal-mobile-sort-bar,
         .portal-mobile-card-list {
           display: none;
@@ -1390,6 +1486,53 @@ export default function PortalCommissionsView({
             align-items: center;
             gap: 8px;
             width: 100%;
+          }
+          .is-portal-commissions .comm-mobile-add-btn {
+            display: inline-flex !important;
+            align-items: center;
+          }
+          .is-portal-commissions .comm-desktop-add-btn,
+          .is-portal-commissions .comm-label-desktop {
+            display: none !important;
+          }
+          .is-portal-commissions .comm-label-mobile {
+            display: inline !important;
+          }
+          .is-portal-commissions .comm-section-switcher {
+            width: 100%;
+            flex-wrap: nowrap !important;
+            background: #f1f5f9;
+            padding: 3px;
+            border-radius: 8px;
+            border: 1px solid #e2e8f0;
+            gap: 2px !important;
+            box-sizing: border-box;
+          }
+          .is-portal-commissions .comm-section-switcher button {
+            flex: 1 1 0%;
+            padding: 6px 6px !important;
+            font-size: 12px !important;
+            border: none !important;
+            border-radius: 6px !important;
+          }
+          .is-portal-commissions .comm-filter-bar {
+            background: transparent !important;
+            border: none !important;
+            padding: 0 !important;
+          }
+          .is-portal-commissions .comm-filter-inputs {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+            gap: 8px !important;
+            width: 100%;
+          }
+          .is-portal-commissions .comm-filter-inputs > div {
+            max-width: none !important;
+            width: 100% !important;
+          }
+          .is-portal-commissions .comm-filter-inputs select {
+            width: 100% !important;
+            max-width: none !important;
           }
         }
       `}</style>

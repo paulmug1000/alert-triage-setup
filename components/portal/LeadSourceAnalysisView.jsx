@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useIsMobileViewport } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import { PerformanceSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import {
@@ -666,19 +668,24 @@ function StackedMonthlyChart({
   const activeSources = viewData?.activeSources || [];
   const maxMonthTotal = Math.max(1000, ...months.map((m) => m.total || 0));
   const scale = computeNiceAxisScale(0, maxMonthTotal * 1.1);
+  const isMobileChart = useIsMobileViewport(640);
+  const [showAllMobileSources, setShowAllMobileSources] = useState(false);
+  const fitMobilePortrait = Boolean(isMobileChart && months.length <= 13);
 
-  const width = isSolo ? 1100 : 860;
-  const height = isSolo ? 320 : 340;
-  const padLeft = 68;
-  const padRight = 22;
-  const padTop = 26;
-  const padBottom = isSolo ? 46 : 48;
+  const width = fitMobilePortrait ? 360 : (isSolo ? 1100 : 860);
+  const height = fitMobilePortrait ? 215 : (isSolo ? 320 : 340);
+  const padLeft = fitMobilePortrait ? 38 : 68;
+  const padRight = fitMobilePortrait ? 6 : 22;
+  const padTop = fitMobilePortrait ? 18 : 26;
+  const padBottom = fitMobilePortrait ? 34 : (isSolo ? 46 : 48);
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const yForVal = (v) => padTop + plotH - ((v - scale.min) / (scale.max - scale.min || 1)) * plotH;
   const slotW = plotW / Math.max(1, months.length);
-  const barW = Math.min(isSolo ? 62 : 54, Math.max(20, slotW * 0.6));
+  const barW = fitMobilePortrait
+    ? Math.min(20, Math.max(11, slotW * 0.64))
+    : Math.min(isSolo ? 62 : 54, Math.max(20, slotW * 0.6));
 
   const fmtShortAxis = (n) => {
     if (n === 0) return `${currencySymbol}0`;
@@ -697,7 +704,7 @@ function StackedMonthlyChart({
           preserveAspectRatio="xMidYMid meet"
           style={{
             width: "100%",
-            minWidth: months.length > 6 ? "600px" : "320px",
+            minWidth: fitMobilePortrait ? "100%" : (months.length > 6 ? "600px" : "320px"),
             maxHeight: isSolo ? "clamp(220px, calc(100vh - 385px), 370px)" : "340px",
             height: "auto",
             display: "block",
@@ -720,10 +727,10 @@ function StackedMonthlyChart({
                   strokeWidth={isZero ? 1.4 : 1}
                 />
                 <text
-                  x={padLeft - 10}
+                  x={fitMobilePortrait ? padLeft - 5 : padLeft - 10}
                   y={y + 4}
                   textAnchor="end"
-                  fontSize="11.5"
+                  fontSize={fitMobilePortrait ? "9.5" : "11.5"}
                   fontWeight={isZero ? 700 : 500}
                   fill={isZero ? "#1e293b" : "#64748b"}
                   style={{ fontFamily: "var(--font-pulse-sans)" }}
@@ -807,54 +814,56 @@ function StackedMonthlyChart({
                 })}
 
                 {/* Clickable month total above bar */}
-                <text
-                  x={cx}
-                  y={totalTopY - 9}
-                  textAnchor="middle"
-                  fontSize="11.5"
-                  fontWeight={m.total > 0 ? 700 : 500}
-                  fill={m.total > 0 ? "#334155" : "#94a3b8"}
-                  style={{
-                    fontFamily: "var(--font-pulse-sans)",
-                    cursor: m.total > 0 ? "pointer" : "default",
-                  }}
-                  onMouseEnter={(e) => {
-                    if (m.total <= 0) return;
-                    onHoverTooltip({
-                      x: e.clientX,
-                      y: e.clientY,
-                      title: `${m.label} (all sources)`,
-                      rows: [
-                        { label: "Month total", value: fmtMoney(m.total) },
-                        { label: "Jobs", value: String(m.jobCount) },
-                        ...topThree.map((s) => ({ label: s.label, value: fmtMoney(s.value) })),
-                      ],
-                      hint: "Click to view full month breakdown",
-                    });
-                  }}
-                  onMouseMove={(e) => {
-                    if (m.total <= 0) return;
-                    onHoverTooltip({
-                      x: e.clientX,
-                      y: e.clientY,
-                      title: `${m.label} (all sources)`,
-                      rows: [
-                        { label: "Month total", value: fmtMoney(m.total) },
-                        { label: "Jobs", value: String(m.jobCount) },
-                        ...topThree.map((s) => ({ label: s.label, value: fmtMoney(s.value) })),
-                      ],
-                      hint: "Click to view full month breakdown",
-                    });
-                  }}
-                  onMouseLeave={onLeaveHover}
-                  onClick={(e) => {
-                    if (m.total <= 0) return;
-                    e.stopPropagation();
-                    onClickMonth(m.ym, getTargetRectFromEvent(e));
-                  }}
-                >
-                  {fmtMoney(m.total || 0)}
-                </text>
+                {(!fitMobilePortrait || (m.total > 0 && m.total === maxMonthTotal)) && (
+                  <text
+                    x={cx}
+                    y={totalTopY - (fitMobilePortrait ? 6 : 9)}
+                    textAnchor="middle"
+                    fontSize={fitMobilePortrait ? "9.5" : "11.5"}
+                    fontWeight={m.total > 0 ? 700 : 500}
+                    fill={m.total > 0 ? "#334155" : "#94a3b8"}
+                    style={{
+                      fontFamily: "var(--font-pulse-sans)",
+                      cursor: m.total > 0 ? "pointer" : "default",
+                    }}
+                    onMouseEnter={(e) => {
+                      if (m.total <= 0) return;
+                      onHoverTooltip({
+                        x: e.clientX,
+                        y: e.clientY,
+                        title: `${m.label} (all sources)`,
+                        rows: [
+                          { label: "Month total", value: fmtMoney(m.total) },
+                          { label: "Jobs", value: String(m.jobCount) },
+                          ...topThree.map((s) => ({ label: s.label, value: fmtMoney(s.value) })),
+                        ],
+                        hint: "Click to view full month breakdown",
+                      });
+                    }}
+                    onMouseMove={(e) => {
+                      if (m.total <= 0) return;
+                      onHoverTooltip({
+                        x: e.clientX,
+                        y: e.clientY,
+                        title: `${m.label} (all sources)`,
+                        rows: [
+                          { label: "Month total", value: fmtMoney(m.total) },
+                          { label: "Jobs", value: String(m.jobCount) },
+                          ...topThree.map((s) => ({ label: s.label, value: fmtMoney(s.value) })),
+                        ],
+                        hint: "Click to view full month breakdown",
+                      });
+                    }}
+                    onMouseLeave={onLeaveHover}
+                    onClick={(e) => {
+                      if (m.total <= 0) return;
+                      e.stopPropagation();
+                      onClickMonth(m.ym, getTargetRectFromEvent(e));
+                    }}
+                  >
+                    {fitMobilePortrait ? fmtShortAxis(m.total || 0) : fmtMoney(m.total || 0)}
+                  </text>
+                )}
 
                 {/* Clickable X-axis month label */}
                 <g
@@ -901,7 +910,33 @@ function StackedMonthlyChart({
                     height={38}
                     fill="transparent"
                   />
-                  {parts.length === 2 && parts[1].length === 4 ? (
+                  {fitMobilePortrait ? (
+                    <>
+                      <text
+                        x={cx}
+                        y={padTop + plotH + 15}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight={600}
+                        fill="#334155"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
+                      >
+                        {String(parts[0] || m.label || "").charAt(0)}
+                      </text>
+                      {parts.length === 2 && parts[1].length >= 2 && (mIdx === 0 || parts[0].toLowerCase().startsWith("jan")) && (
+                        <text
+                          x={cx}
+                          y={padTop + plotH + 26}
+                          textAnchor="middle"
+                          fontSize="9"
+                          fill="#64748b"
+                          style={{ fontFamily: "var(--font-pulse-sans)" }}
+                        >
+                          {`'${parts[1].slice(-2)}`}
+                        </text>
+                      )}
+                    </>
+                  ) : parts.length === 2 && parts[1].length === 4 ? (
                     <>
                       <text
                         x={cx}
@@ -946,7 +981,90 @@ function StackedMonthlyChart({
       </div>
 
       {/* Interactive Legend */}
-      {activeSources.length > 0 && (
+      {activeSources.length > 0 && isMobileChart && (() => {
+        const sortedSources = [...activeSources].sort((a, b) => (b.total || 0) - (a.total || 0));
+        const visibleSources = showAllMobileSources ? sortedSources : sortedSources.slice(0, 5);
+        return (
+          <div
+            className="ls-mobile-ranked-sources"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              paddingTop: "10px",
+              borderTop: "1px solid #f1f5f9",
+            }}
+          >
+            {visibleSources.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickSource(s.key, getTargetRectFromEvent(e));
+                }}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "4px",
+                  width: "100%",
+                  background: "transparent",
+                  border: "none",
+                  padding: "2px 0",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0, flex: "1 1 0%" }}>
+                    <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {s.displayLabel}
+                    </span>
+                  </span>
+                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                    {`${fmtMoney(s.total)} · ${s.sharePct.toFixed(0)}%`}
+                  </span>
+                </div>
+                <div style={{ width: "100%", height: "4px", borderRadius: "999px", background: "#f1f5f9", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.max(3, Math.min(100, s.sharePct))}%`,
+                      height: "100%",
+                      borderRadius: "999px",
+                      background: s.color,
+                    }}
+                  />
+                </div>
+              </button>
+            ))}
+            {sortedSources.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllMobileSources((prev) => !prev)}
+                style={{
+                  alignSelf: "flex-start",
+                  marginTop: "2px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "5px 10px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "#0047AB",
+                  cursor: "pointer",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                {showAllMobileSources ? "Show top 5 sources" : `Show all ${sortedSources.length} sources`}
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {activeSources.length > 0 && !isMobileChart && (
         <div
           style={{
             display: "flex",
@@ -1371,6 +1489,8 @@ export default function LeadSourceAnalysisView({
 }) {
   const [metric, setMetric] = useState("bookings"); // 'bookings' | 'pipeline' | 'trends'
   const [chartView, setChartView] = useState("both"); // 'monthly' | 'source' | 'both'
+  const [hasExplicitChartChoice, setHasExplicitChartChoice] = useState(false);
+  const isMobileViewport = useIsMobileViewport(640);
   const [periodMonths, setPeriodMonths] = useState(12);
   const [selectedEndYm, setSelectedEndYm] = useState(null);
   const [hoveredSourceKey, setHoveredSourceKey] = useState(null);
@@ -1442,7 +1562,13 @@ export default function LeadSourceAnalysisView({
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), ["bookings", "pipeline", "trends"]) || "bookings";
-    const targetChart = matchCaseInsensitiveOption(sp.get("chart"), ["both", "monthly", "source"]) || "both";
+    const rawChartParam = sp.get("chart");
+    const targetChart = matchCaseInsensitiveOption(rawChartParam, ["both", "monthly", "source"]) || "both";
+    if (rawChartParam) {
+      setHasExplicitChartChoice(true);
+    } else if (popstateTick > 0) {
+      setHasExplicitChartChoice(false);
+    }
     const parsedMonths = parseInt(sp.get("months") || "", 10);
     const targetPeriodMonths = PERIOD_OPTIONS.includes(parsedMonths) ? parsedMonths : 12;
 
@@ -1750,9 +1876,13 @@ export default function LeadSourceAnalysisView({
     metric === "trends"
       ? Boolean(trendsView && (trendsView.points || []).length > 0)
       : Boolean(viewData && viewData.activeSources.length > 0);
+  const effectiveChartView =
+    !hasExplicitChartChoice && isMobileViewport && chartView === "both"
+      ? "monthly"
+      : chartView;
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
-  const showMonthly = chartView === "monthly" || chartView === "both";
-  const showBySource = chartView === "source" || chartView === "both";
+  const showMonthly = effectiveChartView === "monthly" || effectiveChartView === "both";
+  const showBySource = effectiveChartView === "source" || effectiveChartView === "both";
   const selectStyle = {
     padding: "5px 10px",
     borderRadius: "6px",
@@ -1833,30 +1963,33 @@ export default function LeadSourceAnalysisView({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={handleExportSummaryCsv}
-              disabled={!canDownloadCsv}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: !canDownloadCsv ? "default" : "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-                opacity: !canDownloadCsv ? 0.45 : 1,
-              }}
-            >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleExportSummaryCsv}
+                disabled={!canDownloadCsv}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: !canDownloadCsv ? "default" : "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                  opacity: !canDownloadCsv ? 0.45 : 1,
+                }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            <PortalHeaderMobileOverflow onDownloadCsv={handleExportSummaryCsv} csvDisabled={!canDownloadCsv} />
           </div>
         </div>
       </div>
@@ -1946,9 +2079,10 @@ export default function LeadSourceAnalysisView({
           width: "100%",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 10px" }}>
+        <div className="ls-ctrl-left-group" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 10px" }}>
           {metric === "trends" ? (
             <select
+              className="ls-ctrl-period"
               aria-label="Weeks window"
               value={trendWeeks}
               onChange={(e) => setTrendWeeks(Number(e.target.value))}
@@ -1963,6 +2097,7 @@ export default function LeadSourceAnalysisView({
           ) : (
             <select
               id="ls-period-select"
+              className="ls-ctrl-period"
               aria-label="Period"
               value={periodMonths}
               onChange={(e) => setPeriodMonths(Number(e.target.value))}
@@ -1976,7 +2111,7 @@ export default function LeadSourceAnalysisView({
             </select>
           )}
 
-          <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+          <div className="ls-ctrl-metric" style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
             {[
               { id: "bookings", label: "Bookings" },
               { id: "pipeline", label: "Pipeline additions" },
@@ -2004,7 +2139,7 @@ export default function LeadSourceAnalysisView({
           </div>
 
           {metric === "trends" && (
-            <>
+            <div className="ls-ctrl-trend-sub" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 10px" }}>
               <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px", flexWrap: "wrap" }}>
                 {[
                   { id: "total", label: "Total" },
@@ -2093,13 +2228,13 @@ export default function LeadSourceAnalysisView({
                   ))}
                 </select>
               )}
-            </>
+            </div>
           )}
         </div>
 
         {metric !== "trends" && (
-          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 10px" }}>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+          <div className="ls-ctrl-right-group" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 10px" }}>
+            <div className="ls-ctrl-upto" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
               <label
                 htmlFor="ls-end-month-select"
                 style={{ fontSize: "12px", fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}
@@ -2179,7 +2314,7 @@ export default function LeadSourceAnalysisView({
               </div>
             </div>
 
-            <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+            <div className="ls-ctrl-chartview" style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
               {[
                 { id: "both", label: "Both" },
                 { id: "monthly", label: "Per month" },
@@ -2188,7 +2323,10 @@ export default function LeadSourceAnalysisView({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setChartView(opt.id)}
+                  onClick={() => {
+                    setHasExplicitChartChoice(true);
+                    setChartView(opt.id);
+                  }}
                   style={{
                     padding: "4px 10px",
                     fontSize: "12px",
@@ -2196,8 +2334,8 @@ export default function LeadSourceAnalysisView({
                     border: "none",
                     borderRadius: "4px",
                     cursor: "pointer",
-                    background: chartView === opt.id ? "#0047AB" : "transparent",
-                    color: chartView === opt.id ? "#ffffff" : "#64748b",
+                    background: effectiveChartView === opt.id ? "#0047AB" : "transparent",
+                    color: effectiveChartView === opt.id ? "#ffffff" : "#64748b",
                     fontFamily: "var(--font-pulse-sans)",
                   }}
                 >
@@ -2294,7 +2432,7 @@ export default function LeadSourceAnalysisView({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: chartView === "both" ? "repeat(auto-fit, minmax(min(100%, 480px), 1fr))" : "1fr",
+            gridTemplateColumns: effectiveChartView === "both" ? "repeat(auto-fit, minmax(min(100%, 480px), 1fr))" : "1fr",
             gap: "14px",
             alignItems: "start",
           }}
@@ -2314,7 +2452,7 @@ export default function LeadSourceAnalysisView({
                 metricLabel={metricLabel}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
-                isSolo={chartView === "monthly"}
+                isSolo={effectiveChartView === "monthly"}
                 hoveredSourceKey={hoveredSourceKey}
                 onHoverSource={setHoveredSourceKey}
                 onHoverTooltip={setHoverTooltip}
@@ -2341,7 +2479,7 @@ export default function LeadSourceAnalysisView({
                 metricLabel={metricLabel}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
-                isSolo={chartView === "source"}
+                isSolo={effectiveChartView === "source"}
                 hoveredSourceKey={hoveredSourceKey}
                 onHoverSource={setHoveredSourceKey}
                 onHoverTooltip={setHoverTooltip}
@@ -2433,7 +2571,45 @@ export default function LeadSourceAnalysisView({
             line-height: 1.25 !important;
           }
           .ls-controls-row {
-            gap: 6px 8px !important;
+            gap: 8px !important;
+          }
+          .ls-ctrl-left-group,
+          .ls-ctrl-right-group {
+            display: contents !important;
+          }
+          .ls-ctrl-period {
+            order: 1;
+          }
+          .ls-ctrl-upto {
+            order: 2;
+            margin-left: auto;
+          }
+          .ls-ctrl-metric {
+            order: 3;
+            width: 100%;
+            display: flex !important;
+          }
+          .ls-ctrl-metric button {
+            flex: 1 1 0%;
+            padding: 5px 4px !important;
+            font-size: 11.5px !important;
+            text-align: center;
+            white-space: nowrap;
+          }
+          .ls-ctrl-chartview {
+            order: 4;
+            width: 100%;
+            display: flex !important;
+          }
+          .ls-ctrl-chartview button {
+            flex: 1 1 0%;
+            padding: 5px 6px !important;
+            font-size: 11.5px !important;
+            text-align: center;
+          }
+          .ls-ctrl-trend-sub {
+            order: 5;
+            width: 100%;
           }
         }
         @media (max-width: 479px) {

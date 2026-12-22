@@ -29,6 +29,7 @@ import {
 } from "../../services/figureComparisonHelper";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis";
@@ -255,6 +256,8 @@ export default function CashflowView({
   const [weeklyError, setWeeklyError] = useState("");
   const [weeklyRefreshTick, setWeeklyRefreshTick] = useState(0);
   const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
+  const [mobileManageOpen, setMobileManageOpen] = useState(false);
   const [invoiceShiftsById, setInvoiceShiftsById] = useState({});
   const [habitOverlayActive, setHabitOverlayActive] = useState(false);
   const [paymentStatsState, setPaymentStatsState] = useState({
@@ -504,7 +507,9 @@ export default function CashflowView({
 
   const renderUtilityIcons = (canExportCsv = true) => (
     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-      <PulseCompareTrigger variant="toolbar" />
+      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <PulseCompareTrigger variant="toolbar" />
+      </span>
       {(() => {
         const noteKey = buildScreenNoteKey("cash");
         const noteSum = getEntitySummary(noteKey);
@@ -564,30 +569,39 @@ export default function CashflowView({
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
         </svg>
       </button>
-      <button
-        type="button"
-        onClick={() => downloadCsvRef.current?.()}
-        disabled={!canExportCsv}
-        title="Download CSV"
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: canExportCsv ? "pointer" : "default",
-          opacity: canExportCsv ? 1 : 0.45,
-          padding: "6px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: "#0047AB",
-          borderRadius: "50%",
-        }}
-      >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-      </button>
+      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <button
+          type="button"
+          onClick={() => downloadCsvRef.current?.()}
+          disabled={!canExportCsv}
+          title="Download CSV"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: canExportCsv ? "pointer" : "default",
+            opacity: canExportCsv ? 1 : 0.45,
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </span>
+      {surface !== "pma" && (
+        <PortalHeaderMobileOverflow
+          showCompare={true}
+          onDownloadCsv={() => downloadCsvRef.current?.()}
+          csvDisabled={!canExportCsv}
+        />
+      )}
     </div>
   );
 
@@ -1891,7 +1905,11 @@ export default function CashflowView({
   };
 
   return (
-    <div data-surface={surface} style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div
+      data-surface={surface}
+      className={surface !== "pma" ? "is-portal-cashflow" : undefined}
+      style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
+    >
       {pmaToolbarPortal}
       {/* Deep Dive Popover */}
       <DeepDivePopover
@@ -2303,6 +2321,7 @@ export default function CashflowView({
       {/* 3. Control Row 1: Five action buttons on right (Admins & ClientManagers only) */}
       {showManagerActionsRow && (
         <div
+          className="cf-desktop-inline-only"
           style={{
             display: "flex",
             justifyContent: "flex-end",
@@ -2670,6 +2689,7 @@ export default function CashflowView({
           <div
             role="group"
             aria-label="Payment terms mode"
+            className="cf-desktop-inline-only"
             style={{
               display: "inline-flex",
               background: "#f1f5f9",
@@ -2737,8 +2757,63 @@ export default function CashflowView({
           </div>
         </div>
 
+        {surface !== "pma" && (
+          <div className="cf-mobile-btns">
+            <button
+              type="button"
+              onClick={() => setMobileOptionsOpen(true)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                padding: "5px 10px",
+                borderRadius: "7px",
+                border: `1px solid ${habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#0047AB" : "#cbd5e1"}`,
+                background: habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#eff6ff" : "#ffffff",
+                color: habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#0047AB" : "#334155",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                fontFamily: "inherit",
+              }}
+            >
+              <span>Options</span>
+              {(habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen) && (
+                <span aria-hidden="true" style={{ width: "6px", height: "6px", borderRadius: "999px", background: "#0047AB" }} />
+              )}
+            </button>
+            {showManagerActionsRow && (
+              <button
+                type="button"
+                onClick={() => setMobileManageOpen(true)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  padding: "5px 10px",
+                  borderRadius: "7px",
+                  border: "1px solid #0047AB",
+                  background: "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>Manage</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
+
         {(!showManagerActionsRow || subTab === "monthly") && (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
+          <div className="cf-desktop-inline-only" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginLeft: "auto" }}>
             {!showManagerActionsRow && (
               <button
                 type="button"
@@ -4470,7 +4545,260 @@ export default function CashflowView({
         </div>
       )}
 
+      {/* Mobile Options & Manage Bottom Drawers */}
+      {surface !== "pma" && (
+        <PortalMobileDrawer
+          isOpen={mobileOptionsOpen}
+          onClose={() => setMobileOptionsOpen(false)}
+          title="Forecast view options"
+          footer={
+            <button
+              type="button"
+              onClick={() => setMobileOptionsOpen(false)}
+              style={{
+                marginLeft: "auto",
+                background: "#0047AB",
+                border: "none",
+                color: "#ffffff",
+                borderRadius: "7px",
+                padding: "7px 18px",
+                fontSize: "13px",
+                fontWeight: 700,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              Done
+            </button>
+          }
+        >
+          {subTab === "monthly" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Time period</span>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                {availableHorizons.map((h) => {
+                  const active = horizonKey === h.key;
+                  return (
+                    <button
+                      key={h.key}
+                      type="button"
+                      onClick={() => setHorizonKey(h.key)}
+                      style={{
+                        padding: "7px 12px",
+                        borderRadius: "8px",
+                        border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                        background: active ? "#0047AB" : "#f8fafc",
+                        color: active ? "#ffffff" : "#334155",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {h.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Payment terms</span>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => applyDaysToPayMode(false)}
+                style={{
+                  padding: "9px 12px",
+                  borderRadius: "8px",
+                  border: !habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: !habitOverlayActive ? "#eff6ff" : "#f8fafc",
+                  color: !habitOverlayActive ? "#0047AB" : "#334155",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Default terms
+              </button>
+              <button
+                type="button"
+                disabled={paymentStatsState.loading || habitSummary.matchedCount === 0}
+                onClick={() => applyDaysToPayMode(true)}
+                style={{
+                  padding: "9px 12px",
+                  borderRadius: "8px",
+                  border: habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: habitOverlayActive ? "#eff6ff" : "#f8fafc",
+                  color: paymentStatsState.loading || habitSummary.matchedCount === 0 ? "#94a3b8" : habitOverlayActive ? "#0047AB" : "#334155",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: paymentStatsState.loading || habitSummary.matchedCount === 0 ? "not-allowed" : "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Historical terms
+              </button>
+            </div>
+          </div>
+
+          {!showManagerActionsRow && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSandboxOpen((prev) => !prev);
+                  setMobileOptionsOpen(false);
+                }}
+                style={{
+                  padding: "10px 14px",
+                  borderRadius: "8px",
+                  border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: sandboxOpen ? "#eff6ff" : "#ffffff",
+                  color: sandboxOpen ? "#0047AB" : "#0f172a",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  textAlign: "left",
+                  fontFamily: "inherit",
+                }}
+              >
+                {sandboxOpen ? "Close what-if planner" : "Open what-if planner"}
+              </button>
+            </div>
+          )}
+        </PortalMobileDrawer>
+      )}
+
+      {surface !== "pma" && showManagerActionsRow && (
+        <PortalMobileDrawer
+          isOpen={mobileManageOpen}
+          onClose={() => setMobileManageOpen(false)}
+          title="Manage cashflow"
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                roleExtRef.current?.openAddAdjustment();
+              }}
+              style={{
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "none",
+                background: "#0047AB",
+                color: "#ffffff",
+                fontSize: "13.5px",
+                fontWeight: 700,
+                cursor: "pointer",
+                textAlign: "left",
+                fontFamily: "inherit",
+              }}
+            >
+              Add adjustment
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                roleExtRef.current?.openDrawer();
+              }}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              <span>Adjustments</span>
+              {activeAdjCount > 0 && (
+                <span style={{ fontSize: "11px", fontWeight: 700, background: "#eff6ff", color: "#0047AB", borderRadius: "999px", padding: "1px 7px" }}>
+                  {activeAdjCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                roleExtRef.current?.openBankBreakdown();
+              }}
+              style={{
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "left",
+                fontFamily: "inherit",
+              }}
+            >
+              Bank balances
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                roleExtRef.current?.openReserveSettings();
+              }}
+              style={{
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "left",
+                fontFamily: "inherit",
+              }}
+            >
+              Reserve target
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                setSandboxOpen((prev) => !prev);
+              }}
+              style={{
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                background: sandboxOpen ? "#eff6ff" : "#ffffff",
+                color: sandboxOpen ? "#0047AB" : "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                textAlign: "left",
+                fontFamily: "inherit",
+              }}
+            >
+              {sandboxOpen ? "Close what-if planner" : "What-if planner"}
+            </button>
+          </div>
+        </PortalMobileDrawer>
+      )}
+
       <style jsx>{`
+        .cf-mobile-btns {
+          display: none;
+        }
         .cashflow-main-table {
           --cf-first-col-w: 204px;
           --cf-month-col-w: 88px;
@@ -4549,12 +4877,33 @@ export default function CashflowView({
           }
         }
         @media (max-width: 768px) {
+          .is-portal-cashflow .cf-desktop-inline-only {
+            display: none !important;
+          }
+          .is-portal-cashflow .cf-mobile-btns {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 6px;
+          }
           .cashflow-scroll-hint {
             display: block;
             font-size: 11.5px;
             color: #64748b;
             font-weight: 500;
             margin-bottom: -10px;
+          }
+          .cashflow-table-card {
+            position: relative;
+          }
+          .cashflow-table-card::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            width: 18px;
+            pointer-events: none;
+            background: linear-gradient(to left, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0));
           }
           .cashflow-chart-card {
             height: 300px !important;
@@ -4563,6 +4912,12 @@ export default function CashflowView({
           }
         }
         @media (max-width: 640px) {
+          .cashflow-scroll-hint {
+            height: 0 !important;
+            overflow: hidden !important;
+            opacity: 0 !important;
+            margin: 0 !important;
+          }
           .cashflow-action-bar h2 {
             font-size: 1.25rem !important;
           }
@@ -4571,15 +4926,18 @@ export default function CashflowView({
             gap: 8px !important;
           }
           .cashflow-main-table {
-            --cf-first-col-w: 145px;
-            --cf-month-col-w: 82px;
+            --cf-first-col-w: 132px;
+            --cf-month-col-w: 78px;
           }
           .cashflow-col-first,
           :global(.cashflow-col-first) {
-            width: 145px !important;
-            min-width: 145px !important;
-            max-width: 145px !important;
-            font-size: 12px !important;
+            width: 132px !important;
+            min-width: 132px !important;
+            max-width: 132px !important;
+            font-size: 11.5px !important;
+            white-space: normal !important;
+            line-height: 1.25 !important;
+            padding: 11px 8px !important;
           }
         }
       `}</style>

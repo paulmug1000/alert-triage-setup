@@ -39,6 +39,8 @@ import {
   parseBoolParam,
 } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import { useIsMobileViewport, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 export default function BudgetVarianceView({
   clientName,
@@ -69,6 +71,8 @@ export default function BudgetVarianceView({
   const [expandedRows, setExpandedRows] = useState({});
   const [expandedSubNodes, setExpandedSubNodes] = useState({});
   const [showBelowOpProfit, setShowBelowOpProfit] = useState(false);
+  const [mobileShowMonthlyBreakdown, setMobileShowMonthlyBreakdown] = useState(false);
+  const isMobile = useIsMobileViewport(768);
   const { openNotes, getEntitySummary } = usePulseNotes();
   const compareApi = usePulseCompareOptional();
 
@@ -666,13 +670,28 @@ export default function BudgetVarianceView({
   const limit = viewMode === "month" ? 1 : viewMode === "ytd" ? selectedMonthIdx + 1 : 12;
   const displayedMonths = viewMode === "month" ? [months[selectedMonthIdx]] : months.slice(0, limit);
   const effectiveShowMonthVars = Boolean(showMonthVariances && viewMode !== "month");
+  const isSummaryOnlyLayout = Boolean(
+    viewMode === "month" ||
+    (isMobile && surface !== "pma" && !mobileShowMonthlyBreakdown && !showMonthVariances)
+  );
   const isMultiColMonthVars = Boolean(effectiveShowMonthVars && monthVarMode === "columns");
   const isStackedMonthVars = Boolean(effectiveShowMonthVars && monthVarMode !== "columns");
-  const numTotalCols = viewMode === "month" ? 6 : isMultiColMonthVars ? displayedMonths.length * 4 + 7 : displayedMonths.length + 7;
+  const numTotalCols = isSummaryOnlyLayout ? 6 : isMultiColMonthVars ? displayedMonths.length * 4 + 7 : displayedMonths.length + 7;
   const periodMakingUpCosBud = viewMode === "month" ? (budMakingUpCosMonthly[selectedMonthIdx] || 0) : sumArr(budMakingUpCosMonthly, limit);
 
   const colPercents = (() => {
-    if (viewMode === "month") {
+    if (isSummaryOnlyLayout) {
+      if (isMobile && surface !== "pma") {
+        return {
+          colA: "35%",
+          act: "17%",
+          gap1: "0%",
+          bud: "17%",
+          gap2: "0%",
+          varAmt: "17%",
+          varPct: "14%",
+        };
+      }
       return {
         colA: "36%",
         act: "15%",
@@ -1271,7 +1290,9 @@ export default function BudgetVarianceView({
 
           {/* Actions */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <PulseCompareTrigger variant="toolbar" />
+            <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+              <PulseCompareTrigger variant="toolbar" />
+            </span>
 
             {(() => {
               const noteKey = buildScreenNoteKey("budget", activeFyLabel);
@@ -1334,28 +1355,33 @@ export default function BudgetVarianceView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "6px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-                borderRadius: "50%",
-              }}
-            >
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleDownloadCSV}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                  borderRadius: "50%",
+                }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            {surface !== "pma" && (
+              <PortalHeaderMobileOverflow showCompare={true} onDownloadCsv={handleDownloadCSV} />
+            )}
           </div>
         </div>
 
@@ -1459,9 +1485,38 @@ export default function BudgetVarianceView({
             </div>
           )}
 
+          {viewMode !== "month" && surface !== "pma" && (
+            <button
+              type="button"
+              className="bv-mobile-monthly-toggle"
+              onClick={() => setMobileShowMonthlyBreakdown((prev) => !prev)}
+              style={{
+                padding: "4px 10px",
+                fontSize: "12px",
+                fontWeight: 600,
+                borderRadius: "6px",
+                border: `1px solid ${mobileShowMonthlyBreakdown || showMonthVariances ? "#0047AB" : "#cbd5e1"}`,
+                background: mobileShowMonthlyBreakdown || showMonthVariances ? "#eff6ff" : "#ffffff",
+                color: mobileShowMonthlyBreakdown || showMonthVariances ? "#0047AB" : "#334155",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+                fontFamily: "inherit",
+              }}
+            >
+              {mobileShowMonthlyBreakdown || showMonthVariances ? "Hide monthly breakdown" : "Show monthly breakdown"}
+            </button>
+          )}
+
           {/* Individual month variances checkbox & display switcher (hidden in single-month mode) */}
           {viewMode !== "month" && (
-            <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+            <div
+              className={
+                surface !== "pma" && !mobileShowMonthlyBreakdown && !showMonthVariances
+                  ? "bv-desktop-month-vars bv-month-vars-hidden-mobile"
+                  : "bv-desktop-month-vars"
+              }
+              style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}
+            >
               <label
                 style={{
                   display: "inline-flex",
@@ -1539,10 +1594,12 @@ export default function BudgetVarianceView({
       </div>
 
       {/* Mobile horizontal scroll hint */}
-      <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
+      {!isSummaryOnlyLayout && (
+        <div className="portal-table-scroll-hint">Scroll sideways to view all columns →</div>
+      )}
 
       {/* Main Budget Variance Table */}
-      <div style={{ position: "relative", width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
+      <div style={{ position: "relative", width: (isSummaryOnlyLayout || (viewMode === "fy" && !isMultiColMonthVars)) ? "100%" : "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1552,21 +1609,27 @@ export default function BudgetVarianceView({
             boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
             border: "1px solid #e2e8f0",
             overflow: "hidden",
-            width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "fit-content",
+            width: (isSummaryOnlyLayout || (viewMode === "fy" && !isMultiColMonthVars)) ? "100%" : "fit-content",
             maxWidth: "100%",
           }}
         >
           <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
             <table
               style={{
-                width: viewMode === "fy" && !isMultiColMonthVars ? "100%" : "max-content",
-                maxWidth: viewMode === "month" ? "680px" : "100%",
-                margin: viewMode === "month" ? "0 auto" : "0",
-                minWidth: viewMode === "month" ? "480px" : isMultiColMonthVars ? "900px" : (viewMode === "ytd" ? "790px" : "1050px"),
+                width: (isSummaryOnlyLayout && isMobile && surface !== "pma")
+                  ? "100%"
+                  : (viewMode === "fy" && !isMultiColMonthVars ? "100%" : "max-content"),
+                maxWidth: isSummaryOnlyLayout
+                  ? (isMobile && surface !== "pma" ? "100%" : "680px")
+                  : "100%",
+                margin: isSummaryOnlyLayout && !(isMobile && surface !== "pma") ? "0 auto" : "0",
+                minWidth: isSummaryOnlyLayout
+                  ? (isMobile && surface !== "pma" ? "100%" : "480px")
+                  : isMultiColMonthVars ? "900px" : (viewMode === "ytd" ? "790px" : "1050px"),
                 borderCollapse: "separate",
                 borderSpacing: 0,
                 tableLayout: "fixed",
-                fontSize: isMultiColMonthVars ? "11.5px" : viewMode === "fy" ? "11px" : "12px",
+                fontSize: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "11px" : isMultiColMonthVars ? "11.5px" : viewMode === "fy" ? "11px" : "12px",
                 fontFamily: "var(--font-pulse-sans)",
               }}
             >
@@ -1777,7 +1840,7 @@ export default function BudgetVarianceView({
                 <tr style={{ background: "#0047AB", color: "#ffffff", height: "31px" }}>
                   <th
                     style={{
-                      padding: viewMode === "fy" ? "6px 6px" : "6px 12px",
+                      padding: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "6px 6px" : viewMode === "fy" ? "6px 6px" : "6px 12px",
                       textAlign: "left",
                       fontWeight: 700,
                       width: colPercents.colA,
@@ -1785,27 +1848,27 @@ export default function BudgetVarianceView({
                       left: 0,
                       background: "#0047AB",
                       zIndex: 3,
-                      fontSize: viewMode === "fy" ? "12px" : "13px",
+                      fontSize: (isSummaryOnlyLayout && isMobile && surface !== "pma") ? "11.5px" : viewMode === "fy" ? "12px" : "13px",
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {viewMode === "month" ? formatShortMonth(months[selectedMonthIdx]) : ""}
+                    {viewMode === "month" ? formatShortMonth(months[selectedMonthIdx]) : (isSummaryOnlyLayout ? (viewMode === "ytd" ? `YTD (${formatShortMonth(months[selectedMonthIdx])})` : activeFyLabel) : "")}
                   </th>
 
-                  {viewMode === "month" ? (
+                  {isSummaryOnlyLayout ? (
                     <>
-                      <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, fontSize: "13px", width: colPercents.act, background: "#0047AB" }}>
-                        Actual
+                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", width: colPercents.act, background: "#0047AB" }}>
+                        {viewMode === "month" ? "Actual" : (viewMode === "ytd" ? (isMobile ? "Actual" : "YTD actual") : (Array.from({ length: 12 }).every((_, mIdx) => getMonthIsAct(mIdx)) ? (isMobile ? "Actual" : "FY actual") : (isMobile ? "Forecast" : "FY forecast")))}
                       </th>
                       <th style={{ width: colPercents.gap1, background: "#0047AB", padding: 0 }} />
-                      <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, fontSize: "13px", fontStyle: "italic", width: colPercents.bud, background: "#0047AB" }}>
+                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.bud, background: "#0047AB" }}>
                         Budget
                       </th>
                       <th style={{ width: colPercents.gap2, background: "#0047AB", padding: 0 }} />
-                      <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, fontSize: "13px", fontStyle: "italic", width: colPercents.varAmt, background: "#0047AB" }}>
+                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varAmt, background: "#0047AB" }}>
                         Var ({currencySymbol})
                       </th>
-                      <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, fontSize: "13px", fontStyle: "italic", width: colPercents.varPct, background: "#0047AB" }}>
+                      <th style={{ padding: (isMobile && surface !== "pma") ? "6px 3px" : "6px 8px", textAlign: "right", fontWeight: 700, fontSize: (isMobile && surface !== "pma") ? "10.5px" : "13px", fontStyle: "italic", width: colPercents.varPct, background: "#0047AB" }}>
                         Var %
                       </th>
                     </>
@@ -1847,7 +1910,7 @@ export default function BudgetVarianceView({
                 </tr>
 
                 {/* Subheader status row for YTD/FY */}
-                {viewMode !== "month" && (
+                {!isSummaryOnlyLayout && (
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #cbd5e1", height: "18px" }}>
                     <td style={{ padding: "2px 8px", background: "#ffffff", position: "sticky", left: 0, zIndex: 3, border: "none" }} />
                     {displayedMonths.map((_, idx) => {
@@ -1909,7 +1972,7 @@ export default function BudgetVarianceView({
                     return (
                       <tr key={rIdx} style={{ height: `${spacerHeight}px`, lineHeight: 0 }}>
                         <td style={{ padding: 0, border: "none", background: "#ffffff", position: "sticky", left: 0, zIndex: 2 }} />
-                        {viewMode === "month" ? (
+                        {isSummaryOnlyLayout ? (
                           <>
                             <td style={{ padding: 0, border: "none", background: "#f4f7fa" }} />
                             <td style={{ width: colPercents.gap1, background: "#ffffff", border: "none", padding: 0 }} />
@@ -1981,7 +2044,7 @@ export default function BudgetVarianceView({
                         >
                           {r.label}
                         </td>
-                        {viewMode === "month" ? (
+                        {isSummaryOnlyLayout ? (
                           <>
                             <td style={{ padding: 0, border: "none", background: "#f4f7fa" }} />
                             <td style={{ width: colPercents.gap1, background: "#ffffff", border: "none", padding: 0 }} />
@@ -2054,9 +2117,17 @@ export default function BudgetVarianceView({
                     setExpandedRows((prev) => ({ ...prev, [r.metricKey]: !prev[r.metricKey] }));
                   const expNodes = isRowExpanded ? getVarianceRowExpNodes(r) : [];
 
-                  if (viewMode === "month") {
-                    const cellBg = rowDisp.actMarginBg;
+                  if (isSummaryOnlyLayout) {
+                    const isSingleMo = viewMode === "month";
+                    const isCompactMob = Boolean(isMobile && surface !== "pma");
+                    const cellBg = isSingleMo ? rowDisp.actMarginBg : rowDisp.actTotalMarginBg;
+                    const actValDisplay = isSingleMo ? rowDisp.actDisplay : rowDisp.actSumDisplay;
+                    const budValDisplay = isSingleMo ? rowDisp.budDisplay : rowDisp.budSumDisplay;
                     const varCells = rowDisp.varCells;
+                    const snapMonthArg = isSingleMo ? selectedMonthIdx : null;
+                    const displayLabel = isCompactMob ? formatConciseMobileFinLabel(r.label) : r.label;
+                    const compactCellPad = isCompactMob ? "4px 3px" : "4.5px 8px";
+                    const compactFontSize = isCompactMob ? (isBigTotal ? 11.5 : isMargin ? 10 : 10.5) : fontSize;
 
                     return (
                       <React.Fragment key={rIdx}>
@@ -2072,21 +2143,22 @@ export default function BudgetVarianceView({
                             onClick={canExpand ? toggleRow : undefined}
                             title={hasPeriodCosNote ? `${r.label} — ${periodCosNoteText}` : r.label}
                             style={{
-                              padding: isMargin ? "2px 10px" : "4.5px 10px",
-                              paddingLeft: isMargin ? "20px" : isBigTotal ? "10px" : "16px",
+                              padding: isCompactMob ? (isMargin ? "3px 4px" : "5px 6px") : (isMargin ? "2px 10px" : "4.5px 10px"),
+                              paddingLeft: isCompactMob ? (isMargin ? "12px" : isBigTotal ? "8px" : canExpand ? "14px" : "10px") : (isMargin ? "20px" : isBigTotal ? "10px" : "16px"),
                               textAlign: "left",
                               color: isBigTotal ? "#ffffff" : rowColor,
                               fontWeight: isBold ? 700 : 400,
                               fontStyle: isMargin ? "italic" : "normal",
-                              fontSize: fontSize,
+                              fontSize: compactFontSize,
                               position: "sticky",
                               left: 0,
                               background: isBigTotal ? rowBg : "#ffffff",
                               borderLeft: isMargin && r.accentBar ? `4px solid ${r.accentBar}` : "none",
                               zIndex: 2,
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
+                              whiteSpace: isCompactMob ? "normal" : "nowrap",
+                              lineHeight: isCompactMob ? 1.2 : undefined,
+                              overflow: isCompactMob ? "visible" : "hidden",
+                              textOverflow: isCompactMob ? "clip" : "ellipsis",
                               cursor: canExpand ? "pointer" : "default",
                               boxShadow: "2px 0 3px rgba(0,0,0,0.02)",
                             }}
@@ -2100,7 +2172,7 @@ export default function BudgetVarianceView({
                                 label={r.label}
                               />
                             )}
-                            {r.label}
+                            {displayLabel}
                             {hasPeriodCosNote && (
                               <span
                                 title={periodCosNoteText}
@@ -2108,13 +2180,13 @@ export default function BudgetVarianceView({
                                 style={{
                                   display: "inline-flex",
                                   alignItems: "center",
-                                  marginLeft: "5px",
+                                  marginLeft: "4px",
                                   verticalAlign: "-1.5px",
                                   opacity: 0.72,
                                   color: isBigTotal ? "#ffffff" : "#0047AB",
                                 }}
                               >
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                                   <circle cx="12" cy="12" r="10" />
                                   <line x1="12" y1="16" x2="12" y2="12" />
                                   <line x1="12" y1="8" x2="12.01" y2="8" />
@@ -2125,7 +2197,7 @@ export default function BudgetVarianceView({
 
                         {/* Actual Cell */}
                         {(() => {
-                          const actSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", selectedMonthIdx) : null;
+                          const actSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "actual", snapMonthArg) : null;
                           const actOrder = actSnap ? compareApi?.getSelectionOrder(actSnap.id) || 0 : 0;
                           const actCompareStyle = getCompareCellOverlayStyle({
                             isSelected: actOrder > 0,
@@ -2148,13 +2220,13 @@ export default function BudgetVarianceView({
                             }
                           }}
                           style={{
-                            padding: isMargin ? "1px 2px" : "4.5px 8px",
+                            padding: isMargin ? "1px 2px" : compactCellPad,
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#f4f7fa",
                             color: isBigTotal ? "#ffffff" : "#0047AB",
                             fontWeight: isBold ? 700 : 400,
                             fontStyle: isMargin ? "italic" : "normal",
-                            fontSize: fontSize,
+                            fontSize: compactFontSize,
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
                             ...actCompareStyle,
@@ -2166,7 +2238,7 @@ export default function BudgetVarianceView({
                               style={{
                                 display: "inline-block",
                                 width: "100%",
-                                padding: "1.5px 4px",
+                                padding: "1.5px 3px",
                                 borderRadius: "4px",
                                 background: cellBg || "transparent",
                                 color: "#0047AB",
@@ -2176,10 +2248,10 @@ export default function BudgetVarianceView({
                                 boxSizing: "border-box",
                               }}
                             >
-                              {rowDisp.actDisplay}
+                              {actValDisplay}
                             </div>
                           ) : (
-                            rowDisp.actDisplay
+                            actValDisplay
                           )}
                         </td>
                           );
@@ -2189,7 +2261,7 @@ export default function BudgetVarianceView({
 
                         {/* Budget Cell */}
                         {(() => {
-                          const budSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "budget", selectedMonthIdx) : null;
+                          const budSnap = !r.isRedacted ? buildVarianceCompareSnapshot(r, "budget", snapMonthArg) : null;
                           const budOrder = budSnap ? compareApi?.getSelectionOrder(budSnap.id) || 0 : 0;
                           const budCompareStyle = getCompareCellOverlayStyle({
                             isSelected: budOrder > 0,
@@ -2213,20 +2285,20 @@ export default function BudgetVarianceView({
                             }
                           }}
                           style={{
-                            padding: "4.5px 8px",
+                            padding: compactCellPad,
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             color: isBigTotal ? "#ffffff" : rowColor,
                             fontWeight: isBold ? 700 : 400,
                             fontStyle: "italic",
-                            fontSize: fontSize,
+                            fontSize: compactFontSize,
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
                             ...budCompareStyle,
                           }}
                         >
                           <CompareSelectionBadge order={budOrder} isMajor={Boolean(isBigTotal)} />
-                          {rowDisp.budDisplay}
+                          {budValDisplay}
                         </td>
                           );
                         })()}
@@ -2238,7 +2310,7 @@ export default function BudgetVarianceView({
                           onClick={(e) => !isMargin && varCells[0]?.v && handleExplainVariance(e, r)}
                           title={!isMargin && varCells[0]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                           style={{
-                            padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
+                            padding: isCompactMob ? "2px 2px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
@@ -2251,13 +2323,13 @@ export default function BudgetVarianceView({
                               style={{
                                 display: "inline-block",
                                 width: "100%",
-                                padding: "1.5px 4px",
+                                padding: isCompactMob ? "1.5px 2px" : "1.5px 4px",
                                 borderRadius: "4px",
                                 background: isBigTotal ? (varCells[0].pillBg || "#f8fafc") : varCells[0].bg,
                                 color: isBigTotal ? (varCells[0].pillColor || "#0f172a") : varCells[0].color,
                                 fontWeight: 700,
                                 fontStyle: "italic",
-                                fontSize: fontSize,
+                                fontSize: compactFontSize,
                                 boxSizing: "border-box",
                               }}
                             >
@@ -2273,7 +2345,7 @@ export default function BudgetVarianceView({
                           onClick={(e) => !isMargin && varCells[1]?.v && handleExplainVariance(e, r)}
                           title={!isMargin && varCells[1]?.v ? (hasPeriodCosNote ? `Explain variance — ${periodCosNoteText}` : "Explain variance") : (!isMargin && !r.isRedacted && r.hideVariance ? HIDDEN_VARIANCE_TOOLTIP : undefined)}
                           style={{
-                            padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
+                            padding: isCompactMob ? "2px 2px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
@@ -2286,13 +2358,13 @@ export default function BudgetVarianceView({
                               style={{
                                 display: "inline-block",
                                 width: "100%",
-                                padding: "1.5px 4px",
+                                padding: isCompactMob ? "1.5px 2px" : "1.5px 4px",
                                 borderRadius: "4px",
                                 background: isBigTotal ? (varCells[1].pillBg || "#f8fafc") : varCells[1].bg,
                                 color: isBigTotal ? (varCells[1].pillColor || "#0f172a") : varCells[1].color,
                                 fontWeight: 700,
                                 fontStyle: "italic",
-                                fontSize: fontSize,
+                                fontSize: compactFontSize,
                                 boxSizing: "border-box",
                               }}
                             >
@@ -2994,6 +3066,9 @@ export default function BudgetVarianceView({
       .portal-table-scroll-hint {
         display: none;
       }
+      .bv-mobile-monthly-toggle {
+        display: none;
+      }
       @media (max-width: 768px) {
         .portal-table-scroll-hint {
           display: block;
@@ -3001,6 +3076,13 @@ export default function BudgetVarianceView({
           color: #64748b;
           font-weight: 500;
           margin-bottom: -6px;
+        }
+        .bv-mobile-monthly-toggle {
+          display: inline-flex;
+          align-items: center;
+        }
+        .bv-month-vars-hidden-mobile {
+          display: none !important;
         }
       }
       @media (max-width: 640px) {

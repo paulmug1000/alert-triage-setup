@@ -8,6 +8,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 
 const breakdownJobLinkBtnStyle = {
   background: "none",
@@ -512,27 +513,30 @@ export default function PerformanceBreakdownView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              title="Download CSV"
-              style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: "4px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#0047AB",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <button
+                type="button"
+                onClick={handleDownloadCSV}
+                title="Download CSV"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "4px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#0047AB",
+                }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+            </span>
+            <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCSV} />
           </div>
         </div>
 
@@ -912,70 +916,126 @@ export default function PerformanceBreakdownView({
                     </div>
 
                     {isExpanded && (
-                      <div style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
-                          <thead>
-                            <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
-                              <th style={{ padding: "9px 16px", fontWeight: 600, width: "105px" }}>Date</th>
-                              <th style={{ padding: "9px 16px", fontWeight: 600 }}>Supplier / Description</th>
-                              <th style={{ padding: "9px 16px", fontWeight: 600, width: "120px" }}>Reference</th>
-                              <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "95px" }}>Net</th>
-                              <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "80px" }}>VAT</th>
-                              <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "95px" }}>Gross</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {item.transactions.map((txn, tIdx) => (
-                              <tr
-                                key={tIdx}
-                                style={{
-                                  borderBottom: tIdx === item.transactions.length - 1 ? "none" : "1px solid #f1f5f9",
-                                  background: txn.isUnreconciled ? "#fffdf5" : "transparent",
-                                  transition: "background 0.1s ease",
-                                }}
-                              >
-                                <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "12px" }}>
-                                  {txn.date || "—"}
-                                </td>
-                                <td style={{ padding: "8px 16px", color: "#0f172a" }}>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                                    <span style={{ fontWeight: 500 }}>{txn.supplier || "—"}</span>
-                                    {txn.isUnreconciled && (
-                                      <span
-                                        style={{
-                                          fontSize: "10px",
-                                          padding: "1px 5px",
-                                          borderRadius: "3px",
-                                          background: "#fef3c7",
-                                          color: "#92400e",
-                                          border: "1px solid #fde68a",
-                                          fontWeight: 600,
-                                          lineHeight: "1.2",
-                                        }}
-                                        title="Unreconciled bank statement transaction"
-                                      >
-                                        Pending reconciliation
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "11.5px", whiteSpace: "nowrap" }}>
-                                  {txn.ref || "—"}
-                                </td>
-                                <td style={{ padding: "8px 16px", textAlign: "right", fontWeight: 600, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
-                                  {formatMoney(txn.net !== undefined ? txn.net : (txn.amount || 0))}
-                                </td>
-                                <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
-                                  {txn.vat ? formatMoney(txn.vat) : "—"}
-                                </td>
-                                <td style={{ padding: "8px 16px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
-                                  {formatMoney(txn.gross || txn.amount)}
-                                </td>
+                      <>
+                        <div className="perf-bd-desktop-txn-table" style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
+                                <th style={{ padding: "9px 16px", fontWeight: 600, width: "105px" }}>Date</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600 }}>Supplier / Description</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600, width: "120px" }}>Reference</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "95px" }}>Net</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "80px" }}>VAT</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "95px" }}>Gross</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {item.transactions.map((txn, tIdx) => (
+                                <tr
+                                  key={tIdx}
+                                  style={{
+                                    borderBottom: tIdx === item.transactions.length - 1 ? "none" : "1px solid #f1f5f9",
+                                    background: txn.isUnreconciled ? "#fffdf5" : "transparent",
+                                    transition: "background 0.1s ease",
+                                  }}
+                                >
+                                  <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "12px" }}>
+                                    {txn.date || "—"}
+                                  </td>
+                                  <td style={{ padding: "8px 16px", color: "#0f172a" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                                      <span style={{ fontWeight: 500 }}>{txn.supplier || "—"}</span>
+                                      {txn.isUnreconciled && (
+                                        <span
+                                          style={{
+                                            fontSize: "10px",
+                                            padding: "1px 5px",
+                                            borderRadius: "3px",
+                                            background: "#fef3c7",
+                                            color: "#92400e",
+                                            border: "1px solid #fde68a",
+                                            fontWeight: 600,
+                                            lineHeight: "1.2",
+                                          }}
+                                          title="Unreconciled bank statement transaction"
+                                        >
+                                          Pending reconciliation
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                                    {txn.ref || "—"}
+                                  </td>
+                                  <td style={{ padding: "8px 16px", textAlign: "right", fontWeight: 600, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                                    {formatMoney(txn.net !== undefined ? txn.net : (txn.amount || 0))}
+                                  </td>
+                                  <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+                                    {txn.vat ? formatMoney(txn.vat) : "—"}
+                                  </td>
+                                  <td style={{ padding: "8px 16px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                                    {formatMoney(txn.gross || txn.amount)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="breakdown-mobile-txn-list" style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff" }}>
+                          {item.transactions.map((txn, tIdx) => (
+                            <div
+                              key={tIdx}
+                              style={{
+                                padding: "10px 14px",
+                                borderBottom: tIdx === item.transactions.length - 1 ? "none" : "1px solid #f1f5f9",
+                                background: txn.isUnreconciled ? "#fffdf5" : "transparent",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "3px",
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                                <span style={{ fontWeight: 600, color: "#0f172a", fontSize: "13px", lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
+                                  {txn.supplier || "—"}
+                                </span>
+                                <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                                  {formatMoney(txn.net !== undefined ? txn.net : (txn.amount || 0))}
+                                </span>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b" }}>
+                                <span>
+                                  {txn.date || "—"}
+                                  {txn.ref && txn.ref !== "—" ? ` · ${txn.ref}` : ""}
+                                </span>
+                                {txn.vat ? (
+                                  <span style={{ fontSize: "11px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                    {formatMoney(txn.vat)} VAT · {formatMoney(txn.gross || txn.amount)} gross
+                                  </span>
+                                ) : null}
+                              </div>
+                              {txn.isUnreconciled && (
+                                <div style={{ marginTop: "2px" }}>
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      fontSize: "10px",
+                                      padding: "1px 6px",
+                                      borderRadius: "999px",
+                                      background: "#fef3c7",
+                                      color: "#92400e",
+                                      border: "1px solid #fde68a",
+                                      fontWeight: 600,
+                                      lineHeight: "1.25",
+                                    }}
+                                  >
+                                    Pending reconciliation
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </>
                     )}
                   </div>
                 );
@@ -1074,6 +1134,18 @@ export default function PerformanceBreakdownView({
       </div>
 
       <style jsx>{`
+        .breakdown-mobile-txn-list {
+          display: none;
+        }
+        @media (max-width: 768px) {
+          .perf-bd-desktop-txn-table {
+            display: none !important;
+          }
+          .breakdown-mobile-txn-list {
+            display: flex !important;
+            flex-direction: column;
+          }
+        }
         @media (max-width: 640px) {
           .portal-title-row h1 {
             font-size: 1.25rem !important;
@@ -1083,10 +1155,12 @@ export default function PerformanceBreakdownView({
             gap: 0.5rem !important;
           }
           .breakdown-controls-row {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
             gap: 8px !important;
           }
           .breakdown-select {
-            flex: 1 1 150px;
+            width: 100%;
             min-width: 0;
             max-width: 100%;
             box-sizing: border-box;

@@ -30,6 +30,7 @@ import SalariesMonthlyMatrix from "../salaries/SalariesMonthlyMatrix";
 import SalariesPayrollBreakdownTable from "../salaries/SalariesPayrollBreakdownTable";
 import SalaryCellBreakdownPopover from "../salaries/SalaryCellBreakdownPopover";
 import SalariesPayrollModals, { resetSalaryForecastOverrideRequest } from "../salaries/SalariesPayrollModals";
+import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import { parseBudgetDateToSerial } from "../../utils/budgetCalcHelper";
 import {
   resolveSpreadsheetKeyAction,
@@ -328,6 +329,8 @@ export default function PortalSalariesView({
   const [copyMonthOpen, setCopyMonthOpen] = useState(false);
   const [monthSummaryConfig, setMonthSummaryConfig] = useState(null);
   const [oneOffBonusesOpen, setOneOffBonusesOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [mobileManageOpen, setMobileManageOpen] = useState(false);
 
   const effectiveMatrixLoading = propMatrixData ? Boolean(propMatrixLoading) : fetchingMatrix;
 
@@ -2270,33 +2273,44 @@ export default function PortalSalariesView({
         </svg>
       </button>
 
-      <button
-        type="button"
-        onClick={handleDownloadCSV}
-        title="Download CSV"
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: "pointer",
-          padding: "6px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: "#0047AB",
-          borderRadius: "50%",
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-      </button>
+      <span className={surface !== "pma" ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <button
+          type="button"
+          onClick={handleDownloadCSV}
+          title="Download CSV"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: "pointer",
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </span>
+      {surface !== "pma" && (
+        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCSV} />
+      )}
     </div>
   );
 
+  const activeMobileFilterCount = (deliveryFilter !== "all" ? 1 : 0) + (showFormer ? 1 : 0);
+
   return (
-    <div ref={quickSumScopeRef} style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
+    <div
+      ref={quickSumScopeRef}
+      className={surface !== "pma" ? "is-portal-salaries" : undefined}
+      style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}
+    >
       {pmaHeaderActionsEl ? createPortal(toolbarActionsJsx, pmaHeaderActionsEl) : null}
       {/* Action Bar */}
       {!pmaHeaderActionsEl && (
@@ -2553,6 +2567,7 @@ export default function PortalSalariesView({
             <div
               role="group"
               aria-label="Salaries view mode"
+              className="portal-salaries-mode-switcher"
               style={{
                 display: "inline-flex",
                 background: "#f1f5f9",
@@ -2614,6 +2629,7 @@ export default function PortalSalariesView({
             />
 
             <select
+              className="portal-salaries-desktop-filter"
               value={deliveryFilter}
               onChange={(e) => setDeliveryFilter(e.target.value)}
               aria-label="Filter employees by delivery allocation"
@@ -2636,8 +2652,9 @@ export default function PortalSalariesView({
             </select>
 
             <label
+              className="portal-salaries-desktop-filter portal-salaries-former-label"
               style={{
-                display: "flex",
+                display: "inline-flex",
                 alignItems: "center",
                 gap: "7px",
                 fontSize: "12px",
@@ -2650,13 +2667,16 @@ export default function PortalSalariesView({
                 background: showFormer ? "rgba(0, 71, 171, 0.06)" : "#f8fafc",
                 border: `1px solid ${showFormer ? "rgba(0, 71, 171, 0.25)" : "#e2e8f0"}`,
                 transition: "all 0.15s ease",
+                whiteSpace: "nowrap",
+                width: "fit-content",
+                flexShrink: 0,
               }}
             >
               <input
                 type="checkbox"
                 checked={showFormer}
                 onChange={(e) => setShowFormer(e.target.checked)}
-                style={{ cursor: "pointer", accentColor: "#0047AB" }}
+                style={{ cursor: "pointer", accentColor: "#0047AB", width: "14px", height: "14px", margin: 0, flexShrink: 0 }}
               />
               <span>Show former employees</span>
               {formerCount > 0 && (
@@ -2674,6 +2694,68 @@ export default function PortalSalariesView({
                 </span>
               )}
             </label>
+
+            {surface !== "pma" && (
+              <div className="portal-salaries-mobile-btns">
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen(true)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    padding: "6px 10px",
+                    borderRadius: "6px",
+                    border: `1px solid ${activeMobileFilterCount > 0 ? "#0047AB" : "#cbd5e1"}`,
+                    background: activeMobileFilterCount > 0 ? "#eff6ff" : "#ffffff",
+                    color: activeMobileFilterCount > 0 ? "#0047AB" : "#334155",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="4" y1="6" x2="20" y2="6" />
+                    <line x1="7" y1="12" x2="17" y2="12" />
+                    <line x1="10" y1="18" x2="14" y2="18" />
+                  </svg>
+                  <span>Filters</span>
+                  {activeMobileFilterCount > 0 && (
+                    <span style={{ fontSize: "10.5px", fontWeight: 700, background: "#0047AB", color: "#ffffff", borderRadius: "999px", padding: "0 5px", lineHeight: "16px" }}>
+                      {activeMobileFilterCount}
+                    </span>
+                  )}
+                </button>
+                {!isReadOnly && !isEditing && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileManageOpen(true)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid #0047AB",
+                      background: "#0047AB",
+                      color: "#ffffff",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    <span>Manage</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            )}
 
             {hasActiveFilter && (
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -2868,6 +2950,7 @@ export default function PortalSalariesView({
               showFormer={showFormer}
               canManagePayroll={canManagePayroll}
               isReadOnly={isReadOnly}
+              hideMobileManageActions={surface !== "pma"}
               metric={monthlyMetric}
               onChangeMetric={setMonthlyMetric}
               controlledSelectedFyIdx={Math.max(0, selectedYear - 1)}
@@ -4209,6 +4292,304 @@ export default function PortalSalariesView({
         onSaved={refreshAllSalaryData}
       />
 
+      {/* Mobile Filters Bottom Drawer */}
+      {surface !== "pma" && (
+        <PortalMobileDrawer
+          isOpen={mobileFiltersOpen}
+          onClose={() => setMobileFiltersOpen(false)}
+          title="Filter employees"
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeliveryFilter("all");
+                  setShowFormer(false);
+                }}
+                style={{
+                  background: "transparent",
+                  border: "1px solid #cbd5e1",
+                  color: "#475569",
+                  borderRadius: "7px",
+                  padding: "7px 14px",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Reset filters
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                style={{
+                  background: "#0047AB",
+                  border: "none",
+                  color: "#ffffff",
+                  borderRadius: "7px",
+                  padding: "7px 18px",
+                  fontSize: "13px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Done
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <label htmlFor="portal-salaries-mobile-delivery" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+              Staff allocation
+            </label>
+            <select
+              id="portal-salaries-mobile-delivery"
+              value={deliveryFilter}
+              onChange={(e) => setDeliveryFilter(e.target.value)}
+              style={{
+                padding: "9px 12px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                fontSize: "14px",
+                background: "#f8fafc",
+                color: "#0f172a",
+                fontFamily: "inherit",
+                width: "100%",
+              }}
+            >
+              <option value="all">All staff</option>
+              <option value="delivery">Delivery (&gt;0%)</option>
+              <option value="nonDelivery">Non-delivery (0%)</option>
+              {showCommissionFilterOption && <option value="commission">With commission</option>}
+            </select>
+          </div>
+
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              fontSize: "13.5px",
+              fontWeight: 600,
+              color: showFormer ? "#0047AB" : "#334155",
+              cursor: "pointer",
+              userSelect: "none",
+              padding: "10px 12px",
+              borderRadius: "8px",
+              background: showFormer ? "rgba(0, 71, 171, 0.06)" : "#f8fafc",
+              border: `1px solid ${showFormer ? "rgba(0, 71, 171, 0.25)" : "#e2e8f0"}`,
+              whiteSpace: "nowrap",
+              width: "fit-content",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={showFormer}
+              onChange={(e) => setShowFormer(e.target.checked)}
+              style={{ cursor: "pointer", accentColor: "#0047AB", width: "15px", height: "15px", margin: 0, flexShrink: 0 }}
+            />
+            <span>Show former employees</span>
+            {formerCount > 0 && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  background: showFormer ? "#0047AB" : "#94a3b8",
+                  color: "#ffffff",
+                  borderRadius: "10px",
+                  padding: "1px 6px",
+                }}
+              >
+                {formerCount}
+              </span>
+            )}
+          </label>
+        </PortalMobileDrawer>
+      )}
+
+      {/* Mobile Manage Payroll Bottom Drawer */}
+      {surface !== "pma" && !isReadOnly && (
+        <PortalMobileDrawer
+          isOpen={mobileManageOpen}
+          onClose={() => setMobileManageOpen(false)}
+          title="Manage payroll"
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                setAddEmployeeError("");
+                setAddEmployeeOpen(true);
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #0047AB",
+                background: "#0047AB",
+                color: "#ffffff",
+                fontSize: "13.5px",
+                fontWeight: 700,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              <span>Add employee</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                setSalaryIncreasesOpen(true);
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              <span>Salary increases</span>
+              {activeSalaryIncreaseRuleCount > 0 && (
+                <span style={{ fontSize: "11px", fontWeight: 700, background: "#eef2ff", color: "#3730a3", borderRadius: "999px", padding: "1px 7px" }}>
+                  {activeSalaryIncreaseRuleCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileManageOpen(false);
+                setTempAdjustmentsOpen({ initialTab: "list", initialEmployeeId: "" });
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "11px 14px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#0f172a",
+                fontSize: "13.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              <span>Temporary adjustments</span>
+              {activeTempAdjustmentCount > 0 && (
+                <span style={{ fontSize: "11px", fontWeight: 700, background: "#fef3c7", color: "#92400e", borderRadius: "999px", padding: "1px 7px" }}>
+                  {activeTempAdjustmentCount}
+                </span>
+              )}
+            </button>
+
+            {canManagePayroll && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileManageOpen(false);
+                  setOneOffBonusesOpen(true);
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "11px 14px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#0f172a",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                <span>Bonuses</span>
+                {activeOneOffBonusCount > 0 && (
+                  <span style={{ fontSize: "11px", fontWeight: 700, background: "#ccfbf1", color: "#115e59", borderRadius: "999px", padding: "1px 7px" }}>
+                    {activeOneOffBonusCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {salariesViewMode === "monthly" && canManagePayroll && Array.isArray(effectiveMatrixData?.months) && effectiveMatrixData.months.length > 0 && (
+              <>
+                <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    const allM = effectiveMatrixData.months;
+                    const fyIdx = Math.max(0, selectedYear - 1);
+                    const fySlice = allM.slice(fyIdx * 12, fyIdx * 12 + 12);
+                    const preferred = [...fySlice].reverse().find((m) => m.isActualMonth) || fySlice[0] || allM[0];
+                    if (preferred) setActualsConfig({ month: preferred, focusEmployee: null });
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "11px 14px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "13.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  <span>Edit actuals</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileManageOpen(false);
+                    setCopyMonthOpen(true);
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "11px 14px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "13.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  <span>Copy month</span>
+                </button>
+              </>
+            )}
+          </div>
+        </PortalMobileDrawer>
+      )}
+
       <style jsx global>{`
         body.pma-quick-sum-dragging,
         body.pma-quick-sum-dragging * {
@@ -4223,6 +4604,9 @@ export default function PortalSalariesView({
 
       <style jsx>{`
         .portal-table-scroll-hint {
+          display: none;
+        }
+        .portal-salaries-mobile-btns {
           display: none;
         }
         @media (max-width: 768px) {
@@ -4244,6 +4628,42 @@ export default function PortalSalariesView({
           .portal-kpi-value {
             font-size: 1.18rem !important;
           }
+          .is-portal-salaries .portal-salaries-desktop-filter,
+          .is-portal-salaries .portal-salaries-actions {
+            display: none !important;
+          }
+          .is-portal-salaries .portal-salaries-mobile-btns {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+          }
+          .is-portal-salaries .portal-salaries-toolbar {
+            padding: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            background: transparent !important;
+          }
+          .is-portal-salaries .portal-salaries-filters {
+            width: 100%;
+            flex: 1 1 100% !important;
+            gap: 8px !important;
+          }
+          .is-portal-salaries .portal-salaries-mode-switcher {
+            width: 100%;
+            display: flex !important;
+          }
+          .is-portal-salaries .portal-salaries-mode-switcher button {
+            flex: 1 1 0%;
+            padding: 6px 6px !important;
+            font-size: 11.5px !important;
+            text-align: center;
+          }
+          .is-portal-salaries .portal-salaries-filters > :global(div:has(> input)) {
+            flex: 1 1 0% !important;
+            min-width: 0 !important;
+            max-width: none !important;
+          }
         }
         @media (max-width: 479px) {
           .portal-kpi-grid {
@@ -4255,10 +4675,7 @@ export default function PortalSalariesView({
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
-          .portal-salaries-toolbar {
-            padding: 0.65rem 0.75rem !important;
-          }
-          .portal-salaries-toolbar :global(input) {
+          .portal-salaries-toolbar :global(input:not([type="checkbox"])) {
             max-width: 100% !important;
             width: 100% !important;
           }

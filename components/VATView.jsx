@@ -34,6 +34,8 @@ import {
 } from "../utils/portalUrlState";
 import { usePortalPopstateTick } from "../hooks/usePortalPopstateTick";
 import { toast, dismissToast } from "../utils/toastManager";
+import { findAutoScrollMonthIndex } from "../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./portal/PortalMobileDrawer";
 
 function absMonthToYm_(abs) {
   if (typeof abs !== "number" || !Number.isFinite(abs)) return "";
@@ -183,6 +185,7 @@ export default function VATView({
   const [loading, setLoading] = useState(() => Boolean(isPortal && (portalClientId || portalClientName)));
   const [error, setError] = useState(null);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => vatData?.defaultFyIndex ?? 0);
+  const taxesRootRef = useRef(null);
   const [showOtherVatScheme, setShowOtherVatScheme] = useState(false);
   const [rateDrafts, setRateDrafts] = useState({});
   const [savingSection, setSavingSection] = useState(null);
@@ -467,6 +470,18 @@ export default function VATView({
   const fyConfigs = useMemo(() => (Array.isArray(vatData?.fyConfigs) ? vatData.fyConfigs : []), [vatData?.fyConfigs]);
   const currentFy = fyConfigs[selectedFyIdx] || fyConfigs[0] || null;
   const maxFyIdx = fyConfigs.length > 0 ? fyConfigs.length - 1 : 0;
+
+  useEffect(() => {
+    if (!isPortal || typeof window === "undefined" || window.innerWidth > 768) return;
+    if (!taxesRootRef.current || !Array.isArray(currentFy?.monthCols) || currentFy.monthCols.length === 0) return;
+    const rawIdx = findAutoScrollMonthIndex(currentFy.monthCols.map((m) => m.label));
+    const activeMonthIdx = Math.min(currentFy.monthCols.length - 1, rawIdx > 0 ? rawIdx + 1 : 0);
+    const quarterStartIdx = Math.floor(activeMonthIdx / 3) * 3;
+    const scrollers = taxesRootRef.current.querySelectorAll(".taxes-vat-scroll");
+    scrollers.forEach((el) => {
+      el.scrollLeft = quarterStartIdx > 0 ? quarterStartIdx * 76 : 0;
+    });
+  }, [isPortal, selectedFyIdx, currentFy]);
 
   useEffect(() => {
     if (!isPortal || !syncUrl || fyConfigs.length === 0) return;
@@ -1944,7 +1959,7 @@ export default function VATView({
 
         {/* Responsive monthly matrix table */}
         {isExpanded && (
-        <div style={{ overflowX: "auto" }}>
+        <div className="taxes-vat-scroll" style={{ overflowX: "auto" }}>
           <table
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
@@ -3023,36 +3038,42 @@ export default function VATView({
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
         </svg>
       </button>
-      <button
-        type="button"
-        onClick={handleDownloadCsv}
-        disabled={!vatData || !currentFy}
-        title="Download CSV"
-        aria-label="Download CSV"
-        style={{
-          background: "transparent",
-          border: "none",
-          cursor: !vatData || !currentFy ? "default" : "pointer",
-          padding: "6px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: !vatData || !currentFy ? "#94a3b8" : "#0047AB",
-          borderRadius: "50%",
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-      </button>
+      <span className={isPortal ? "portal-desktop-header-utility" : undefined} style={{ display: "inline-flex" }}>
+        <button
+          type="button"
+          onClick={handleDownloadCsv}
+          disabled={!vatData || !currentFy}
+          title="Download CSV"
+          aria-label="Download CSV"
+          style={{
+            background: "transparent",
+            border: "none",
+            cursor: !vatData || !currentFy ? "default" : "pointer",
+            padding: "6px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: !vatData || !currentFy ? "#94a3b8" : "#0047AB",
+            borderRadius: "50%",
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+      </span>
+      {isPortal && (
+        <PortalHeaderMobileOverflow onDownloadCsv={handleDownloadCsv} csvDisabled={!vatData || !currentFy} />
+      )}
     </div>
   ) : null;
 
   return (
     <div
-      className={isPortal ? "taxes-view-root" : "taxes-view-root pma-taxes-page-container"}
+      ref={taxesRootRef}
+      className={isPortal ? "taxes-view-root is-portal-taxes" : "taxes-view-root pma-taxes-page-container"}
       style={
         isPortal
           ? { display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }
@@ -3335,7 +3356,7 @@ export default function VATView({
                 )}
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+              <div className="taxes-regime-pills-desktop" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                 {vatData.vatScheme && (
                   <span
                     style={{
@@ -3385,6 +3406,17 @@ export default function VATView({
                   </span>
                 )}
               </div>
+              {isPortal && (
+                <div className="taxes-regime-subtitle-mobile">
+                  {[
+                    vatData.vatScheme ? `${vatData.vatScheme} VAT` : "",
+                    vatData.isTransfersMode ? "Transfers mode" : "",
+                    vatData.vatQuarters ? `Quarters: ${vatData.vatQuarters}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              )}
             </div>
           )}
 
@@ -4694,7 +4726,8 @@ export default function VATView({
       )}
 
       <style jsx>{`
-        .taxes-view-root :global(.portal-table-scroll-hint) {
+        .taxes-view-root :global(.portal-table-scroll-hint),
+        .taxes-view-root :global(.taxes-regime-subtitle-mobile) {
           display: none;
         }
         .taxes-view-root :global(.portal-mobile-card-list) {
@@ -4725,13 +4758,28 @@ export default function VATView({
             display: flex !important;
           }
           .taxes-view-root :global(.taxes-sticky-col) {
-            width: 132px !important;
-            max-width: 132px !important;
+            width: 134px !important;
+            max-width: 134px !important;
+          }
+          .is-portal-taxes :global(.taxes-regime-pills-desktop) {
+            display: none !important;
+          }
+          .is-portal-taxes :global(.taxes-regime-subtitle-mobile) {
+            display: block !important;
+            font-size: 12px;
+            color: #64748b;
+            font-weight: 500;
+            line-height: 1.35;
           }
         }
         @media (max-width: 640px) {
           .taxes-view-root :global(.portal-title-row h2) {
             font-size: 1.25rem !important;
+            line-height: 1.25 !important;
+          }
+          .is-portal-taxes :global(.taxes-sticky-col) {
+            padding: 7px 8px !important;
+            font-size: 11px !important;
             line-height: 1.25 !important;
           }
         }

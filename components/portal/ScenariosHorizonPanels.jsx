@@ -83,7 +83,7 @@ export function ScenariosSavedToolbar({
             className="scenarios-saved-select-group"
             style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}
           >
-            <label htmlFor="saved-scenario-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
+            <label htmlFor="saved-scenario-select" className="scen-saved-label" style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
               Saved scenario
             </label>
             <select
@@ -106,6 +106,7 @@ export function ScenariosSavedToolbar({
               type="button"
               disabled={!isScenarioDataReady || savingScenario}
               onClick={() => setShowSaveForm((prev) => !prev)}
+              className="scen-toolbar-btn"
               style={{
                 height: "32px",
                 padding: "0 12px",
@@ -124,7 +125,8 @@ export function ScenariosSavedToolbar({
                 opacity: isScenarioDataReady ? 1 : 0.6,
               }}
             >
-              {activeScenarioId ? "Save or update" : "Save scenario"}
+              <span className="scen-btn-desktop">{activeScenarioId ? "Save or update" : "Save scenario"}</span>
+              <span className="scen-btn-mobile">Save</span>
             </button>
 
             {typeof onResetScenario === "function" && (
@@ -133,6 +135,7 @@ export function ScenariosSavedToolbar({
                 onClick={onResetScenario}
                 disabled={!isScenarioDataReady || savingScenario}
                 title={isScenarioDataReady ? "Reset scenario inputs" : "Loading scenario data"}
+                className="scen-toolbar-btn"
                 style={{
                   height: "32px",
                   padding: "0 12px",
@@ -151,7 +154,8 @@ export function ScenariosSavedToolbar({
                   opacity: isScenarioDataReady && !savingScenario ? 1 : 0.6,
                 }}
               >
-                Reset scenario
+                <span className="scen-btn-desktop">Reset scenario</span>
+                <span className="scen-btn-mobile">Reset</span>
               </button>
             )}
 
@@ -315,25 +319,54 @@ export function ScenariosSavedToolbar({
         </div>
       )}
       <style jsx>{`
+        .scen-btn-mobile {
+          display: none;
+        }
         @media (max-width: 640px) {
+          .scen-saved-label {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            border: 0;
+          }
+          .scen-btn-desktop {
+            display: none !important;
+          }
+          .scen-btn-mobile {
+            display: inline !important;
+          }
           .scenarios-saved-row {
-            gap: 10px !important;
+            flex-wrap: nowrap !important;
+            gap: 6px !important;
           }
           .scenarios-saved-controls {
-            width: 100%;
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
             margin-left: 0 !important;
-            justify-content: flex-start !important;
-            gap: 8px !important;
+            justify-content: flex-end !important;
+            gap: 5px !important;
           }
           .scenarios-saved-select-group {
-            width: 100%;
-            justify-content: flex-start !important;
+            width: 100% !important;
+            flex-wrap: nowrap !important;
+            justify-content: flex-end !important;
+            gap: 5px !important;
           }
           .scenarios-saved-select {
             min-width: 0 !important;
             max-width: none !important;
-            width: 100% !important;
-            flex: 1 1 160px;
+            width: auto !important;
+            flex: 1 1 0% !important;
+            padding: 0 6px !important;
+            font-size: 12px !important;
+          }
+          .scen-toolbar-btn {
+            padding: 0 8px !important;
+            font-size: 11.5px !important;
           }
         }
       `}</style>

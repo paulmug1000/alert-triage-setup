@@ -1,5 +1,6 @@
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { parseSalaryNum, formatSignedCurrency, formatWholeCurrency, hasEmployeeMonthAmounts } from "../../utils/salariesPeriodUtils";
+import { findAutoScrollMonthIndex } from "../../hooks/useMobilePortrait";
 import PulseNoteTrigger from "../portal/PulseNoteTrigger";
 
 export const getEmpKey = (emp, idx = 0) =>
@@ -42,6 +43,7 @@ export default function SalariesMonthlyMatrix({
   showFormer = false,
   canManagePayroll = false,
   isReadOnly = false,
+  hideMobileManageActions = false,
   metric = "total", // "total" | "gross"
   onChangeMetric,
   controlledSelectedFyIdx = null,
@@ -116,6 +118,14 @@ export default function SalariesMonthlyMatrix({
 
   const currentFy = fyGroups[selectedFyIdx] || fyGroups[0] || null;
   const fyMonths = useMemo(() => currentFy?.months || [], [currentFy?.months]);
+  const matrixScrollRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || window.innerWidth > 768) return;
+    if (!matrixScrollRef.current || fyMonths.length === 0) return;
+    const targetIdx = findAutoScrollMonthIndex(fyMonths);
+    matrixScrollRef.current.scrollLeft = targetIdx > 0 ? targetIdx * 70 : 0;
+  }, [selectedFyIdx, fyMonths]);
 
   const empMetaByKey = useMemo(() => {
     const map = new Map();
@@ -411,7 +421,7 @@ export default function SalariesMonthlyMatrix({
         </div>
 
         {canManagePayroll && fyMonths.length > 0 && (
-          <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div className={hideMobileManageActions ? "sal-mat-manage-actions sal-mat-hide-mobile" : "sal-mat-manage-actions"} style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <button
               type="button"
               onClick={() => {
@@ -504,7 +514,7 @@ export default function SalariesMonthlyMatrix({
           width: "100%",
         }}
       >
-        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+        <div ref={matrixScrollRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
           <table
             style={{
               width: "100%",
@@ -518,6 +528,7 @@ export default function SalariesMonthlyMatrix({
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 <th
+                  className="sal-mat-emp-col"
                   style={{
                     padding: "8px 10px",
                     textAlign: "left",
@@ -611,6 +622,7 @@ export default function SalariesMonthlyMatrix({
                   return (
                     <tr key={rowKey} style={{ background: rowBg, borderBottom: "1px solid #f1f5f9" }}>
                       <td
+                        className="sal-mat-emp-col"
                         style={{
                           padding: "6px 10px",
                           position: "sticky",
@@ -622,7 +634,7 @@ export default function SalariesMonthlyMatrix({
                         }}
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                          <div style={{ minWidth: 0 }}>
+                          <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                               {!isReadOnly && !row.isSystemCommissionRow && meta && typeof onClickEmployee === "function" ? (
                                 <button
@@ -661,14 +673,15 @@ export default function SalariesMonthlyMatrix({
                                 </span>
                               )}
                             </div>
-                            <div style={{ fontSize: "10.5px", color: "#64748b", display: "flex", alignItems: "center", gap: "5px", marginTop: 1 }}>
-                              {row.role && <span>{row.role}</span>}
-                              {row.role && <span>·</span>}
-                              <span>{delPctNum > 0 ? `${Math.round(delPctNum)}% del` : "Overhead"}</span>
+                            <div style={{ fontSize: "10.5px", color: "#64748b", lineHeight: 1.25, marginTop: 1, whiteSpace: "normal" }}>
+                              {`${row.role ? `${row.role} · ` : ""}${delPctNum > 0 ? `${Math.round(delPctNum)}% del` : "Overhead"}`}
                             </div>
                           </div>
                           {openNotes && rNoteKey && (
-                            <div data-pma-sum-ignore="true">
+                            <div
+                              data-pma-sum-ignore="true"
+                              className={(rNoteSum?.count || 0) === 0 ? "salaries-empty-row-note" : undefined}
+                            >
                               <PulseNoteTrigger
                                 variant="row"
                                 count={rNoteSum?.count || 0}
@@ -894,6 +907,25 @@ export default function SalariesMonthlyMatrix({
           </table>
         </div>
       </div>
+
+      <style jsx>{`
+        @media (max-width: 768px) {
+          .sal-mat-hide-mobile {
+            display: none !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .sal-mat-emp-col {
+            min-width: 142px !important;
+            max-width: 148px !important;
+            width: 142px !important;
+            padding: 6px 8px !important;
+          }
+          .salaries-empty-row-note {
+            display: none !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

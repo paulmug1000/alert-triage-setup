@@ -1,0 +1,133 @@
+import { useEffect, useState } from "react";
+
+const MONTH_INDEX_MAP = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+/**
+ * SSR-safe media query hook returning true when the viewport width is <= maxWidth.
+ */
+export function useIsMobileViewport(maxWidth = 768) {
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const mq = window.matchMedia(`(max-width: ${maxWidth}px)`);
+    const update = () => setIsMobile(Boolean(mq.matches));
+    update();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", update);
+      return () => mq.removeEventListener("change", update);
+    }
+    if (typeof mq.addListener === "function") {
+      mq.addListener(update);
+      return () => mq.removeListener(update);
+    }
+    return undefined;
+  }, [maxWidth]);
+
+  return isMobile;
+}
+
+function parseMonthYearFromInput(input) {
+  if (!input) return null;
+  if (typeof input === "object") {
+    const iso = String(input.isoMonth || input.ym || "").trim();
+    const isoMatch = iso.match(/^(\d{4})-(\d{1,2})/);
+    if (isoMatch) {
+      const y = Number.parseInt(isoMatch[1], 10);
+      const m = Number.parseInt(isoMatch[2], 10) - 1;
+      if (Number.isFinite(y) && m >= 0 && m <= 11) {
+        return { year: y, month: m };
+      }
+    }
+    return parseMonthYearFromInput(input.label || "");
+  }
+  const str = String(input).trim();
+  const isoMatch = str.match(/^(\d{4})-(\d{1,2})/);
+  if (isoMatch) {
+    const y = Number.parseInt(isoMatch[1], 10);
+    const m = Number.parseInt(isoMatch[2], 10) - 1;
+    if (Number.isFinite(y) && m >= 0 && m <= 11) {
+      return { year: y, month: m };
+    }
+  }
+  const labelMatch = str.match(/([a-zA-Z]{3,})[\s\-/]*(\d{2,4})/);
+  if (labelMatch) {
+    const m = MONTH_INDEX_MAP[labelMatch[1].toLowerCase().slice(0, 3)];
+    let y = Number.parseInt(labelMatch[2], 10);
+    if (Number.isFinite(y) && y < 100) y += 2000;
+    if (m !== undefined && Number.isFinite(y)) {
+      return { year: y, month: m };
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds the best starting month index to horizontally auto-scroll to on mobile portrait:
+ * frames one prior month + current month + next month when current month is present,
+ * otherwise falls back to the Actual -> Forecast boundary, otherwise 0.
+ */
+export function findAutoScrollMonthIndex(monthLabels = [], statusValues = []) {
+  if (!Array.isArray(monthLabels) || monthLabels.length === 0) return 0;
+  const now = new Date();
+  const currYear = now.getFullYear();
+  const currMonth = now.getMonth();
+
+  for (let i = 0; i < monthLabels.length; i += 1) {
+    const parsed = parseMonthYearFromInput(monthLabels[i]);
+    if (parsed && parsed.year === currYear && parsed.month === currMonth) {
+      return Math.max(0, i - 1);
+    }
+  }
+
+  if (Array.isArray(statusValues) && statusValues.length > 0) {
+    for (let i = 1; i < statusValues.length; i += 1) {
+      const prev = String(statusValues[i - 1] || "").trim().toLowerCase();
+      const curr = String(statusValues[i] || "").trim().toLowerCase();
+      if (prev === "actual" && curr === "forecast") {
+        return Math.max(0, i - 1);
+      }
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Concise, unambiguous financial line labels for narrow mobile portrait sticky columns.
+ */
+export function formatConciseMobileFinLabel(label) {
+  const raw = String(label || "");
+  const normalized = raw.trim().replace(/[\u2013\u2014]/g, "-").replace(/\s+/g, " ");
+  const lower = normalized.toLowerCase();
+
+  if (lower === "staff costs - delivery") return "Delivery staff";
+  if (lower === "other expenses - delivery") return "Delivery expenses";
+  if (lower === "staff costs - non-delivery") return "Non-delivery staff";
+  if (lower === "other expenses - non-delivery") return "Non-delivery expenses";
+  if (lower === "overheads as % of revenue") return "Overheads % of rev";
+  if (lower === "overheads as % of income") return "Overheads % of inc";
+  if (lower === "outgoings as % of revenue") return "Outgoings % of rev";
+  if (lower === "outgoings as % of income") return "Outgoings % of inc";
+  if (lower === "gross profit margin %") return "Gross margin %";
+  if (lower === "staff costs to revenue %") return "Staff % of revenue";
+  if (lower === "staff costs to income %") return "Staff % of income";
+  if (lower === "new business to find revenue") return "NB to find revenue";
+  if (lower === "new business to find income") return "NB to find income";
+  return raw;
+}

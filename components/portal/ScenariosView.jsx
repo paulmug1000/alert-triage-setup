@@ -1,5 +1,7 @@
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useIsMobileViewport, findAutoScrollMonthIndex, formatConciseMobileFinLabel } from "../../hooks/useMobilePortrait";
+import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
 import Spinner from "../Spinner";
 import Skeleton, { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
@@ -143,6 +145,8 @@ export default function ScenariosView({
   const [adjsByYear, setAdjsByYear] = useState({});
   const [rawAdjInputsByYear, setRawAdjInputsByYear] = useState({});
   const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "runway"
+  const isMobileLabels = useIsMobileViewport(640);
+  const pnlTableScrollRef = useRef(null);
   const [roleHires, setRoleHires] = useState([]);
   const [recurringAdjustments, setRecurringAdjustments] = useState([]);
   const [revCashLagMonths, setRevCashLagMonths] = useState(1);
@@ -672,6 +676,13 @@ export default function ScenariosView({
   };
 
   const headerMonths = useMemo(() => activeYear?.headerMonths || [], [activeYear?.headerMonths]);
+
+  useEffect(() => {
+    if (viewMode !== "pnl" || typeof window === "undefined" || window.innerWidth > 768) return;
+    if (!pnlTableScrollRef.current || headerMonths.length === 0) return;
+    const idx = findAutoScrollMonthIndex(headerMonths, activeYear?.statusValues);
+    pnlTableScrollRef.current.scrollLeft = idx > 0 ? idx * 76 : 0;
+  }, [viewMode, activeYearIdx, headerMonths, activeYear?.statusValues]);
 
   // Sorted pipeline jobs
   const sortedPipelineJobs = useMemo(() => {
@@ -1375,7 +1386,9 @@ export default function ScenariosView({
 
           {/* Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <PulseCompareTrigger variant="toolbar" />
+            <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+              <PulseCompareTrigger variant="toolbar" />
+            </span>
 
             {(() => {
               const fyStr = activeYear?.fyLabel || activeYear?.displayTitle || "Current year";
@@ -1450,29 +1463,35 @@ export default function ScenariosView({
             </button>
 
             {viewMode === "pnl" && (
-              <button
-                type="button"
-                onClick={handleDownloadCSV}
-                title="Download CSV"
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  padding: "6px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#0047AB",
-                  borderRadius: "50%",
-                }}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-              </button>
+              <span className="portal-desktop-header-utility" style={{ display: "inline-flex" }}>
+                <button
+                  type="button"
+                  onClick={handleDownloadCSV}
+                  title="Download CSV"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    cursor: "pointer",
+                    padding: "6px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#0047AB",
+                    borderRadius: "50%",
+                  }}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                </button>
+              </span>
             )}
+            <PortalHeaderMobileOverflow
+              showCompare={true}
+              onDownloadCsv={viewMode === "pnl" ? handleDownloadCSV : null}
+            />
           </div>
         </div>
 
@@ -1649,7 +1668,7 @@ export default function ScenariosView({
             width: "100%",
           }}
         >
-          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
+          <div ref={pnlTableScrollRef} style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", width: "100%" }}>
             <table
               className="scenarios-main-table"
               style={{
@@ -1907,7 +1926,7 @@ export default function ScenariosView({
                             label={label}
                           />
                         )}
-                        {label}
+                        {isMobileLabels ? formatConciseMobileFinLabel(label) : label}
                       </td>
 
                       {/* 12 Month Values */}
@@ -3222,9 +3241,18 @@ export default function ScenariosView({
           }
           .scenario-col-first,
           :global(.scenario-col-first) {
-            width: 145px !important;
-            min-width: 145px !important;
-            max-width: 145px !important;
+            width: 136px !important;
+            min-width: 136px !important;
+            max-width: 136px !important;
+            white-space: normal !important;
+            line-height: 1.2 !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+          }
+          .scenarios-main-table th:not(.scenario-col-first),
+          .scenarios-main-table td:not(.scenario-col-first) {
+            min-width: 76px !important;
+            width: 76px !important;
           }
           .scenarios-mode-switcher {
             width: 100%;

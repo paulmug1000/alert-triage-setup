@@ -610,15 +610,6 @@ function resolveCurrencyMeta(tki) {
   return { currencySymbol, currencyCode };
 }
 
-async function safeFetchPaged(queryFactory) {
-  try {
-    const res = await fetchAllPagedRows(queryFactory);
-    return Array.isArray(res?.data) ? res.data : [];
-  } catch {
-    return [];
-  }
-}
-
 export async function handleGetContractorRelatedExpenses(req, res) {
   const {
     clientId = "",
@@ -688,41 +679,41 @@ export async function handleGetContractorRelatedExpenses(req, res) {
     ] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
       loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "direct_cost" }).catch(() => []),
-      safeFetchPaged(() =>
+      fetchAllPagedRows(() =>
         supabase
           .from("accounting_direct_costs")
           .select("id, external_id, cost_type, source_type, supplier_name, description, account_code, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, amount_paid, amount_due, status, reference, currency_code, currency_rate, bill_details")
           .eq("client_id", sbCtx.clientId)
           .order("id", { ascending: true })
-      ),
-      safeFetchPaged(() =>
+      ).then((r) => (Array.isArray(r?.data) ? r.data : [])).catch(() => []),
+      fetchAllPagedRows(() =>
         supabase
           .from("pulse_job_expenses")
           .select("id, job_id, accounting_direct_cost_id, description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, is_placeholder")
           .eq("client_id", sbCtx.clientId)
           .order("id", { ascending: true })
-      ),
-      safeFetchPaged(() =>
+      ).then((r) => (Array.isArray(r?.data) ? r.data : [])).catch(() => []),
+      fetchAllPagedRows(() =>
         supabase
           .from("pulse_jobs")
           .select("id, tab_type, customer_name, job_name, project_code, start_date, end_date, sheet_row_num")
           .eq("client_id", sbCtx.clientId)
           .order("id", { ascending: true })
-      ),
-      safeFetchPaged(() =>
+      ).then((r) => (Array.isArray(r?.data) ? r.data : [])).catch(() => []),
+      fetchAllPagedRows(() =>
         supabase
           .from("pulse_contractor_entries")
           .select("id, outgoing_item_id, accounting_direct_cost_id, period_ym, external_app_id, amount, description, received_date, payment_date, status, is_placeholder, raw_block")
           .eq("client_id", sbCtx.clientId)
           .order("id", { ascending: true })
-      ),
-      safeFetchPaged(() =>
+      ).then((r) => (Array.isArray(r?.data) ? r.data : [])).catch(() => []),
+      fetchAllPagedRows(() =>
         supabase
           .from("pulse_outgoing_items")
           .select("id, name, section, sheet_row_num")
           .eq("client_id", sbCtx.clientId)
           .order("id", { ascending: true })
-      ),
+      ).then((r) => (Array.isArray(r?.data) ? r.data : [])).catch(() => []),
     ]);
 
     const { currencySymbol, currencyCode } = resolveCurrencyMeta(tki);

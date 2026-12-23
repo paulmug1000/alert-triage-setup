@@ -1732,17 +1732,6 @@ export const PMA_SETTING_HELP = {
     articleId: "pma-admin-db-and-system",
     adminOnly: true,
   },
-  "system.triageDiagnostic": {
-    title: "Triage diagnostic",
-    summary: "Inspects raw alert counts, flag states, and proactive check output for a single client workspace.",
-    settingId: "system-triageDiagnostic",
-    section: "system",
-    sectionLabel: "System & notifications",
-    settingsMode: "system",
-    group: "Diagnostics",
-    articleId: "pma-admin-db-and-system",
-    adminOnly: true,
-  },
 
   // ── 9. INLINE SCREEN HELP (NON-SETTINGS) ────────────────────────────────────
   "pma.alerts.tabs": {
@@ -2440,19 +2429,19 @@ export const PMA_HELP_ARTICLES = [
     title: "DB inspector, System settings & Alert pipeline (Admin)",
     summary: "Using the DB view, monitoring alert sweep health, managing AI precompute caps, and reviewing the security audit log.",
     screens: ["db", "settings:system"],
-    keywords: ["db", "database", "system settings", "claude", "sweeps", "security log", "diagnostic"],
+    keywords: ["db", "database", "system settings", "claude", "sweeps", "security log"],
     adminOnly: true,
     sections: [
       {
         heading: "System settings & sweeps",
-        body: "Manage the Client registry, User permissions, automated flag sweep frequency, Claude precompute rate limits, and per-client Triage diagnostics.",
+        body: "Manage the Client registry, User permissions, automated flag sweep frequency, and Claude precompute rate limits.",
       },
       {
         heading: "DB view",
         body: "Provides administrators with read/inspection access to underlying relational workspace records when investigating data parity or sync edge cases.",
       },
     ],
-    relatedSettings: ["system.alertSweeps", "system.claudeUsageLimits", "system.securityLog", "system.triageDiagnostic"],
+    relatedSettings: ["system.alertSweeps", "system.claudeUsageLimits", "system.securityLog"],
     relatedArticles: ["pma-admin-crosscheck"],
   },
 ];

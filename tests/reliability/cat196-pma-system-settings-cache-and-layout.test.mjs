@@ -158,3 +158,20 @@ test("Cat196.3: SettingsView renders Notifications below Alert system for admins
   const triageSrc = readRel("pages/triage.jsx");
   assert.match(triageSrc, /invalidateAllControlPlaneBrowserCaches\(\)/);
 });
+
+test("Cat196.4: obsolete Triage diagnostic UI, API route, service export, and help entry are completely removed", () => {
+  const files = [
+    "components/SettingsView.jsx",
+    "pages/api/triage.js",
+    "services/triageEngine.js",
+    "services/triageSweepService.js",
+    "config/pmaHelpContent.js",
+  ];
+  for (const rel of files) {
+    const src = readRel(rel);
+    assert.doesNotMatch(src, /Triage diagnostic/i, `${rel} must not reference "Triage diagnostic"`);
+    assert.doesNotMatch(src, /debug_compare_triage/, `${rel} must not reference "debug_compare_triage"`);
+    assert.doesNotMatch(src, /handleDebugCompareTriage/, `${rel} must not reference "handleDebugCompareTriage"`);
+    assert.doesNotMatch(src, /system\.triageDiagnostic/, `${rel} must not reference "system.triageDiagnostic"`);
+  }
+});

@@ -3,7 +3,7 @@
 import { createHash } from "crypto";
 import { waitUntil } from "@vercel/functions";
 import { extractSheetIdFromUrl, getSheetsClient, withRetry } from "./sheetsClient.js";
-import { buildAlertFingerprint, ensureAlertMemoryTab, readAlertMemory, readHandledAlertHashes, updateAlertMemoryRow, deleteAlertMemoryRows, compactAlertMemory, replaceHandledAlertHashesCache, findPreviousIgnoreReason, normaliseArrayForFingerprint } from "./alertMemory.js";
+import { buildAlertFingerprint, ensureAlertMemoryTab, readAlertMemory, readHandledAlertHashes, updateAlertMemoryRow, deleteAlertMemoryRows, compactAlertMemory, replaceHandledAlertHashesCache, findPreviousIgnoreReason } from "./alertMemory.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import { parseAutoLogTimestampMs_ } from "./proactiveChecks.js";
@@ -2232,124 +2232,6 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
     return filteredAlerts;
   } catch (error) {
     throw error;
-  }
-}
-
-export async function handleDebugCompareTriage(req, res, sheets) {
-  const { clientSheetId, masterSheetId, clientName: debugClientName, automationCommanderSheetId } = req.body;
-  if (!clientSheetId || !masterSheetId || !debugClientName || !automationCommanderSheetId) {
-    return res.status(400).json({ success: false, error: "Missing required fields" });
-  }
-  try {
-    const debugSheetIdClean = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
-    const clientFlags = req.body.clientFlags || {};
-
-    const invAlerts = clientFlags.invoiceDashboardDiscr
-      ? await readInvCompAlerts(sheets, debugSheetIdClean).catch(e => { console.log(`  ⚠ InvComp read error: ${e.message}`); return []; })
-      : [];
-    const dirAlerts = (clientFlags.contractorsDashboardDiscr || clientFlags.passThroughDashboardDiscr || clientFlags.expenseDashboardDiscr)
-      ? await readDirCompAlerts(sheets, debugSheetIdClean).catch(e => { console.log(`  ⚠ DirComp read error: ${e.message}`); return []; })
-      : [];
-
-    const pipeFlags = ["crmPipeDashDiscr", "crmPipeAppDiscr"].filter(f => clientFlags[f]);
-    const crmPipeAlertsRaw = pipeFlags.length > 0
-      ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Pipeline", pipeFlags, debugSheetIdClean)
-        .catch(e => { console.log(`  ⚠ CRMComp Pipeline read error: ${e.message}`); return []; })
-      : [];
-    const crmPipeAlerts = Array.isArray(crmPipeAlertsRaw) ? crmPipeAlertsRaw : [];
-
-    const confFlags = ["crmConfDashDiscr", "crmConfAppDiscr"].filter(f => clientFlags[f]);
-    const crmConfAlertsRaw = confFlags.length > 0
-      ? await readCRMCompAlerts(sheets, debugSheetIdClean, "Confirmed", confFlags, debugSheetIdClean)
-        .catch(e => { console.log(`  ⚠ CRMComp Confirmed read error: ${e.message}`); return []; })
-      : [];
-    const crmConfAlerts = Array.isArray(crmConfAlertsRaw) ? crmConfAlertsRaw : [];
-
-    invAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "invoiceDashboardDiscr"; });
-    dirAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.flagType = a.flagType || "contractorsDashboardDiscr"; });
-    crmPipeAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; if (!a.flagType) a.flagType = a.alertType || "crmPipeAppDiscr"; });
-    crmConfAlerts.forEach(a => { a.clientName = debugClientName; a.clientId = clientSheetId; a.masterSheetId; if (!a.flagType) a.flagType = a.alertType || "crmConfAppDiscr"; });
-
-    const allDebugAlerts = [...invAlerts, ...dirAlerts, ...crmPipeAlerts, ...crmConfAlerts];
-    allDebugAlerts.forEach(a => { a.fingerprintHash = buildAlertFingerprint(a); });
-
-    await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
-    const memoryRows = await readAlertMemory(sheets, automationCommanderSheetId);
-    const clientMemory = memoryRows.filter(r => r.clientName === debugClientName);
-
-    const handledStatuses = new Set(["ignored", "task", "superseded", "accepted"]);
-    const handledHashes = new Set(clientMemory.filter(r => handledStatuses.has(r.status)).map(r => r.fingerprintHash).filter(Boolean));
-    const cachedHashes = new Set(clientMemory.filter(r => r.status === "cached").map(r => r.fingerprintHash).filter(Boolean));
-
-    const report = allDebugAlerts.map(a => {
-      const fp = a.fingerprintHash;
-      const memRow = clientMemory.find(r => r.fingerprintHash === fp);
-      const parts = [a.type || "", a.flagType || a.alertType || ""];
-      if (a.data?.accounting) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.accounting)));
-      if (a.data?.confirmed) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.confirmed)));
-      if (a.data?.crmData) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.crmData)));
-      if (a.data?.sheetData) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.sheetData)));
-      if (a.data?.flags) parts.push(JSON.stringify(normaliseArrayForFingerprint(a.data.flags)));
-      const rawFp = parts.join("|");
-      return {
-        type: a.type,
-        flagType: a.flagType || a.alertType,
-        summary: a.summary?.summary || JSON.stringify(a.summary || {}).slice(0, 100),
-        fingerprintHash: fp,
-        amStatus: memRow ? memRow.status : "NOT_IN_AM",
-        wouldBeFiltered: handledHashes.has(fp),
-        rawFingerprint: rawFp.slice(0, 400),
-      };
-    });
-
-    const generatedHashes = new Set(allDebugAlerts.map(a => a.fingerprintHash));
-    const unmatchedMemory = clientMemory
-      .filter(r => r.fingerprintHash && !generatedHashes.has(r.fingerprintHash))
-      .map(r => ({
-        fingerprintHash: r.fingerprintHash,
-        status: r.status,
-        alertType: r.alertType,
-        alertSummary: (r.alertSummary || "").slice(0, 100),
-      }));
-
-    const allMemoryHashes = new Set(memoryRows.map(r => r.fingerprintHash).filter(Boolean));
-    const notInAnyAM = allDebugAlerts
-      .filter(a => !allMemoryHashes.has(a.fingerprintHash))
-      .map(a => a.fingerprintHash);
-    const inOtherClient = allDebugAlerts
-      .filter(a => allMemoryHashes.has(a.fingerprintHash) && !clientMemory.find(r => r.fingerprintHash === a.fingerprintHash))
-      .map(a => {
-        const amRow = memoryRows.find(r => r.fingerprintHash === a.fingerprintHash);
-        return { hash: a.fingerprintHash, flagType: a.flagType, storedClientName: amRow?.clientName, status: amRow?.status };
-      });
-
-    console.log(`  🔬 debug_compare_triage: ${allDebugAlerts.length} generated, ${clientMemory.length} in AM, ${unmatchedMemory.length} unmatched AM entries`);
-
-    return res.status(200).json({
-      success: true,
-      clientName: debugClientName,
-      summary: {
-        generated: allDebugAlerts.length,
-        inv: invAlerts.length,
-        dir: dirAlerts.length,
-        crmPipe: crmPipeAlerts.length,
-        crmConf: crmConfAlerts.length,
-        alertMemoryTotal: clientMemory.length,
-        wouldBeFiltered: report.filter(r => r.wouldBeFiltered).length,
-        wouldPassThrough: report.filter(r => !r.wouldBeFiltered).length,
-        notInAlertMemory: report.filter(r => r.amStatus === "NOT_IN_AM").length,
-        unmatchedAlertMemoryEntries: unmatchedMemory.length,
-        notInAnyAlertMemory: notInAnyAM.length,
-        foundUnderDifferentClient: inOtherClient.length,
-      },
-      generatedAlerts: report,
-      unmatchedAlertMemoryEntries: unmatchedMemory,
-      notInAnyAlertMemory: notInAnyAM,
-      foundUnderDifferentClient: inOtherClient,
-    });
-  } catch (err) {
-    console.error("❌ debug_compare_triage error:", err);
-    return res.status(500).json({ success: false, error: err.message });
   }
 }
 

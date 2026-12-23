@@ -58,7 +58,6 @@ export {
   readInvCompAlerts,
   readDirCompAlerts,
   readCRMCompAlerts,
-  handleDebugCompareTriage,
   handleDebugTriageState,
   handleCleanupAlertMemory,
   handleRehashAlertMemory,

@@ -99,7 +99,7 @@ import {
   handleGetProactiveAlerts
 } from "../../services/alertState";
 import {
-  handleDebugCompareTriage, handleDebugTriageState, handleCleanupAlertMemory,
+  handleDebugTriageState, handleCleanupAlertMemory,
   handleRehashAlertMemory, handleGetPrecomputed, handleStorePrecomputed,
   handleRunFlagSweep, handleBuildCachedAlertOptions, handleAnalyzeAlert,
   handleAcceptOption, handleDeleteJob, handleMapUnmappedCrmValue, handleAnalyzeNoActionFlag,
@@ -2323,11 +2323,6 @@ export default async function handler(req, res) {
     } else if (action === "get_active_agent_run") {
       return await handleGetActiveAgentRun(req, res);
 
-    } else if (action === "debug_compare_triage") {
-      if (!sessionUser || !sessionUser.isAdmin) {
-        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
-      }
-      return await handleDebugCompareTriage(req, res, sheets);
     } else if (action === "debug_triage_state") {
       if (!sessionUser || !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });

@@ -28,10 +28,15 @@ import {
 } from "../../utils/retainerPlacementPromptHelpers";
 import {
   addDaysToYmd,
+  diffDaysBetweenYmd,
   formatInvoiceDateDdMmmYy,
   parseInvoiceDateToYmd,
   normalizeInvRefKey,
 } from "../../utils/portalInvoicesHelpers";
+import {
+  formatPaymentDateSourceLongLabel,
+  formatPaymentDateSourceShortLabel,
+} from "../../utils/invoicePaymentDateEngine";
 import {
   buildInvoiceNoteKey,
   buildInvoiceNoteLabel,
@@ -101,6 +106,7 @@ export default function PortalInvoiceDetailModal({
   currencySymbol = "£",
   thousandsSeparator = ",",
   hasAccountingIntegration = false,
+  expectedPaymentDateMode = "predicted",
   isReadOnly = false,
   canAssign = false,
   isSysAdmin = false,
@@ -136,6 +142,9 @@ export default function PortalInvoiceDetailModal({
   const [periodRevInput, setPeriodRevInput] = useState("");
   const [editJobId, setEditJobId] = useState("");
   const [editDays, setEditDays] = useState("30");
+  const [editTimingMode, setEditTimingMode] = useState("custom"); // "predicted" | "terms" | "custom"
+  const [editOverrideDate, setEditOverrideDate] = useState("");
+  const [editOverrideNote, setEditOverrideNote] = useState("");
   const [editSendDate, setEditSendDate] = useState("");
   const [editAmount, setEditAmount] = useState("");
   const [editRef, setEditRef] = useState("");
@@ -235,7 +244,8 @@ export default function PortalInvoiceDetailModal({
   }, [isOpen, invoice?.id, canFlexFitDesktop]);
 
   const isDaysDirty = Boolean(
-    isEditingDaysToPay && String(editDays ?? "") !== editDaysBaselineRef.current
+    isEditingDaysToPay &&
+      JSON.stringify({ editTimingMode, editOverrideDate, editOverrideNote, editDays }) !== editDaysBaselineRef.current
   );
   const isSlotDirty = Boolean(
     isEditingSlot &&
@@ -391,83 +401,109 @@ export default function PortalInvoiceDetailModal({
 
   const handleStartEditDaysToPay = useCallback(() => {
     if (!invoice || isReadOnly) return;
-    const primaryAtt = invoice.attachedJobs?.[0];
-    if (!primaryAtt) return;
-    const balanceSlot = primaryAtt.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
-    const primarySlot = balanceSlot || primaryAtt.slots?.[0];
-    const nextDays = String(primarySlot?.days ?? invoice.termsDays ?? invoice.daysToPay ?? 30);
+    const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
+    const hasPred = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);
+    const nextMode = invoice.hasActiveOverride
+      ? "custom"
+      : invoice.paymentDateSource === "predicted" && hasPred
+        ? "predicted"
+        : invoice.paymentDateSource === "terms"
+          ? "terms"
+          : "custom";
+    const initialDate =
+      invoice.overridePaymentDate ||
+      invoice.paymentDate ||
+      invoice.predictedPaymentDate ||
+      invoice.termsDueDate ||
+      invoice.accountingDueDate ||
+      "";
+    const nextDate = parseInvoiceDateToYmd(initialDate);
+    const nextDays = String(
+      sendYmd && nextDate
+        ? Math.max(0, diffDaysBetweenYmd(sendYmd, nextDate) ?? invoice.daysToPay ?? 30)
+        : (invoice.termsDaysToPay ?? invoice.daysToPay ?? 30)
+    );
+    const nextNote = String(invoice.overrideNote || "");
+    setEditTimingMode(nextMode);
+    setEditOverrideDate(nextDate);
+    setEditOverrideNote(nextNote);
     setEditDays(nextDays);
-    editDaysBaselineRef.current = nextDays;
+    editDaysBaselineRef.current = JSON.stringify({
+      editTimingMode: nextMode,
+      editOverrideDate: nextDate,
+      editOverrideNote: nextNote,
+      editDays: nextDays,
+    });
     setIsEditingSlot(false);
     setIsEditingDaysToPay(true);
     setActionError("");
     setActionSuccess("");
   }, [isReadOnly, invoice]);
 
-  const handleSaveDaysToPay = async () => {
-    const attached = invoice?.attachedJobs || [];
-    if (attached.length === 0) {
-      setActionError("Unable to locate an attached job to save days to pay.");
-      return;
+  const handleSaveDaysToPay = async ({ forceReset = false } = {}) => {
+    if (!invoice) return;
+    const hasPred = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);
+    const defaultAutoMode = expectedPaymentDateMode !== "terms" && hasPred ? "predicted" : "terms";
+    const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
+
+    // Selecting the client's default basis resets any custom override back to automatic mode
+    let apiMode = "override";
+    let targetDateYmd = "";
+    let targetNote = "";
+
+    if (forceReset || editTimingMode === defaultAutoMode) {
+      apiMode = "reset";
+    } else if (editTimingMode === "predicted" && hasPred) {
+      targetDateYmd = parseInvoiceDateToYmd(invoice.predictedPaymentDate);
+      targetNote = "";
+    } else if (editTimingMode === "terms") {
+      targetDateYmd = parseInvoiceDateToYmd(invoice.termsDueDate || invoice.accountingDueDate);
+      targetNote = "";
+    } else {
+      targetDateYmd = parseInvoiceDateToYmd(editOverrideDate);
+      if (!targetDateYmd && sendYmd) {
+        const parsedDays = parseInt(String(editDays).trim(), 10);
+        if (Number.isFinite(parsedDays) && parsedDays >= 0 && parsedDays <= 3650) {
+          targetDateYmd = addDaysToYmd(sendYmd, parsedDays);
+        }
+      }
+      targetNote = String(editOverrideNote || "").trim().slice(0, 240);
     }
 
-    const parsedDaysNum = parseInt(String(editDays).trim(), 10);
-    const cleanDaysStr =
-      Number.isFinite(parsedDaysNum) && parsedDaysNum >= 0 && parsedDaysNum <= 3650
-        ? String(parsedDaysNum)
-        : "30";
-
-    // Group target slot indices per jobId so multi-job split invoices save once per job
-    const slotsByJobId = new Map();
-    for (const attJob of attached) {
-      const rawJob = jobsById?.[attJob.jobId];
-      if (!rawJob) continue;
-      if (!slotsByJobId.has(attJob.jobId)) {
-        slotsByJobId.set(attJob.jobId, { rawJob, indices: new Set() });
-      }
-      const entry = slotsByJobId.get(attJob.jobId);
-      const balanceSlot = attJob.slots?.find((s) => String(s.status || "").toLowerCase().includes("balance"));
-      const targetSlot = balanceSlot || attJob.slots?.[0];
-      if (targetSlot && Number.isInteger(targetSlot.slotIndex)) {
-        entry.indices.add(targetSlot.slotIndex);
-      }
-    }
-
-    if (slotsByJobId.size === 0) {
-      setActionError("Unable to locate the attached job to save changes.");
+    if (apiMode === "override" && !targetDateYmd) {
+      setActionError("Please select a valid expected payment date.");
       return;
     }
 
     setActionBusy(true);
     setActionError("");
     try {
-      for (const { rawJob, indices } of slotsByJobId.values()) {
-        if (indices.size === 0) continue;
-        const updatedInvoices = (rawJob.invoices || []).map((slot, idx) =>
-          indices.has(idx) ? { ...slot, days: cleanDaysStr } : slot
-        );
-        const res = await fetch("/api/portal/save-job", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            clientId,
-            clientName,
-            job: {
-              ...rawJob,
-              invoices: updatedInvoices,
-            },
-          }),
-        });
-        const resData = await res.json().catch(() => ({}));
-        if (!res.ok || !resData?.success) {
-          throw new Error(resData?.error || "Failed to update days to pay.");
-        }
+      const res = await fetch("/api/portal/invoice-payment-date", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientName,
+          accountingInvoiceId: invoice.accountingInvoiceId || null,
+          invoiceUuid: invoice.primaryInvoiceUuid || invoice.attachedJobs?.[0]?.slots?.[0]?.invoiceUuid || null,
+          invoiceNo: invoice.invoiceNo || invoice.rawAccountingInvoiceNo || "",
+          mode: apiMode,
+          ...(apiMode === "override" ? { overridePaymentDate: targetDateYmd, overrideNote: targetNote } : {}),
+        }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to update expected payment date.");
       }
       setIsEditingDaysToPay(false);
-      setActionSuccess("Days to pay updated.");
+      setActionSuccess(
+        apiMode === "reset"
+          ? "Expected payment date reset to automatic."
+          : "Expected payment date updated."
+      );
       await onMutated?.();
     } catch (err) {
-      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update days to pay."));
+      setActionError(sanitizeSpreadsheetTerms(err?.message || "Failed to update expected payment date."));
     } finally {
       setActionBusy(false);
     }
@@ -1048,12 +1084,7 @@ export default function PortalInvoiceDetailModal({
     hasAccountingIntegration && !invoice.isPlaceholder && invoice.hasAccountingMatch
   );
   const hasAttachedJobs = Array.isArray(invoice.attachedJobs) && invoice.attachedJobs.length > 0;
-  const canEditDaysToPay = Boolean(!isReadOnly && hasAttachedJobs && invoice.status !== "Paid");
-  const parsedEditDays = parseInt(String(editDays || "").trim(), 10);
-  const daysEditPreviewPaymentDate =
-    invoice.sendDate && Number.isFinite(parsedEditDays) && parsedEditDays >= 0 && parsedEditDays <= 3650
-      ? addDaysToYmd(invoice.sendDate, parsedEditDays)
-      : "";
+  const canEditDaysToPay = Boolean(!isReadOnly && !invoice.isCreditNote && invoice.status !== "Paid");
   const liveEditPreviewPaymentDate = editSendDate && !Number.isNaN(parseInt(editDays, 10))
     ? addDaysToYmd(parseInvoiceDateToYmd(editSendDate), parseInt(editDays, 10))
     : "";
@@ -1472,20 +1503,60 @@ export default function PortalInvoiceDetailModal({
               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                 {invoice.paymentDateKind === "actual" ? "Paid date" : "Expected payment date"}
               </div>
-              <div
-                style={{
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  color:
-                    invoice.paymentDateKind === "actual"
-                      ? "#15803d"
-                      : invoice.isOverdue && (!invoice.accountingDueDate || invoice.paymentDate === invoice.accountingDueDate)
-                        ? "#b91c1c"
-                        : "#0f172a",
-                }}
-              >
-                {formatInvoiceDateDdMmmYy(invoice.paymentDate)}
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <span
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color:
+                      invoice.paymentDateKind === "actual"
+                        ? "#15803d"
+                        : invoice.hasLapsedOverride
+                          ? "#b45309"
+                          : invoice.hasActiveOverride
+                            ? "#0047AB"
+                            : invoice.isOverdue && (!invoice.accountingDueDate || invoice.paymentDate === invoice.accountingDueDate)
+                              ? "#b91c1c"
+                              : "#0f172a",
+                  }}
+                >
+                  {formatInvoiceDateDdMmmYy(invoice.paymentDate)}
+                </span>
+                {invoice.paymentDateKind !== "actual" && formatPaymentDateSourceShortLabel(invoice.paymentDateSource) && (
+                  <span
+                    title={formatPaymentDateSourceLongLabel(invoice.paymentDateSource)}
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: "8px",
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      background: invoice.hasLapsedOverride
+                        ? "#fef3c7"
+                        : invoice.hasActiveOverride
+                          ? "#eff6ff"
+                          : "#f1f5f9",
+                      color: invoice.hasLapsedOverride
+                        ? "#92400e"
+                        : invoice.hasActiveOverride
+                          ? "#0047AB"
+                          : "#475569",
+                      border: invoice.hasLapsedOverride
+                        ? "1px solid #fcd34d"
+                        : invoice.hasActiveOverride
+                          ? "1px solid #bfdbfe"
+                          : "1px solid #cbd5e1",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {formatPaymentDateSourceShortLabel(invoice.paymentDateSource)}
+                  </span>
+                )}
               </div>
+              {invoice.overrideNote && invoice.hasActiveOverride && (
+                <div style={{ fontSize: "11px", color: "#475569", marginTop: "2px", wordBreak: "break-word" }}>
+                  {invoice.overrideNote}
+                </div>
+              )}
             </div>
             <div>
               <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>Reference</div>
@@ -1503,127 +1574,302 @@ export default function PortalInvoiceDetailModal({
             )}
           </div>
 
-          {/* Focused Days to Pay Edit Box */}
-          {isEditingDaysToPay && (
+          {/* Missed Promised Date Notice */}
+          {invoice.hasLapsedOverride && invoice.overridePaymentDate && !isEditingDaysToPay && (
             <div
               style={{
-                padding: "12px 14px",
-                background: "#f8fbff",
-                border: "1px solid #bfdbfe",
+                padding: "8px 12px",
+                background: "#fffbeb",
+                border: "1px solid #fcd34d",
                 borderRadius: "8px",
+                fontSize: "12px",
+                color: "#92400e",
                 display: "flex",
-                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "space-between",
                 gap: "10px",
+                flexWrap: "wrap",
               }}
             >
-              <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
-                <div style={{ display: "flex", alignItems: "flex-end", gap: "12px", flexWrap: "wrap" }}>
-                  <div>
-                    <label
-                      htmlFor="portal-invoice-edit-days"
-                      style={{ display: "block", fontSize: "11.5px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}
-                    >
-                      Days to pay
-                    </label>
-                    <input
-                      id="portal-invoice-edit-days"
-                      type="number"
-                      min="0"
-                      max="3650"
-                      value={editDays}
-                      onChange={(e) => setEditDays(e.target.value)}
-                      style={{
-                        width: "110px",
-                        padding: "6px 8px",
-                        borderRadius: "6px",
-                        border: "1px solid #93c5fd",
-                        background: "#ffffff",
-                        fontSize: "13px",
-                        fontWeight: 600,
-                        boxSizing: "border-box",
-                      }}
-                    />
-                  </div>
-                  {daysEditPreviewPaymentDate && (
-                    <div style={{ fontSize: "12px", color: "#475569", paddingBottom: "6px" }}>
-                      Expected payment date:{" "}
-                      <strong style={{ color: "#0f172a" }}>
-                        {formatInvoiceDateDdMmmYy(daysEditPreviewPaymentDate)}
-                      </strong>
-                    </div>
-                  )}
-                  {customerPayStat && customerPayStat.sampleCount >= 2 && (
-                    <div style={{ fontSize: "11.5px", color: "#64748b", paddingBottom: "6px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                      <span>
-                        Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
-                      </span>
-                      {String(editDays) !== String(customerPayStat.medianDaysToPay) && (
-                        <button
-                          type="button"
-                          onClick={() => setEditDays(String(customerPayStat.medianDaysToPay))}
-                          style={{
-                            background: "#ffffff",
-                            border: "1px solid #93c5fd",
-                            borderRadius: "4px",
-                            padding: "1px 6px",
-                            fontSize: "10.5px",
-                            fontWeight: 600,
-                            color: "#0047AB",
-                            cursor: "pointer",
-                          }}
-                        >
-                          Use {customerPayStat.medianDaysToPay}d
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={handleSaveDaysToPay}
-                    style={{
-                      padding: "6px 12px",
-                      borderRadius: "6px",
-                      border: "none",
-                      background: "#0047AB",
-                      color: "#ffffff",
-                      fontSize: "12px",
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {actionBusy ? "Saving..." : "Save changes"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => setIsEditingDaysToPay(false)}
-                    style={{
-                      padding: "6px 10px",
-                      borderRadius: "6px",
-                      border: "1px solid #cbd5e1",
-                      background: "#ffffff",
-                      color: "#475569",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-
-              {isAccountingLocked && (
-                <div style={{ fontSize: "11.5px", color: "#475569" }}>
-                  Other invoice details (invoice number, amount, status and send date) are synced from your accounting software.
-                </div>
+              <span>
+                <strong>Missed promised date:</strong> {formatInvoiceDateDdMmmYy(invoice.overridePaymentDate)}
+                {invoice.overrideNote ? ` — ${invoice.overrideNote}` : ""}. Cashflow has rolled to{" "}
+                <strong>{formatInvoiceDateDdMmmYy(invoice.paymentDate)}</strong>.
+              </span>
+              {canEditDaysToPay && (
+                <button
+                  type="button"
+                  onClick={handleStartEditDaysToPay}
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid #f59e0b",
+                    background: "#ffffff",
+                    color: "#92400e",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Set new date
+                </button>
               )}
             </div>
           )}
+
+          {/* Focused Expected Payment Date Editor (3-option progressive disclosure) */}
+          {isEditingDaysToPay && (() => {
+            const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
+            const hasPredOption = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);
+            const defaultAutoMode = expectedPaymentDateMode !== "terms" && hasPredOption ? "predicted" : "terms";
+            const termsDateYmd = parseInvoiceDateToYmd(invoice.termsDueDate || invoice.accountingDueDate);
+            const optionBtnStyle = (active) => ({
+              padding: "8px 10px",
+              borderRadius: "7px",
+              border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
+              background: active ? "#eff6ff" : "#ffffff",
+              color: active ? "#0047AB" : "#334155",
+              fontSize: "12px",
+              fontWeight: active ? 700 : 500,
+              textAlign: "left",
+              cursor: "pointer",
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+              flex: "1 1 150px",
+              minWidth: 0,
+            });
+            return (
+              <div
+                style={{
+                  padding: "12px 14px",
+                  background: "#f8fbff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "8px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px",
+                }}
+              >
+                <div style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                  Expected payment date{invoice.status === "Part-paid" ? " (remaining balance)" : ""}
+                </div>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {hasPredOption && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTimingMode("predicted");
+                        setEditOverrideDate(parseInvoiceDateToYmd(invoice.predictedPaymentDate));
+                        if (sendYmd) {
+                          const d = diffDaysBetweenYmd(sendYmd, parseInvoiceDateToYmd(invoice.predictedPaymentDate));
+                          if (d !== null && d >= 0) setEditDays(String(d));
+                        }
+                      }}
+                      style={optionBtnStyle(editTimingMode === "predicted")}
+                    >
+                      <span>Client average{defaultAutoMode === "predicted" ? " (default)" : ""}</span>
+                      <span style={{ fontSize: "11px", color: editTimingMode === "predicted" ? "#1d4ed8" : "#64748b", fontWeight: 500 }}>
+                        {formatInvoiceDateDdMmmYy(invoice.predictedPaymentDate)} · {invoice.predictedDaysToPay}d ({invoice.customerPaymentSampleCount} paid)
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTimingMode("terms");
+                      if (termsDateYmd) setEditOverrideDate(termsDateYmd);
+                      setEditDays(String(invoice.termsDaysToPay ?? invoice.termsDays ?? 30));
+                    }}
+                    style={optionBtnStyle(editTimingMode === "terms")}
+                  >
+                    <span>Invoice terms{defaultAutoMode === "terms" ? " (default)" : ""}</span>
+                    <span style={{ fontSize: "11px", color: editTimingMode === "terms" ? "#1d4ed8" : "#64748b", fontWeight: 500 }}>
+                      {termsDateYmd ? formatInvoiceDateDdMmmYy(termsDateYmd) : "—"} · {invoice.termsDaysToPay ?? invoice.termsDays ?? 30}d
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditTimingMode("custom")}
+                    style={optionBtnStyle(editTimingMode === "custom")}
+                  >
+                    <span>Custom date</span>
+                    <span style={{ fontSize: "11px", color: editTimingMode === "custom" ? "#1d4ed8" : "#64748b", fontWeight: 500 }}>
+                      Takes priority over predictions
+                    </span>
+                  </button>
+                </div>
+
+                {editTimingMode === "custom" && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", flexWrap: "wrap" }}>
+                      <div>
+                        <label
+                          htmlFor="portal-invoice-edit-override-date"
+                          style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#0f172a", marginBottom: "4px" }}
+                        >
+                          Expected date
+                        </label>
+                        <input
+                          id="portal-invoice-edit-override-date"
+                          type="date"
+                          min={sendYmd || undefined}
+                          value={editOverrideDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditOverrideDate(val);
+                            if (sendYmd && val) {
+                              const diff = diffDaysBetweenYmd(sendYmd, val);
+                              if (diff !== null && diff >= 0) setEditDays(String(diff));
+                            }
+                          }}
+                          style={{
+                            padding: "5px 8px",
+                            borderRadius: "6px",
+                            border: "1px solid #93c5fd",
+                            background: "#ffffff",
+                            fontSize: "12.5px",
+                            fontWeight: 600,
+                            boxSizing: "border-box",
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="portal-invoice-edit-days"
+                          style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#0f172a", marginBottom: "4px" }}
+                        >
+                          Days to pay
+                        </label>
+                        <input
+                          id="portal-invoice-edit-days"
+                          type="number"
+                          min="0"
+                          max="3650"
+                          value={editDays}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setEditDays(raw);
+                            const num = parseInt(String(raw).trim(), 10);
+                            if (sendYmd && Number.isFinite(num) && num >= 0 && num <= 3650) {
+                              setEditOverrideDate(addDaysToYmd(sendYmd, num));
+                            }
+                          }}
+                          style={{
+                            width: "92px",
+                            padding: "5px 8px",
+                            borderRadius: "6px",
+                            border: "1px solid #93c5fd",
+                            background: "#ffffff",
+                            fontSize: "12.5px",
+                            fontWeight: 600,
+                            boxSizing: "border-box",
+                          }}
+                        />
+                      </div>
+                      {customerPayStat && customerPayStat.sampleCount >= 3 && (
+                        <div style={{ fontSize: "11.5px", color: "#64748b", paddingBottom: "5px" }}>
+                          Typical: {customerPayStat.medianDaysToPay}d (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid)
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="portal-invoice-edit-override-note"
+                        style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#0f172a", marginBottom: "4px" }}
+                      >
+                        Note (optional)
+                      </label>
+                      <input
+                        id="portal-invoice-edit-override-note"
+                        type="text"
+                        maxLength={240}
+                        placeholder="e.g. Confirmed for month-end payment run"
+                        value={editOverrideNote}
+                        onChange={(e) => setEditOverrideNote(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "5px 8px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          fontSize: "12.5px",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  <div>
+                    {(invoice.hasActiveOverride || invoice.hasLapsedOverride) && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => handleSaveDaysToPay({ forceReset: true })}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#475569",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Reset to automatic
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => handleSaveDaysToPay()}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "6px",
+                        border: "none",
+                        background: "#0047AB",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {actionBusy ? "Saving..." : "Save changes"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setIsEditingDaysToPay(false)}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#475569",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+
+                {isAccountingLocked && (
+                  <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                    Other invoice details (invoice number, amount, status and send date) are synced from your accounting software.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Unassigned Action Banner (Admin & ClientManager only) */}
           {invoice.isUnassigned && canAssign && (

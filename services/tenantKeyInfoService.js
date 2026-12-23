@@ -30,6 +30,8 @@ import {
   DEFAULT_DIRECT_COST_VAT,
   parseDefaultDirectCostVat,
 } from "../utils/helpers.js";
+import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
+import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/tenantKeyInfoService.js must never run in browser code.");
@@ -971,6 +973,7 @@ export function extractTypedKeyInfoFromGrids({
         createInvoiceRowsRetainers: dca(48, "B") || "Yes",
         stalePushDays: String(parseStalePushDays(automationConfig.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS)),
         autoMatchDrafts: parseAutoMatchDrafts(automationConfig.invoices?.autoMatchDrafts, DEFAULT_AUTO_MATCH_DRAFTS),
+        expectedPaymentDateMode: resolveExpectedPaymentDateMode(automationConfig.invoices || {}),
         discrepancies: {
           missingInvoice: dca(39, "B") || "Include",
           clientMismatch: dca(40, "B") || "Include",
@@ -1447,6 +1450,7 @@ export async function loadTenantKeyInfo(
   enriched.sheet_fy_start_date = resolvedSheetStart;
   enriched.fy_count = resolvedFyCount;
   enriched.extended_fy_meta = resolvedExtendedMeta;
+  enriched.expected_payment_date_mode = resolveExpectedPaymentDateMode(enriched);
   if (!enriched.payroll_tax_tables || typeof enriched.payroll_tax_tables !== "object" || Object.keys(enriched.payroll_tax_tables).length === 0) {
     const { DEFAULT_PAYROLL_TAX_TABLES } = await import("./globalSettingsService.js");
     enriched.payroll_tax_tables = JSON.parse(JSON.stringify(DEFAULT_PAYROLL_TAX_TABLES));
@@ -1489,15 +1493,17 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
   }
   if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const [status, horizonStatus] = await Promise.all([
+  const [status, horizonStatus, timingStatus] = await Promise.all([
     checkPhase9FoundationSchemaStatus({ supabase: sb }),
     checkHorizonSchemaStatus({ supabase: sb }),
+    checkInvoiceTimingSchemaStatus({ supabase: sb }),
   ]);
   const allowedCols = [
     ...(status.tenantKeyInfoExpandedReady
       ? [...LEGACY_TENANT_KEY_INFO_COLUMNS, ...EXPANDED_TENANT_KEY_INFO_COLUMNS]
       : LEGACY_TENANT_KEY_INFO_COLUMNS),
     ...(horizonStatus.tenantKeyInfoHorizonReady ? HORIZON_TENANT_KEY_INFO_COLUMNS : []),
+    ...(timingStatus.tenantKeyInfoModeReady ? ["expected_payment_date_mode"] : []),
   ];
 
   let prevRow = null;
@@ -1569,6 +1575,52 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
       mergedExtra.extended_fy_meta = effectivePayload.extended_fy_meta;
     }
     cleanPayload.key_info_extra = mergedExtra;
+  }
+
+  // Mirror expected_payment_date_mode into automation_config.invoices and key_info_extra
+  if (
+    effectivePayload.expected_payment_date_mode !== undefined ||
+    effectivePayload.expectedPaymentDateMode !== undefined
+  ) {
+    const resolvedMode = resolveExpectedPaymentDateMode(effectivePayload);
+    if (timingStatus.tenantKeyInfoModeReady) {
+      cleanPayload.expected_payment_date_mode = resolvedMode;
+    }
+    if (status.tenantKeyInfoExpandedReady) {
+      const baseAuto =
+        cleanPayload.automation_config && typeof cleanPayload.automation_config === "object"
+          ? { ...cleanPayload.automation_config }
+          : null;
+      const baseExtra =
+        cleanPayload.key_info_extra && typeof cleanPayload.key_info_extra === "object"
+          ? { ...cleanPayload.key_info_extra }
+          : null;
+      if (!baseAuto || !baseExtra) {
+        const { data: exModeRows } = await sb
+          .from("tenant_key_info")
+          .select("automation_config, key_info_extra")
+          .eq("client_id", ctx.clientId)
+          .limit(1);
+        const exRow = exModeRows?.[0] || {};
+        const mergedAuto = baseAuto || (exRow.automation_config && typeof exRow.automation_config === "object" ? { ...exRow.automation_config } : {});
+        const mergedExtra = baseExtra || (exRow.key_info_extra && typeof exRow.key_info_extra === "object" ? { ...exRow.key_info_extra } : {});
+        mergedAuto.invoices = {
+          ...(mergedAuto.invoices && typeof mergedAuto.invoices === "object" ? mergedAuto.invoices : {}),
+          expectedPaymentDateMode: resolvedMode,
+        };
+        mergedExtra.expectedPaymentDateMode = resolvedMode;
+        cleanPayload.automation_config = mergedAuto;
+        cleanPayload.key_info_extra = mergedExtra;
+      } else {
+        baseAuto.invoices = {
+          ...(baseAuto.invoices && typeof baseAuto.invoices === "object" ? baseAuto.invoices : {}),
+          expectedPaymentDateMode: resolvedMode,
+        };
+        baseExtra.expectedPaymentDateMode = resolvedMode;
+        cleanPayload.automation_config = baseAuto;
+        cleanPayload.key_info_extra = baseExtra;
+      }
+    }
   }
 
   cleanPayload.updated_at = new Date().toISOString();

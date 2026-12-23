@@ -3464,6 +3464,31 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         }).catch(e => console.error("PMA log failed:", e));
       })();
       try { waitUntil(bgInvLog); } catch (_) { }
+      if (!deleteSlot && (invoice?.overridePaymentDate || invoice?.resetPaymentOverride) && (req.body.clientId || tenantClient)) {
+        try {
+          const { updateInvoicePaymentTiming } = await import("./invoicePaymentDateService.js");
+          const sbCtxOverride = await resolveSupabaseSheetContext({
+            clientId: req.body.clientId || undefined,
+            spreadsheetId: sheetIdClean,
+            clientName: tenantClient,
+          }).catch(() => null);
+          if (sbCtxOverride?.clientId) {
+            await updateInvoicePaymentTiming({
+              sessionUser: req.user || { email: "PMA user" },
+              clientId: sbCtxOverride.clientId,
+              clientSheetId: sheetIdClean,
+              clientName: tenantClient,
+              invoiceUuid: directInvRes.invoiceUuid || invoiceUuid || null,
+              invoiceNo: invoice?.invoiceNo || "",
+              mode: invoice?.resetPaymentOverride ? "reset" : "override",
+              overridePaymentDate: invoice?.overridePaymentDate || "",
+              overrideNote: invoice?.overrideNote || "",
+            });
+          }
+        } catch (ovErr) {
+          console.warn("Non-fatal invoice payment date override sync warning:", ovErr?.message || ovErr);
+        }
+      }
       return res.status(200).json({
         success: true,
         rowNum: directInvRes.rowNum,

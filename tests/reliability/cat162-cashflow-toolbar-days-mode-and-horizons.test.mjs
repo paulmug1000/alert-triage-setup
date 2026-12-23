@@ -64,8 +64,8 @@ test("Cat162.2: Compact selector labels and styled hover tooltips cover every ca
 
   assert.ok(src.includes('label: "Monthly"'));
   assert.ok(src.includes('label: "Weekly"'));
-  assert.ok(src.includes('label: "Default terms"'));
-  assert.ok(src.includes('label: "Historical terms"'));
+  assert.ok(src.includes('label: "Client history"'));
+  assert.ok(src.includes('label: "Invoice terms"'));
   assert.ok(src.includes("showToolbarTip"));
   assert.ok(src.includes('role="tooltip"'));
   assert.ok(src.includes("const isOverlayActive = Boolean(sandboxOpen || habitOverlayActive);"));

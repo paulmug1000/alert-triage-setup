@@ -11,6 +11,7 @@
 
 import { patchMasterGridsFromTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../../utils/helpers.js";
+import { resolveExpectedPaymentDateMode } from "../../utils/invoicePaymentDateEngine.js";
 
 function cloneGrid2D_(grid) {
   if (!Array.isArray(grid)) return [];
@@ -67,6 +68,7 @@ export function resolvePureAutomatorConfig(
     domain === "expenses" ? expCfg : domain === "crm" ? crmCfg : invCfg;
 
   const stalePushDays = parseStalePushDays(domainCfg?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
+  const expectedPaymentDateMode = resolveExpectedPaymentDateMode(tki);
 
   return {
     repo,
@@ -77,6 +79,7 @@ export function resolvePureAutomatorConfig(
     expCfg,
     crmCfg,
     stalePushDays,
+    expectedPaymentDateMode,
   };
 }
 

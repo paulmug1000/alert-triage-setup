@@ -13,6 +13,11 @@ import {
 } from "./helpers.js";
 import { parseMoney } from "../services/deepDiveHelper.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
+import {
+  lookupCustomerPaymentStatPure,
+  resolveExpectedPaymentDateMode,
+  resolveInvoicePaymentDates,
+} from "./invoicePaymentDateEngine.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FULL_MONTHS = [
@@ -452,7 +457,12 @@ export function assembleUnifiedPortalInvoices({
   todayYmd = getTodayLocalIsoDate(),
   pulseStartYmd = "",
   ignoredInvoices = [],
+  customerPaymentStats = {},
+  expectedPaymentDateMode = "predicted",
+  defaultDaysToPay = 30,
+  stalePushDays = 7,
 } = {}) {
+  const resolvedExpectedMode = resolveExpectedPaymentDateMode({ expectedPaymentDateMode });
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
   const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
   const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
@@ -596,6 +606,14 @@ export function assembleUnifiedPortalInvoices({
           invoiceUuid: inv.invoiceUuid || null,
           accountingInvoiceId: inv.accountingInvoiceId || null,
           description: String(inv.description || "").trim(),
+          termsDueDate: String(inv.termsDueDate || "").trim(),
+          termsDaysToPay: inv.termsDaysToPay ?? null,
+          predictedPaymentDate: String(inv.predictedPaymentDate || "").trim(),
+          predictedDaysToPay: inv.predictedDaysToPay ?? null,
+          overridePaymentDate: String(inv.overridePaymentDate || "").trim(),
+          overrideNote: String(inv.overrideNote || "").trim(),
+          overrideStatus: String(inv.overrideStatus || "").trim(),
+          paymentDateSource: String(inv.paymentDateSource || "").trim(),
         };
 
         if (isPlaceholder) {
@@ -1205,60 +1223,55 @@ export function assembleUnifiedPortalInvoices({
           ? Math.min(100, Math.max(0, round2((paidNetAmount / netAmount) * 100)))
           : 0;
 
-    // Dates & days to pay
+    // Dates & days to pay via unified 3-tier payment timing engine
     const sendDate = acctIssueYmd || slotSendDate || "";
     const isPrePulse = Boolean(cleanPulseStart && sendDate && sendDate < cleanPulseStart);
-    const effectiveTermsDays = (() => {
-      if (hasBalanceTranche && balanceDays !== null) return balanceDays;
-      if (slotDays !== null && slotDays !== undefined) return slotDays;
-      if (sendDate && acctDueYmd) {
-        const diff = diffDaysBetweenYmd(sendDate, acctDueYmd);
-        if (diff !== null && diff >= 0 && diff <= 365) return diff;
-      }
-      return 30;
-    })();
+    const allSlotsForTiming = attachedJobs.flatMap((aj) => aj.slots || []);
+    const balanceSlotForTiming = allSlotsForTiming.find((s) => String(s.status || "").toLowerCase().includes("balance"));
+    const timingSlot = balanceSlotForTiming || allSlotsForTiming[0] || null;
+    const customerNameForTiming =
+      String(matchedAcct?.contactName || "").trim() ||
+      attachedJobs[0]?.client ||
+      "";
+    const customerStat = lookupCustomerPaymentStatPure(customerPaymentStats, customerNameForTiming);
 
-    let daysToPay = effectiveTermsDays;
-    let paymentDate = "";
-    let paymentDateKind = "";
+    const effOvDate = String(timingSlot?.overridePaymentDate || matchedAcct?.overridePaymentDate || "").trim();
+    const effOvNote = String(timingSlot?.overrideNote || matchedAcct?.overrideNote || "").trim();
+    const effOvStatus = String(timingSlot?.overrideStatus || matchedAcct?.overrideStatus || "").trim();
 
-    if (status === "Paid") {
-      if (acctPaidYmd) {
-        paymentDate = acctPaidYmd;
-        paymentDateKind = "actual";
-        const actualDays = sendDate ? diffDaysBetweenYmd(sendDate, acctPaidYmd) : null;
-        if (actualDays !== null && actualDays >= 0) {
-          daysToPay = actualDays;
-        }
-      } else if (sendDate) {
-        paymentDate = addDaysToYmd(sendDate, effectiveTermsDays);
-        paymentDateKind = "actual";
-      }
-    } else {
-      // Unpaid (None / Draft / Sent / Part-paid): expected payment date
-      if (attachedJobs.length > 0 && sendDate) {
-        paymentDate = addDaysToYmd(sendDate, effectiveTermsDays);
-        paymentDateKind = "due";
-      } else if (acctDueYmd) {
-        paymentDate = acctDueYmd;
-        paymentDateKind = "due";
-      } else if (sendDate) {
-        paymentDate = addDaysToYmd(sendDate, effectiveTermsDays);
-        paymentDateKind = "due";
-      }
-    }
+    const timing = resolveInvoicePaymentDates({
+      status,
+      isCreditNote,
+      sendDateYmd: sendDate,
+      termsDueDateYmd: timingSlot?.termsDueDate || "",
+      termsDays:
+        timingSlot?.termsDaysToPay !== null && timingSlot?.termsDaysToPay !== undefined
+          ? timingSlot.termsDaysToPay
+          : null,
+      acctDueDateYmd: acctDueYmd,
+      acctPaidDateYmd: acctPaidYmd,
+      defaultDaysToPay,
+      expectedPaymentDateMode: resolvedExpectedMode,
+      customerStat,
+      overridePaymentDateYmd: effOvDate,
+      overrideNote: effOvNote,
+      overrideStatus: effOvStatus,
+      todayYmd: cleanToday,
+      stalePushDays,
+      rollPastDueToFuture: false,
+      existingDaysToPay: hasBalanceTranche && balanceDays !== null ? balanceDays : slotDays,
+      storedPredictedDateYmd: timingSlot?.predictedPaymentDate || "",
+      storedPredictedDaysToPay: timingSlot?.predictedDaysToPay ?? null,
+      storedPaymentDateSource: timingSlot?.paymentDateSource || "",
+      hasAttachedJobSlot: attachedJobs.length > 0,
+    });
 
-    // Overdue calculations (use original accounting due date when available; fall back to expected payment date)
-    const overdueDueDate = acctDueYmd || paymentDate;
-    let isOverdue = false;
-    let overdueDays = 0;
-    if (!isCreditNote && (status === "Sent" || status === "Part-paid") && overdueDueDate && overdueDueDate < cleanToday) {
-      const diff = diffDaysBetweenYmd(overdueDueDate, cleanToday);
-      if (diff !== null && diff > 0) {
-        isOverdue = true;
-        overdueDays = diff;
-      }
-    }
+    const effectiveTermsDays = timing.termsDaysToPay;
+    const daysToPay = timing.effectiveDaysToPay;
+    const paymentDate = timing.effectivePaymentDateYmd;
+    const paymentDateKind = timing.paymentDateKind;
+    const isOverdue = timing.isOverdue;
+    const overdueDays = timing.overdueDays;
 
     let isOverdueToSend = false;
     let overdueToSendDays = 0;
@@ -1300,6 +1313,9 @@ export function assembleUnifiedPortalInvoices({
       ...attachedJobs.map((aj) => `${aj.client} ${aj.jobName} ${aj.dateRangeLabel || ""} ${aj.projectCode} ${aj.monthLabel}`),
       isUnassigned ? (isPrePulse ? "pre-pulse" : "unassigned") : (isPrePulse ? "pre-pulse" : ""),
       isCreditNote ? "credit note" : "",
+      timing.hasActiveOverride ? "custom" : "",
+      timing.hasLapsedOverride ? "missed" : "",
+      timing.overrideNote || "",
       status,
       currencyCode,
       String(netAmount),
@@ -1355,7 +1371,21 @@ export function assembleUnifiedPortalInvoices({
       termsDays: effectiveTermsDays,
       paymentDate,
       paymentDateKind,
-      accountingDueDate: acctDueYmd,
+      paymentDateSource: timing.paymentDateSource,
+      termsDueDate: timing.termsDueDateYmd,
+      termsDaysToPay: timing.termsDaysToPay,
+      predictedPaymentDate: timing.predictedPaymentDateYmd,
+      predictedDaysToPay: timing.predictedDaysToPay,
+      p75PaymentDate: timing.p75PaymentDateYmd,
+      customerPaymentSampleCount: timing.customerSampleCount,
+      customerMedianDaysToPay: timing.customerMedianDaysToPay,
+      customerMedianSlippageDays: timing.customerMedianSlippageDays,
+      overridePaymentDate: timing.overridePaymentDateYmd,
+      overrideNote: timing.overrideNote,
+      overrideStatus: timing.overrideStatus,
+      hasActiveOverride: timing.hasActiveOverride,
+      hasLapsedOverride: timing.hasLapsedOverride,
+      accountingDueDate: acctDueYmd || timing.termsDueDateYmd,
       accountingFullyPaidDate: acctPaidYmd,
       isOverdue,
       overdueDays,

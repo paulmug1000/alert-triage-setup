@@ -106,6 +106,17 @@ import {
   parseStalePushDays,
   resolveFixedRetainerPeriodTargetRevenue,
 } from "../../utils/helpers.js";
+import {
+  extractAccountingInvoiceOverrideMeta,
+  extractJobInvoiceTimingMeta,
+  getFallbackAccountingOverridesMap,
+} from "../invoiceTimingSchemaStatus.js";
+import {
+  computePredictedInvoiceTiming,
+  normalizePaymentDateYmd,
+  resolveExpectedPaymentDateMode,
+  resolveInvoicePaymentDates,
+} from "../../utils/invoicePaymentDateEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/pureInvoiceAutomatorService.js is server-only.");
@@ -1124,17 +1135,26 @@ export function auditInvoiceGapsOnRepo(
   const retainerDay = !Number.isNaN(rawRetDay) && rawRetDay > 0 ? rawRetDay : 28;
   const rawDefDays = parseInt(dca.getCell("B52"), 10);
   const defaultDays = !Number.isNaN(rawDefDays) && rawDefDays >= 0 ? rawDefDays : 30;
-  const useHistDays = Boolean(
-    useHistoricalCustomerDaysOnPlaceholders === true ||
-      repo?.keyInfoExtra?.useHistoricalCustomerDaysOnPlaceholders === true ||
-      repo?.tenantKeyInfo?.key_info_extra?.useHistoricalCustomerDaysOnPlaceholders === true
-  );
+  const resolvedMode =
+    useHistoricalCustomerDaysOnPlaceholders === true
+      ? "predicted"
+      : resolveExpectedPaymentDateMode(
+          repo?.keyInfoExtra && Object.keys(repo.keyInfoExtra).length > 0
+            ? repo.keyInfoExtra
+            : repo?.tenantKeyInfo || repo
+        );
+  const useHistDays = resolvedMode === "predicted";
   const statsMap = customerPaymentStats || repo?.customerPaymentStats || null;
   const resolvePlaceholderDaysForJob_ = (targetJob) => {
     if (!useHistDays || !statsMap || !targetJob) return defaultDays;
     const stat = lookupCustomerPaymentStat(statsMap, targetJob.customer_name);
-    if (stat && Number(stat.sampleCount) >= 3 && Number.isFinite(Number(stat.medianDaysToPay))) {
-      return Math.max(0, Math.min(365, Math.round(Number(stat.medianDaysToPay))));
+    const pred = computePredictedInvoiceTiming({
+      termsDays: defaultDays,
+      customerStat: stat,
+      isCreditNote: false,
+    });
+    if (pred.hasPrediction && Number.isFinite(pred.predictedDaysToPay)) {
+      return Math.max(0, Math.min(365, Math.round(pred.predictedDaysToPay)));
     }
     return defaultDays;
   };
@@ -1886,9 +1906,43 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
   const overdueStatuses = ["sent", "draft", "part-paid (balance)"];
 
   const todayMid = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const todayYmd = `${todayMid.getFullYear()}-${String(todayMid.getMonth() + 1).padStart(2, "0")}-${String(todayMid.getDate()).padStart(2, "0")}`;
   const targetDateObj = new Date(todayMid);
   if (effectivePushDays > 0) targetDateObj.setDate(todayMid.getDate() + effectivePushDays);
   const tsStr = formatNoteTsLocal_(nowDate);
+  const expectedMode = resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {});
+  const statsMap = repo?.customerPaymentStats || null;
+  const fallbackAcctOverrides = getFallbackAccountingOverridesMap(repo?.tenantKeyInfo);
+  const acctInvById = new Map();
+  for (const r of repo?.masterBundle?.accountingInvoices || []) {
+    if (r?.id) acctInvById.set(r.id, r);
+  }
+
+  const applyTimingMetaToInv_ = (inv, resolved, extraSetBy = "", extraSetAt = null) => {
+    inv.terms_due_date = resolved.termsDueDateYmd;
+    inv.terms_days_to_pay = resolved.termsDaysToPay;
+    inv.predicted_payment_date = resolved.predictedPaymentDateYmd;
+    inv.predicted_days_to_pay = resolved.predictedDaysToPay;
+    inv.override_payment_date = resolved.overridePaymentDateYmd;
+    inv.override_note = resolved.overrideNote;
+    inv.override_status = resolved.overrideStatus;
+    if (extraSetBy) inv.override_set_by = extraSetBy;
+    if (extraSetAt) inv.override_set_at = extraSetAt;
+    inv.payment_date_source = resolved.paymentDateSource;
+    if (!inv.field_notes || typeof inv.field_notes !== "object") inv.field_notes = {};
+    inv.field_notes._paymentTiming = {
+      termsDueDate: resolved.termsDueDateYmd,
+      termsDaysToPay: resolved.termsDaysToPay,
+      predictedPaymentDate: resolved.predictedPaymentDateYmd,
+      predictedDaysToPay: resolved.predictedDaysToPay,
+      overridePaymentDate: resolved.overridePaymentDateYmd,
+      overrideNote: resolved.overrideNote,
+      overrideStatus: resolved.overrideStatus,
+      overrideSetBy: inv.override_set_by || extraSetBy || "",
+      overrideSetAt: inv.override_set_at || extraSetAt || null,
+      paymentDateSource: resolved.paymentDateSource,
+    };
+  };
 
   for (const job of repo.confirmedJobs) {
     const invs = repo.getInvoicesForJob(job.id);
@@ -1901,10 +1955,88 @@ export function updateOverdueInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
       const sendDate = parseDateAny_(inv.send_date);
       if (!sendDate) continue;
       const sendMid = new Date(sendDate.getFullYear(), sendDate.getMonth(), sendDate.getDate());
+      const sendYmd = `${sendMid.getFullYear()}-${String(sendMid.getMonth() + 1).padStart(2, "0")}-${String(sendMid.getDate()).padStart(2, "0")}`;
+
+      const linkedAcct = inv.accounting_invoice_id ? acctInvById.get(inv.accounting_invoice_id) || null : null;
+      const existingMeta = extractJobInvoiceTimingMeta(inv);
+      const acctOv = linkedAcct ? extractAccountingInvoiceOverrideMeta(linkedAcct, fallbackAcctOverrides) : null;
+      const effOvDate = existingMeta.overridePaymentDate || acctOv?.overridePaymentDate || "";
+      const effOvNote = existingMeta.overrideNote || acctOv?.overrideNote || "";
+      const effOvStatus = existingMeta.overrideStatus || acctOv?.overrideStatus || "";
+      const effOvSetBy = existingMeta.overrideSetBy || acctOv?.overrideSetBy || "";
+      const effOvSetAt = existingMeta.overrideSetAt || acctOv?.overrideSetAt || null;
 
       let curDays = parseInt(inv.days_to_pay, 10);
       const isBlankDays =
         inv.days_to_pay === "" || inv.days_to_pay === null || inv.days_to_pay === undefined || Number.isNaN(curDays);
+
+      // If an invoice carries explicit timing intelligence or client history, resolve through the 3-tier engine
+      const hasTimingAwareness = Boolean(
+        effOvDate ||
+          existingMeta.termsDueDate ||
+          existingMeta.predictedPaymentDate ||
+          linkedAcct?.due_date ||
+          (expectedMode === "predicted" && statsMap && lookupCustomerPaymentStat(statsMap, linkedAcct?.contact_name || job.customer_name))
+      );
+
+      if (hasTimingAwareness) {
+        const resolved = resolveInvoicePaymentDates({
+          status: statusRaw,
+          isCreditNote: false,
+          sendDateYmd: normalizePaymentDateYmd(linkedAcct?.issue_date || sendYmd),
+          termsDueDateYmd: existingMeta.termsDueDate,
+          termsDays: existingMeta.termsDaysToPay,
+          acctDueDateYmd: linkedAcct?.due_date || "",
+          defaultDaysToPay: defaultDays,
+          expectedPaymentDateMode: expectedMode,
+          customerStat: statsMap ? lookupCustomerPaymentStat(statsMap, linkedAcct?.contact_name || job.customer_name) : null,
+          overridePaymentDateYmd: effOvDate,
+          overrideNote: effOvNote,
+          overrideStatus: effOvStatus,
+          todayYmd,
+          stalePushDays: effectivePushDays,
+          rollPastDueToFuture: effectivePushDays > 0,
+          existingDaysToPay: isBlankDays ? null : curDays,
+        });
+
+        const nextDays = resolved.effectiveDaysToPay;
+        const metaChanged =
+          existingMeta.termsDueDate !== resolved.termsDueDateYmd ||
+          existingMeta.predictedPaymentDate !== resolved.predictedPaymentDateYmd ||
+          existingMeta.overrideStatus !== resolved.overrideStatus ||
+          existingMeta.paymentDateSource !== resolved.paymentDateSource;
+
+        if (isBlankDays || nextDays !== curDays || metaChanged) {
+          const prevVal = isBlankDays ? "Blank" : curDays;
+          const prevOvStatus = existingMeta.overrideStatus;
+          inv.days_to_pay = nextDays;
+          if (isBlankDays || nextDays !== curDays) {
+            clearInvoiceDaysToPayFormulas_(inv);
+          }
+          applyTimingMetaToInv_(inv, resolved, effOvSetBy, effOvSetAt);
+          if (resolved.hasLapsedOverride && prevOvStatus !== "lapsed") {
+            appendInvFieldNote_(
+              inv,
+              "days_to_pay",
+              `[${tsStr}] Missed promised payment date (${resolved.overridePaymentDateYmd}); cashflow rolled to ${resolved.effectivePaymentDateYmd}`
+            );
+            logs.push(`[Confirmed] Missed promised date (${ref || "Manual"}): ${job.customer_name} | ${job.job_name} - promised ${resolved.overridePaymentDateYmd}, rolled days_to_pay ${prevVal} -> ${nextDays}`);
+          } else if (isBlankDays || nextDays !== curDays) {
+            appendInvFieldNote_(
+              inv,
+              "days_to_pay",
+              `[${tsStr}] Expected payment date (${resolved.paymentDateSource}): days to pay ${prevVal} -> ${nextDays}`
+            );
+            logs.push(`[Confirmed] Updated Days (${ref || "Manual"}): ${job.customer_name} | ${job.job_name} - ${prevVal} -> ${nextDays} (${resolved.paymentDateSource})`);
+          }
+          repo.syncInvoiceRawCells(inv);
+          repo.upsertInvoice(inv);
+          repo.markJobTabDirty("Confirmed");
+          updatedCount++;
+        }
+        continue;
+      }
+
       const daysToApply =
         statusLower === "part-paid (balance)" && effectivePushDays > 0
           ? Math.max(0, Math.round((targetDateObj.getTime() - sendMid.getTime()) / 86400000))
@@ -2158,25 +2290,42 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         const remNet = Math.max(0, round2_(targetNetTotal - allocatedNet));
         if (remNet > 0.01) {
           const existingBalInv = jobLocs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv;
+          const prevBalMeta = extractJobInvoiceTimingMeta(existingBalInv || baseInv);
+          const sendYmdStr = normalizePaymentDateYmd(sendDate);
+          const nowYmdStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+          const resolvedBal = resolveInvoicePaymentDates({
+            status: "Part-paid (balance)",
+            isCreditNote: false,
+            sendDateYmd: sendYmdStr,
+            termsDueDateYmd: prevBalMeta.termsDueDate,
+            termsDays: prevBalMeta.termsDaysToPay,
+            acctDueDateYmd: summary.dueDate ? normalizePaymentDateYmd(summary.dueDate) : "",
+            defaultDaysToPay: fallbackBaseDays,
+            expectedPaymentDateMode: resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {}),
+            customerStat: repo?.customerPaymentStats ? lookupCustomerPaymentStat(repo.customerPaymentStats, targetJob.customer_name) : null,
+            overridePaymentDateYmd: prevBalMeta.overridePaymentDate,
+            overrideNote: prevBalMeta.overrideNote,
+            overrideStatus: prevBalMeta.overrideStatus,
+            todayYmd: nowYmdStr,
+            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+            rollPastDueToFuture: true,
+            existingDaysToPay: existingBalInv?.days_to_pay ?? null,
+          });
           const rawBalDays = existingBalInv ? parseInt(existingBalInv.days_to_pay, 10) : NaN;
-          let computedBalDate = summary.dueDate;
-          if (computedBalDate && computedBalDate.getTime() <= nowDate.getTime()) {
-            computedBalDate =
-              nowDate.getDate() > 15
-                ? new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 5)
-                : new Date(nowDate.getFullYear(), nowDate.getMonth(), 5);
-          }
           const balDays =
-            !Number.isNaN(rawBalDays) && rawBalDays >= 0
-              ? rawBalDays
-              : computedBalDate
-                ? Math.max(0, calculateDaysBetween_(sendDate, computedBalDate))
-                : fallbackBaseDays;
+            prevBalMeta.overridePaymentDate || summary.dueDate || prevBalMeta.termsDueDate
+              ? resolvedBal.effectiveDaysToPay
+              : !Number.isNaN(rawBalDays) && rawBalDays >= 0
+                ? rawBalDays
+                : resolvedBal.effectiveDaysToPay;
           targetChunks.push({
             amount: remNet,
             of_which_recharged: origRech > 0 ? Math.max(0, round2_(origRech - allocatedRech)) : 0,
             status: "Part-paid (balance)",
             days_to_pay: balDays,
+            timingMeta: resolvedBal,
+            overrideSetBy: prevBalMeta.overrideSetBy || "",
+            overrideSetAt: prevBalMeta.overrideSetAt || null,
           });
         }
 
@@ -2217,6 +2366,30 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           targetInv.status = chunk.status;
           targetInv.days_to_pay = chunk.days_to_pay;
           clearInvoiceDaysToPayFormulas_(targetInv);
+          if (chunk.timingMeta) {
+            const tm = chunk.timingMeta;
+            targetInv.terms_due_date = tm.termsDueDateYmd;
+            targetInv.terms_days_to_pay = tm.termsDaysToPay;
+            targetInv.predicted_payment_date = tm.predictedPaymentDateYmd;
+            targetInv.predicted_days_to_pay = tm.predictedDaysToPay;
+            targetInv.override_payment_date = tm.overridePaymentDateYmd;
+            targetInv.override_note = tm.overrideNote;
+            targetInv.override_status = tm.overrideStatus;
+            targetInv.payment_date_source = tm.paymentDateSource;
+            if (!targetInv.field_notes || typeof targetInv.field_notes !== "object") targetInv.field_notes = {};
+            targetInv.field_notes._paymentTiming = {
+              termsDueDate: tm.termsDueDateYmd,
+              termsDaysToPay: tm.termsDaysToPay,
+              predictedPaymentDate: tm.predictedPaymentDateYmd,
+              predictedDaysToPay: tm.predictedDaysToPay,
+              overridePaymentDate: tm.overridePaymentDateYmd,
+              overrideNote: tm.overrideNote,
+              overrideStatus: tm.overrideStatus,
+              overrideSetBy: chunk.overrideSetBy || "",
+              overrideSetAt: chunk.overrideSetAt || null,
+              paymentDateSource: tm.paymentDateSource,
+            };
+          }
           if (origRech > 0) targetInv.of_which_recharged = chunk.of_which_recharged;
           else if (idx > 0) targetInv.of_which_recharged = 0;
           repo.syncInvoiceRawCells(targetInv);
@@ -2714,6 +2887,13 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
             ? Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate))
             : null;
+        const matchedAcctRec = (repo?.masterBundle?.accountingInvoices || []).find(
+          (r) => r && normalizeInvoiceRef(formatInvoiceNoByRule_(r.invoice_number, f1Rule, r.invoice_type || "") || r.invoice_number) === normInvNo
+        ) || null;
+        const fallbackAcctOv = matchedAcctRec
+          ? extractAccountingInvoiceOverrideMeta(matchedAcctRec, getFallbackAccountingOverridesMap(repo?.tenantKeyInfo))
+          : null;
+        const matchTodayYmd = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
 
@@ -2726,16 +2906,58 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           inv.invoice_ref = srcInvNo;
           inv.send_date = sentStr;
           clearInvoiceSendDateFormulas_(inv);
+          if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
+          const prevMeta = extractJobInvoiceTimingMeta(inv);
+          const effOvDate = prevMeta.overridePaymentDate || fallbackAcctOv?.overridePaymentDate || "";
+          const effOvNote = prevMeta.overrideNote || fallbackAcctOv?.overrideNote || "";
+          const effOvStatus = prevMeta.overrideStatus || fallbackAcctOv?.overrideStatus || "";
+          const resolvedMatch = resolveInvoicePaymentDates({
+            status: srcStatus,
+            isCreditNote: false,
+            sendDateYmd: normalizePaymentDateYmd(srcSentDate || matchedAcctRec?.issue_date),
+            termsDueDateYmd: prevMeta.termsDueDate,
+            termsDays: prevMeta.termsDaysToPay,
+            acctDueDateYmd: matchedAcctRec?.due_date || "",
+            acctPaidDateYmd: srcPaidDate ? normalizePaymentDateYmd(srcPaidDate) : "",
+            defaultDaysToPay: defaultDays,
+            expectedPaymentDateMode: resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {}),
+            customerStat: repo?.customerPaymentStats ? lookupCustomerPaymentStat(repo.customerPaymentStats, srcClient || job.customer_name) : null,
+            overridePaymentDateYmd: effOvDate,
+            overrideNote: effOvNote,
+            overrideStatus: effOvStatus,
+            todayYmd: matchTodayYmd,
+            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+            rollPastDueToFuture: true,
+            existingDaysToPay: inv.days_to_pay,
+          });
           if (paidDays !== null) {
             inv.days_to_pay = paidDays;
             clearInvoiceDaysToPayFormulas_(inv);
           } else {
-            const curD = parseInt(inv.days_to_pay, 10);
-            if (inv.days_to_pay === "" || inv.days_to_pay === null || inv.days_to_pay === undefined || Number.isNaN(curD) || curD === 0) {
-              inv.days_to_pay = defaultDays;
-              clearInvoiceDaysToPayFormulas_(inv);
-            }
+            inv.days_to_pay = resolvedMatch.effectiveDaysToPay;
+            clearInvoiceDaysToPayFormulas_(inv);
           }
+          inv.terms_due_date = resolvedMatch.termsDueDateYmd;
+          inv.terms_days_to_pay = resolvedMatch.termsDaysToPay;
+          inv.predicted_payment_date = resolvedMatch.predictedPaymentDateYmd;
+          inv.predicted_days_to_pay = resolvedMatch.predictedDaysToPay;
+          inv.override_payment_date = resolvedMatch.overridePaymentDateYmd;
+          inv.override_note = resolvedMatch.overrideNote;
+          inv.override_status = resolvedMatch.overrideStatus;
+          inv.payment_date_source = paidDays !== null ? "actual" : resolvedMatch.paymentDateSource;
+          if (!inv.field_notes || typeof inv.field_notes !== "object") inv.field_notes = {};
+          inv.field_notes._paymentTiming = {
+            termsDueDate: inv.terms_due_date,
+            termsDaysToPay: inv.terms_days_to_pay,
+            predictedPaymentDate: inv.predicted_payment_date,
+            predictedDaysToPay: inv.predicted_days_to_pay,
+            overridePaymentDate: inv.override_payment_date,
+            overrideNote: inv.override_note,
+            overrideStatus: inv.override_status,
+            overrideSetBy: prevMeta.overrideSetBy || fallbackAcctOv?.overrideSetBy || "",
+            overrideSetAt: prevMeta.overrideSetAt || fallbackAcctOv?.overrideSetAt || null,
+            paymentDateSource: inv.payment_date_source,
+          };
           inv.status = srcStatus;
         });
 
@@ -2958,8 +3180,8 @@ async function resolveContextAndGrids_(ctx) {
     includeOutgoings: false,
     includeMasterTables: ["invoices"],
   });
-  if (repo?.tenantKeyInfo?.key_info_extra?.useHistoricalCustomerDaysOnPlaceholders === true && repo?.clientId) {
-    repo.keyInfoExtra = repo.tenantKeyInfo.key_info_extra;
+  if (repo?.clientId) {
+    repo.keyInfoExtra = repo.tenantKeyInfo?.key_info_extra || {};
     try {
       const sb = getSupabaseAdmin();
       if (sb) {

@@ -40,6 +40,7 @@ import {
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { usePortalTableViewportMaxHeight } from "../../hooks/usePortalTableViewportMaxHeight";
 import { PortalMobileDrawer, PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
+import { formatPaymentDateSourceShortLabel } from "../../utils/invoicePaymentDateEngine";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -1853,10 +1854,37 @@ export default function PortalInvoicesView({
                       )
                     : [];
                   const baseRowBg = isOutsideFilter ? "#f8fafc" : idx % 2 === 0 ? "#ffffff" : "#fbfcfe";
-                  const showSeparateOverdueDue = Boolean(
-                    inv.isOverdue && inv.accountingDueDate && inv.accountingDueDate !== inv.paymentDate
-                  );
-                  const expectedDatePastDue = Boolean(inv.isOverdue && !showSeparateOverdueDue);
+                  const expectedDatePastDue = Boolean(inv.isOverdue);
+                  const paymentSourceLabel =
+                    inv.paymentDate && inv.paymentDateKind === "due"
+                      ? formatPaymentDateSourceShortLabel(inv.paymentDateSource)
+                      : "";
+                  const paymentTooltipLines = [];
+                  if (inv.paymentDate) {
+                    if (inv.paymentDateKind === "actual") {
+                      paymentTooltipLines.push(`Paid: ${formatInvoiceDateDdMmmYy(inv.paymentDate)}`);
+                    } else {
+                      paymentTooltipLines.push(
+                        `Expected payment: ${formatInvoiceDateDdMmmYy(inv.paymentDate)}${paymentSourceLabel ? ` (${paymentSourceLabel})` : ""}`
+                      );
+                      if (inv.overridePaymentDate) {
+                        paymentTooltipLines.push(
+                          `Custom date: ${formatInvoiceDateDdMmmYy(inv.overridePaymentDate)}${inv.hasLapsedOverride ? " (missed)" : ""}${inv.overrideNote ? ` — ${inv.overrideNote}` : ""}`
+                        );
+                      }
+                      if (inv.predictedPaymentDate && inv.customerPaymentSampleCount >= 3) {
+                        paymentTooltipLines.push(
+                          `Client typical: ${formatInvoiceDateDdMmmYy(inv.predictedPaymentDate)} (${inv.predictedDaysToPay}d · ${inv.customerPaymentSampleCount} paid invoices)`
+                        );
+                      }
+                      if (inv.termsDueDate || inv.accountingDueDate) {
+                        paymentTooltipLines.push(
+                          `Invoice terms: ${formatInvoiceDateDdMmmYy(inv.termsDueDate || inv.accountingDueDate)} (${inv.termsDaysToPay ?? inv.termsDays ?? 30}d)`
+                        );
+                      }
+                    }
+                  }
+                  const paymentTooltipText = paymentTooltipLines.join("\n") || undefined;
 
                   return (
                     <tr
@@ -2174,8 +2202,8 @@ export default function PortalInvoicesView({
                           {inv.isOverdue && (
                             <span
                               title={
-                                inv.accountingDueDate
-                                  ? `Invoice due date: ${formatInvoiceDateDdMmmYy(inv.accountingDueDate)}`
+                                inv.termsDueDate || inv.accountingDueDate
+                                  ? `Invoice due date: ${formatInvoiceDateDdMmmYy(inv.termsDueDate || inv.accountingDueDate)}`
                                   : undefined
                               }
                               style={{
@@ -2190,6 +2218,25 @@ export default function PortalInvoicesView({
                               }}
                             >
                               {inv.overdueDays}d overdue
+                            </span>
+                          )}
+                          {inv.hasLapsedOverride && inv.overridePaymentDate && (
+                            <span
+                              title={
+                                `Missed promised payment date: ${formatInvoiceDateDdMmmYy(inv.overridePaymentDate)}${inv.overrideNote ? ` — ${inv.overrideNote}` : ""}`
+                              }
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                background: "#fef3c7",
+                                color: "#92400e",
+                                border: "1px solid #fcd34d",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              Missed {formatInvoiceDateDdMmmYy(inv.overridePaymentDate).slice(0, 6)}
                             </span>
                           )}
                           {inv.isOverdueToSend && (
@@ -2238,30 +2285,42 @@ export default function PortalInvoicesView({
                         {inv.sendDate ? `${inv.daysToPay}d` : "—"}
                       </td>
 
-                      {/* 9. Payment date */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", whiteSpace: "nowrap" }}>
+                      {/* 9. Payment date (single winning date + quiet provenance caption) */}
+                      <td
+                        title={paymentTooltipText}
+                        style={{ padding: "10px 6px", textAlign: "center", whiteSpace: "nowrap" }}
+                      >
                         <div
                           style={{
                             fontSize: "12.5px",
-                            fontWeight: inv.paymentDateKind === "actual" || expectedDatePastDue ? 700 : 500,
+                            fontWeight: inv.paymentDateKind === "actual" || inv.hasActiveOverride || inv.hasLapsedOverride ? 700 : 500,
                             color:
                               inv.paymentDateKind === "actual"
                                 ? "#15803d"
-                                : expectedDatePastDue
-                                  ? "#b91c1c"
-                                  : "#475569",
+                                : inv.hasLapsedOverride
+                                  ? "#b45309"
+                                  : inv.hasActiveOverride
+                                    ? "#0047AB"
+                                    : expectedDatePastDue && inv.paymentDateSource === "rolled"
+                                      ? "#b91c1c"
+                                      : "#475569",
                           }}
                         >
                           {formatInvoiceDateDdMmmYy(inv.paymentDate)}
                         </div>
-                        {inv.paymentDate && inv.paymentDateKind === "due" && (
-                          <div style={{ fontSize: "10px", color: expectedDatePastDue ? "#b91c1c" : "#94a3b8" }}>
-                            Expected
-                          </div>
-                        )}
-                        {showSeparateOverdueDue && (
-                          <div style={{ fontSize: "10px", fontWeight: 600, color: "#b91c1c" }}>
-                            Due {formatInvoiceDateDdMmmYy(inv.accountingDueDate)}
+                        {paymentSourceLabel && (
+                          <div
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: inv.hasActiveOverride || inv.hasLapsedOverride ? 600 : 400,
+                              color: inv.hasLapsedOverride
+                                ? "#b45309"
+                                : inv.hasActiveOverride
+                                  ? "#0047AB"
+                                  : "#64748b",
+                            }}
+                          >
+                            {paymentSourceLabel}
                           </div>
                         )}
                       </td>
@@ -2520,6 +2579,11 @@ export default function PortalInvoicesView({
                             {inv.overdueDays}d overdue
                           </span>
                         )}
+                        {inv.hasLapsedOverride && inv.overridePaymentDate && (
+                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
+                            Missed {formatInvoiceDateDdMmmYy(inv.overridePaymentDate).slice(0, 6)}
+                          </span>
+                        )}
                         {inv.isOverdueToSend && (
                           <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
                             {inv.overdueToSendDays}d to send
@@ -2534,16 +2598,20 @@ export default function PortalInvoicesView({
                         <span>·</span>
                         <span
                           style={{
-                            fontWeight: inv.paymentDateKind === "actual" || expectedDatePastDue ? 600 : 400,
+                            fontWeight: inv.paymentDateKind === "actual" || inv.hasActiveOverride || inv.hasLapsedOverride ? 600 : 400,
                             color:
                               inv.paymentDateKind === "actual"
                                 ? "#15803d"
-                                : expectedDatePastDue
-                                  ? "#b91c1c"
-                                  : "#64748b",
+                                : inv.hasLapsedOverride
+                                  ? "#b45309"
+                                  : inv.hasActiveOverride
+                                    ? "#0047AB"
+                                    : expectedDatePastDue
+                                      ? "#b91c1c"
+                                      : "#64748b",
                           }}
                         >
-                          Pay {formatInvoiceDateDdMmmYy(inv.paymentDate)}
+                          Pay {formatInvoiceDateDdMmmYy(inv.paymentDate)}{inv.hasActiveOverride ? " · Custom" : ""}
                         </span>
                       </div>
 
@@ -2656,6 +2724,7 @@ export default function PortalInvoicesView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           hasAccountingIntegration={hasAccountingIntegration}
+          expectedPaymentDateMode={data?.expectedPaymentDateMode || "predicted"}
           isReadOnly={isReadOnly}
           canAssign={canAssignInvoices}
           isSysAdmin={isSysAdmin}

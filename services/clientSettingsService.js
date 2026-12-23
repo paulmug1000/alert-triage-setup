@@ -42,6 +42,8 @@ import {
 } from "./stage6SchemaStatus.js";
 import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
+import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { formatCellForDisplay, formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
@@ -947,6 +949,7 @@ function buildSettingsObjectFromRelational_({
         createInvoiceRowsRetainers: String(auto.invoices?.createInvoiceRowsRetainers || "Yes").trim(),
         stalePushDays: fmtPushDaysSetting_(auto.invoices?.stalePushDays),
         autoMatchDrafts: fmtAutoMatchDrafts_(auto.invoices?.autoMatchDrafts),
+        expectedPaymentDateMode: resolveExpectedPaymentDateMode(auto.invoices || {}),
         discrepancies: {
           missingInvoice: String(auto.invoices?.discrepancies?.missingInvoice || "Include").trim(),
           clientMismatch: String(auto.invoices?.discrepancies?.clientMismatch || "Include").trim(),
@@ -1703,6 +1706,7 @@ export async function getClientSettings({
         createInvoiceRowsRetainers: String(dcaInv[17]?.[1] || "Yes").trim(),     // B48
         stalePushDays: fmtPushDaysSetting_(legacyAuto.invoices?.stalePushDays),
         autoMatchDrafts: fmtAutoMatchDrafts_(legacyAuto.invoices?.autoMatchDrafts),
+        expectedPaymentDateMode: resolveExpectedPaymentDateMode(legacyAuto.invoices || {}),
         discrepancies: {
           missingInvoice: String(dcaInv[8]?.[1] || "Include").trim(),  // B39
           clientMismatch: String(dcaInv[9]?.[1] || "Include").trim(),  // B40
@@ -2623,6 +2627,9 @@ async function saveClientSettingsRelational_({
         ...(inv.createInvoiceRowsRetainers !== undefined ? { createInvoiceRowsRetainers: sTrim(inv.createInvoiceRowsRetainers) } : {}),
         ...(inv.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(inv.stalePushDays) } : {}),
         ...(inv.autoMatchDrafts !== undefined ? { autoMatchDrafts: fmtAutoMatchDrafts_(inv.autoMatchDrafts) } : {}),
+        ...(inv.expectedPaymentDateMode !== undefined
+          ? { expectedPaymentDateMode: String(inv.expectedPaymentDateMode).trim().toLowerCase() === "terms" ? "terms" : "predicted" }
+          : {}),
         ...(inv.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -3877,10 +3884,12 @@ export async function saveClientSettings({
   // Run independent post-Master persistence & Client updates in parallel
   const postMasterOps = [];
 
+  const hasExpectedPaymentModeUpdate = settings.automation?.invoices?.expectedPaymentDateMode !== undefined;
   const hasStalePushUpdates =
     settings.automation?.postMonthEndAlertDays !== undefined ||
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
+    hasExpectedPaymentModeUpdate ||
     settings.automation?.expenses?.stalePushDays !== undefined ||
     settings.automation?.expenses?.defaultDirectCostVat !== undefined;
   const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
@@ -3926,8 +3935,12 @@ export async function saveClientSettings({
             }
             if (
               settings.automation?.invoices?.stalePushDays !== undefined ||
-              settings.automation?.invoices?.autoMatchDrafts !== undefined
+              settings.automation?.invoices?.autoMatchDrafts !== undefined ||
+              hasExpectedPaymentModeUpdate
             ) {
+              const nextExpMode = hasExpectedPaymentModeUpdate
+                ? (String(settings.automation.invoices.expectedPaymentDateMode).trim().toLowerCase() === "terms" ? "terms" : "predicted")
+                : undefined;
               nextAuto.invoices = {
                 ...(existingAuto.invoices || {}),
                 ...(settings.automation?.invoices?.stalePushDays !== undefined
@@ -3936,6 +3949,7 @@ export async function saveClientSettings({
                 ...(settings.automation?.invoices?.autoMatchDrafts !== undefined
                   ? { autoMatchDrafts: fmtAutoMatchDrafts_(settings.automation.invoices.autoMatchDrafts) }
                   : {}),
+                ...(nextExpMode ? { expectedPaymentDateMode: nextExpMode } : {}),
               };
             }
             if (
@@ -3954,12 +3968,24 @@ export async function saveClientSettings({
             }
             tkiPatch.automation_config = nextAuto;
           }
-          if (hasCommissionMappingUpdate || hasTaxReserveUpdate) {
+          if (hasCommissionMappingUpdate || hasTaxReserveUpdate || hasExpectedPaymentModeUpdate) {
             const existingExtra =
               existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
                 ? existingTki.key_info_extra
                 : {};
             const nextExtra = { ...existingExtra };
+            if (hasExpectedPaymentModeUpdate) {
+              const nextExpMode =
+                String(settings.automation.invoices.expectedPaymentDateMode).trim().toLowerCase() === "terms"
+                  ? "terms"
+                  : "predicted";
+              nextExtra.expectedPaymentDateMode = nextExpMode;
+              nextExtra.useHistoricalCustomerDaysOnPlaceholders = nextExpMode === "predicted";
+              const timingSchema = await checkInvoiceTimingSchemaStatus({ supabase: sb });
+              if (timingSchema.tenantKeyInfoModeReady) {
+                tkiPatch.expected_payment_date_mode = nextExpMode;
+              }
+            }
             if (hasCommissionMappingUpdate) {
               nextExtra.commissions = normalizeClientCommissionsConfig({
                 ...(existingExtra.commissions && typeof existingExtra.commissions === "object"
@@ -4009,6 +4035,23 @@ export async function saveClientSettings({
                 clientName,
                 supabase: sb,
               }).catch(() => null);
+            }
+            if (hasExpectedPaymentModeUpdate && existingTki?.client_id) {
+              const prevExpMode = resolveExpectedPaymentDateMode(existingTki);
+              const nextExpMode =
+                String(settings.automation.invoices.expectedPaymentDateMode).trim().toLowerCase() === "terms"
+                  ? "terms"
+                  : "predicted";
+              if (prevExpMode !== nextExpMode) {
+                const { reconcileClientUnpaidInvoiceEffectiveDates } = await import("./invoicePaymentDateService.js");
+                await reconcileClientUnpaidInvoiceEffectiveDates({
+                  clientId: existingTki.client_id,
+                  clientName,
+                  supabase: sb,
+                }).catch((err) => {
+                  console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", err?.message || err);
+                });
+              }
             }
           }
         }

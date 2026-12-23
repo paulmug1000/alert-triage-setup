@@ -14,6 +14,7 @@ import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
+import { addDaysYmd, diffDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine";
 import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
 import {
   isConfirmedFixedRetainerJob,
@@ -44,6 +45,9 @@ export default function InvoicesEditModal({
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
   const [sentDate, setSentDate] = useState(slot.sentDate || "");
   const [daysToPay, setDaysToPay] = useState(slot.daysToPay || 30);
+  const [overridePaymentDate, setOverridePaymentDate] = useState(() => normalizePaymentDateYmd(slot.overridePaymentDate || ""));
+  const [overrideNote, setOverrideNote] = useState(() => String(slot.overrideNote || ""));
+  const [resetPaymentOverride, setResetPaymentOverride] = useState(false);
   const [status, setStatus] = useState(slot.status || "");
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -273,6 +277,8 @@ export default function InvoicesEditModal({
     amount: stripCurrency(slot.amount),
     sentDate: slot.sentDate || "",
     daysToPay: slot.daysToPay || 30,
+    overridePaymentDate: normalizePaymentDateYmd(slot.overridePaymentDate || ""),
+    overrideNote: String(slot.overrideNote || ""),
     status: slot.status || "",
     ofWhichRechgd: isConfirmedTab ? stripCurrency(slot.ofWhichRechgd) : "",
     costMonth: isConfirmedTab ? (slot.costMonth || "") : "",
@@ -283,6 +289,9 @@ export default function InvoicesEditModal({
     amount !== initialInvRef.current.amount ||
     sentDate !== initialInvRef.current.sentDate ||
     daysToPay !== initialInvRef.current.daysToPay ||
+    overridePaymentDate !== initialInvRef.current.overridePaymentDate ||
+    overrideNote !== initialInvRef.current.overrideNote ||
+    resetPaymentOverride ||
     status !== initialInvRef.current.status ||
     ofWhichRechgd !== initialInvRef.current.ofWhichRechgd ||
     costMonth !== initialInvRef.current.costMonth;
@@ -421,6 +430,14 @@ export default function InvoicesEditModal({
             sentDate,
             daysToPay: parseInt(daysToPay) || 30,
             status,
+            ...(resetPaymentOverride
+              ? { resetPaymentOverride: true }
+              : overridePaymentDate
+                ? {
+                    overridePaymentDate,
+                    overrideNote: String(overrideNote || "").trim().slice(0, 240),
+                  }
+                : {}),
             ...rechPayload,
           },
           updateJobRevenue,
@@ -1594,11 +1611,99 @@ export default function InvoicesEditModal({
                     }}
                     type="number"
                     value={daysToPay}
-                    onChange={e => setDaysToPay(e.target.value)}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setDaysToPay(val);
+                      setResetPaymentOverride(false);
+                      const sendYmd = normalizePaymentDateYmd(sentDate);
+                      const num = parseInt(String(val).trim(), 10);
+                      if (sendYmd && Number.isFinite(num) && num >= 0 && num <= 3650) {
+                        setOverridePaymentDate(addDaysYmd(sendYmd, num));
+                      }
+                    }}
                     disabled={isPaid || isAutoLocked}
                     title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once an invoice is marked as paid." : undefined)}
                   />
-                  {calculatePaymentDate(sentDate, daysToPay) && (
+                  {!(isPaid || isAutoLocked) && (
+                    <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                          Expected payment date
+                        </label>
+                        <input
+                          type="date"
+                          value={overridePaymentDate}
+                          min={normalizePaymentDateYmd(sentDate) || undefined}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setOverridePaymentDate(val);
+                            setResetPaymentOverride(false);
+                            const sendYmd = normalizePaymentDateYmd(sentDate);
+                            if (sendYmd && val) {
+                              const diff = diffDaysYmd(sendYmd, val);
+                              if (diff !== null && diff >= 0) setDaysToPay(String(diff));
+                            }
+                          }}
+                          style={{
+                            padding: "3px 6px",
+                            borderRadius: "5px",
+                            border: "1px solid #cbd5e1",
+                            fontSize: "12px",
+                            background: "#ffffff",
+                          }}
+                        />
+                        {(overridePaymentDate || initialInvRef.current.overridePaymentDate) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOverridePaymentDate("");
+                              setOverrideNote("");
+                              setResetPaymentOverride(true);
+                            }}
+                            style={{
+                              background: "#ffffff",
+                              border: "1px solid #cbd5e1",
+                              borderRadius: "4px",
+                              padding: "2px 6px",
+                              fontSize: "10.5px",
+                              fontWeight: 600,
+                              color: "#475569",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Reset to automatic
+                          </button>
+                        )}
+                      </div>
+                      {overridePaymentDate && !resetPaymentOverride && (
+                        <input
+                          type="text"
+                          maxLength={240}
+                          placeholder="Payment date note (optional)"
+                          value={overrideNote}
+                          onChange={(e) => {
+                            setOverrideNote(e.target.value);
+                            setResetPaymentOverride(false);
+                          }}
+                          style={{
+                            padding: "4px 7px",
+                            borderRadius: "5px",
+                            border: "1px solid #cbd5e1",
+                            fontSize: "11.5px",
+                            background: "#ffffff",
+                            width: "100%",
+                            boxSizing: "border-box",
+                          }}
+                        />
+                      )}
+                      {resetPaymentOverride && (
+                        <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                          Custom date will be cleared on save.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {calculatePaymentDate(sentDate, daysToPay) && !overridePaymentDate && (
                     <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
                       Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(sentDate, daysToPay)}</strong>
                     </div>

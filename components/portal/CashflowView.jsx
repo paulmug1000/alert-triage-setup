@@ -54,7 +54,7 @@ import {
 } from "../../utils/cashflowHorizonAndBasisHelper";
 import {
   extractSandboxCandidateInvoices,
-  buildHabitShiftsMap,
+  buildTermsComparisonShiftsMap,
   applyWhatIfSandboxToMonthly,
   applyWhatIfSandboxToWeekly,
 } from "../../utils/cashWhatIfSandboxHelper";
@@ -285,12 +285,14 @@ export default function CashflowView({
       return {
         statsByCustomer: cached.statsByCustomer,
         defaultDaysToPay: Number.isFinite(Number(cached.defaultDaysToPay)) ? Number(cached.defaultDaysToPay) : 30,
+        expectedPaymentDateMode: cached.expectedPaymentDateMode === "terms" ? "terms" : "predicted",
         loading: false,
       };
     }
     return {
       statsByCustomer: {},
       defaultDaysToPay: 30,
+      expectedPaymentDateMode: "predicted",
       loading: false,
     };
   });
@@ -355,6 +357,7 @@ export default function CashflowView({
       setPaymentStatsState({
         statsByCustomer: cachedStats.statsByCustomer,
         defaultDaysToPay: Number.isFinite(Number(cachedStats.defaultDaysToPay)) ? Number(cachedStats.defaultDaysToPay) : 30,
+        expectedPaymentDateMode: cachedStats.expectedPaymentDateMode === "terms" ? "terms" : "predicted",
         loading: false,
       });
       if (!cachedEntry.isStale) return undefined;
@@ -374,6 +377,7 @@ export default function CashflowView({
               setPaymentStatsState({
                 statsByCustomer: fresh.statsByCustomer,
                 defaultDaysToPay: Number.isFinite(Number(fresh.defaultDaysToPay)) ? Number(fresh.defaultDaysToPay) : 30,
+                expectedPaymentDateMode: fresh.expectedPaymentDateMode === "terms" ? "terms" : "predicted",
                 loading: false,
               });
               return;
@@ -396,14 +400,15 @@ export default function CashflowView({
           setPaymentStatsState({
             statsByCustomer: json?.statsByCustomer && typeof json.statsByCustomer === "object" ? json.statsByCustomer : {},
             defaultDaysToPay: Number.isFinite(Number(json?.defaultDaysToPay)) ? Number(json.defaultDaysToPay) : 30,
+            expectedPaymentDateMode: json?.expectedPaymentDateMode === "terms" ? "terms" : "predicted",
             loading: false,
           });
         } else if (!cachedStats) {
-          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
+          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, expectedPaymentDateMode: "predicted", loading: false });
         }
       } catch {
         if (!cancelled && !cachedStats) {
-          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, loading: false });
+          setPaymentStatsState({ statsByCustomer: {}, defaultDaysToPay: 30, expectedPaymentDateMode: "predicted", loading: false });
         }
       }
     };
@@ -1675,7 +1680,13 @@ export default function CashflowView({
     todayYmd: weeklyData?.todayYmd || "",
     firstOpenMonthYm,
   });
-  const habitSummary = buildHabitShiftsMap(sandboxCandidateInvoices);
+  const savedPaymentMode =
+    paymentStatsState.expectedPaymentDateMode === "terms" ? "terms" : "predicted";
+  const alternatePaymentMode = savedPaymentMode === "predicted" ? "terms" : "predicted";
+  const habitSummary = buildTermsComparisonShiftsMap(sandboxCandidateInvoices, alternatePaymentMode, {
+    todayYmd: weeklyData?.todayYmd || "",
+    openFloorYmd: firstOpenMonthYm ? `${firstOpenMonthYm}-01` : "",
+  });
   const isOverlayActive = Boolean(sandboxOpen || habitOverlayActive);
   const effectiveInvoiceShiftsById = habitOverlayActive
     ? habitSummary.shiftsById

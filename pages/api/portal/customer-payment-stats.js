@@ -13,6 +13,8 @@ import {
   invalidateCustomerPaymentStatsCache,
 } from "../../../services/customerPaymentStatsService.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
+import { reconcileClientUnpaidInvoiceEffectiveDates } from "../../../services/invoicePaymentDateService.js";
+import { resolveExpectedPaymentDateMode } from "../../../utils/invoicePaymentDateEngine.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -71,7 +73,8 @@ export default async function handler(req, res) {
           success: true,
           statsByCustomer: {},
           defaultDaysToPay: 30,
-          useHistoricalCustomerDaysOnPlaceholders: false,
+          expectedPaymentDateMode: "predicted",
+          useHistoricalCustomerDaysOnPlaceholders: true,
         });
       }
 
@@ -84,13 +87,14 @@ export default async function handler(req, res) {
         loadTenantKeyInfo(auth.clientId, { supabase }).catch(() => null),
       ]);
 
+      const mode = resolveExpectedPaymentDateMode(tki);
+
       return res.status(200).json({
         success: true,
         statsByCustomer: statsByCustomer || {},
         defaultDaysToPay: Number.isFinite(Number(tki?.default_days_to_pay)) ? Number(tki.default_days_to_pay) : 30,
-        useHistoricalCustomerDaysOnPlaceholders: Boolean(
-          tki?.key_info_extra?.useHistoricalCustomerDaysOnPlaceholders === true
-        ),
+        expectedPaymentDateMode: mode,
+        useHistoricalCustomerDaysOnPlaceholders: mode === "predicted",
       });
     } catch (err) {
       console.error("Error in GET /api/portal/customer-payment-stats:", err);
@@ -121,16 +125,30 @@ export default async function handler(req, res) {
       clientId = "",
       clientSheetId = "",
       clientName = "",
+      expectedPaymentDateMode,
       useHistoricalCustomerDaysOnPlaceholders,
     } = req.body || {};
 
     if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
       return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
     }
-    if (typeof useHistoricalCustomerDaysOnPlaceholders !== "boolean") {
+
+    let nextMode = "";
+    if (expectedPaymentDateMode !== undefined) {
+      const clean = String(expectedPaymentDateMode || "").trim().toLowerCase();
+      if (clean !== "predicted" && clean !== "terms") {
+        return res.status(400).json({
+          success: false,
+          error: "expectedPaymentDateMode must be 'predicted' or 'terms'.",
+        });
+      }
+      nextMode = clean;
+    } else if (typeof useHistoricalCustomerDaysOnPlaceholders === "boolean") {
+      nextMode = useHistoricalCustomerDaysOnPlaceholders ? "predicted" : "terms";
+    } else {
       return res.status(400).json({
         success: false,
-        error: "useHistoricalCustomerDaysOnPlaceholders must be a boolean.",
+        error: "Provide expectedPaymentDateMode ('predicted' or 'terms') or useHistoricalCustomerDaysOnPlaceholders boolean.",
       });
     }
 
@@ -163,26 +181,61 @@ export default async function handler(req, res) {
 
       const supabase = getSupabaseAdmin();
       const existing = await loadTenantKeyInfo(auth.clientId, { supabase });
+      const nextAuto = {
+        ...(existing?.automation_config && typeof existing.automation_config === "object"
+          ? existing.automation_config
+          : {}),
+        invoices: {
+          ...(existing?.automation_config?.invoices && typeof existing.automation_config.invoices === "object"
+            ? existing.automation_config.invoices
+            : {}),
+          expectedPaymentDateMode: nextMode,
+        },
+      };
       const nextExtra = {
         ...(existing?.key_info_extra && typeof existing.key_info_extra === "object"
           ? existing.key_info_extra
           : {}),
-        useHistoricalCustomerDaysOnPlaceholders,
+        expectedPaymentDateMode: nextMode,
+        useHistoricalCustomerDaysOnPlaceholders: nextMode === "predicted",
       };
       const upRes = await upsertTenantKeyInfo(
         { clientId: auth.clientId, clientName: verifiedName },
-        { key_info_extra: nextExtra },
+        {
+          expected_payment_date_mode: nextMode,
+          automation_config: nextAuto,
+          key_info_extra: nextExtra,
+        },
         { supabase }
       );
       if (!upRes?.ok) {
         throw new Error(upRes?.reason || "Failed to persist payment history setting.");
       }
+
       invalidateCustomerPaymentStatsCache(auth.clientId);
-      await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, null, ["cash", "views"]).catch(() => {});
+      let reconciled = { updatedCount: 0 };
+      try {
+        reconciled = await reconcileClientUnpaidInvoiceEffectiveDates({
+          clientId: auth.clientId,
+          clientName: verifiedName,
+          supabase,
+        });
+      } catch (recErr) {
+        console.warn("Warning reconciling unpaid invoice payment dates:", recErr?.message || recErr);
+      }
+
+      await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, null, [
+        "invoices",
+        "jobs",
+        "cash",
+        "views",
+      ]).catch(() => {});
 
       return res.status(200).json({
         success: true,
-        useHistoricalCustomerDaysOnPlaceholders,
+        expectedPaymentDateMode: nextMode,
+        useHistoricalCustomerDaysOnPlaceholders: nextMode === "predicted",
+        reconciledCount: Number(reconciled?.updatedCount || 0),
       });
     } catch (err) {
       console.error("Error in POST /api/portal/customer-payment-stats:", err);

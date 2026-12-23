@@ -38,6 +38,7 @@ const ALWAYS_VISIBLE_AUTOMATION_IDS = new Set([
   "setting-automation-inv-presets",
   "setting-automation-inv-defaultProjectInvoicing",
   "setting-automation-inv-defaultDaysToPay",
+  "setting-automation-inv-expectedPaymentDateMode",
   "setting-automation-exp-presets",
   "setting-automation-exp-defaultDirectCostDetails",
   "setting-automation-exp-defaultDirectCostVat",
@@ -702,6 +703,16 @@ export default function AutomationSettingsPanel({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "10px" }}>
           {renderSelectField("Default project invoicing", automation?.invoices?.defaultProjectInvoiceDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("invoices", "defaultProjectInvoiceDetails", v), { cell: "DataChgAlert!B50", noteKey: "automation.inv.defaultProjectInvoicing", settingId: "setting-automation-inv-defaultProjectInvoicing" })}
           {renderTextField("Default days to pay", automation?.invoices?.defaultDaysToPay || "30", (v) => updateSectionField("invoices", "defaultDaysToPay", v), { cell: "DataChgAlert!B52", noteKey: "automation.inv.defaultDaysToPay", settingId: "setting-automation-inv-defaultDaysToPay" })}
+          {renderSelectField(
+            "Expected payment date basis",
+            automation?.invoices?.expectedPaymentDateMode === "terms" ? "terms" : "predicted",
+            [
+              { value: "predicted", label: "Client payment history (predicted)" },
+              { value: "terms", label: "Invoice payment terms" },
+            ],
+            (v) => updateSectionField("invoices", "expectedPaymentDateMode", v === "terms" ? "terms" : "predicted"),
+            { noteKey: "automation.inv.expectedPaymentDateMode", settingId: "setting-automation-inv-expectedPaymentDateMode" }
+          )}
         </div>
 
         {renderDrawerToggle({

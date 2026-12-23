@@ -235,10 +235,16 @@ export function aggregateCustomerPaymentStats(
               entry.contractualDaysList.length
           )
         : null;
+    const sortedSlippage = [...entry.slippageList].sort((a, b) => a - b);
+    const slippageSampleCount = sortedSlippage.length;
+    const medianSlippageDays =
+      slippageSampleCount > 0 ? Math.round(percentileSorted(sortedSlippage, 0.5)) : null;
+    const p75SlippageDays =
+      slippageSampleCount > 0 ? Math.round(percentileSorted(sortedSlippage, 0.75)) : null;
     const avgSlippageDays =
-      entry.slippageList.length > 0
+      slippageSampleCount > 0
         ? round1(
-            entry.slippageList.reduce((acc, v) => acc + v, 0) / entry.slippageList.length
+            entry.slippageList.reduce((acc, v) => acc + v, 0) / slippageSampleCount
           )
         : null;
 
@@ -250,6 +256,9 @@ export function aggregateCustomerPaymentStats(
       p75DaysToPay,
       contractualAvgDays,
       avgSlippageDays,
+      slippageSampleCount,
+      medianSlippageDays,
+      p75SlippageDays,
     };
   }
 

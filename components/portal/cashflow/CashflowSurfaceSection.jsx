@@ -963,28 +963,54 @@ export default function CashflowSurfaceSection({
               flexWrap: "wrap",
             }}
           >
-            {[
-              {
-                key: "default",
-                label: "Default terms",
-                active: !habitOverlayActive,
-                disabled: false,
-                tipTitle: "Default payment terms",
-                tipBody: "Projects invoice receipts using each invoice's standard expected days to pay.",
-              },
-              {
-                key: "historical",
-                label: "Historical terms",
-                active: habitOverlayActive,
-                disabled: paymentStatsState.loading || habitSummary.matchedCount === 0,
-                tipTitle: "Historical payment terms",
-                tipBody: paymentStatsState.loading
-                  ? "Loading customer payment history..."
-                  : habitSummary.matchedCount > 0
-                    ? `Shifts upcoming invoices to each customer's median paid days over the last 18 months (${habitSummary.matchedCount} matched: ${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later).`
-                    : "No matching paid invoice history found for upcoming customer invoices.",
-              },
-            ].map((opt) => (
+            {(() => {
+              const savedMode =
+                paymentStatsState?.expectedPaymentDateMode === "terms" ? "terms" : "predicted";
+              const isPredSaved = savedMode === "predicted";
+              const baseOpt = isPredSaved
+                ? {
+                    key: "default",
+                    label: "Client history",
+                    active: !habitOverlayActive,
+                    disabled: false,
+                    tipTitle: "Client payment history (default)",
+                    tipBody: "Projects invoice receipts using each customer's historical payment timing (plus any custom dates).",
+                  }
+                : {
+                    key: "default",
+                    label: "Invoice terms",
+                    active: !habitOverlayActive,
+                    disabled: false,
+                    tipTitle: "Invoice payment terms (default)",
+                    tipBody: "Projects invoice receipts using each invoice's contractual payment terms (plus any custom dates).",
+                  };
+              const altOpt = isPredSaved
+                ? {
+                    key: "historical",
+                    label: "Invoice terms",
+                    active: habitOverlayActive,
+                    disabled: paymentStatsState.loading || habitSummary.matchedCount === 0,
+                    tipTitle: "Compare with invoice terms",
+                    tipBody: paymentStatsState.loading
+                      ? "Loading customer payment history..."
+                      : habitSummary.matchedCount > 0
+                        ? `Previews non-overridden invoices on contractual terms (${habitSummary.matchedCount} matched: ${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later).`
+                        : "All upcoming invoices already match their contractual terms or have custom dates.",
+                  }
+                : {
+                    key: "historical",
+                    label: "Client history",
+                    active: habitOverlayActive,
+                    disabled: paymentStatsState.loading || habitSummary.matchedCount === 0,
+                    tipTitle: "Compare with client history",
+                    tipBody: paymentStatsState.loading
+                      ? "Loading customer payment history..."
+                      : habitSummary.matchedCount > 0
+                        ? `Previews non-overridden invoices using each customer's median paid timing (${habitSummary.matchedCount} matched: ${habitSummary.acceleratedCount} earlier, ${habitSummary.delayedCount} later).`
+                        : "No matching paid invoice history found for upcoming customer invoices.",
+                  };
+              return [baseOpt, altOpt];
+            })().map((opt) => (
               <span
                 key={opt.key}
                 style={{ display: "inline-flex" }}
@@ -2881,7 +2907,7 @@ export default function CashflowSurfaceSection({
                   fontFamily: "inherit",
                 }}
               >
-                Default terms
+                {paymentStatsState?.expectedPaymentDateMode === "terms" ? "Invoice terms" : "Client history"}
               </button>
               <button
                 type="button"
@@ -2899,7 +2925,7 @@ export default function CashflowSurfaceSection({
                   fontFamily: "inherit",
                 }}
               >
-                Historical terms
+                {paymentStatsState?.expectedPaymentDateMode === "terms" ? "Client history" : "Invoice terms"}
               </button>
             </div>
           </div>

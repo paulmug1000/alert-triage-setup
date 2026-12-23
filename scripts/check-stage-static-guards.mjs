@@ -111,6 +111,8 @@ const SERVER_ONLY_IMPORTS = [
   "relationalAlertsService",
   "alertsParityWatchdogService",
   "customerPaymentStatsService",
+  "invoiceTimingSchemaStatus",
+  "invoicePaymentDateService",
   "weeklyCashflowEngine",
   "pipelineSnapshotsSchemaStatus",
   "pipelineSnapshotsService",

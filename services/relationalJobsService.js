@@ -24,6 +24,8 @@ import { splitEntityFormulasAndNotes, extractFixedRetainerPeriodsForJob, isFixed
 import { renderJobSemanticFormulaToSheetA1, getCompilerJobFieldToColMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import { computeJobVectors } from "./calcEngine/jobVectors.js";
+import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
 import { isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -3013,6 +3015,46 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         isFixedRet && Number(inv.row_offset) >= 1
           ? periodIdByJobIdx.get(`${jobId}:${Number(inv.row_offset) - 1}`) || null
           : null;
+
+      // Preserve existing timing metadata during inbound Sheet Bridge sync; treat manual sheet days_to_pay edits as overrides
+      if (existingRec) {
+        const prevTiming = extractJobInvoiceTimingMeta(existingRec);
+        const nextFn =
+          invSplit.fieldNotes && typeof invSplit.fieldNotes === "object"
+            ? { ...invSplit.fieldNotes }
+            : {};
+        const stLow = String(inv.status || "").trim().toLowerCase();
+        const isUnpaidSlot = !stLow.includes("paid") || stLow.includes("balance");
+        const prevDays = existingRec.days_to_pay === null || existingRec.days_to_pay === undefined || existingRec.days_to_pay === ""
+          ? NaN
+          : Number(existingRec.days_to_pay);
+        const nextDays = inv.days_to_pay === null || inv.days_to_pay === undefined || inv.days_to_pay === ""
+          ? NaN
+          : Number(inv.days_to_pay);
+        const sendYmdForOv = normalizePaymentDateYmd(inv.send_date || existingRec.send_date);
+        const inboundManualDaysChanged =
+          fromInboundSheetBridge &&
+          isUnpaidSlot &&
+          Number.isFinite(nextDays) &&
+          (!Number.isFinite(prevDays) || Math.round(prevDays) !== Math.round(nextDays)) &&
+          Boolean(sendYmdForOv);
+        if (inboundManualDaysChanged) {
+          nextFn._paymentTiming = {
+            ...prevTiming,
+            overridePaymentDate: addDaysYmd(sendYmdForOv, Math.round(nextDays)),
+            overrideStatus: "active",
+            paymentDateSource: "override",
+          };
+        } else if (
+          prevTiming.termsDueDate ||
+          prevTiming.predictedPaymentDate ||
+          prevTiming.overridePaymentDate ||
+          prevTiming.paymentDateSource
+        ) {
+          nextFn._paymentTiming = prevTiming;
+        }
+        invSplit.fieldNotes = nextFn;
+      }
 
       const rec = {
         ...(existingRec ? { id: existingRec.id } : {}),

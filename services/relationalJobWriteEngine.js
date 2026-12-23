@@ -22,6 +22,8 @@ import { colLetterToNum } from "./sheetUtils.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
+import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
 import {
   isJobCostingStyle,
   isNoEndDateSentinel,
@@ -1311,6 +1313,44 @@ export async function persistPureJobStateDiffDirect_({
         (stInvLow.includes("sent") || stInvLow.includes("paid"))
     );
     const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(pInv.is_placeholder);
+    // Preserve existing invoice timing metadata (and record manual days_to_pay edits as user overrides)
+    if (matchedPre) {
+      const prevTiming = extractJobInvoiceTimingMeta(matchedPre);
+      const nextFn =
+        invSplit.fieldNotes && typeof invSplit.fieldNotes === "object"
+          ? { ...invSplit.fieldNotes }
+          : {};
+      const prevDays = matchedPre.days_to_pay === null || matchedPre.days_to_pay === undefined || matchedPre.days_to_pay === ""
+        ? NaN
+        : Number(matchedPre.days_to_pay);
+      const nextDays = pInv.days_to_pay === null || pInv.days_to_pay === undefined || pInv.days_to_pay === ""
+        ? NaN
+        : Number(pInv.days_to_pay);
+      const isUnpaidSlot = !stInvLow.includes("paid") || stInvLow.includes("balance");
+      const sendYmdForOv = normalizePaymentDateYmd(pInv.send_date || matchedPre.send_date);
+      const manualDaysChanged =
+        isUnpaidSlot &&
+        !effectiveInvIsPlaceholder &&
+        Number.isFinite(nextDays) &&
+        (!Number.isFinite(prevDays) || Math.round(prevDays) !== Math.round(nextDays)) &&
+        Boolean(sendYmdForOv);
+      if (manualDaysChanged) {
+        nextFn._paymentTiming = {
+          ...prevTiming,
+          overridePaymentDate: addDaysYmd(sendYmdForOv, Math.round(nextDays)),
+          overrideStatus: "active",
+          paymentDateSource: "override",
+        };
+      } else if (
+        prevTiming.termsDueDate ||
+        prevTiming.predictedPaymentDate ||
+        prevTiming.overridePaymentDate ||
+        prevTiming.paymentDateSource
+      ) {
+        nextFn._paymentTiming = prevTiming;
+      }
+      invSplit.fieldNotes = nextFn;
+    }
     const resolvedAccInvId = !effectiveInvIsPlaceholder
       ? refLow
         ? invFkByRef.get(refLow) ??
@@ -2546,6 +2586,44 @@ export async function persistIsolatedJobPureEntityAdapter_({
         (stInvLow.includes("sent") || stInvLow.includes("paid"))
     );
     const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(inv.is_placeholder);
+    // Preserve existing invoice timing metadata (and record manual days_to_pay edits as user overrides)
+    if (matchedPre) {
+      const prevTiming = extractJobInvoiceTimingMeta(matchedPre);
+      const nextFn =
+        splitInv.fieldNotes && typeof splitInv.fieldNotes === "object"
+          ? { ...splitInv.fieldNotes }
+          : {};
+      const prevDays = matchedPre.days_to_pay === null || matchedPre.days_to_pay === undefined || matchedPre.days_to_pay === ""
+        ? NaN
+        : Number(matchedPre.days_to_pay);
+      const nextDays = inv.days_to_pay === null || inv.days_to_pay === undefined || inv.days_to_pay === ""
+        ? NaN
+        : Number(inv.days_to_pay);
+      const isUnpaidSlot = !stInvLow.includes("paid") || stInvLow.includes("balance");
+      const sendYmdForOv = normalizePaymentDateYmd(inv.send_date || matchedPre.send_date);
+      const manualDaysChanged =
+        isUnpaidSlot &&
+        !effectiveInvIsPlaceholder &&
+        Number.isFinite(nextDays) &&
+        (!Number.isFinite(prevDays) || Math.round(prevDays) !== Math.round(nextDays)) &&
+        Boolean(sendYmdForOv);
+      if (manualDaysChanged) {
+        nextFn._paymentTiming = {
+          ...prevTiming,
+          overridePaymentDate: addDaysYmd(sendYmdForOv, Math.round(nextDays)),
+          overrideStatus: "active",
+          paymentDateSource: "override",
+        };
+      } else if (
+        prevTiming.termsDueDate ||
+        prevTiming.predictedPaymentDate ||
+        prevTiming.overridePaymentDate ||
+        prevTiming.paymentDateSource
+      ) {
+        nextFn._paymentTiming = prevTiming;
+      }
+      splitInv.fieldNotes = nextFn;
+    }
     const accInvId = !effectiveInvIsPlaceholder
       ? refLow
         ? invFkByRef.get(refLow) ??

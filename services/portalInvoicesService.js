@@ -17,8 +17,21 @@ import { preloadClientRelationalMasterBundle } from "./relationalMasterService.j
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
+import { loadClientCustomerPaymentStats } from "./customerPaymentStatsService.js";
+import {
+  extractAccountingInvoiceOverrideMeta,
+  extractJobInvoiceTimingMeta,
+  getFallbackAccountingOverridesMap,
+} from "./invoiceTimingSchemaStatus.js";
 import { normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
-import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle } from "../utils/helpers.js";
+import {
+  DEFAULT_STALE_PUSH_DAYS,
+  hasActiveAccountingIntegration,
+  getTodayLocalIsoDate,
+  isJobCostingStyle,
+  parseStalePushDays,
+} from "../utils/helpers.js";
+import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
 import {
   assembleUnifiedPortalInvoices,
   computeCurrentFyBounds,
@@ -91,13 +104,14 @@ export async function buildPortalInvoicesPayload({
   let excludeDeleted = true;
   let tki = null;
   let ignoredInvoices = [];
+  let customerPaymentStats = {};
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
   );
 
   if (sbCtx?.clientId) {
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes, payStatsRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -105,10 +119,17 @@ export async function buildPortalInvoicesPayload({
       getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} })),
       preloadClientRelationalMasterBundle(sbCtx, { tables: ["invoices"] }).catch(() => null),
       loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice" }).catch(() => []),
+      import("./supabaseClient.js")
+        .then(({ getSupabaseAdmin }) => {
+          const sb = getSupabaseAdmin();
+          return sb ? loadClientCustomerPaymentStats(sb, { clientId: sbCtx.clientId }) : {};
+        })
+        .catch(() => ({})),
     ]);
 
     tki = tkiRes;
     ignoredInvoices = Array.isArray(ignoredInvRes) ? ignoredInvRes : [];
+    customerPaymentStats = payStatsRes || {};
     invFormatRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
 
     if (relBundleRes) {
@@ -134,6 +155,22 @@ export async function buildPortalInvoicesPayload({
             extLinksMap: extLinksRes,
           })
         : [];
+      const relInvsByUuid = relBundleRes.relLookup?.invoicesByUuid || null;
+      const attachTimingMeta = (jobsList) => {
+        if (!relInvsByUuid || !Array.isArray(jobsList)) return jobsList;
+        return jobsList.map((job) => {
+          if (!job || !Array.isArray(job.invoices) || job.invoices.length === 0) return job;
+          return {
+            ...job,
+            invoices: job.invoices.map((inv) => {
+              const relInv = inv?.invoiceUuid ? relInvsByUuid.get(inv.invoiceUuid) : null;
+              return relInv ? { ...inv, ...extractJobInvoiceTimingMeta(relInv) } : inv;
+            }),
+          };
+        });
+      };
+      confirmedJobs = attachTimingMeta(confirmedJobs);
+      pipelineJobs = attachTimingMeta(pipelineJobs);
     } else if (sheets && clientSheetId) {
       const { buildPortalKeyDataPayload } = await import("../pages/api/portal/key-data.js");
       const kd = await buildPortalKeyDataPayload({ sheets, clientSheetId, clientName });
@@ -160,9 +197,12 @@ export async function buildPortalInvoicesPayload({
       const accountingTool = String(tki?.accounting_tool || "").trim();
       const baseCurrency = String(tki?.primary_currency || "GBP").trim() || "GBP";
 
+      const fallbackAcctOverrides = getFallbackAccountingOverridesMap(tki);
+
       accountingInvoices = rawAcctRows.map((rec) => {
         const detail = normalizeAccountingInvoiceDbRow(rec, { accountingTool, baseCurrency });
         const lineItems = Array.isArray(detail?.lineItems) ? detail.lineItems : [];
+        const ovMeta = extractAccountingInvoiceOverrideMeta(rec, fallbackAcctOverrides);
         return {
           id: rec.id,
           invoiceId: detail?.invoiceId || rec.external_id || "",
@@ -193,6 +233,11 @@ export async function buildPortalInvoicesPayload({
           amountDueGbp: detail?.amountDueGbp ?? Number(rec.amount_due || 0),
           rechargedAmountGbp: detail?.rechargedAmountGbp ?? Number(rec.recharged_amount || 0),
           allocatedInvoiceNumbers: Array.isArray(detail?.allocatedInvoiceNumbers) ? detail.allocatedInvoiceNumbers : [],
+          overridePaymentDate: ovMeta.overridePaymentDate,
+          overrideNote: ovMeta.overrideNote,
+          overrideStatus: ovMeta.overrideStatus,
+          overrideSetBy: ovMeta.overrideSetBy,
+          overrideSetAt: ovMeta.overrideSetAt,
         };
       });
     }
@@ -213,6 +258,15 @@ export async function buildPortalInvoicesPayload({
   const pulseStartYmd = parseInvoiceDateToYmd(tki?.fy_start_date || tki?.sheet_fy_start_date || "");
   const fyBounds = computeCurrentFyBounds(tki?.fy_start_date || tki?.sheet_fy_start_date || "", todayYmd);
 
+  const expectedPaymentDateMode = resolveExpectedPaymentDateMode(tki);
+  const defaultDaysToPay = Number.isFinite(Number(tki?.default_days_to_pay))
+    ? Number(tki.default_days_to_pay)
+    : 30;
+  const stalePushDays = parseStalePushDays(
+    tki?.automation_config?.invoices?.stalePushDays,
+    DEFAULT_STALE_PUSH_DAYS
+  );
+
   const invoices = assembleUnifiedPortalInvoices({
     confirmedJobs,
     pipelineJobs,
@@ -225,6 +279,10 @@ export async function buildPortalInvoicesPayload({
     todayYmd,
     pulseStartYmd,
     ignoredInvoices,
+    customerPaymentStats,
+    expectedPaymentDateMode,
+    defaultDaysToPay,
+    stalePushDays,
   });
   const hasPrePulseInvoices = invoices.some((inv) => Boolean(inv?.isPrePulse));
 
@@ -248,6 +306,8 @@ export async function buildPortalInvoicesPayload({
     currencyCode,
     thousandsSeparator,
     vatRate: tenantVatRate,
+    expectedPaymentDateMode,
+    defaultDaysToPay,
     pulseStartYmd,
     hasPrePulseInvoices,
     fyStartYmd: fyBounds.fyStartYmd,

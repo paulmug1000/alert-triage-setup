@@ -189,6 +189,9 @@ export function extractSandboxCandidateInvoices({
         highProbGrossAmount: round2(Number(inv.highProbGrossAmount) || 0),
         isPipeline: Boolean(inv.isPipeline),
         isHighProb: Boolean(inv.isHighProb),
+        hasActiveOverride: Boolean(inv.hasActiveOverride),
+        paymentDateSource: inv.paymentDateSource || "terms",
+        termsDaysToPay: Number.isFinite(Number(inv.termsDaysToPay)) ? Number(inv.termsDaysToPay) : undefined,
         habitStat,
       });
     }
@@ -240,6 +243,8 @@ export function extractSandboxCandidateInvoices({
           highProbGrossAmount: isPipe ? ((Number(evt.rawLikelihoodPct) || 0) >= 75 ? amt : 0) : amt,
           isPipeline: isPipe,
           isHighProb: !isPipe || (Number(evt.rawLikelihoodPct) || 0) >= 75,
+          hasActiveOverride: Boolean(evt.hasActiveOverride),
+          paymentDateSource: evt.paymentDateSource || "terms",
           habitStat,
         });
       }
@@ -263,8 +268,67 @@ export function buildHabitShiftsMap(candidateInvoices = []) {
   let acceleratedAmount = 0;
   for (const inv of candidateInvoices || []) {
     if (!inv?.id || !inv?.habitStat) continue;
+    // Never shift invoices with an active user-promised payment date override
+    if (inv.hasActiveOverride || inv.paymentDateSource === "override") continue;
     matchedCount++;
     const delta = Math.round(Number(inv.habitStat.recommendedShiftDays) || 0);
+    if (delta !== 0) {
+      shiftsById[inv.id] = delta;
+      if (delta > 0) {
+        delayedCount++;
+        delayedAmount += Number(inv.grossAmount) || 0;
+      } else {
+        acceleratedCount++;
+        acceleratedAmount += Number(inv.grossAmount) || 0;
+      }
+    }
+  }
+  return {
+    shiftsById,
+    matchedCount,
+    delayedCount,
+    acceleratedCount,
+    netShiftedCount: delayedCount + acceleratedCount,
+    delayedAmount: round2(delayedAmount),
+    acceleratedAmount: round2(acceleratedAmount),
+  };
+}
+
+/**
+ * Bidirectional comparison shift map supporting both `"predicted"` (shift from
+ * terms toward historical median) and `"terms"` (shift from predicted back to
+ * contractual terms). Always skips invoices with active user overrides.
+ */
+export function buildTermsComparisonShiftsMap(
+  candidateInvoices = [],
+  targetMode = "predicted",
+  { todayYmd = "", openFloorYmd = "" } = {}
+) {
+  const mode = String(targetMode || "predicted").trim().toLowerCase();
+  if (mode !== "terms") {
+    return buildHabitShiftsMap(candidateInvoices);
+  }
+  const shiftsById = {};
+  let matchedCount = 0;
+  let delayedCount = 0;
+  let acceleratedCount = 0;
+  let delayedAmount = 0;
+  let acceleratedAmount = 0;
+  for (const inv of candidateInvoices || []) {
+    if (!inv?.id) continue;
+    if (inv.hasActiveOverride || inv.paymentDateSource === "override") continue;
+    const assumed = Number(inv.assumedDaysToPay);
+    const terms = Number(inv.termsDaysToPay);
+    if (!Number.isFinite(assumed) || !Number.isFinite(terms)) continue;
+    const rawDelta = Math.round(terms) - Math.round(assumed);
+    if (rawDelta === 0) continue;
+    matchedCount++;
+    const delta = clampEarlyShiftDays(rawDelta, {
+      expectedDateYmd: inv.expectedDateYmd || "",
+      sendDateYmd: inv.sendDateYmd || "",
+      todayYmd,
+      openFloorYmd,
+    });
     if (delta !== 0) {
       shiftsById[inv.id] = delta;
       if (delta > 0) {

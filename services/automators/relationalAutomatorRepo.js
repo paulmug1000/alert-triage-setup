@@ -40,6 +40,11 @@ import { preloadClientRelationalInputsBundle } from "../relationalInputsService.
 import { isPlaceholderExpense } from "../../utils/helpers.js";
 import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
 import {
+  buildJobInvoiceTimingPatch,
+  checkInvoiceTimingSchemaStatus,
+  extractJobInvoiceTimingMeta,
+} from "../invoiceTimingSchemaStatus.js";
+import {
   computeJobVectors,
   parseDateToExcelSerial,
 } from "../calcEngine/jobVectors.js";
@@ -265,8 +270,8 @@ function cleanJobRowPayload_(j, clientId, clientName) {
   return out;
 }
 
-function cleanInvRowPayload_(inv, clientId, clientName) {
-  return {
+function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false } = {}) {
+  const base = {
     id: inv.id,
     client_id: clientId,
     client_name: clientName,
@@ -292,6 +297,24 @@ function cleanInvRowPayload_(inv, clientId, clientName) {
     field_notes: inv.field_notes && typeof inv.field_notes === "object" ? inv.field_notes : {},
     semantic_formulas: inv.semantic_formulas && typeof inv.semantic_formulas === "object" ? inv.semantic_formulas : {},
   };
+  const meta = extractJobInvoiceTimingMeta(inv);
+  const hasAnyTiming =
+    Boolean(meta.termsDueDate) ||
+    meta.termsDaysToPay !== null ||
+    Boolean(meta.predictedPaymentDate) ||
+    meta.predictedDaysToPay !== null ||
+    Boolean(meta.overridePaymentDate) ||
+    Boolean(meta.paymentDateSource);
+  if (timingReady) {
+    Object.assign(base, buildJobInvoiceTimingPatch(meta, { typedReady: true }));
+  } else if (hasAnyTiming) {
+    const patch = buildJobInvoiceTimingPatch(meta, {
+      typedReady: false,
+      existingFieldNotes: base.field_notes,
+    });
+    base.field_notes = patch.field_notes;
+  }
+  return base;
 }
 
 function cleanExpRowPayload_(exp, clientId, clientName) {
@@ -732,6 +755,12 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
+  const invoiceTimingSchemaStatus = await checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
+    jobInvoicesTimingReady: false,
+    accountingInvoicesTimingReady: false,
+    tenantKeyInfoModeReady: false,
+  }));
+  const invTimingOpts = { timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady) };
   const pendingVatActualsByYm = new Map();
   const pendingTxnsByYm = new Map();
   const deletedJobSeriesIds = new Set();
@@ -753,7 +782,7 @@ export async function loadPureAutomatorRepo(
   }
   const baselineInvoices = new Map();
   for (const list of invoicesByJobId.values()) {
-    for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName)));
+    for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName, invTimingOpts)));
   }
   const baselineExpenses = new Map();
   for (const list of expensesByJobId.values()) {
@@ -1569,7 +1598,7 @@ export async function loadPureAutomatorRepo(
       for (const list of invoicesByJobId.values()) {
         for (const inv of list) {
           currentInvIds.add(inv.id);
-          const cleaned = cleanInvRowPayload_(inv, clientId, clientName);
+          const cleaned = cleanInvRowPayload_(inv, clientId, clientName, invTimingOpts);
           if (baselineInvoices.get(inv.id) !== stableJson_(cleaned)) invUpserts.push(cleaned);
         }
       }
@@ -1930,7 +1959,7 @@ export async function loadPureAutomatorRepo(
       }
       baselineInvoices.clear();
       for (const list of invoicesByJobId.values()) {
-        for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName)));
+        for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName, invTimingOpts)));
       }
       baselineExpenses.clear();
       for (const list of expensesByJobId.values()) {

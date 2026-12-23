@@ -677,7 +677,10 @@ export default function BudgetView({
       const shouldPauseManual = !silent && !isPortal;
       if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
-        const shouldFetchKeyData = bypassCache || !portalKeyDataProp;
+        const cachedKdForBudget = !bypassCache && !portalKeyDataProp && typeof getCachedClientData === "function"
+          ? getCachedClientData(cleanId, "portal_key_data")?.data
+          : null;
+        const shouldFetchKeyData = bypassCache || (!portalKeyDataProp && !cachedKdForBudget);
         const [res, keyRes] = await Promise.all([
           fetch("/api/triage", {
             method: "POST",
@@ -723,6 +726,8 @@ export default function BudgetView({
             setKeyData(hydratedKd);
             setCachedClientData(cleanId, "portal_key_data", hydratedKd);
           }
+        } else if (cachedKdForBudget) {
+          setKeyData(hydratePortalKeyDataPayload(cachedKdForBudget));
         }
       } catch (err) {
         if (isStale()) return;
@@ -842,6 +847,7 @@ export default function BudgetView({
 
   useFocusRevalidate({
     enabled: Boolean(canManageBudget && effectiveClientId),
+    client: effectiveClient,
     resetKey: effectiveClientId,
     canRevalidate: () =>
       !loading &&

@@ -1357,6 +1357,22 @@ export async function persistPureJobStateDiffDirect_({
 
   const invIdsToDelete = existingInvs.filter((e) => !usedInvIds.has(e.id)).map((e) => e.id);
   const persistedInvs = [];
+  const usedInvCoords = new Set();
+  for (const item of [...invsToUpdate, ...invsToInsert]) {
+    const p = item.payload || item;
+    let ro = Number.isInteger(Number(p.row_offset)) ? Number(p.row_offset) : 0;
+    let si = Number.isInteger(Number(p.slot_index)) ? Number(p.slot_index) : 0;
+    while (usedInvCoords.has(`${ro}:${si}`)) {
+      si += 1;
+      if (si >= 3) {
+        si = 0;
+        ro += 1;
+      }
+    }
+    usedInvCoords.add(`${ro}:${si}`);
+    p.row_offset = ro;
+    p.slot_index = si;
+  }
 
   if (invIdsToDelete.length > 0) {
     const { error } = await supabase
@@ -1468,6 +1484,22 @@ export async function persistPureJobStateDiffDirect_({
 
   const expIdsToDelete = existingExps.filter((e) => !usedExpIds.has(e.id)).map((e) => e.id);
   const persistedExps = [];
+  const usedExpCoords = new Set();
+  for (const item of [...expsToUpdate, ...expsToInsert]) {
+    const p = item.payload || item;
+    let ro = Number.isInteger(Number(p.row_offset)) ? Number(p.row_offset) : 0;
+    let si = Number.isInteger(Number(p.slot_index)) ? Number(p.slot_index) : 0;
+    while (usedExpCoords.has(`${ro}:${si}`)) {
+      si += 1;
+      if (si >= 3) {
+        si = 0;
+        ro += 1;
+      }
+    }
+    usedExpCoords.add(`${ro}:${si}`);
+    p.row_offset = ro;
+    p.slot_index = si;
+  }
 
   if (expIdsToDelete.length > 0) {
     const { error } = await supabase

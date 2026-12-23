@@ -14,7 +14,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -222,12 +222,15 @@ async function fetchRawCashAdjustmentsRows_(supabase, clientId, { includeTaxCols
   const cols = includeTaxCols
     ? "id, client_id, client_name, sheet_row_num, sheet_col_idx, section_key, semantic_line_key, period_ym, line_key, numeric_value, raw_value, formula, semantic_formula, cell_note, managed_by_tax_bills, managed_tax_bill_ids"
     : "id, client_id, client_name, sheet_row_num, sheet_col_idx, period_ym, line_key, numeric_value, raw_value, formula, cell_note";
-  const { data, error } = await supabase
-    .from("pulse_cash_adjustments")
-    .select(cols)
-    .eq("client_id", clientId)
-    .in("sheet_row_num", COMPOSABLE_ROW_NUMS)
-    .limit(5000);
+  const { data, error } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_cash_adjustments")
+      .select(cols)
+      .eq("client_id", clientId)
+      .in("sheet_row_num", COMPOSABLE_ROW_NUMS)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (error) throw new Error(`Failed loading cash adjustments: ${error.message}`);
   return Array.isArray(data) ? data : [];
 }
@@ -486,14 +489,17 @@ export async function listClientCashAdjustments({
   }
   if (schemaStatus.itemsTableReady) {
     fetches.push(
-      sb
-        .from("pulse_cash_adjustment_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .order("period_ym", { ascending: true })
-        .order("sort_order", { ascending: true })
-        .order("created_at", { ascending: true })
-        .limit(5000)
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_cash_adjustment_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("period_ym", { ascending: true })
+          .order("sort_order", { ascending: true })
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
     );
   }
 
@@ -699,24 +705,30 @@ export async function recompileClientCashCells({
   const affectedTargetKeys = [...new Set(uniquePairs.map((p) => p.targetRowKey))];
 
   const [itemsRes, existingAdjRes] = await Promise.all([
-    supabase
-      .from("pulse_cash_adjustment_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .in("target_row_key", affectedTargetKeys)
-      .in("period_ym", affectedYms)
-      .limit(5000),
-    supabase
-      .from("pulse_cash_adjustments")
-      .select(
-        tbStatus.cashManagedColsReady
-          ? "id, sheet_row_num, sheet_col_idx, period_ym, line_key, semantic_line_key, section_key, managed_by_tax_bills, managed_tax_bill_ids"
-          : "id, sheet_row_num, sheet_col_idx, period_ym, line_key"
-      )
-      .eq("client_id", sbCtx.clientId)
-      .in("sheet_row_num", affectedRowNums)
-      .in("period_ym", affectedYms)
-      .limit(2000),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .in("target_row_key", affectedTargetKeys)
+        .in("period_ym", affectedYms)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustments")
+        .select(
+          tbStatus.cashManagedColsReady
+            ? "id, sheet_row_num, sheet_col_idx, period_ym, line_key, semantic_line_key, section_key, managed_by_tax_bills, managed_tax_bill_ids"
+            : "id, sheet_row_num, sheet_col_idx, period_ym, line_key"
+        )
+        .eq("client_id", sbCtx.clientId)
+        .in("sheet_row_num", affectedRowNums)
+        .in("period_ym", affectedYms)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
 
   if (itemsRes.error) throw new Error(`Failed loading items for compile: ${itemsRes.error.message}`);
@@ -1136,11 +1148,15 @@ export async function saveTimingShiftCashAdjustment({
 
   let scheduleRow = null;
   if (existingScheduleId) {
-    const { data: oldItems } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym")
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", existingScheduleId);
+    const { data: oldItems } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     for (const oi of oldItems || []) {
       affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
     }
@@ -1323,11 +1339,15 @@ export async function saveRecurringCashAdjustment({
   let scheduleRow = null;
 
   if (existingScheduleId) {
-    const { data: oldItems } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym")
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", existingScheduleId);
+    const { data: oldItems } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     for (const oi of oldItems || []) {
       affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
     }
@@ -1455,11 +1475,15 @@ export async function toggleCashAdjustmentActive({
   const affectedPairs = [];
 
   if (scheduleId) {
-    const { data: items } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym")
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", scheduleId);
+    const { data: items } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", scheduleId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     for (const it of items || []) {
       affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
     }
@@ -1588,11 +1612,15 @@ export async function deleteCashAdjustment({
   if (scheduleId || deleteScope === "schedule") {
     const targetSchedId = String(scheduleId || "").trim();
     if (!targetSchedId) throw new Error("scheduleId is required.");
-    const { data: items } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym")
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", targetSchedId);
+    const { data: items } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", targetSchedId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     for (const it of items || []) {
       affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
     }
@@ -1772,12 +1800,15 @@ export async function listClientCarryoverMap(supabase, clientId) {
       .limit(1000);
     if (error || !Array.isArray(data)) return map;
 
-    const allRes = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym, amount, source_kind, effect_mode, title, is_active")
-      .eq("client_id", clientId)
-      .eq("is_active", true)
-      .limit(5000);
+    const allRes = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym, amount, source_kind, effect_mode, title, is_active")
+        .eq("client_id", clientId)
+        .eq("is_active", true)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     const otherCountByPair = new Map();
     const otherSumByPair = new Map();
     for (const row of allRes?.data || []) {
@@ -2182,12 +2213,15 @@ export async function listClientComposableReconMap(supabase, clientId) {
     const cols = schema.itemsMetadataReady
       ? "id, schedule_id, target_row_key, period_ym, pipeline_scope, amount, source_kind, effect_mode, title, client_note, internal_note, is_active, sort_order, metadata"
       : "id, schedule_id, target_row_key, period_ym, pipeline_scope, amount, source_kind, effect_mode, title, client_note, internal_note, is_active, sort_order";
-    const { data, error } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select(cols)
-      .eq("client_id", clientId)
-      .eq("is_active", true)
-      .limit(5000);
+    const { data, error } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select(cols)
+        .eq("client_id", clientId)
+        .eq("is_active", true)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (error || !Array.isArray(data)) return map;
 
     const grouped = new Map();

@@ -1302,6 +1302,11 @@ export async function handleRunFlagSweep(req, res, sheets) {
         }
         if (item.category === "discrepancy" || item.category === "proactive" || item.alertType === "expenseUnreconGaps" || item.alertType === "invoiceStaleUnsentChanges") {
           const freshHashes = new Set();
+          const parsedSnapCache = new Map();
+          const clientProactiveMemRows =
+            item.category === "proactive"
+              ? memoryRows.filter((r) => r.clientName === item.clientName && r.alertType === item.alertType)
+              : [];
           (item.alerts || []).forEach(a => {
             if (a._fingerprint) freshHashes.add(a._fingerprint);
             if (a._legacyFingerprint) freshHashes.add(a._legacyFingerprint);
@@ -1309,21 +1314,23 @@ export async function handleRunFlagSweep(req, res, sheets) {
               a._matchedLegacyFingerprints.forEach(h => freshHashes.add(h));
             }
             if (item.category === "proactive") {
-              memoryRows.forEach(r => {
-                if (r.clientName === item.clientName && r.alertType === item.alertType) {
-                  try {
-                    const snap = JSON.parse(r.dataSnapshot || "{}");
-                    const snapKey = snap.alertKey || "";
-                    const snapLegacy = snap.legacyAlertKey || "";
-                    if (
-                      (a.alertKey && (snapLegacy === a.alertKey || snapKey === a.alertKey)) ||
-                      (a.legacyAlertKey && (snapLegacy === a.legacyAlertKey || snapKey === a.legacyAlertKey) && proactiveLegacyDatesMatch_(a, snap)) ||
-                      ((item.alertType === "autolog_error" || item.alertType === "infinite_loop") && a.alertKey && snapKey.startsWith(a.alertKey + "|"))
-                    ) {
-                      freshHashes.add(r.fingerprintHash);
-                    }
-                  } catch (e) { }
-                }
+              clientProactiveMemRows.forEach(r => {
+                try {
+                  let snap = parsedSnapCache.get(r.fingerprintHash);
+                  if (!snap) {
+                    snap = JSON.parse(r.dataSnapshot || "{}");
+                    parsedSnapCache.set(r.fingerprintHash, snap);
+                  }
+                  const snapKey = snap.alertKey || "";
+                  const snapLegacy = snap.legacyAlertKey || "";
+                  if (
+                    (a.alertKey && (snapLegacy === a.alertKey || snapKey === a.alertKey)) ||
+                    (a.legacyAlertKey && (snapLegacy === a.legacyAlertKey || snapKey === a.legacyAlertKey) && proactiveLegacyDatesMatch_(a, snap)) ||
+                    ((item.alertType === "autolog_error" || item.alertType === "infinite_loop") && a.alertKey && snapKey.startsWith(a.alertKey + "|"))
+                  ) {
+                    freshHashes.add(r.fingerprintHash);
+                  }
+                } catch (e) { }
               });
             }
           });

@@ -310,10 +310,16 @@ export default function SalariesView({
     }
   }, [selectedClient, getClientId, getCachedClientData, fetchSalaries]);
 
-  useFocusRevalidate(() => {
-    if (selectedClient) {
-      fetchSalaries(selectedClient, true, false);
-    }
+  useFocusRevalidate({
+    enabled: Boolean(selectedClient),
+    client: selectedClient,
+    resetKey: getClientId(selectedClient) || "",
+    canRevalidate: () => !loading,
+    onRevalidate: () => {
+      if (selectedClient) {
+        fetchSalaries(selectedClient, true, false);
+      }
+    },
   });
 
   const handleRefresh = useCallback(() => {
@@ -428,7 +434,13 @@ export default function SalariesView({
       {selectedClient && (!keyData && loading ? (
         <PmaSalariesSkeleton />
       ) : (
-        <PulseNotesProvider clientId={activeClientId} enabled={Boolean(activeClientId)} canWrite={!isReadOnly}>
+        <PulseNotesProvider
+          clientId={activeClientId}
+          clientName={selectedClient?.clientName || ""}
+          user={user}
+          isReadOnly={isReadOnly}
+          deferInitialLoad={Boolean(loading && !keyData)}
+        >
           <PortalSalariesView
             key={`${activeClientId || selectedClient.clientName}_salaries`}
             clientName={selectedClient.clientName || "Client"}

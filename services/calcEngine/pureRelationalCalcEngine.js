@@ -132,6 +132,9 @@ async function readCurrentRecalcSeqs_(cid) {
   let dirtySeq = _localDirtySeqByClient.get(cid) || 0;
   let cleanSeq = _localCleanSeqByClient.get(cid) || 0;
   try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(250).catch(() => false);
+    }
     if (redisClient?.isOpen) {
       const [rDirty, rClean] = await Promise.all([
         redisClient.get(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`),
@@ -150,6 +153,9 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
   const nextLocal = Math.max(_localCleanSeqByClient.get(cid) || 0, seqNum);
   _localCleanSeqByClient.set(cid, nextLocal);
   try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(250).catch(() => false);
+    }
     if (redisClient?.isOpen) {
       const existing = Number(await redisClient.get(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`)) || 0;
       const finalSeq = Math.max(existing, nextLocal);
@@ -162,7 +168,11 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
 }
 
 async function acquireClientRecalcRedisLock_(cid) {
-  if (!cid || !redisClient?.isOpen) return null;
+  if (!cid) return null;
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(250).catch(() => false);
+  }
+  if (!redisClient?.isOpen) return null;
   const lockKey = `${RECALC_LOCK_PREFIX}${cid}`;
   const token = crypto.randomUUID();
   for (let attempt = 0; attempt < 80; attempt++) {
@@ -178,7 +188,11 @@ async function acquireClientRecalcRedisLock_(cid) {
 }
 
 async function releaseClientRecalcRedisLock_(lockHandle) {
-  if (!lockHandle || !redisClient?.isOpen) return;
+  if (!lockHandle) return;
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(250).catch(() => false);
+  }
+  if (!redisClient?.isOpen) return;
   try {
     const current = await redisClient.get(lockHandle.lockKey);
     if (current === lockHandle.token) {
@@ -1572,6 +1586,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     retainerPeriods,
     retainerSeries,
     employees,
+    employeeAdjustments,
     outgoingItems,
     contractorEntries,
     budgetItems,

@@ -520,6 +520,7 @@ export default function VATView({
 
   useFocusRevalidate({
     enabled: Boolean(!isPortal && effectiveClient?.clientId),
+    client: effectiveClient,
     resetKey: effectiveClient?.clientId || "",
     canRevalidate: () => !loading && !savingSection,
     onRevalidate: () => {

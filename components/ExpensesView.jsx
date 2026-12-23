@@ -56,7 +56,7 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, hasActiveInFlightFetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey, getCacheEpoch } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
     [resolveClientCacheKey]
@@ -192,7 +192,7 @@ export default function ExpensesView({
       if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
         const hasFullInFlight =
-          !bypass && typeof getInFlightPrefetch === "function" && Boolean(getInFlightPrefetch(`portal_key_${cid}`));
+          !bypass && typeof hasActiveInFlightFetch === "function" && Boolean(hasActiveInFlightFetch(`portal_key_${cid}`));
         const rawRes =
           !bypass && typeof safeFetchOnce === "function"
             ? hasFullInFlight
@@ -223,7 +223,7 @@ export default function ExpensesView({
         }
       }
     },
-    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
+    [getClientId, getCachedClientData, setCachedClientData, getCacheEpoch, hasActiveInFlightFetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isSysAdmin]
   );
 
   useEffect(() => {
@@ -256,10 +256,16 @@ export default function ExpensesView({
     }
   }, [selectedClient, getClientId, getCachedClientData, fetchKeyData]);
 
-  useFocusRevalidate(() => {
-    if (selectedClient) {
-      fetchKeyData(selectedClient, true, false);
-    }
+  useFocusRevalidate({
+    enabled: Boolean(selectedClient),
+    client: selectedClient,
+    resetKey: getClientId(selectedClient) || "",
+    canRevalidate: () => !loading,
+    onRevalidate: () => {
+      if (selectedClient) {
+        fetchKeyData(selectedClient, true, false);
+      }
+    },
   });
 
   const handleRefresh = useCallback(() => {
@@ -515,7 +521,13 @@ export default function ExpensesView({
       {selectedClient && (!keyData && loading ? (
         <PmaExpensesTableSkeleton />
       ) : (
-        <PulseNotesProvider clientId={activeClientId} enabled={Boolean(activeClientId)} canWrite={!isReadOnly}>
+        <PulseNotesProvider
+          clientId={activeClientId}
+          clientName={selectedClient?.clientName || ""}
+          user={user}
+          isReadOnly={isReadOnly}
+          deferInitialLoad={Boolean(loading && !keyData)}
+        >
           <PortalOutgoingsView
             key={`${activeClientId || selectedClient.clientName}_expenses`}
             category="expenses"

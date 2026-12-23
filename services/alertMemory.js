@@ -2115,7 +2115,25 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
 
   if (prunedCount === 0 && optionsClearedCount === 0 && !force) {
     console.log(`[compactAlertMemory] No rows pruned or options cleared. Tab is already compact.`);
-    return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: 0, optionsClearedCount: 0 };
+    let pulseAlertsCompact = { skipped: true, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
+    if (isSupabaseConfigured()) {
+      try {
+        const { compactPulseAlerts } = await import("./relationalAlertsService.js");
+        pulseAlertsCompact = await compactPulseAlerts({ dryRun, force });
+      } catch (paErr) {
+        console.warn(`[compactAlertMemory] pulse_alerts compaction warning:`, paErr?.message || paErr);
+      }
+      if (!dryRun) {
+        try {
+          const sb = getSupabaseAdmin();
+          if (sb) {
+            const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+            await sb.from("mobile_device_sessions").delete().lt("expires_at", cutoffIso);
+          }
+        } catch { }
+      }
+    }
+    return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: 0, optionsClearedCount: 0, pulseAlertsCompact };
   }
 
   if (dryRun) {

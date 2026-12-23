@@ -68,6 +68,7 @@ export default function OutgoingsView({
     setCachedClientData,
     invalidateCachedClientData,
     getInFlightPrefetch,
+    hasActiveInFlightFetch,
     safeFetchOnce,
     pauseBackgroundPreload,
     resumeBackgroundPreload,
@@ -250,7 +251,7 @@ export default function OutgoingsView({
       const doNetworkFetch = async () => {
         const q = new URLSearchParams({ clientId: cid, type: "outgoings" });
         if (client?.clientName) q.set("clientName", client.clientName);
-        if (bypassCache) q.set("refresh", "1");
+        if (bypassCache) q.set("bypassCache", "true");
         const res = await fetch(`/api/portal/key-data?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
         const payload = unwrapPortalKeyData(json);
@@ -267,7 +268,7 @@ export default function OutgoingsView({
       if (shouldPauseManual) pauseBackgroundPreload?.();
       try {
         const hasFullInFlight =
-          !bypassCache && typeof getInFlightPrefetch === "function" && Boolean(getInFlightPrefetch(`portal_key_${cid}`));
+          !bypassCache && typeof hasActiveInFlightFetch === "function" && Boolean(hasActiveInFlightFetch(`portal_key_${cid}`));
         const rawRes =
           !bypassCache && typeof safeFetchOnce === "function"
             ? hasFullInFlight
@@ -298,7 +299,7 @@ export default function OutgoingsView({
         }
       }
     },
-    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
+    [getClientId, isPassThroughScreen, getCacheEpoch, getCachedClientData, setCachedClientData, hasActiveInFlightFetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, isAdmin]
   );
 
   const fetchDirectCosts = useCallback(
@@ -333,7 +334,7 @@ export default function OutgoingsView({
         const q = new URLSearchParams({ clientId: cid });
         if (client?.clientName) q.set("clientName", client.clientName);
         if (omitMap) q.set("omitJobsMap", "1");
-        if (bypassCache) q.set("refresh", "1");
+        if (bypassCache) q.set("bypassCache", "true");
         const res = await fetch(`/api/portal/direct-costs?${q.toString()}`);
         const json = await res.json().catch(() => ({}));
         const payload = unwrapPortalDirectCosts(json, fallbackJobs);
@@ -388,12 +389,18 @@ export default function OutgoingsView({
     fetchDirectCosts(selectedClient, { bypassCache: Boolean(isModalOverlay), silent: false });
   }, [activeCid, selectedClient, screenMode, isPassThroughScreen, isModalOverlay, fetchKeyData, fetchDirectCosts]);
 
-  useFocusRevalidate(() => {
-    if (!activeCid || !selectedClient) return;
-    if (!isPassThroughScreen) {
-      fetchKeyData(selectedClient, { bypassCache: false, silent: true });
-    }
-    fetchDirectCosts(selectedClient, { bypassCache: false, silent: true });
+  useFocusRevalidate({
+    enabled: Boolean(activeCid && selectedClient),
+    client: selectedClient,
+    resetKey: activeCid || "",
+    canRevalidate: () => !keyLoading && !dcLoading,
+    onRevalidate: () => {
+      if (!activeCid || !selectedClient) return;
+      if (!isPassThroughScreen) {
+        fetchKeyData(selectedClient, { bypassCache: false, silent: true });
+      }
+      fetchDirectCosts(selectedClient, { bypassCache: false, silent: true });
+    },
   });
 
   const handleSelectClient = (c) => {

@@ -1,8 +1,14 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
+import {
+  getCachedClientsRegistry,
+  setCachedClientsRegistry,
+  fetchAdminDirectory,
+  invalidateUsersDirectoryBrowserCache,
+} from "../utils/pmaControlPlaneCache";
 
 const STATUS_OPTIONS = [
   { value: "live", label: "Live" },
@@ -166,14 +172,40 @@ const btnSecondaryStyle = {
   gap: "6px",
 };
 
-export default function ClientRegistryCard({ automationCommanderSheetId, onClientsChanged }) {
-  const [rows, setRows] = useState([]);
-  const [originalMap, setOriginalMap] = useState({});
-  const [templates, setTemplates] = useState(EMPTY_TEMPLATES);
+function buildNormalizedRegistryState(clients = []) {
+  const normalized = (Array.isArray(clients) ? clients : []).map((c) => normalizeEditableRow(c));
+  const orig = {};
+  normalized.forEach((r) => {
+    orig[getRowKey(r)] = { ...r };
+  });
+  return { normalized, orig };
+}
+
+export default function ClientRegistryCard({
+  automationCommanderSheetId,
+  currentUserEmail = "",
+  onClientsChanged,
+}) {
+  const initialCacheRef = useRef(undefined);
+  if (initialCacheRef.current === undefined) {
+    initialCacheRef.current = getCachedClientsRegistry(currentUserEmail);
+  }
+  const initialRegistry = initialCacheRef.current?.data || null;
+  const initialBuilt = initialRegistry
+    ? buildNormalizedRegistryState(initialRegistry.clients)
+    : { normalized: [], orig: {} };
+
+  const [rows, setRows] = useState(initialBuilt.normalized);
+  const [originalMap, setOriginalMap] = useState(initialBuilt.orig);
+  const originalMapRef = useRef(initialBuilt.orig);
+  const [templates, setTemplates] = useState(() =>
+    initialRegistry?.templates ? { ...EMPTY_TEMPLATES, ...initialRegistry.templates } : EMPTY_TEMPLATES
+  );
   const [showTemplates, setShowTemplates] = useState(false);
   const [savingTemplates, setSavingTemplates] = useState(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialRegistry);
+  const [refreshing, setRefreshing] = useState(false);
   const [savingBatch, setSavingBatch] = useState(false);
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [renamingRow, setRenamingRow] = useState(null);
@@ -229,42 +261,92 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
     </button>
   );
 
-  const loadRegistry = useCallback(async () => {
-    setLoading(true);
+  const applyRegistryData = useCallback((clients = [], nextTemplates = null, { preserveDirty = false } = {}) => {
+    const { normalized, orig } = buildNormalizedRegistryState(clients);
+    const prevOrig = originalMapRef.current || {};
+    if (preserveDirty) {
+      setRows((prevRows) => {
+        const prevByKey = new Map(prevRows.map((r) => [getRowKey(r), r]));
+        return normalized.map((serverRow) => {
+          const key = getRowKey(serverRow);
+          const prevRow = prevByKey.get(key);
+          const prevServer = prevOrig[key];
+          if (prevRow && prevServer && !rowsEqual(prevRow, prevServer)) {
+            return prevRow;
+          }
+          return serverRow;
+        });
+      });
+    } else {
+      setRows(normalized);
+    }
+    originalMapRef.current = orig;
+    setOriginalMap(orig);
+    if (nextTemplates) {
+      setTemplates({ ...EMPTY_TEMPLATES, ...nextTemplates });
+    }
+  }, []);
+
+  const loadRegistry = useCallback(async ({ bypassCache = false, silent = false, useCombinedDirectory = false } = {}) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError("");
     try {
-      const res = await fetch("/api/pma/control-plane", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "list_clients_registry",
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to load clients registry.");
+      let data;
+      if (useCombinedDirectory && !bypassCache) {
+        data = await fetchAdminDirectory({
+          userEmail: currentUserEmail,
+          bypassCache: false,
+        });
+      } else {
+        const res = await fetch("/api/pma/control-plane", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "list_clients_registry",
+            automationCommanderSheetId,
+            bypassCache: Boolean(bypassCache),
+          }),
+        });
+        data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load clients registry.");
+        }
+        setCachedClientsRegistry(currentUserEmail, {
+          clients: data.clients || [],
+          templates: data.templates || null,
+        });
       }
-      const normalized = (data.clients || []).map(c => normalizeEditableRow(c));
-      const orig = {};
-      normalized.forEach(r => {
-        orig[getRowKey(r)] = { ...r };
-      });
-      setRows(normalized);
-      setOriginalMap(orig);
-      if (data.templates) {
-        setTemplates({ ...EMPTY_TEMPLATES, ...data.templates });
-      }
+      applyRegistryData(data.clients || [], data.templates || null, { preserveDirty: silent });
     } catch (err) {
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
-  }, [automationCommanderSheetId]);
+  }, [automationCommanderSheetId, currentUserEmail, applyRegistryData]);
 
   useEffect(() => {
-    loadRegistry();
-  }, [loadRegistry]);
+    const cached = getCachedClientsRegistry(currentUserEmail);
+    if (!cached) {
+      loadRegistry({ bypassCache: false, silent: false, useCombinedDirectory: true });
+      return;
+    }
+    if (rows.length === 0 && cached.data.clients.length > 0) {
+      applyRegistryData(cached.data.clients, cached.data.templates, { preserveDirty: false });
+      setLoading(false);
+    }
+    if (!cached.isFresh) {
+      loadRegistry({ bypassCache: false, silent: true, useCombinedDirectory: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [automationCommanderSheetId, currentUserEmail]);
 
   const handleConfirmRename = async () => {
     if (!renamingRow || renaming) return;
@@ -290,8 +372,10 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
       }
       const prevName = renamingRow.client_name;
       setRenamingRow(null);
-      await loadRegistry({ silent: true });
+      invalidateUsersDirectoryBrowserCache({ notify: true });
+      await loadRegistry({ bypassCache: true, silent: true });
       setNotice(`Renamed client "${prevName}" to "${trimmed}".`);
+      onClientsChanged?.();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -357,7 +441,8 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save batch changes.");
       }
-      await loadRegistry();
+      invalidateUsersDirectoryBrowserCache({ notify: true });
+      await loadRegistry({ bypassCache: true, silent: true });
       setNotice(`Saved ${dirtyRows.length} client record${dirtyRows.length === 1 ? "" : "s"}.`);
       onClientsChanged?.();
     } catch (err) {
@@ -387,7 +472,12 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
         throw new Error(data.error || "Failed to save provisioning templates.");
       }
       if (data.templates) {
-        setTemplates({ ...EMPTY_TEMPLATES, ...data.templates });
+        const mergedTemplates = { ...EMPTY_TEMPLATES, ...data.templates };
+        setTemplates(mergedTemplates);
+        setCachedClientsRegistry(currentUserEmail, {
+          clients: Object.values(originalMapRef.current || {}),
+          templates: mergedTemplates,
+        });
       }
       setNotice("Provisioning template IDs saved.");
     } catch (err) {
@@ -578,11 +668,11 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
           )}
           <button
             type="button"
-            onClick={loadRegistry}
-            disabled={loading}
-            style={{ ...btnSecondaryStyle, cursor: loading ? "wait" : "pointer" }}
+            onClick={() => loadRegistry({ bypassCache: true, silent: rows.length > 0 })}
+            disabled={loading || refreshing}
+            style={{ ...btnSecondaryStyle, cursor: (loading || refreshing) ? "wait" : "pointer" }}
           >
-            {loading ? <Spinner size={12} color="#334155" /> : null}
+            {(loading || refreshing) ? <Spinner size={12} color="#334155" /> : null}
             Refresh
           </button>
         </div>

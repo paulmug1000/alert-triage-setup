@@ -169,12 +169,14 @@ export default async function handler(req, res) {
           : {}),
         useHistoricalCustomerDaysOnPlaceholders,
       };
-      await upsertTenantKeyInfo({
-        clientId: auth.clientId,
-        clientName: verifiedName,
-        patch: { key_info_extra: nextExtra },
-        supabase,
-      });
+      const upRes = await upsertTenantKeyInfo(
+        { clientId: auth.clientId, clientName: verifiedName },
+        { key_info_extra: nextExtra },
+        { supabase }
+      );
+      if (!upRes?.ok) {
+        throw new Error(upRes?.reason || "Failed to persist payment history setting.");
+      }
       invalidateCustomerPaymentStatsCache(auth.clientId);
       await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, null, ["cash", "views"]).catch(() => {});
 

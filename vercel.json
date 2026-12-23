@@ -15,6 +15,21 @@
     },
     "pages/api/pma/control-plane.js": {
       "memory": 1536
+    },
+    "pages/api/integrations/import.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/cross-check.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/eom-cross-check.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/demo-clients.js": {
+      "memory": 1792
+    },
+    "pages/api/pma/horizon.js": {
+      "memory": 1792
     }
   }
 }

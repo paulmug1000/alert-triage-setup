@@ -366,15 +366,30 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     );
   };
 
+  const runQbQueryPaged = async (baseSql, entityKey, { allow400 = false, maxPages = 20 } = {}) => {
+    const allItems = [];
+    const pageSize = 1000;
+    for (let page = 0; page < maxPages; page++) {
+      const startPos = page * pageSize + 1;
+      const res = await runQbQuery(`${baseSql} startposition ${startPos} maxresults ${pageSize}`, entityKey);
+      if (!res.ok) {
+        if (allow400 && res.status === 400) return { ok: true, items: [], skipped400: true };
+        return { ok: false, status: res.status, items: allItems };
+      }
+      const batch = Array.isArray(res.json?.QueryResponse?.[entityKey]) ? res.json.QueryResponse[entityKey] : [];
+      allItems.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+    return { ok: true, items: allItems };
+  };
+
   const results = [];
 
   // 1. Customer Payments (Money In on sales invoices)
   try {
-    const payQuery = `select * from Payment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const payRes = await runQbQuery(payQuery, "Payment");
+    const payRes = await runQbQueryPaged(`select * from Payment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Payment");
     if (payRes.ok) {
-      const payData = payRes.json;
-      (payData?.QueryResponse?.Payment || []).forEach(p => {
+      payRes.items.forEach(p => {
         if (p.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(p.HomeTotalAmt != null && p.HomeTotalAmt !== "" ? p.HomeTotalAmt : p.TotalAmt) || 0);
         const payee = p.CustomerRef?.name || "";
@@ -404,11 +419,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 2. Sales Receipts (Money In on direct sales)
   try {
-    const srQuery = `select * from SalesReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const srRes = await runQbQuery(srQuery, "SalesReceipt");
+    const srRes = await runQbQueryPaged(`select * from SalesReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "SalesReceipt");
     if (srRes.ok) {
-      const srData = srRes.json;
-      (srData?.QueryResponse?.SalesReceipt || []).forEach(sr => {
+      srRes.items.forEach(sr => {
         if (sr.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(sr.HomeTotalAmt != null && sr.HomeTotalAmt !== "" ? sr.HomeTotalAmt : sr.TotalAmt) || 0);
         const payee = sr.CustomerRef?.name || "";
@@ -438,11 +451,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 3. Deposits (Money In)
   try {
-    const depQuery = `select * from Deposit where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const depRes = await runQbQuery(depQuery, "Deposit");
+    const depRes = await runQbQueryPaged(`select * from Deposit where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Deposit");
     if (depRes.ok) {
-      const depData = depRes.json;
-      (depData?.QueryResponse?.Deposit || []).forEach(dep => {
+      depRes.items.forEach(dep => {
         if (dep.DepositToAccountRef?.value !== String(accountId)) return;
         const total = Math.abs(parseFloat(dep.HomeTotalAmt != null && dep.HomeTotalAmt !== "" ? dep.HomeTotalAmt : dep.TotalAmt) || 0);
         const payee = dep.Line?.[0]?.DepositLineDetail?.Entity?.DisplayName || "";
@@ -472,11 +483,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 4. Transfers (Money between accounts)
   try {
-    const trQuery = `select * from Transfer where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const trRes = await runQbQuery(trQuery, "Transfer");
+    const trRes = await runQbQueryPaged(`select * from Transfer where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Transfer");
     if (trRes.ok) {
-      const trData = trRes.json;
-      (trData?.QueryResponse?.Transfer || []).forEach(tr => {
+      trRes.items.forEach(tr => {
         const toAcc = tr.ToAccountRef?.value;
         const fromAcc = tr.FromAccountRef?.value;
         const toName = (tr.ToAccountRef?.name || "").trim();
@@ -544,11 +553,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 5. Purchases (Money Out, or Money In when Credit === true e.g. CreditCardCredit refunds)
   try {
-    const purQuery = `select * from Purchase where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const purRes = await runQbQuery(purQuery, "Purchase");
+    const purRes = await runQbQueryPaged(`select * from Purchase where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Purchase");
     if (purRes.ok) {
-      const purData = purRes.json;
-      (purData?.QueryResponse?.Purchase || []).forEach(pur => {
+      purRes.items.forEach(pur => {
         if (pur.AccountRef?.value !== String(cleanAccountId)) return;
         const total = Math.abs(parseFloat(pur.HomeTotalAmt != null && pur.HomeTotalAmt !== "" ? pur.HomeTotalAmt : pur.TotalAmt) || 0);
         const payee = pur.EntityRef?.name || "";
@@ -578,11 +585,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 6. Bill Payments (Money Out)
   try {
-    const bpQuery = `select * from BillPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const bpRes = await runQbQuery(bpQuery, "BillPayment");
+    const bpRes = await runQbQueryPaged(`select * from BillPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "BillPayment");
     if (bpRes.ok) {
-      const bpData = bpRes.json;
-      (bpData?.QueryResponse?.BillPayment || []).forEach(bp => {
+      bpRes.items.forEach(bp => {
         const bankRef = bp.CheckPayment?.BankAccountRef?.value || bp.CreditCardPayment?.CCAccountRef?.value;
         if (bankRef !== String(accountId)) return;
         const total = Math.abs(parseFloat(bp.HomeTotalAmt != null && bp.HomeTotalAmt !== "" ? bp.HomeTotalAmt : bp.TotalAmt) || 0);
@@ -610,11 +615,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 7. Tax Payments & Refunds (VAT / Sales Tax payments and refunds)
   try {
-    const tpQuery = `select * from TaxPayment where PaymentDate >= '${startDate}' and PaymentDate <= '${endDate}' maxresults 1000`;
-    const tpRes = await runQbQuery(tpQuery, "TaxPayment");
+    const tpRes = await runQbQueryPaged(`select * from TaxPayment where PaymentDate >= '${startDate}' and PaymentDate <= '${endDate}'`, "TaxPayment", { allow400: true });
     if (tpRes.ok) {
-      const tpData = tpRes.json;
-      (tpData?.QueryResponse?.TaxPayment || []).forEach(tp => {
+      tpRes.items.forEach(tp => {
         if (String(tp.PaymentAccountRef?.value || "").trim() !== cleanAccountId) return;
         const txnDate = tp.PaymentDate || tp.TxnDate || "";
         const amountField = tp.PaymentAmount != null && tp.PaymentAmount !== "" ? "PaymentAmount" : "TotalAmt";
@@ -648,11 +651,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 8. Customer Refund Receipts (Money Out from bank/CC)
   try {
-    const rrQuery = `select * from RefundReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const rrRes = await runQbQuery(rrQuery, "RefundReceipt");
+    const rrRes = await runQbQueryPaged(`select * from RefundReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "RefundReceipt");
     if (rrRes.ok) {
-      const rrData = rrRes.json;
-      (rrData?.QueryResponse?.RefundReceipt || []).forEach(rr => {
+      rrRes.items.forEach(rr => {
         if (String(rr.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
         const total = resolveQbHomeAmount_(rr, "TotalAmt");
         if (!(total > 0)) return;
@@ -683,11 +684,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 9. Bank-Posted Journal Entries (JournalEntry lines hitting this bank/CC account)
   try {
-    const jeQuery = `select * from JournalEntry where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const jeRes = await runQbQuery(jeQuery, "JournalEntry");
+    const jeRes = await runQbQueryPaged(`select * from JournalEntry where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "JournalEntry");
     if (jeRes.ok) {
-      const jeData = jeRes.json;
-      (jeData?.QueryResponse?.JournalEntry || []).forEach(je => {
+      jeRes.items.forEach(je => {
         const allLines = Array.isArray(je.Line) ? je.Line : [];
         const detailLines = allLines.filter(
           l => l?.JournalEntryLineDetail && (l.DetailType === "JournalEntryLineDetail" || !l.DetailType)

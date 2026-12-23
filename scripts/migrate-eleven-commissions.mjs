@@ -546,7 +546,9 @@ async function main() {
   const { data: existingComms } = await targetSb
     .from("pulse_job_commissions")
     .select("*")
-    .eq("client_id", ELEVEN_CLIENT_ID);
+    .eq("client_id", ELEVEN_CLIENT_ID)
+    .order("id", { ascending: true })
+    .limit(500);
 
   for (const spec of ELEVEN_SEED_DEALS) {
     const existingMatch = (existingComms || []).find(

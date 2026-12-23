@@ -201,10 +201,16 @@ export default function InvoicesView({
     loadPortalInvoices(invoicesClient, Boolean(isModalOverlay), false);
   }, [invoicesClient, isModalOverlay, loadPortalInvoices]);
 
-  useFocusRevalidate(() => {
-    if (invoicesClient?.clientId) {
-      loadPortalInvoices(invoicesClient, false, true);
-    }
+  useFocusRevalidate({
+    enabled: Boolean(invoicesClient?.clientId),
+    client: invoicesClient,
+    resetKey: invoicesClient?.clientId || "",
+    canRevalidate: () => !portalInvoicesLoading,
+    onRevalidate: () => {
+      if (invoicesClient?.clientId) {
+        loadPortalInvoices(invoicesClient, false, true);
+      }
+    },
   });
 
   useEffect(() => {

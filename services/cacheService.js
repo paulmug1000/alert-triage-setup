@@ -202,16 +202,19 @@ export async function trackRedisKeyForClient(cacheKey) {
   trackRedisKeyForClient_(cacheKey);
 }
 
+export const REDIS_CLIENTS_REGISTRY_KEY = "pma:control_plane:clients_registry";
+
 /**
- * Deletes known all-clients & portal all-clients Redis keys without running SCAN.
+ * Deletes known all-clients, portal all-clients, and control-plane clients-registry Redis keys without running SCAN.
  */
 export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
+  memoryCache.del(REDIS_CLIENTS_REGISTRY_KEY);
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (!redisClient?.isOpen) return;
     const defaultAc = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
     const acIds = new Set([defaultAc, process.env.AUTOMATION_COMMANDER_SHEET_ID, ...extraAcIds].filter(Boolean));
-    const keys = [];
+    const keys = [REDIS_CLIENTS_REGISTRY_KEY];
     for (const id of acIds) {
       keys.push(`pulse:all_clients:${id}`, `pulse:portal:allClients:${id}`);
     }
@@ -487,6 +490,9 @@ export async function resolvePortalCache({
  * Granular PMA & Portal client cache invalidation across L1 memory & L2 Redis
  * using deterministic exact keys + per-client Redis Set index (0 SCAN roundtrips).
  */
+const _sheetIdClientMetaCache = new Map();
+const SHEET_META_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export async function invalidatePmaClientCache(clientSheetId, masterSheetId, scopes = []) {
   const rawClient = clientSheetId
     ? String(clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")
@@ -499,23 +505,51 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   let resolvedClientUuid = cleanClientId && isUuidString(cleanClientId) ? cleanClientId : null;
   let resolvedClientName = null;
 
-  if (resolvedClientUuid && isSupabaseConfigured()) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        const { data: cRow } = await sb
-          .from("clients")
-          .select("id, client_name, client_sheet_id, master_sheet_id")
-          .eq("id", resolvedClientUuid)
-          .maybeSingle();
-        if (cRow) {
-          resolvedClientUuid = cRow.id || resolvedClientUuid;
-          resolvedClientName = cRow.client_name || null;
-          if (cRow.client_sheet_id) cleanClientId = cRow.client_sheet_id;
-          if (!cleanMasterId && cRow.master_sheet_id) cleanMasterId = cRow.master_sheet_id;
+  if (cleanClientId && isSupabaseConfigured()) {
+    const cachedMeta = _sheetIdClientMetaCache.get(cleanClientId);
+    if (cachedMeta && Date.now() < cachedMeta.expiresAt) {
+      resolvedClientUuid = cachedMeta.id || resolvedClientUuid;
+      resolvedClientName = cachedMeta.client_name || resolvedClientName;
+      if (cachedMeta.client_sheet_id) cleanClientId = cachedMeta.client_sheet_id;
+      if (!cleanMasterId && cachedMeta.master_sheet_id) cleanMasterId = cachedMeta.master_sheet_id;
+    } else {
+      try {
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const { data: cRow } = resolvedClientUuid
+            ? await sb
+                .from("clients")
+                .select("id, client_name, client_sheet_id, master_sheet_id")
+                .eq("id", resolvedClientUuid)
+                .maybeSingle()
+            : await sb
+                .from("clients")
+                .select("id, client_name, client_sheet_id, master_sheet_id")
+                .eq("client_sheet_id", cleanClientId)
+                .maybeSingle();
+          if (cRow) {
+            if (_sheetIdClientMetaCache.size > 500) {
+              const oldest = _sheetIdClientMetaCache.keys().next().value;
+              if (oldest !== undefined) _sheetIdClientMetaCache.delete(oldest);
+            }
+            const metaEntry = {
+              id: cRow.id || null,
+              client_name: cRow.client_name || null,
+              client_sheet_id: cRow.client_sheet_id || null,
+              master_sheet_id: cRow.master_sheet_id || null,
+              expiresAt: Date.now() + SHEET_META_CACHE_TTL_MS,
+            };
+            _sheetIdClientMetaCache.set(cleanClientId, metaEntry);
+            if (cRow.id) _sheetIdClientMetaCache.set(cRow.id, metaEntry);
+            if (cRow.client_sheet_id) _sheetIdClientMetaCache.set(cRow.client_sheet_id, metaEntry);
+            resolvedClientUuid = cRow.id || resolvedClientUuid;
+            resolvedClientName = cRow.client_name || null;
+            if (cRow.client_sheet_id) cleanClientId = cRow.client_sheet_id;
+            if (!cleanMasterId && cRow.master_sheet_id) cleanMasterId = cRow.master_sheet_id;
+          }
         }
-      }
-    } catch { }
+      } catch { }
+    }
   }
 
   import("./metricSeriesService.js")
@@ -761,6 +795,21 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`pulse:pma:outgoings_inbox:${cleanMasterId}`);
     }
   }
+  if (resolvedClientName && hasAnyScope("setup", "settings", "mgmtRep")) {
+    const normClientName = String(resolvedClientName).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    if (normClientName) {
+      l1Patterns.push(`pulse:client_settings:${normClientName}*`);
+      exactKeys.add(`pulse:client_settings:${normClientName}`);
+    }
+  }
+  if (hasAnyScope("setup", "settings", "keyinfo")) {
+    import("./tenantKeyInfoService.js")
+      .then(({ invalidateTenantKeyInfoCache }) => {
+        if (resolvedClientName) invalidateTenantKeyInfoCache(resolvedClientName, resolvedClientUuid);
+        else if (resolvedClientUuid) invalidateTenantKeyInfoCache(null, resolvedClientUuid);
+      })
+      .catch(() => {});
+  }
 
   for (const p of new Set(l1Patterns)) {
     memoryCache.del(p);
@@ -812,6 +861,11 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       if (cleanClientId) {
         invTsOps.push(
           redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanClientId}`, invTsNow, { EX: 900 }).catch(() => { })
+        );
+      }
+      if (resolvedClientUuid) {
+        invTsOps.push(
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${resolvedClientUuid}`, invTsNow, { EX: 900 }).catch(() => { })
         );
       }
       if (cleanMasterId) {

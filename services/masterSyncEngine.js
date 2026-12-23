@@ -22,7 +22,6 @@ import {
 import { getIntegrationTokens } from "./vaultService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { invalidateClientActivityCache } from "./activityService.js";
-import { computeNativeMgmtRepForClient } from "./mgmtRepEngine.js";
 import {
   evaluateScheduledCrmPreflight,
   captureCrmPreflightBaseline,
@@ -950,6 +949,7 @@ export async function runNativeRevenueComparison(sheets, clientName, customTarge
  * from Client Sheet + Supabase Master tables via the Native MgmtRep Engine.
  */
 export async function syncVirtualMgmtRepGridNative(sheets, clientName, reportMonthKey = null, isoDateToWrite = null) {
+  const { computeNativeMgmtRepForClient } = await import("./mgmtRepEngine.js");
   const result = await computeNativeMgmtRepForClient({
     sheets,
     clientName,

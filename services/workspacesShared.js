@@ -73,6 +73,7 @@ export function clearAllClientsMemoryCache() {
   _allClientsMemoryCache = null;
   _allClientsCachedAt = 0;
   memoryCache.del("pulse:portal:allClients:*");
+  memoryCache.del("pma:control_plane:clients_registry");
 }
 
 export let assignedExpensesTabVerified = false;
@@ -91,6 +92,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
   let clientsArray = null;
   let clientsObj = null;
   let servedFromMemoryCache = false;
+  let parsedFromRedisSetupEnriched = false;
 
   if (!effectiveBypass && _allClientsMemoryCache && (now - _allClientsCachedAt < 600000)) {
     const cachedArr = _allClientsMemoryCache.clientsArray;
@@ -107,6 +109,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
         if (Array.isArray(parsed?.clientsArray) && parsed.clientsArray.every((c) => Boolean(c?.clientId))) {
           clientsArray = parsed.clientsArray;
           clientsObj = parsed.clientsObj;
+          parsedFromRedisSetupEnriched = Boolean(parsed._setupEnriched === true);
           _allClientsMemoryCache = { clientsArray, clientsObj };
           _allClientsCachedAt = now;
         }
@@ -244,7 +247,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
     if (redisClient?.isOpen) {
       try {
         // 7-day TTL in Redis — clients in AutoUpdates change very rarely
-        await redisClient.set(cacheKey, JSON.stringify({ clientsArray, clientsObj }), { EX: 86400 * 7 });
+        await redisClient.set(cacheKey, JSON.stringify({ clientsArray, clientsObj, _setupEnriched: false }), { EX: 86400 * 7 });
       } catch (e) {
         console.warn("⚠️ Redis set all clients cache error:", e.message);
       }
@@ -254,7 +257,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
   }
 
   // Enrich clientsArray and clientsObj with accountingTool, directCostsMode, and hasAccountingIntegration from Redis setup config
-  if (!servedFromMemoryCache && redisClient?.isOpen && clientsArray && clientsArray.length > 0) {
+  if (!servedFromMemoryCache && !parsedFromRedisSetupEnriched && redisClient?.isOpen && clientsArray && clientsArray.length > 0) {
     try {
       const normalizeClientKey = (str) => String(str || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
       const setupKeys = clientsArray.map(c => `pulse:setup:${normalizeClientKey(c.clientName)}`);
@@ -304,8 +307,8 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
       });
       _allClientsMemoryCache = { clientsArray, clientsObj };
       _allClientsCachedAt = now;
-      if (anyConfigChanged) {
-        redisClient.set(cacheKey, JSON.stringify({ clientsArray, clientsObj }), { EX: 86400 * 7 }).catch(() => { });
+      if (anyConfigChanged || !parsedFromRedisSetupEnriched) {
+        redisClient.set(cacheKey, JSON.stringify({ clientsArray, clientsObj, _setupEnriched: true }), { EX: 86400 * 7 }).catch(() => { });
       }
     } catch (cfgErr) {
       console.warn("⚠️ Redis get tenant configs warning:", cfgErr.message);

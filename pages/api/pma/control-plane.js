@@ -1,5 +1,5 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
+import { extractSheetIdFromUrl } from "../../../services/sheetUtils.js";
 import {
   getSupabaseAdmin,
   isSupabaseConfigured,
@@ -7,24 +7,25 @@ import {
   shouldDualWriteLegacyControlPlaneSheets,
 } from "../../../services/supabaseClient.js";
 import { redisClient } from "../../../services/redisClient.js";
-import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { getAllUsers, createOrUpdateUser, deleteUserByEmail, getCanonicalAcSheetId, clearClientMappingCaches, invalidateUsersCache } from "../../../services/userPermissions.js";
-import { getAllClients, clearAllClientsMemoryCache } from "../../../services/workspaces.js";
 import { clearSsrClientsMemoryCache } from "../../../services/ssrSession.js";
-import { memoryCache } from "../../../services/cacheService.js";
-import { invalidateTasksCache } from "../../../services/tasksController.js";
-import { flushAllAlertMemoryCaches, searchAlertMemoryEntries, deleteAlertMemoryEntryByHash, archiveClientAlertMemory } from "../../../services/alertMemory.js";
 import {
-  invalidatePrecomputedMemoryCache,
-  handleStorePrecomputed,
-  removeAlertFingerprintFromPrecomputed,
-} from "../../../services/triageEngine.js";
-import { renameTenantClient } from "../../../services/tenantRenameService.js";
+  memoryCache,
+  REDIS_CLIENTS_REGISTRY_KEY,
+  get2TierCache,
+  del2TierCache,
+} from "../../../services/cacheService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 const VALID_CLIENT_STATUSES = new Set(["live", "setup", "paused", "suspended", "archived"]);
 const VALID_ENGINE_MODES = new Set(["sheet", "supabase", "shadow"]);
 const EXCLUDED_CLIENT_STATUSES = new Set(["inactive", "archived", "suspended"]);
+
+const CLIENT_REGISTRY_SELECT_COLS =
+  "id, normalized_key, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id, version_in_use, client_sheet_url, drive_folder_id, reports_folder_id, client_script_id, metadata";
+const CLIENTS_REGISTRY_L1_TTL_SECS = 60;
+const CLIENTS_REGISTRY_REDIS_TTL_SECS = 300;
+let _inFlightClientsRegistry = null;
 
 function isExcludedClientStatus_(status) {
   return EXCLUDED_CLIENT_STATUSES.has(String(status || "").trim().toLowerCase());
@@ -37,6 +38,87 @@ function normalizeClientStatusFromDb_(row) {
     return { ...row, status: override };
   }
   return row;
+}
+
+function stripClientRegistryRow_(row) {
+  const normalized = normalizeClientStatusFromDb_(row);
+  if (!normalized || typeof normalized !== "object") return normalized;
+  const { metadata: _meta, ...lean } = normalized;
+  return lean;
+}
+
+function buildClientStatusListsFromRegistry_(clients = []) {
+  const clientNames = [];
+  const clientStatusMap = {};
+  for (const row of Array.isArray(clients) ? clients : []) {
+    const name = String(row?.client_name || "").trim();
+    if (!name) continue;
+    const status = String(row?.status || "live").trim().toLowerCase();
+    clientStatusMap[name] = status;
+    if (!isExcludedClientStatus_(status)) {
+      clientNames.push(name);
+    }
+  }
+  clientNames.sort();
+  return { clientNames, clientStatusMap };
+}
+
+async function loadClientsRegistryCached_(sb, { bypassCache = false } = {}) {
+  if (!bypassCache) {
+    const cached = await get2TierCache(REDIS_CLIENTS_REGISTRY_KEY);
+    if (cached && Array.isArray(cached.clients)) {
+      return cached;
+    }
+    if (_inFlightClientsRegistry) {
+      return _inFlightClientsRegistry;
+    }
+  }
+
+  const runLoad = async () => {
+    const [{ data: clientRows, error: clientErr }, { data: tplRow }] = await Promise.all([
+      sb
+        .from("clients")
+        .select(CLIENT_REGISTRY_SELECT_COLS)
+        .order("client_name", { ascending: true }),
+      sb
+        .from("system_config")
+        .select("value")
+        .eq("key", "client_provisioning_templates")
+        .maybeSingle(),
+    ]);
+    if (clientErr) throw new Error(clientErr.message);
+    const payload = {
+      clients: (clientRows || []).map(stripClientRegistryRow_),
+      templates: tplRow?.value || null,
+    };
+    memoryCache.set(REDIS_CLIENTS_REGISTRY_KEY, payload, CLIENTS_REGISTRY_L1_TTL_SECS);
+    if (redisClient?.isOpen) {
+      redisClient
+        .set(REDIS_CLIENTS_REGISTRY_KEY, JSON.stringify(payload), { EX: CLIENTS_REGISTRY_REDIS_TTL_SECS })
+        .catch(() => { });
+    }
+    return payload;
+  };
+
+  if (bypassCache) {
+    return runLoad();
+  }
+  _inFlightClientsRegistry = runLoad();
+  try {
+    return await _inFlightClientsRegistry;
+  } finally {
+    _inFlightClientsRegistry = null;
+  }
+}
+
+async function loadSheetsClient_() {
+  const { getSheetsClient } = await import("../../../services/sheetsClient.js");
+  return getSheetsClient();
+}
+
+async function logPmaActivityLazy_(sheets, payload) {
+  const { logPmaActivity } = await import("../../../services/pmaLogger.js");
+  return logPmaActivity(sheets, payload);
 }
 
 function normalizeClientKey_(name) {
@@ -260,10 +342,15 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
 }
 
 async function invalidateClientsCache_(acId, extraExcludedNames = []) {
-  clearAllClientsMemoryCache();
+  memoryCache.del(REDIS_CLIENTS_REGISTRY_KEY);
+  await import("../../../services/workspaces.js")
+    .then((m) => m.clearAllClientsMemoryCache?.())
+    .catch(() => { });
   clearSsrClientsMemoryCache();
   clearClientMappingCaches();
-  invalidatePrecomputedMemoryCache();
+  await import("../../../services/triageEngine.js")
+    .then((m) => m.invalidatePrecomputedMemoryCache?.())
+    .catch(() => { });
   await import("../../../services/masterEngineService.js")
     .then((m) => m.invalidateSheetContextCache?.())
     .catch(() => { });
@@ -275,7 +362,7 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
     memoryCache.del(`pulse:portal:allClients:${process.env.AUTOMATION_COMMANDER_SHEET_ID}`);
   }
   if (!redisClient?.isOpen) return;
-  const keys = new Set(["pulse:integrations:status_all"]);
+  const keys = new Set(["pulse:integrations:status_all", REDIS_CLIENTS_REGISTRY_KEY]);
   if (canonicalAcId) {
     keys.add(`pulse:all_clients:${canonicalAcId}`);
     keys.add(`pulse:portal:allClients:${canonicalAcId}`);
@@ -337,6 +424,7 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
 }
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
+  const { invalidatePrecomputedMemoryCache, handleStorePrecomputed } = await import("../../../services/triageEngine.js");
   invalidatePrecomputedMemoryCache();
   try {
     const mockReq = {
@@ -398,6 +486,7 @@ export default async function handler(req, res) {
     if (!assertTrustedOrigin(req, res)) return;
 
     const { action, automationCommanderSheetId } = req.body || {};
+    const bypassCache = Boolean(req.body?.bypassCache);
 
     if (!action || action === "status") {
       return res.status(200).json({
@@ -408,10 +497,33 @@ export default async function handler(req, res) {
       });
     }
 
+    if (action === "get_admin_directory") {
+      if (!isSupabaseConfigured()) {
+        return res.status(400).json({ success: false, error: "Supabase is not configured." });
+      }
+      const sb = getSupabaseAdmin();
+      const [registry, users] = await Promise.all([
+        loadClientsRegistryCached_(sb, { bypassCache }),
+        getAllUsers(null, automationCommanderSheetId, bypassCache),
+      ]);
+      const { clientNames, clientStatusMap } = buildClientStatusListsFromRegistry_(registry.clients);
+      return res.status(200).json({
+        success: true,
+        clients: registry.clients,
+        templates: registry.templates,
+        users,
+        clientNames,
+        clientStatusMap,
+      });
+    }
+
     if (action === "search_alert_memory") {
       const { query = "", clientName = "", status = "all", limit = 50 } = req.body || {};
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient();
+      const [sheets, { searchAlertMemoryEntries }] = await Promise.all([
+        loadSheetsClient_(),
+        import("../../../services/alertMemory.js"),
+      ]);
       const entries = await searchAlertMemoryEntries(sheets, acId, {
         query,
         clientName,
@@ -429,14 +541,20 @@ export default async function handler(req, res) {
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
       const supabaseActive = await isSupabaseControlPlaneActive();
       const needsSheets = !supabaseActive || shouldDualWriteLegacyControlPlaneSheets();
-      const sheets = needsSheets ? await getSheetsClient() : null;
+      const [sheets, { deleteAlertMemoryEntryByHash }, { removeAlertFingerprintFromPrecomputed }, { invalidateTasksCache }] =
+        await Promise.all([
+          needsSheets ? loadSheetsClient_() : Promise.resolve(null),
+          import("../../../services/alertMemory.js"),
+          import("../../../services/triageEngine.js"),
+          import("../../../services/tasksController.js"),
+        ]);
       const result = await deleteAlertMemoryEntryByHash(sheets, acId, fingerprintHash);
       await Promise.all([
         removeAlertFingerprintFromPrecomputed(result.fingerprintHash),
         result.deletedStatus === "task" || result.deletedStatus === "task_resolved" || !result.deletedStatus
           ? invalidateTasksCache().catch(() => { })
           : Promise.resolve(),
-        logPmaActivity(sheets, {
+        logPmaActivityLazy_(sheets, {
           automationCommanderSheetId: acId,
           clientName: result.clientName || "System",
           category: "TRIAGE",
@@ -451,30 +569,22 @@ export default async function handler(req, res) {
 
     if (action === "flush_alert_memory_cache") {
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient();
+      const [sheets, { flushAllAlertMemoryCaches }] = await Promise.all([
+        loadSheetsClient_(),
+        import("../../../services/alertMemory.js"),
+      ]);
       await flushAllAlertMemoryCaches(acId);
       await refreshPrecomputedAlerts_(sheets, acId);
       return res.status(200).json({ success: true });
     }
 
     if (action === "list_users") {
-      const sheets = await getSheetsClient();
       const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
-      const [users, clientsRes, sbClientsRes] = await Promise.all([
-        getAllUsers(sheets, automationCommanderSheetId, true),
-        getAllClients(sheets, sessionUser, false, automationCommanderSheetId).catch(() => ({ clientsArray: [] })),
-        sb
-          ? sb.from("clients").select("client_name, status, metadata").order("client_name", { ascending: true })
-          : Promise.resolve({ data: [] }),
+      const [users, registry] = await Promise.all([
+        getAllUsers(null, automationCommanderSheetId, bypassCache),
+        sb ? loadClientsRegistryCached_(sb, { bypassCache }) : Promise.resolve({ clients: [], templates: null }),
       ]);
-      const clientNames = (clientsRes?.clientsArray || []).map(c => c.clientName).filter(Boolean).sort();
-      const clientStatusMap = {};
-      for (const row of sbClientsRes?.data || []) {
-        const name = String(row?.client_name || "").trim();
-        if (!name) continue;
-        const normalized = normalizeClientStatusFromDb_(row);
-        clientStatusMap[name] = String(normalized?.status || "live").trim().toLowerCase();
-      }
+      const { clientNames, clientStatusMap } = buildClientStatusListsFromRegistry_(registry.clients);
       return res.status(200).json({
         success: true,
         users,
@@ -488,12 +598,12 @@ export default async function handler(req, res) {
       if (!userPayload || !userPayload.email) {
         return res.status(400).json({ success: false, error: "User email is required." });
       }
-      const sheets = await getSheetsClient();
+      const sheets = await loadSheetsClient_();
       const result = await createOrUpdateUser(sheets, {
         ...userPayload,
         actorEmail: sessionUser.email || "Admin",
       });
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId,
         category: "SECURITY",
         action: result.isNew ? "USER_CREATED" : "USER_UPDATED",
@@ -516,12 +626,12 @@ export default async function handler(req, res) {
       if (!email) {
         return res.status(400).json({ success: false, error: "User email is required." });
       }
-      const sheets = await getSheetsClient();
+      const sheets = await loadSheetsClient_();
       const result = await deleteUserByEmail(sheets, {
         email,
         actorEmail: sessionUser.email || "Admin",
       });
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId,
         category: "SECURITY",
         action: "USER_DELETED",
@@ -537,22 +647,11 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "Supabase is not configured." });
       }
       const sb = getSupabaseAdmin();
-      const [{ data: clientRows, error: clientErr }, { data: tplRow }] = await Promise.all([
-        sb
-          .from("clients")
-          .select("*")
-          .order("client_name", { ascending: true }),
-        sb
-          .from("system_config")
-          .select("value")
-          .eq("key", "client_provisioning_templates")
-          .maybeSingle(),
-      ]);
-      if (clientErr) throw new Error(clientErr.message);
+      const registry = await loadClientsRegistryCached_(sb, { bypassCache });
       return res.status(200).json({
         success: true,
-        clients: (clientRows || []).map(normalizeClientStatusFromDb_),
-        templates: tplRow?.value || null,
+        clients: registry.clients,
+        templates: registry.templates,
       });
     }
 
@@ -567,17 +666,18 @@ export default async function handler(req, res) {
       const sb = getSupabaseAdmin();
       const saved = await upsertClientRegistryRecord_(sb, row);
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient().catch(() => null);
+      const sheets = await loadSheetsClient_().catch(() => null);
       await syncReportsFolderToEomConfig_(sb, [saved], sessionUser.email || "Admin");
       let archiveRes = { archivedCount: 0 };
       if (isExcludedClientStatus_(saved.status)) {
+        const { archiveClientAlertMemory } = await import("../../../services/alertMemory.js");
         archiveRes = await archiveClientAlertMemory(sheets, acId, [saved.client_name]).catch((e) => {
           console.warn("archiveClientAlertMemory warning:", e.message);
           return { archivedCount: 0 };
         });
       }
       await invalidateClientsCache_(acId);
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         clientName: saved.client_name,
         category: "SYSTEM",
@@ -613,16 +713,17 @@ export default async function handler(req, res) {
         savedClients.push(saved);
       }
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient().catch(() => null);
+      const sheets = await loadSheetsClient_().catch(() => null);
       await syncReportsFolderToEomConfig_(sb, savedClients, sessionUser.email || "Admin");
       const excludedSavedNames = savedClients.filter((c) => isExcludedClientStatus_(c.status)).map((c) => c.client_name);
       if (excludedSavedNames.length > 0) {
+        const { archiveClientAlertMemory } = await import("../../../services/alertMemory.js");
         await archiveClientAlertMemory(sheets, acId, excludedSavedNames).catch((e) => {
           console.warn("archiveClientAlertMemory batch warning:", e.message);
         });
       }
       await invalidateClientsCache_(acId);
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         clientName: savedClients.length === 1 ? savedClients[0].client_name : "Global",
         category: "SYSTEM",
@@ -720,7 +821,11 @@ export default async function handler(req, res) {
       }
 
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient().catch(() => null);
+      const [sheets, { archiveClientAlertMemory }, { invalidateTasksCache }] = await Promise.all([
+        loadSheetsClient_().catch(() => null),
+        import("../../../services/alertMemory.js"),
+        import("../../../services/tasksController.js"),
+      ]);
       if (resolvedClientName) {
         await archiveClientAlertMemory(sheets, acId, [resolvedClientName]).catch((e) => {
           console.warn("archiveClientAlertMemory delete warning:", e.message);
@@ -729,7 +834,7 @@ export default async function handler(req, res) {
       await invalidateClientsCache_(acId, resolvedClientName ? [resolvedClientName] : []);
       await invalidateTasksCache().catch(() => { });
       await invalidateUsersCache().catch(() => { });
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         clientName: resolvedClientName || "Global",
         category: "SYSTEM",
@@ -764,11 +869,12 @@ export default async function handler(req, res) {
         updated_by: sessionUser.email || "Admin",
       });
       if (tplErr) throw new Error(tplErr.message);
+      await del2TierCache(REDIS_CLIENTS_REGISTRY_KEY);
       if (redisClient?.isOpen) {
         await redisClient.del("pulse:setup:provisioning_templates").catch(() => { });
       }
-      const sheets = await getSheetsClient().catch(() => null);
-      await logPmaActivity(sheets, {
+      const sheets = await loadSheetsClient_().catch(() => null);
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId,
         category: "SYSTEM",
         action: "PROVISIONING_TEMPLATES_SAVED",
@@ -782,7 +888,10 @@ export default async function handler(req, res) {
     if (action === "rename_client") {
       const { clientId, oldClientName, newClientName } = req.body || {};
       const acId = automationCommanderSheetId || getCanonicalAcSheetId();
-      const sheets = await getSheetsClient().catch(() => null);
+      const [sheets, { renameTenantClient }] = await Promise.all([
+        loadSheetsClient_().catch(() => null),
+        import("../../../services/tenantRenameService.js"),
+      ]);
       const result = await renameTenantClient({
         clientId,
         oldClientName,
@@ -791,7 +900,7 @@ export default async function handler(req, res) {
         acId,
       });
       await invalidateClientsCache_(acId);
-      await logPmaActivity(sheets, {
+      await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         source: "PMA",
         clientName: result.newClientName,

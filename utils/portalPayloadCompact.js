@@ -279,7 +279,7 @@ export function hydratePortalInvoicesPayload(data, { fallbackJobs = null } = {})
       })
     : data.invoices;
 
-  const { attachedJobTemplatesById: _t, _jobsByIdOmitted: _om, ...rest } = data;
+  const { attachedJobTemplatesById: _t, _jobsByIdOmitted: _om, _wireCompactV: _wv, ...rest } = data;
   return {
     ...rest,
     invoices,
@@ -344,7 +344,7 @@ export function hydratePortalDirectCostsPayload(data, { fallbackJobs = null } = 
       })
     : data.items;
 
-  const { attachedJobTemplatesById: _t, _jobsByIdOmitted: _om, ...rest } = data;
+  const { attachedJobTemplatesById: _t, _jobsByIdOmitted: _om, _wireCompactV: _wv, ...rest } = data;
   return {
     ...rest,
     items,

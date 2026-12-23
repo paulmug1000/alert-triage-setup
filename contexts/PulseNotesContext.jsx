@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import PulseNotesDrawer from "../components/portal/PulseNotesDrawer";
 
 const PulseNotesContext = createContext(null);
@@ -301,7 +301,7 @@ export function PulseNotesProvider({
     [summary.jobChildNotesByParent]
   );
 
-  const value = {
+  const value = useMemo(() => ({
     clientName,
     clientId,
     user,
@@ -318,7 +318,21 @@ export function PulseNotesProvider({
     getEntitySummary,
     getParentSummary,
     getJobChildNotes,
-  };
+  }), [
+    clientName,
+    clientId,
+    user,
+    isReadOnly,
+    summary,
+    loadingSummary,
+    openNotes,
+    openAllNotes,
+    closeNotes,
+    refreshSummary,
+    getEntitySummary,
+    getParentSummary,
+    getJobChildNotes,
+  ]);
 
   return (
     <PulseNotesContext.Provider value={value}>

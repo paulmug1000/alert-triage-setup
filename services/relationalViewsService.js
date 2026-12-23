@@ -3303,7 +3303,24 @@ export async function applyExternalSheetJobUpdatesDirect({
   const jobIdsByTab = new Map();
   const pendingUpdates = [];
 
+  const mergedByJobId = new Map();
   for (const upd of jobUpdates) {
+    const job = jobById.get(upd.jobId);
+    if (!job?.id) continue;
+    const prevMerged = mergedByJobId.get(job.id);
+    if (prevMerged) {
+      if (upd.revenue !== undefined) prevMerged.revenue = upd.revenue;
+      if (upd.directCosts !== undefined) prevMerged.directCosts = upd.directCosts;
+    } else {
+      mergedByJobId.set(job.id, {
+        jobId: job.id,
+        revenue: upd.revenue,
+        directCosts: upd.directCosts,
+      });
+    }
+  }
+
+  for (const upd of mergedByJobId.values()) {
     const job = jobById.get(upd.jobId);
     if (!job?.id) continue;
     const resolvedTab = String(job.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";

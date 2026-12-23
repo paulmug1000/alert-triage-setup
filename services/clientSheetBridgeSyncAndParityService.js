@@ -68,6 +68,9 @@ export function scheduleOutboundSheetBridgeSync(clientName, dirtyTabs = []) {
   } else {
     for (const t of relevantTabs) entry.dirtyTabs.add(t);
     if (entry.timer) clearTimeout(entry.timer);
+    try {
+      waitUntil(entry.promise);
+    } catch { }
   }
 
   entry.timer = setTimeout(async () => {
@@ -1697,7 +1700,7 @@ export async function checkAndSyncClientSheetBridge(
 
       let endSeq = startSeq;
       let rerunRequested = false;
-      if (redisClient?.isOpen && wantsOutbound && effectiveMode === "live") {
+      if (redisClient?.isOpen && effectiveMode === "live") {
         try {
           const [seqVal, rerunVal] = await Promise.all([
             redisClient.get(`pulse:sheet_bridge_seq:${key}`),
@@ -1705,7 +1708,7 @@ export async function checkAndSyncClientSheetBridge(
           ]);
           endSeq = seqVal ?? startSeq;
           rerunRequested = rerunVal === "1";
-          if (rerunRequested) {
+          if (rerunRequested && wantsOutbound) {
             await redisClient.del(`pulse:sheet_bridge_rerun:${key}`);
           }
         } catch { }

@@ -60,7 +60,11 @@ export default function MobileProfileControls({ user }) {
           toast.error(data?.error || "Could not enable biometric lock.");
           return;
         }
-        await saveKeychainDeviceToken(user?.email || "pulse-user", data.deviceToken);
+        const saved = await saveKeychainDeviceToken(user?.email || "pulse-user", data.deviceToken);
+        if (!saved) {
+          toast.error("Could not store biometric credentials securely on this device.");
+          return;
+        }
         setBiometricLockEnabled(true);
         setBiometricEnabled(true);
         toast.success("Biometric unlock enabled.");

@@ -265,6 +265,9 @@ export async function requestAndRegisterNativePush({ onToken, onError } = {}) {
   }
 
   if (typeof PushNotifications.addListener === "function") {
+    if (typeof PushNotifications.removeAllListeners === "function") {
+      await PushNotifications.removeAllListeners().catch(() => { });
+    }
     await PushNotifications.addListener("registration", (token) => {
       if (token?.value && typeof onToken === "function") {
         onToken(String(token.value));

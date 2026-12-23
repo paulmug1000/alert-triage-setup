@@ -1983,8 +1983,8 @@ export default function PerformanceYTDView({
           }
           .perf-ytd-matrix-scope > * {
             --fy-sticky-w: 135px;
-            --fy-month-w: calc((100vw - 26px - 135px) / var(--ytd-vis-cols, 3));
-            --fy-total-w: calc((100vw - 26px - 135px) / var(--ytd-vis-cols, 3));
+            --fy-month-w: calc((100vw - 34px - 135px) / var(--ytd-vis-cols, 3));
+            --fy-total-w: calc((100vw - 34px - 135px) / var(--ytd-vis-cols, 3));
           }
           @supports (width: 100cqi) {
             .perf-ytd-matrix-scope > * {

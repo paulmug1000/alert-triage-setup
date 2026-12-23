@@ -14,7 +14,7 @@
  */
 
 import crypto from "node:crypto";
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { applyNormalizedCellWrite_, colIdxToLetter_, formatExcelSerialOrDateText_, hydrateEntityFormulasAndNotes_, loadClientYmLookups_, mergePreservedOutOfWindowYmMap_, parseDeliveryFraction_, parseNumericOrDefault_, resolveSemanticMonthlyColMap_, syncLiveSalaryIncreaseRulesToEmployees_ } from "./relationalWorkspaceService.js";
@@ -2436,51 +2436,96 @@ export async function applyPullLatestEmployees({
     const existingSalaryRows = scopedSalaryRows;
     const prevById = new Map();
     const prevByRow = new Map();
+    const unusedExistingByNormName = new Map();
     for (const ex of existingSalaryRows) {
       if (ex?.id) prevById.set(String(ex.id), ex);
       const rn = Number(ex?.sheet_row_num);
       if (Number.isInteger(rn) && rn >= 58 && rn <= 112 && !prevByRow.has(rn)) {
         prevByRow.set(rn, ex);
       }
-    }
-
-    const existingSalaryIds = existingSalaryRows.map((r) => r.id).filter(Boolean);
-    if (existingSalaryIds.length > 0) {
-      const { error: delAllErr } = await supabase
-        .from("pulse_budget_items")
-        .delete()
-        .eq("client_id", sbCtx.clientId)
-        .in("id", existingSalaryIds);
-      if (delAllErr) {
-        throw new Error(`Failed clearing existing budget salary entries: ${delAllErr.message}`);
+      const normEx = normalizeBudgetCategoryName(ex?.name);
+      if (normEx) {
+        if (!unusedExistingByNormName.has(normEx)) unusedExistingByNormName.set(normEx, []);
+        unusedExistingByNormName.get(normEx).push(ex);
       }
     }
 
     const toInsertOverwrite = [];
+    const toUpdateOverwrite = [];
+    const matchedExistingIds = new Set();
     const newEmpByNormName = new Map();
     for (let i = 0; i < cleanAdditions.length; i++) {
-      const rowNum = 58 + i;
-      const newId = crypto.randomUUID();
-      const patch = applySalaryFields(null, rowNum, cleanAdditions[i]);
-      toInsertOverwrite.push({
-        id: newId,
-        ...buildEmptyBudgetRowPayload(sbCtx, rowNum, "salary", perFyEnabled ? fyCtx.fyStartYm : null),
-        ...patch,
-      });
-      const normName = normalizeBudgetCategoryName(patch.name);
-      if (normName && !newEmpByNormName.has(normName)) {
-        newEmpByNormName.set(normName, {
-          id: newId,
-          sheetRow: rowNum,
-          name: patch.name,
+      const addItem = cleanAdditions[i];
+      const isOverflow = i >= 55;
+      const rowNum = isOverflow ? null : 58 + i;
+      const normAdd = normalizeBudgetCategoryName(addItem.name);
+      const candidateQueue = normAdd ? unusedExistingByNormName.get(normAdd) : null;
+      const matchedExisting =
+        (addItem.id && prevById.has(String(addItem.id)) && !matchedExistingIds.has(String(addItem.id))
+          ? prevById.get(String(addItem.id))
+          : null) ||
+        (candidateQueue && candidateQueue.length > 0 ? candidateQueue.shift() : null);
+
+      if (matchedExisting?.id) {
+        matchedExistingIds.add(String(matchedExisting.id));
+        const patch = applySalaryFields(matchedExisting, rowNum, addItem);
+        toUpdateOverwrite.push({
+          id: matchedExisting.id,
+          patch: {
+            ...patch,
+            sheet_row_num: rowNum,
+            sort_order: i,
+          },
         });
+        if (normAdd && !newEmpByNormName.has(normAdd)) {
+          newEmpByNormName.set(normAdd, {
+            id: matchedExisting.id,
+            sheetRow: rowNum,
+            name: patch.name,
+          });
+        }
+      } else {
+        const newId = crypto.randomUUID();
+        const patch = applySalaryFields(null, rowNum, addItem);
+        toInsertOverwrite.push({
+          id: newId,
+          ...buildEmptyBudgetRowPayload(sbCtx, rowNum, "salary", perFyEnabled ? fyCtx.fyStartYm : null),
+          ...patch,
+          sheet_row_num: rowNum,
+          sort_order: i,
+        });
+        const normName = normalizeBudgetCategoryName(patch.name);
+        if (normName && !newEmpByNormName.has(normName)) {
+          newEmpByNormName.set(normName, {
+            id: newId,
+            sheetRow: rowNum,
+            name: patch.name,
+          });
+        }
       }
     }
 
-    if (toInsertOverwrite.length > 0) {
+    const removedSalaryIds = existingSalaryRows
+      .map((r) => r.id)
+      .filter((id) => id && !matchedExistingIds.has(String(id)));
+    if (removedSalaryIds.length > 0) {
+      for (let i = 0; i < removedSalaryIds.length; i += 200) {
+        const chunk = removedSalaryIds.slice(i, i + 200);
+        const { error: delAllErr } = await supabase
+          .from("pulse_budget_items")
+          .delete()
+          .eq("client_id", sbCtx.clientId)
+          .in("id", chunk);
+        if (delAllErr) {
+          throw new Error(`Failed clearing removed budget salary entries: ${delAllErr.message}`);
+        }
+      }
+    }
+
+    if (toInsertOverwrite.length > 0 || toUpdateOverwrite.length > 0) {
       await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
         toInsert: toInsertOverwrite,
-        toUpdate: [],
+        toUpdate: toUpdateOverwrite,
       });
     }
 
@@ -2952,13 +2997,16 @@ export async function previewPullPrevFyActualExpenses({
 
   if (fyIdx === 0) {
     // Year 0 P&L actuals
-    const { data: y0Lines, error: y0Err } = await supabase
-      .from("accounting_pl_lines")
-      .select("account_name, row_kind, section, monthly_amounts, sort_order")
-      .eq("client_id", sbCtx.clientId)
-      .eq("source_tab", "Year0PLFromApp")
-      .order("sort_order", { ascending: true })
-      .range(0, 1999);
+    const { data: y0Lines, error: y0Err } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("accounting_pl_lines")
+        .select("id, account_name, row_kind, section, monthly_amounts, sort_order")
+        .eq("client_id", sbCtx.clientId)
+        .eq("source_tab", "Year0PLFromApp")
+        .order("sort_order", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (y0Err) throw new Error(`Failed loading Year 0 P&L data: ${y0Err.message}`);
 
     const rawHdrs = Array.isArray(connCfg?.year0_pl_headers) ? connCfg.year0_pl_headers.slice(1, 13) : [];
@@ -3133,13 +3181,16 @@ export async function previewPullPrevFyActualExpenses({
         .in("section", ["expense", "system"])
         .order("sheet_row_num", { ascending: true })
         .range(0, 999),
-      supabase
-        .from("accounting_pl_lines")
-        .select("account_name, row_kind, section, monthly_amounts, sort_order")
-        .eq("client_id", sbCtx.clientId)
-        .eq("source_tab", "PLFromApp")
-        .order("sort_order", { ascending: true })
-        .range(0, 1999),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("accounting_pl_lines")
+          .select("id, account_name, row_kind, section, monthly_amounts, sort_order")
+          .eq("client_id", sbCtx.clientId)
+          .eq("source_tab", "PLFromApp")
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       loadClientYmLookups_(sbCtx, supabase),
     ]);
 

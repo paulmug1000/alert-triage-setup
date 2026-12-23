@@ -113,9 +113,14 @@ export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameA
   if (!clientId) return alerts;
   try {
     const {
+      loadClientCrossCheckSignoffs,
       evaluateClientAccountingCrossCheck,
       CROSS_CHECK_TOLERANCE,
     } = await import("./accountingCrossCheckService.js");
+    const signoffs = await loadClientCrossCheckSignoffs(clientId, { clientName }).catch(() => null);
+    if (Array.isArray(signoffs) && signoffs.length === 0) {
+      return alerts;
+    }
     const evalRes = await evaluateClientAccountingCrossCheck(
       { clientId, clientName },
       { includeYear0: false }
@@ -918,11 +923,15 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         if (job.retainer_series_id && UUID_RE.test(String(job.retainer_series_id))) {
           commFilters.push(`retainer_series_id.eq.${job.retainer_series_id}`);
         }
-        const { data: existingComms } = await supabase
-          .from("pulse_job_commissions")
-          .select("id, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, payment_trigger, spread_months, spread_anchor, timing_override_mode, timing_cutoff_day, timing_lag_days")
-          .eq("client_id", sbCtx.clientId)
-          .or(commFilters.join(","));
+        const { data: existingComms } = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_job_commissions")
+            .select("id, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, payment_trigger, spread_months, spread_anchor, timing_override_mode, timing_cutoff_day, timing_lag_days")
+            .eq("client_id", sbCtx.clientId)
+            .or(commFilters.join(","))
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
         const { upsertClientJobCommission } = await import("./commissionsService.js");
         const seenSig = new Set();
         for (const c of existingComms || []) {
@@ -1830,11 +1839,15 @@ export async function checkUnlinkedCommissionPayees_(
     const schema = await checkCommissionsSchemaStatus(sb);
     if (!schema.schemaReady) return alerts;
 
-    const { data: unlinkedRows, error: unlErr } = await sb
-      .from("pulse_job_commissions")
-      .select("id, job_id, retainer_series_id, tab_type, payee_display_name, crm_raw_payee, calc_basis, rate_pct, fixed_amount")
-      .eq("client_id", resolvedClientId)
-      .eq("payee_type", "unlinked");
+    const { data: unlinkedRows, error: unlErr } = await fetchAllPagedRows((from, to) =>
+      sb
+        .from("pulse_job_commissions")
+        .select("id, job_id, retainer_series_id, tab_type, payee_display_name, crm_raw_payee, calc_basis, rate_pct, fixed_amount")
+        .eq("client_id", resolvedClientId)
+        .eq("payee_type", "unlinked")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
 
     if (unlErr || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
       return alerts;
@@ -2070,15 +2083,19 @@ export async function checkPayableCommissionsOnClientPayment_(
     const schema = await checkCommissionsSchemaStatus(sb);
     if (!schema.schemaReady) return alerts;
 
-    const { data: agrRows, error: agrErr } = await sb
-      .from("pulse_job_commissions")
-      .select(
-        "id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger"
-      )
-      .eq("client_id", resolvedClientId)
-      .eq("payment_trigger", "on_client_payment")
-      .eq("tab_type", "confirmed")
-      .neq("payee_type", "unlinked");
+    const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+      sb
+        .from("pulse_job_commissions")
+        .select(
+          "id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger"
+        )
+        .eq("client_id", resolvedClientId)
+        .eq("payment_trigger", "on_client_payment")
+        .eq("tab_type", "confirmed")
+        .neq("payee_type", "unlinked")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
 
     if (agrErr || !Array.isArray(agrRows) || agrRows.length === 0) {
       return alerts;

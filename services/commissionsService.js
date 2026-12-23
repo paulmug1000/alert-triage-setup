@@ -3020,12 +3020,15 @@ async function syncCommissionCashAdjustments_({
           const commSelectCols = adjSchema.itemsMetadataReady
             ? "id, period_ym, amount, source_kind, effect_mode, title, client_note, formula_expr, semantic_formula, is_active, metadata"
             : "id, period_ym, amount, source_kind, effect_mode, title, client_note, formula_expr, semantic_formula, is_active";
-          const { data: existingTargetItems, error: exItemsErr } = await supabase
-            .from("pulse_cash_adjustment_items")
-            .select(commSelectCols)
-            .eq("client_id", clientId)
-            .eq("target_row_key", targetRowKey)
-            .limit(2000);
+          const { data: existingTargetItems, error: exItemsErr } = await fetchAllPagedRows((from, to) =>
+            supabase
+              .from("pulse_cash_adjustment_items")
+              .select(commSelectCols)
+              .eq("client_id", clientId)
+              .eq("target_row_key", targetRowKey)
+              .order("id", { ascending: true })
+              .range(from, to)
+          );
           if (exItemsErr) {
             throw new Error(`Failed loading composable commission items: ${exItemsErr.message}`);
           }
@@ -3522,7 +3525,15 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
 
   // Lightweight fast-path check: skip full load if client has zero agreements and zero prior projections
   const [agrRes, empFastRes, outFastRes] = await Promise.all([
-    supabase.from("pulse_job_commissions").select("*").eq("client_id", clientId).order("sort_order", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_commissions")
+        .select("*")
+        .eq("client_id", clientId)
+        .order("sort_order", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     supabase.from("pulse_employees").select("id, raw_scalars").eq("client_id", clientId),
     supabase.from("pulse_outgoing_items").select("id, name, section, raw_scalars").eq("client_id", clientId),
   ]);

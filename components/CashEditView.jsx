@@ -377,6 +377,7 @@ export default function CashEditView({
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
+    client: selectedClient,
     resetKey: getClientId(selectedClient),
     canRevalidate: () =>
       !loading &&

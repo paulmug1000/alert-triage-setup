@@ -16,6 +16,8 @@
  */
 
 import { getSupabaseAdmin } from "../supabaseClient.js";
+import { redisClient, ensureRedisConnected } from "../redisClient.js";
+import crypto from "node:crypto";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/automators/sequenceLockService.js is server-only.");
@@ -28,6 +30,17 @@ export const SEQUENCE_LOCK_DISPATCH_LEASE_MS = 360_000;
 
 const VALID_ROLLING_HISTORY_DOMAINS = ["invoice", "crm", "expense"];
 const _clientScheduleMutationQueues = new Map();
+const _activeSeqLockTokens = new Map();
+const SEQ_LOCK_REDIS_PREFIX = "pulse:seq_lock:";
+
+function seqLockRedisKey_(ctxOrClient, domain) {
+  const raw =
+    typeof ctxOrClient === "object"
+      ? String(ctxOrClient?.clientId || ctxOrClient?.id || ctxOrClient?.clientName || ctxOrClient?.client_name || "")
+      : String(ctxOrClient || "");
+  const norm = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  return norm ? `${SEQ_LOCK_REDIS_PREFIX}${norm}:${domain}` : null;
+}
 
 async function enqueueClientScheduleMutation_(ctxOrClient, fn) {
   const clientId = typeof ctxOrClient === "object" ? ctxOrClient?.clientId || ctxOrClient?.id || null : null;
@@ -354,19 +367,106 @@ export async function persistRollingExecHistory(
 }
 
 export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
-  return updateSequenceLockSlot_(
-    ctxOrClient,
-    domain,
-    { locked: true, locked_at: toIsoSafe_(nowDate) },
-    { ...opts, nowDate }
-  );
+  if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
+  const nowMs = (() => {
+    const t = new Date(toIsoSafe_(nowDate)).getTime();
+    return Number.isFinite(t) ? t : Date.now();
+  })();
+  const sb = opts?.supabase || getSupabaseAdmin();
+  const rKey = seqLockRedisKey_(ctxOrClient, domain);
+  let rToken = null;
+  let acquiredRedis = false;
+
+  if (rKey) {
+    try {
+      if (!redisClient?.isOpen) {
+        await ensureRedisConnected(300).catch(() => false);
+      }
+      if (redisClient?.isOpen) {
+        const candidateToken = crypto.randomUUID();
+        const ttlSecs = Math.max(60, Math.ceil(SEQUENCE_LOCK_STALE_MS / 1000));
+        const res = await redisClient.set(rKey, candidateToken, { NX: true, EX: ttlSecs });
+        if (res !== "OK") {
+          return { ok: false, alreadyLocked: true, reason: "already_locked" };
+        }
+        rToken = candidateToken;
+        acquiredRedis = true;
+      }
+    } catch { }
+  }
+
+  try {
+    if (sb && !opts?.force) {
+      const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
+      if (existingRow) {
+        const evaluated = evaluateRelationalSequenceLocks(existingRow.flags || {}, { nowMs });
+        if (evaluated?.[domain]?.locked) {
+          if (acquiredRedis && rKey && rToken && redisClient?.isOpen) {
+            try {
+              const cur = await redisClient.get(rKey);
+              if (cur === rToken) await redisClient.del(rKey);
+            } catch { }
+          }
+          return {
+            ok: false,
+            alreadyLocked: true,
+            reason: "already_locked",
+            lockedAt: evaluated[domain].lockedAt || "",
+          };
+        }
+      }
+    }
+
+    const res = await updateSequenceLockSlot_(
+      ctxOrClient,
+      domain,
+      { locked: true, locked_at: toIsoSafe_(nowDate), ...(rToken ? { lock_token: rToken } : {}) },
+      { ...opts, nowDate }
+    );
+    if (res?.ok && rKey && rToken) {
+      _activeSeqLockTokens.set(rKey, rToken);
+    } else if (!res?.ok && acquiredRedis && rKey && rToken && redisClient?.isOpen) {
+      try {
+        const cur = await redisClient.get(rKey);
+        if (cur === rToken) await redisClient.del(rKey);
+      } catch { }
+    }
+    return res;
+  } catch (err) {
+    if (acquiredRedis && rKey && rToken && redisClient?.isOpen) {
+      try {
+        const cur = await redisClient.get(rKey);
+        if (cur === rToken) await redisClient.del(rKey);
+      } catch { }
+    }
+    throw err;
+  }
 }
 
 export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
-  return updateSequenceLockSlot_(
+  const rKey = seqLockRedisKey_(ctxOrClient, domain);
+  const res = await updateSequenceLockSlot_(
     ctxOrClient,
     domain,
     { locked: false, locked_at: "" },
     { ...opts, nowDate }
   );
+  if (rKey) {
+    const heldToken = _activeSeqLockTokens.get(rKey) || null;
+    _activeSeqLockTokens.delete(rKey);
+    try {
+      if (!redisClient?.isOpen) {
+        await ensureRedisConnected(250).catch(() => false);
+      }
+      if (redisClient?.isOpen) {
+        if (heldToken) {
+          const cur = await redisClient.get(rKey);
+          if (cur === heldToken) await redisClient.del(rKey);
+        } else if (opts?.force) {
+          await redisClient.del(rKey);
+        }
+      }
+    } catch { }
+  }
+  return res;
 }

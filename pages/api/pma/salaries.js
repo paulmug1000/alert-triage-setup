@@ -103,7 +103,7 @@ export default async function handler(req, res) {
             (sbCtx.inputsMode === "relational" && sbCtx.inputsReadMode === "relational"))
         ) {
           const series = await loadClientContinuousMetricSeries(sbCtx, {
-            includeInputs: true,
+            includeInputs: false,
             bypassCache: shouldBypass,
           }).catch(() => null);
           if (series) {

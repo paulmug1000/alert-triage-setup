@@ -234,6 +234,7 @@ export default async function handler(req, res) {
       }
     };
     for (const st of data.salaries?.staff || []) addRestrictedName(st?.name);
+    for (const nm of data._restrictedStaffNames || []) addRestrictedName(nm);
     for (const dv of data.outgoings?.dividends || []) addRestrictedName(dv?.name || dv?.label);
     const matchesRestrictedPerson = (val) => {
       if (restrictedPersonNames.size === 0 || !val) return false;
@@ -322,8 +323,9 @@ export default async function handler(req, res) {
         ])
       )
       : data.outgoings?.reconMonths;
+    const { _restrictedStaffNames: _rsn, ...dataWithoutRestrictedNames } = data;
     return {
-      ...data,
+      ...dataWithoutRestrictedNames,
       salaries: null,
       ...(data.scenarioCommissions
         ? {
@@ -547,6 +549,16 @@ export default async function handler(req, res) {
         },
       };
       }
+    }
+
+    const omitJobsParam = req.query.omitJobs === "1" || req.query.omitJobs === "true";
+    if (omitJobsParam && type === "all" && outData && typeof outData === "object") {
+      outData = { ...outData, jobs: null, _jobsOmitted: true };
+    }
+
+    if (outData && typeof outData === "object" && Object.prototype.hasOwnProperty.call(outData, "_restrictedStaffNames")) {
+      const { _restrictedStaffNames: _dropRsn, ...cleanOutData } = outData;
+      outData = cleanOutData;
     }
 
     return res.status(200).json({
@@ -1012,16 +1024,18 @@ export async function buildPortalKeyDataPayload({
       const salState = reconstructRelationalTabFromBundle(relInputsBundle, "Salaries");
       salariesRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 0, endRow0: 99, startCol0: 0, endCol0: 8, formatted: true });
       salariesHeadersRow = sliceRelationalTabValues(salState, "Salaries", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 262, formatted: true })?.[0] || [];
-      salariesDeepDiveRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 367, startCol0: 0, endCol0: 262, formatted: true });
-      const liveSalCashRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 72, endRow0: 74, startCol0: 0, endCol0: 262, formatted: true });
-      for (let idx = 0; idx < 3; idx++) {
-        const liveRow = liveSalCashRows?.[idx];
-        const hasLiveRow = Array.isArray(liveRow) && liveRow.slice(11).some((v) => v !== undefined && v !== null && String(v).trim() !== "");
-        if (!hasLiveRow) continue;
-        const targetIdx = 56 + idx;
-        if (!Array.isArray(salariesDeepDiveRows[targetIdx])) salariesDeepDiveRows[targetIdx] = [];
-        for (let c = 11; c < liveRow.length; c++) {
-          salariesDeepDiveRows[targetIdx][c] = liveRow[c] ?? "";
+      if (!isOutgoingsOnlyMode && !isNbToFindOnlyMode) {
+        salariesDeepDiveRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 367, startCol0: 0, endCol0: 262, formatted: true });
+        const liveSalCashRows = sliceRelationalTabValues(salState, "Salaries", { startRow0: 72, endRow0: 74, startCol0: 0, endCol0: 262, formatted: true });
+        for (let idx = 0; idx < 3; idx++) {
+          const liveRow = liveSalCashRows?.[idx];
+          const hasLiveRow = Array.isArray(liveRow) && liveRow.slice(11).some((v) => v !== undefined && v !== null && String(v).trim() !== "");
+          if (!hasLiveRow) continue;
+          const targetIdx = 56 + idx;
+          if (!Array.isArray(salariesDeepDiveRows[targetIdx])) salariesDeepDiveRows[targetIdx] = [];
+          for (let c = 11; c < liveRow.length; c++) {
+            salariesDeepDiveRows[targetIdx][c] = liveRow[c] ?? "";
+          }
         }
       }
     }
@@ -3223,6 +3237,13 @@ export async function buildPortalKeyDataPayload({
     : keyDataPayload;
 
   if (isOutgoingsOnlyMode) {
+    const _restrictedStaffNames = Array.from(
+      new Set(
+        (finalPayload.salaries?.staff || [])
+          .map((st) => String(st?.name || "").trim())
+          .filter(Boolean)
+      )
+    );
     const {
       jobs: _omittedJobs,
       salaries: _omittedSal,
@@ -3234,6 +3255,7 @@ export async function buildPortalKeyDataPayload({
     return {
       ...outgoingsSlice,
       _sliceType: "outgoings",
+      _restrictedStaffNames,
       jobs: null,
       salaries: null,
       nbtofind: null,

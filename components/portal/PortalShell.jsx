@@ -3,10 +3,11 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
 import { PmaTransitionSkeleton } from "../Skeleton";
+import dynamic from "next/dynamic";
 import { useModalScrollLock } from "../../hooks/useModalScrollLock";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
-import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
-import ExcelLinkModal from "../integrations/ExcelLinkModal";
+const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
+const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
@@ -1867,7 +1868,7 @@ export default function PortalShell({
         }
         @media (max-width: 768px) {
           .portal-header-bar-inner {
-            padding: 0.5rem 0.75rem !important;
+            padding: 0.5rem 1rem 0.5rem 0.625rem !important;
             gap: 0.5rem !important;
           }
           .portal-brand-logo {
@@ -1875,7 +1876,7 @@ export default function PortalShell({
             margin-left: -5.5px !important;
           }
           .portal-client-selector-btn:disabled {
-            padding-left: 0 !important;
+            padding-left: 6px !important;
             border-left-width: 0 !important;
           }
           .portal-mobile-toggle {
@@ -1889,7 +1890,7 @@ export default function PortalShell({
             font-size: 0.8rem !important;
           }
           .portal-main-content-wrapper {
-            padding: 0.75rem 0.75rem 4.5rem !important;
+            padding: 0.75rem 1rem 4.5rem !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

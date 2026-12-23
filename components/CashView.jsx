@@ -424,8 +424,21 @@ export default function CashView({
       )}
 
       {activeClient && (
-        <PulseNotesProvider clientId={cid} enabled={Boolean(cid)} canWrite={!isReadOnly}>
-          <PulseCompareProvider clientId={cid} clientName={cname}>
+        <PulseNotesProvider
+          clientId={cid}
+          clientName={cname}
+          user={user}
+          isReadOnly={isReadOnly}
+          deferInitialLoad={Boolean(loading && !cashData)}
+        >
+          <PulseCompareProvider
+            clientId={cid}
+            clientName={cname}
+            cashflowData={cashData}
+            keyData={keyData}
+            currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
+          >
             <CashflowView
               key={cid || cname || "pma-cash"}
               user={user}

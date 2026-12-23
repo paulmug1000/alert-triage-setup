@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPmaClientCacheStore } from "../utils/pmaClientCacheStore";
 import {
   broadcastClientDataChanged,
@@ -164,7 +164,7 @@ export function AppGlobalsProvider({ children }) {
       .catch(e => console.error("get_assigned_expenses error:", e));
   }, []);
 
-  const addAssignedAppId = (id, clientName) => {
+  const addAssignedAppId = useCallback((id, clientName) => {
     if (id === null || id === undefined || id === "") return;
     const rawId = String(id).trim();
     const cleanId = rawId.replace(/^#/, "");
@@ -217,9 +217,9 @@ export function AppGlobalsProvider({ children }) {
       })
         .catch(e => console.error("mark_expense_assigned error:", e));
     }
-  };
+  }, [ASSIGNED_APP_ID_TTL_MS]);
 
-  const removeAssignedAppId = (idOrIds, clientName) => {
+  const removeAssignedAppId = useCallback((idOrIds, clientName) => {
     const idList = (Array.isArray(idOrIds) ? idOrIds : [idOrIds])
       .filter((v) => v !== null && v !== undefined && String(v).trim() !== "");
     if (idList.length === 0) return;
@@ -305,15 +305,15 @@ export function AppGlobalsProvider({ children }) {
         }).catch((e) => console.error("remove_assigned_expense error:", e));
       }
     }
-  };
+  }, [ASSIGNED_APP_ID_TTL_MS]);
 
-  const clearAssignedAppIds = () => {
+  const clearAssignedAppIds = useCallback(() => {
     setAssignedAppIds(new Set());
     setAssignedByClient({});
     if (typeof window !== "undefined") {
       try { localStorage.removeItem("pulse_assignedAppIds"); } catch { }
     }
-  };
+  }, []);
 
   // ── PMA GLOBAL CLIENT DATA CACHE & PRIORITIZED BACKGROUND QUEUE ─────────
   const clientCacheStoreRef = useRef(null);
@@ -618,6 +618,10 @@ export function AppGlobalsProvider({ children }) {
     return null;
   }, [scheduleNextQueueTask]);
 
+  const hasActiveInFlightFetch = useCallback((key) => {
+    return inFlightPrefetchesRef.current.has(key);
+  }, []);
+
   const safeFetchOnce = useCallback((key, fetcher, isPriority = false, meta = null) => {
     if (isPriority) {
       const promoted = getInFlightPrefetch(key);
@@ -758,11 +762,16 @@ export function AppGlobalsProvider({ children }) {
     // ── PRIORITY 2: Unified PMA/Portal Core Views (Key Data first, then Invoices & Direct Costs)
     enqueue(`portal_key_${cid}`, 2, "portal_key_data", async () => {
       const fetchEpoch = getCacheEpoch();
+      const cachedJobsForKey = getCachedClientData(cid, "jobs_All");
+      const canOmitJobs = Boolean(cachedJobsForKey && !cachedJobsForKey.isStale && cachedJobsForKey.data?.jobs);
       const res = await fetch(
-        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}${canOmitJobs ? "&omitJobs=1" : ""}`
       );
       const d = await res.json();
       if (d.success && d.data) {
+        if (!d.data.jobs && canOmitJobs && cachedJobsForKey?.data?.jobs) {
+          d.data = { ...d.data, jobs: cachedJobsForKey.data.jobs };
+        }
         d.data = hydratePortalKeyDataPayload(d.data);
         setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
         const existingJobs = getCachedClientData(cid, "jobs_All");
@@ -1010,12 +1019,13 @@ export function AppGlobalsProvider({ children }) {
         resolveClientCacheKey({ clientId: event?.clientId, clientName: event?.clientName }) ||
         String(event?.clientId || "").trim();
       if (cleanId) {
-        invalidateCachedClientData(cleanId, null, { fromBroadcast: true });
+        const scopes = Array.isArray(event?.scopes) && event.scopes.length > 0 ? event.scopes : null;
+        invalidateCachedClientData(cleanId, scopes, { fromBroadcast: true });
       }
     });
   }, [resolveClientCacheKey, invalidateCachedClientData]);
 
-  const value = {
+  const value = useMemo(() => ({
     user, setUser,
     assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient,
@@ -1031,12 +1041,35 @@ export function AppGlobalsProvider({ children }) {
     invalidateCachedClientData,
     preloadClientData,
     getInFlightPrefetch,
+    hasActiveInFlightFetch,
     safeFetchOnce,
     prioritizeFetch,
     pauseBackgroundPreload,
     resumeBackgroundPreload,
     resolveClientCacheKey
-  };
+  }), [
+    user,
+    assignedAppIds,
+    assignedByClient,
+    addAssignedAppId,
+    removeAssignedAppId,
+    clearAssignedAppIds,
+    allClientsMap,
+    managedClient,
+    setManagedClient,
+    getCacheEpoch,
+    getCachedClientData,
+    setCachedClientData,
+    invalidateCachedClientData,
+    preloadClientData,
+    getInFlightPrefetch,
+    hasActiveInFlightFetch,
+    safeFetchOnce,
+    prioritizeFetch,
+    pauseBackgroundPreload,
+    resumeBackgroundPreload,
+    resolveClientCacheKey
+  ]);
 
   return (
     <AppGlobalsContext.Provider value={value}>

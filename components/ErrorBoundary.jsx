@@ -1,5 +1,5 @@
 import React from "react";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 
 const REPORTED_CRASH_KEYS = new Set();
 const MAX_REPORTED_CRASH_KEYS = 20;

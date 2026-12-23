@@ -95,13 +95,17 @@ export async function buildPortalScenarioCommissionsModel({
     if (pj.retainerSeriesId) portalJobBySeriesId.set(String(pj.retainerSeriesId), pj);
   }
 
-  const { data: agrRows, error: agrErr } = await sb
-    .from("pulse_job_commissions")
-    .select(
-      "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, timing_override_mode, timing_cutoff_day, timing_lag_days, sort_order"
-    )
-    .eq("client_id", clientId)
-    .order("sort_order", { ascending: true });
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    sb
+      .from("pulse_job_commissions")
+      .select(
+        "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, timing_override_mode, timing_cutoff_day, timing_lag_days, sort_order"
+      )
+      .eq("client_id", clientId)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr) {
     if (isMissingCommissionsSchemaError(agrErr)) return null;
     throw new Error(`Failed loading commissions for scenario model: ${agrErr.message}`);
@@ -873,13 +877,17 @@ export async function buildPortalCommissionExpenseBreakdown({
   const schema = await checkCommissionsSchemaStatus(sb);
   if (!schema.schemaReady) return null;
 
-  const { data: agrRows, error: agrErr } = await sb
-    .from("pulse_job_commissions")
-    .select(
-      "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, timing_override_mode, timing_cutoff_day, timing_lag_days, sort_order"
-    )
-    .eq("client_id", clientId)
-    .order("sort_order", { ascending: true });
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    sb
+      .from("pulse_job_commissions")
+      .select(
+        "id, client_id, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, timing_override_mode, timing_cutoff_day, timing_lag_days, sort_order"
+      )
+      .eq("client_id", clientId)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr) {
     if (isMissingCommissionsSchemaError(agrErr)) return null;
     throw new Error(`Failed loading commissions for expense breakdown: ${agrErr.message}`);

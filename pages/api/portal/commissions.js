@@ -253,18 +253,18 @@ export default async function handler(req, res) {
     if (shouldRecalc) {
       await markClientRelationalInputsDirty(resolvedClientUuid).catch(() => {});
     }
-    const [, payload] = await Promise.all([
-      shouldRecalc
-        ? recalculateClientPureRelational({
-            clientId: resolvedClientUuid,
-            clientName: resolvedClientName,
-            persist: true,
-            ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-            ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-          }).catch((err) => {
-            console.warn(`[portal/commissions] Recalc warning (${resolvedClientUuid}):`, err?.message || err);
-          })
-        : Promise.resolve(),
+    if (shouldRecalc) {
+      await recalculateClientPureRelational({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+        persist: true,
+        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+      }).catch((err) => {
+        console.warn(`[portal/commissions] Recalc warning (${resolvedClientUuid}):`, err?.message || err);
+      });
+    }
+    const [payload] = await Promise.all([
       loadClientCommissionsPayload({
         clientId: resolvedClientUuid,
         clientName: resolvedClientName,

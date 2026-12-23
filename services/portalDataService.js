@@ -1,7 +1,7 @@
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
-import { memoryCache, trackRedisKeyForClient } from "./cacheService.js";
+import { memoryCache, trackRedisKeyForClient, encodeRedisPayload, decodeRedisPayload } from "./cacheService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { formatCurrencyString, parseMoney, isNBToFindLabel } from "./deepDiveHelper.js";
 import { getAllClients } from "./workspaces.js";
@@ -1059,14 +1059,18 @@ function savePortalHomeToCaches_(cleanClientId, payload, performanceData) {
   memoryCache.set(payloadKey, payload, PORTAL_L1_TTL_SECS);
   memoryCache.set(perfKey, performanceData, PORTAL_L1_TTL_SECS);
   if (redisClient?.isOpen) {
-    Promise.all([
-      redisClient.set(payloadKey, JSON.stringify(payload), { EX: PORTAL_REDIS_TTL_SECS }),
-      redisClient.set(perfKey, JSON.stringify(performanceData), { EX: PORTAL_REDIS_TTL_SECS }),
-      trackRedisKeyForClient(payloadKey),
-      trackRedisKeyForClient(perfKey),
-    ]).catch((err) => {
-      console.warn(`[portalDataService] Redis cache write warning for ${cleanClientId}:`, err?.message);
-    });
+    Promise.all([encodeRedisPayload(payload), encodeRedisPayload(performanceData)])
+      .then(([encPayload, encPerf]) =>
+        Promise.all([
+          redisClient.set(payloadKey, encPayload, { EX: PORTAL_REDIS_TTL_SECS }),
+          redisClient.set(perfKey, encPerf, { EX: PORTAL_REDIS_TTL_SECS }),
+          trackRedisKeyForClient(payloadKey),
+          trackRedisKeyForClient(perfKey),
+        ])
+      )
+      .catch((err) => {
+        console.warn(`[portalDataService] Redis cache write warning for ${cleanClientId}:`, err?.message);
+      });
   }
 }
 
@@ -1451,8 +1455,8 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
             new Promise((resolve) => setTimeout(() => resolve(null), 500)),
           ]);
           if (rawPerf) {
-            performanceData = JSON.parse(rawPerf);
-            memoryCache.set(perfKey, performanceData, PORTAL_L1_TTL_SECS);
+            performanceData = await decodeRedisPayload(rawPerf);
+            if (performanceData) memoryCache.set(perfKey, performanceData, PORTAL_L1_TTL_SECS);
           }
         } catch (_) { }
       }
@@ -1478,10 +1482,12 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
         ]);
         if (Array.isArray(pair)) {
           if (!payload && pair[0]) {
-            payload = JSON.parse(pair[0]);
+            payload = await decodeRedisPayload(pair[0]);
+            if (payload) memoryCache.set(payloadKey, payload, PORTAL_L1_TTL_SECS);
           }
           if (!performanceData && pair[1]) {
-            performanceData = JSON.parse(pair[1]);
+            performanceData = await decodeRedisPayload(pair[1]);
+            if (performanceData) memoryCache.set(perfKey, performanceData, PORTAL_L1_TTL_SECS);
           }
         }
       } catch (_) { }
@@ -1524,6 +1530,9 @@ export async function warmAllClientsPortalHomeCache({
     }
 
     let existingPayloads = [];
+    if (!redisClient?.isOpen) {
+      try { await ensureRedisConnected(400); } catch (_) { }
+    }
     if (redisClient?.isOpen && candidates.length > 0) {
       try {
         const keys = candidates.map((c) => `pulse:portal:payload:${c.cleanId}`);
@@ -1532,23 +1541,25 @@ export async function warmAllClientsPortalHomeCache({
     }
 
     const toWarm = [];
-    candidates.forEach((c, idx) => {
-      const raw = existingPayloads[idx];
-      if (!raw) {
-        toWarm.push({ ...c, ageMs: Infinity });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(raw);
-        const cachedAtMs = parsed?._cachedAt ? new Date(parsed._cachedAt).getTime() : 0;
-        const ageMs = cachedAtMs ? now - cachedAtMs : Infinity;
-        if (ageMs >= minStaleAgeMs) {
-          toWarm.push({ ...c, ageMs });
+    await Promise.all(
+      candidates.map(async (c, idx) => {
+        const raw = existingPayloads[idx];
+        if (!raw) {
+          toWarm.push({ ...c, ageMs: Infinity });
+          return;
         }
-      } catch {
-        toWarm.push({ ...c, ageMs: Infinity });
-      }
-    });
+        try {
+          const parsed = await decodeRedisPayload(raw);
+          const cachedAtMs = parsed?._cachedAt ? new Date(parsed._cachedAt).getTime() : 0;
+          const ageMs = cachedAtMs ? now - cachedAtMs : Infinity;
+          if (ageMs >= minStaleAgeMs) {
+            toWarm.push({ ...c, ageMs });
+          }
+        } catch {
+          toWarm.push({ ...c, ageMs: Infinity });
+        }
+      })
+    );
 
     // Prioritize missing/oldest caches first
     toWarm.sort((a, b) => b.ageMs - a.ageMs);

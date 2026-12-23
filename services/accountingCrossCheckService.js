@@ -3744,38 +3744,48 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     };
 
     const dateFilter = `Date%3e%3dDateTime(${yr},${mo},1)%20AND%20Date%3c%3dDateTime(${yr},${mo},${lastDd})`;
-    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
-  const ccAcctInvCols = p12Status.creditNoteMetaReady
-    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
-    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
-  const ccEmpCols = p12Status.employeesMetadataReady
-    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
-    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
-  const [accResp, cnResp, mjResp, btResp] = await Promise.all([
+    const fetchXeroPagedList_ = async (baseUrl, listKey, maxPages = 20) => {
+      const items = [];
+      let lastResp = { ok: true, status: 200 };
+      for (let page = 1; page <= maxPages; page++) {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        const resp = await fetchJsonSafe_(
+          doFetch,
+          `${baseUrl}${sep}page=${page}`,
+          { method: "GET", headers, redirect: "manual" },
+          isRealFetch
+        );
+        lastResp = resp;
+        if (!resp.ok) {
+          if (page === 1) return { ok: false, status: resp.status, items: [] };
+          warnings.push(`${listKey} pagination stopped on page ${page} (HTTP ${resp.status})`);
+          break;
+        }
+        const batch = Array.isArray(resp.data?.[listKey]) ? resp.data[listKey] : [];
+        items.push(...batch);
+        if (batch.length < 100) break;
+      }
+      return { ok: true, status: lastResp.status || 200, items };
+    };
+    const [accResp, cnResp, mjResp, btResp] = await Promise.all([
       fetchJsonSafe_(
         doFetch,
         `https://api.xero.com/api.xro/2.0/Accounts?where=Class%3d%3d%22REVENUE%22`,
         { method: "GET", headers, redirect: "manual" },
         isRealFetch
       ),
-      fetchJsonSafe_(
-        doFetch,
+      fetchXeroPagedList_(
         `https://api.xero.com/api.xro/2.0/CreditNotes?where=Type%3d%3d%22ACCRECCREDIT%22%20AND%20${dateFilter}&order=Date%20ASC`,
-        { method: "GET", headers, redirect: "manual" },
-        isRealFetch
-      ),
-      fetchJsonSafe_(
-        doFetch,
+        "CreditNotes"
+      ).then((r) => ({ ok: r.ok, status: r.status, data: { CreditNotes: r.items } })),
+      fetchXeroPagedList_(
         `https://api.xero.com/api.xro/2.0/ManualJournals?where=Status%3d%3d%22POSTED%22%20AND%20${dateFilter}&order=Date%20ASC`,
-        { method: "GET", headers, redirect: "manual" },
-        isRealFetch
-      ),
-      fetchJsonSafe_(
-        doFetch,
+        "ManualJournals"
+      ).then((r) => ({ ok: r.ok, status: r.status, data: { ManualJournals: r.items } })),
+      fetchXeroPagedList_(
         `https://api.xero.com/api.xro/2.0/BankTransactions?where=Type%3d%3d%22RECEIVE%22%20AND%20${dateFilter}&order=Date%20ASC`,
-        { method: "GET", headers, redirect: "manual" },
-        isRealFetch
-      ),
+        "BankTransactions"
+      ).then((r) => ({ ok: r.ok, status: r.status, data: { BankTransactions: r.items } })),
     ]);
 
     if (accResp.ok) {

@@ -715,7 +715,7 @@ export async function commitInboundBridgeMergesDirect({
       try {
         const confMerge = mergeResults.find((mr) => mr.tabName === "Confirmed");
         const colKChangedRows1 = new Set(
-          (confMerge?.merge?.inboundChanges || [])
+          (confMerge?.merge?.inboundCellChanges || confMerge?.merge?.inboundChanges || [])
             .filter((ch) => ch && Number.isInteger(ch.col0) && ch.col0 === 10 && Number.isInteger(ch.row0) && ch.row0 >= 1)
             .map((ch) => ch.row0 + 1)
         );
@@ -758,7 +758,7 @@ export async function commitInboundBridgeMergesDirect({
     });
     if (inboundSet.has("Cash")) {
       const cashMerge = mergeResults.find((mr) => mr.tabName === "Cash");
-      const taxAdjChanges = (cashMerge?.merge?.inboundChanges || []).filter(
+      const taxAdjChanges = (cashMerge?.merge?.inboundCellChanges || cashMerge?.merge?.inboundChanges || []).filter(
         (ch) => ch && (ch.row0 === 19 || ch.row0 === 21) && Number.isInteger(ch.col0) && ch.col0 >= 1
       );
       if (taxAdjChanges.length > 0) {

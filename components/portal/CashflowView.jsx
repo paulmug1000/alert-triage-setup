@@ -478,7 +478,17 @@ export default function CashflowView({
     return () => {
       cancelled = true;
     };
-  }, [clientId, clientName, weeklyRefreshTick, data?._cachedAt, weeklyCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [clientId, clientName, weeklyRefreshTick, weeklyCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+
+  const prevCashCachedAtRef = useRef(data?._cachedAt || null);
+  useEffect(() => {
+    const nextTs = data?._cachedAt || null;
+    const prevTs = prevCashCachedAtRef.current;
+    prevCashCachedAtRef.current = nextTs;
+    if (prevTs && nextTs && nextTs !== prevTs) {
+      setWeeklyRefreshTick((t) => t + 1);
+    }
+  }, [data?._cachedAt]);
 
   const hasCashData = Boolean(data);
   useEffect(() => {

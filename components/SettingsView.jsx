@@ -318,6 +318,46 @@ export default function SettingsView({
   const u = settingsData?.usage;
   const rows = settingsData?.recentRows || [];
 
+  const notificationsSection = (
+    <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+        <span>Notifications</span>
+        <HelpTooltip helpKey="system.dailyDigest" isAdmin={effectiveIsAdmin} />
+      </h3>
+      <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
+        Configure automated alert digests sent to your email address ({user?.email || "your account"}).
+      </p>
+
+      <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+        <label style={{ fontSize: "13px", fontWeight: "600", color: "#333" }}>
+          Receive daily digest email?
+        </label>
+        <select
+          value={dailyAlertsEmail}
+          disabled={prefLoading || prefSaving}
+          onChange={handleDailyAlertsEmailChange}
+          style={{
+            padding: "6px 12px",
+            borderRadius: "6px",
+            border: "1px solid #ccc",
+            fontSize: "13px",
+            background: "#fff",
+            cursor: (prefLoading || prefSaving) ? "wait" : "pointer",
+            fontWeight: "500"
+          }}
+        >
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+        {prefSaving && (
+          <span style={{ fontSize: "12px", color: "#666", display: "inline-flex", alignItems: "center", gap: "5px" }}>
+            <Spinner size={12} color="#0066cc" /> Saving...
+          </span>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="pma-page-container" style={{ padding: "20px 32px 60px", width: "100%", maxWidth: "100%", margin: "0 auto", boxSizing: "border-box" }}>
       <div
@@ -489,48 +529,12 @@ export default function SettingsView({
 
           {effectiveIsAdmin && (
             <ClientRegistryCard
+              currentUserEmail={user?.email || ""}
               onClientsChanged={onClientsChanged}
             />
           )}
 
-          {/* Notifications / Preferences Section (All Users) */}
-          <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-            <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
-              <span>Notifications</span>
-              <HelpTooltip helpKey="system.dailyDigest" isAdmin={effectiveIsAdmin} />
-            </h3>
-            <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
-              Configure automated alert digests sent to your email address ({user?.email || "your account"}).
-            </p>
-
-            <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-              <label style={{ fontSize: "13px", fontWeight: "600", color: "#333" }}>
-                Receive daily digest email?
-              </label>
-              <select
-                value={dailyAlertsEmail}
-                disabled={prefLoading || prefSaving}
-                onChange={handleDailyAlertsEmailChange}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #ccc",
-                  fontSize: "13px",
-                  background: "#fff",
-                  cursor: (prefLoading || prefSaving) ? "wait" : "pointer",
-                  fontWeight: "500"
-                }}
-              >
-                <option value="Yes">Yes</option>
-                <option value="No">No</option>
-              </select>
-              {prefSaving && (
-                <span style={{ fontSize: "12px", color: "#666", display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                  <Spinner size={12} color="#0066cc" /> Saving...
-                </span>
-              )}
-            </div>
-          </div>
+          {!effectiveIsAdmin && notificationsSection}
 
           {/* Admin Only Sections */}
           {effectiveIsAdmin && (
@@ -917,6 +921,9 @@ export default function SettingsView({
                       ))}
                     </div>
                   </div>
+
+                  {/* Notifications / Preferences Section */}
+                  {notificationsSection}
 
                   {/* Claude API Usage */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>

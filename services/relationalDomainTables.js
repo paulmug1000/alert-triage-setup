@@ -252,7 +252,7 @@ export async function fetchLatestRelationalUpdatedAtByTable(
   supabase,
   clientId,
   tables = [],
-  { failOpen = false } = {}
+  { failOpen = true } = {}
 ) {
   const byTable = new Map();
   if (!supabase || !clientId || !Array.isArray(tables) || tables.length === 0) {

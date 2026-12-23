@@ -1518,6 +1518,9 @@ export default function MonthView({
     }
 
     @media (max-width: 768px) {
+      .home-view-container {
+        padding: 0 0 3rem 0 !important;
+      }
       .home-action-bar {
         margin-top: -4px !important;
       }

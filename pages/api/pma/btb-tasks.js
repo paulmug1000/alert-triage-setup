@@ -40,7 +40,7 @@ import {
   updateConversationsConfig,
 } from "../../../services/btbTasksService.js";
 
-export const maxDuration = 120;
+export const config = { maxDuration: 120 };
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);

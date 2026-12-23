@@ -195,7 +195,7 @@ export default async function handler(req, res) {
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
-    const tki = await loadTenantKeyInfo(auth.clientId || verifiedClientName).catch(() => null);
+    const tki = await loadTenantKeyInfo(auth.clientId || verifiedClientName, { includeConnectorState: false }).catch(() => null);
     const taxesEnabled =
       String(tki?.portal_feature_flags?.showTaxes || "No").trim().toLowerCase() === "yes";
     if (!taxesEnabled) {

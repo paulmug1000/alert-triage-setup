@@ -548,7 +548,7 @@ export default async function handler(req, res) {
         throw new Error("Failed to save reserve target.");
       }
       const rawSheetIdForCache = clientSheetId ? unwrapSheetId(clientSheetId) : "";
-      await invalidatePmaClientCache(rawSheetIdForCache || clientId, clientName || "", ["cash", "views", "all"]).catch(() => {});
+      await invalidatePmaClientCache(rawSheetIdForCache || clientId, null, ["cash", "views", "all"]).catch(() => {});
       return res.status(200).json({
         success: true,
         cashReserveConfig: normalizeCashReserveConfig(nextExtra.cashReserveConfig),

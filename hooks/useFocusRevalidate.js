@@ -6,14 +6,15 @@ import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/c
  * after more than `staleAfterMs` (default 30s) or immediately when another tab broadcasts
  * a client data mutation, provided no active edits, modals, or in-flight saves/fetches are occurring.
  */
-export function useFocusRevalidate({
-  enabled = true,
-  staleAfterMs = 30000,
-  canRevalidate,
-  onRevalidate,
-  resetKey,
-  client = null,
-}) {
+export function useFocusRevalidate(arg) {
+  const {
+    enabled = true,
+    staleAfterMs = 30000,
+    canRevalidate,
+    onRevalidate,
+    resetKey,
+    client = null,
+  } = typeof arg === "function" ? { onRevalidate: arg } : (arg || {});
   const canRevalidateRef = useRef(canRevalidate);
   canRevalidateRef.current = canRevalidate;
 

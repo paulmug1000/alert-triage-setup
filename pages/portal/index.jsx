@@ -2015,12 +2015,12 @@ export default function PortalPage({
               .then((json) => {
                 if (
                   json?.success &&
-                  json?.data &&
+                  (json?.data || json?.fyConfigs || json?.matrix) &&
                   !cancelled &&
                   activeClientIdRef.current === currentClientId &&
                   typeof setCachedClientData === "function"
                 ) {
-                  setCachedClientData(cid, "budget", json.data);
+                  setCachedClientData(cid, "budget", json.data || json);
                 }
               })
               .catch(() => {});
@@ -2061,6 +2061,10 @@ export default function PortalPage({
     const launchAfterPaint = () => {
       startTimer = setTimeout(() => {
         if (cancelled || activeClientIdRef.current !== currentClientId) return;
+        const conn = typeof navigator !== "undefined" ? navigator.connection : null;
+        if (conn && (conn.saveData === true || /^(slow-2g|2g)$/i.test(String(conn.effectiveType || "")))) {
+          return;
+        }
         startTrackAChunks();
         startTrackBWaves();
       }, 120);
@@ -2682,6 +2686,8 @@ export default function PortalPage({
     pendingCrossTabSyncRef.current = false;
     setCommissionsActivatedLocal(false);
     setJobModalTarget(null);
+    payloadReqSeqRef.current += 1;
+    inFlightPayloadRef.current = false;
     inFlightKeyDataClientIdRef.current = null;
     keyDataLoadingVisibleRef.current = false;
     inFlightInvoicesClientIdRef.current = null;

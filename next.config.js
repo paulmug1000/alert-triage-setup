@@ -22,6 +22,11 @@ const nextConfig = {
       "./services/mgmtRepTemplateStyles.json",
       "./services/mgmtRepTemplateLabels.json",
     ],
+    "/api/pma/eom-cross-check": [
+      "./assets/fonts/**/*",
+      "./services/mgmtRepTemplateStyles.json",
+      "./services/mgmtRepTemplateLabels.json",
+    ],
   },
   async headers() {
     const isProd = process.env.NODE_ENV === "production";

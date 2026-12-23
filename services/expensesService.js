@@ -521,6 +521,14 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       });
 
       const relOut = relLookup?.outgoingsByRow?.get(sheetRow) || null;
+      const hasAnyFyValOrNote = fyConfigs.some((fy) => {
+        const fd = fyData[fy.id];
+        if (!fd) return false;
+        return fd.months.some((m) => (m.note && m.note !== "") || Math.abs(parseNum(m.value)) >= 0.005);
+      });
+      if (!isPopulated && !isHidden && !isSystemRow && !relOut && !hasAnyFyValOrNote) {
+        continue;
+      }
       const isCommPhasing = isCommissionPhasingOutgoingRow(relOut || { name: category });
       const isEmpComm = isEmployeeCommissionOutgoingRow(relOut || { name: category });
       expenses.push({

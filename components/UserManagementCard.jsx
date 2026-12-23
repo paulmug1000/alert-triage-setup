@@ -1,7 +1,13 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { toast, dismissToast } from "../utils/toastManager";
+import {
+  getCachedUsersDirectory,
+  setCachedUsersDirectory,
+  fetchAdminDirectory,
+  subscribeControlPlaneCacheInvalidation,
+} from "../utils/pmaControlPlaneCache";
 
 const ROLE_OPTIONS = [
   {
@@ -49,10 +55,17 @@ export default function UserManagementCard({
   defaultClientFilter = "",
   onUsersUpdated,
 }) {
-  const [users, setUsers] = useState([]);
-  const [clientNames, setClientNames] = useState([]);
-  const [clientStatusMap, setClientStatusMap] = useState({});
-  const [loading, setLoading] = useState(true);
+  const initialCacheRef = useRef(undefined);
+  if (initialCacheRef.current === undefined) {
+    initialCacheRef.current = getCachedUsersDirectory(currentUserEmail);
+  }
+  const initialDir = initialCacheRef.current?.data || null;
+
+  const [users, setUsers] = useState(() => initialDir?.users || []);
+  const [clientNames, setClientNames] = useState(() => initialDir?.clientNames || []);
+  const [clientStatusMap, setClientStatusMap] = useState(() => initialDir?.clientStatusMap || {});
+  const [loading, setLoading] = useState(() => !initialDir);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const setNotice = useCallback((msg) => {
@@ -78,20 +91,41 @@ export default function UserManagementCard({
   const [clientSearch, setClientSearch] = useState("");
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState("");
 
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
+  const loadUsers = useCallback(async ({ bypassCache = false, silent = false, useCombinedDirectory = false } = {}) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError("");
     try {
-      const res = await fetch("/api/pma/control-plane", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "list_users",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to load users");
+      let data;
+      if (useCombinedDirectory && !bypassCache) {
+        data = await fetchAdminDirectory({
+          userEmail: currentUserEmail,
+          bypassCache: false,
+        });
+      } else {
+        const res = await fetch("/api/pma/control-plane", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "list_users",
+            bypassCache: Boolean(bypassCache),
+          }),
+        });
+        data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load users");
+        }
+        setCachedUsersDirectory(currentUserEmail, {
+          users: data.users || [],
+          clientNames: Array.isArray(data.clientNames) ? data.clientNames : [],
+          clientStatusMap:
+            data.clientStatusMap && typeof data.clientStatusMap === "object"
+              ? data.clientStatusMap
+              : {},
+        });
       }
       setUsers(data.users || []);
       if (Array.isArray(data.clientNames)) {
@@ -103,12 +137,38 @@ export default function UserManagementCard({
     } catch (err) {
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [currentUserEmail]);
 
   useEffect(() => {
-    loadUsers();
+    const cached = getCachedUsersDirectory(currentUserEmail);
+    if (!cached) {
+      loadUsers({ bypassCache: false, silent: false, useCombinedDirectory: true });
+      return;
+    }
+    if (users.length === 0 && cached.data.users.length > 0) {
+      setUsers(cached.data.users);
+      setClientNames(cached.data.clientNames);
+      setClientStatusMap(cached.data.clientStatusMap);
+      setLoading(false);
+    }
+    if (!cached.isFresh) {
+      loadUsers({ bypassCache: false, silent: true, useCombinedDirectory: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUserEmail]);
+
+  useEffect(() => {
+    return subscribeControlPlaneCacheInvalidation(({ scope }) => {
+      if (scope === "users" || scope === "all") {
+        loadUsers({ bypassCache: false, silent: true });
+      }
+    });
   }, [loadUsers]);
 
   const openAddUser = (preselectedClient = "") => {
@@ -183,7 +243,13 @@ export default function UserManagementCard({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save user");
       }
-      setUsers(data.users || []);
+      const nextUsers = data.users || [];
+      setUsers(nextUsers);
+      setCachedUsersDirectory(currentUserEmail, {
+        users: nextUsers,
+        clientNames,
+        clientStatusMap,
+      });
       setIsFormOpen(false);
       setNotice(
         data.isNew
@@ -191,7 +257,7 @@ export default function UserManagementCard({
           : `Updated user ${formEmail.trim().toLowerCase()}.`
       );
       if (typeof onUsersUpdated === "function") {
-        onUsersUpdated(data.users || []);
+        onUsersUpdated(nextUsers);
       }
     } catch (err) {
       setError(err.message);
@@ -225,12 +291,18 @@ export default function UserManagementCard({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to update user status");
       }
-      setUsers(data.users || []);
+      const nextUsers = data.users || [];
+      setUsers(nextUsers);
+      setCachedUsersDirectory(currentUserEmail, {
+        users: nextUsers,
+        clientNames,
+        clientStatusMap,
+      });
       setNotice(
         `${nextStatus === "Suspended" ? "Suspended" : "Reactivated"} ${u.email}.`
       );
       if (typeof onUsersUpdated === "function") {
-        onUsersUpdated(data.users || []);
+        onUsersUpdated(nextUsers);
       }
     } catch (err) {
       setError(err.message);
@@ -256,11 +328,17 @@ export default function UserManagementCard({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to delete user");
       }
-      setUsers(data.users || []);
+      const nextUsers = data.users || [];
+      setUsers(nextUsers);
+      setCachedUsersDirectory(currentUserEmail, {
+        users: nextUsers,
+        clientNames,
+        clientStatusMap,
+      });
       setConfirmDeleteEmail("");
       setNotice(`Removed user ${email}.`);
       if (typeof onUsersUpdated === "function") {
-        onUsersUpdated(data.users || []);
+        onUsersUpdated(nextUsers);
       }
     } catch (err) {
       setError(err.message);
@@ -353,8 +431,8 @@ export default function UserManagementCard({
         <div style={{ display: "flex", gap: 8 }}>
           <button
             type="button"
-            onClick={loadUsers}
-            disabled={loading || saving}
+            onClick={() => loadUsers({ bypassCache: true, silent: users.length > 0 })}
+            disabled={loading || refreshing || saving}
             style={{
               padding: "8px 14px",
               fontSize: 12,
@@ -363,9 +441,13 @@ export default function UserManagementCard({
               border: "1px solid #cbd5e1",
               background: "white",
               color: "#334155",
-              cursor: loading ? "not-allowed" : "pointer",
+              cursor: (loading || refreshing) ? "wait" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
             }}
           >
+            {(loading || refreshing) ? <Spinner size={12} color="#334155" /> : null}
             Refresh
           </button>
           <button

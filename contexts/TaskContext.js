@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useTasks as useBaseTasks } from '../hooks/useTasks';
 import { computeSnoozePresetIso } from '../utils/helpers';
 
@@ -224,7 +224,7 @@ export function TaskProvider({ children, managedClient }) {
     };
   }, [refreshTaskCount]);
 
-  const value = {
+  const value = useMemo(() => ({
     ...taskState,
     navTaskCount, setNavTaskCount,
     snoozedTaskCount, setSnoozedTaskCount,
@@ -241,7 +241,24 @@ export function TaskProvider({ children, managedClient }) {
     updateLocalAlertNotes,
     getAlertNotesForItem,
     refreshTaskCount
-  };
+  }), [
+    taskState,
+    navTaskCount,
+    snoozedTaskCount,
+    otherActiveTaskCount,
+    otherSnoozedTaskCount,
+    resolvedTaskCount,
+    tasksLoadedAt,
+    loadTasks,
+    openSnoozeModal,
+    openCreateTaskModal,
+    openAlertNotesModal,
+    alertNotesByKey,
+    loadClientAlertNotes,
+    updateLocalAlertNotes,
+    getAlertNotesForItem,
+    refreshTaskCount
+  ]);
 
   return (
     <TaskContext.Provider value={value}>

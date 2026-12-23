@@ -101,8 +101,14 @@ export default function AlertUnassignedModalHost({
             } catch {}
           }
         }
+        const cachedKd = getCachedClientData?.(clientId, "portal_key_data")?.data || getCachedClientData?.(clientId, "jobs_All")?.data;
+        const fallbackJobs = cachedKd?.jobs
+          ? [...(cachedKd.jobs.confirmed || []), ...(cachedKd.jobs.pipeline || [])]
+          : null;
+        const omitMap = Boolean(fallbackJobs && fallbackJobs.length > 0);
         const q = new URLSearchParams({ clientId });
         if (clientName) q.set("clientName", clientName);
+        if (omitMap) q.set("omitJobsMap", "1");
         if (bypass) q.set("bypassCache", "true");
         const endpoint = mode === "invoices" ? "/api/portal/invoices" : "/api/portal/direct-costs";
         const res = await fetch(`${endpoint}?${q.toString()}`);
@@ -111,8 +117,8 @@ export default function AlertUnassignedModalHost({
         const unwrappedRaw = json?.data && typeof json.data === "object" ? json.data : json;
         if (res.ok && unwrappedRaw && json?.success !== false) {
           const unwrapped = mode === "invoices"
-            ? hydratePortalInvoicesPayload(unwrappedRaw)
-            : hydratePortalDirectCostsPayload(unwrappedRaw);
+            ? hydratePortalInvoicesPayload(unwrappedRaw, { fallbackJobs })
+            : hydratePortalDirectCostsPayload(unwrappedRaw, { fallbackJobs });
           setPayload(unwrapped);
           setCachedClientData?.(clientId, cacheType, unwrapped);
         }

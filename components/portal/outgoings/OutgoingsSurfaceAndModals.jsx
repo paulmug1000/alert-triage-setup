@@ -2191,27 +2191,28 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
             font-weight: 500;
             margin-bottom: -6px;
           }
-          .is-portal-outgoings .portal-table-scroll-hint {
+          .is-portal-outgoings .portal-table-scroll-hint,
+          .is-portal-outgoings :global(.portal-table-scroll-hint) {
             display: none !important;
           }
-          .is-portal-outgoings .outgoings-desktop-actions,
-          .is-portal-outgoings .contractors-ignored-pill-desktop {
+          .is-portal-outgoings :global(.outgoings-desktop-actions),
+          .is-portal-outgoings :global(.contractors-ignored-pill-desktop) {
             display: none !important;
           }
-          .is-portal-outgoings .outgoings-mobile-actions {
+          .is-portal-outgoings :global(.outgoings-mobile-actions) {
             display: inline-flex !important;
             align-items: center;
             gap: 6px;
             flex-shrink: 0;
           }
-          .is-portal-outgoings .portal-subbar-row {
+          .is-portal-outgoings :global(.portal-subbar-row) {
             flex-wrap: nowrap !important;
             gap: 8px !important;
           }
-          .is-portal-outgoings .fy-table-scroll-wrapper {
+          .is-portal-outgoings :global(.fy-table-scroll-wrapper) {
             position: relative;
           }
-          .is-portal-outgoings .fy-table-scroll-wrapper::after {
+          .is-portal-outgoings :global(.fy-table-scroll-wrapper::after) {
             content: "";
             position: absolute;
             top: 0;
@@ -2222,20 +2223,20 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
             background: linear-gradient(to left, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0));
             z-index: 7;
           }
-          .portal-kpi-grid {
+          .is-portal-outgoings :global(.portal-kpi-grid) {
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             gap: 8px !important;
           }
-          .portal-kpi-card {
+          .is-portal-outgoings :global(.portal-kpi-card) {
             min-height: auto !important;
             padding: 9px 11px !important;
           }
-          .portal-kpi-value {
+          .is-portal-outgoings :global(.portal-kpi-value) {
             font-size: 1.18rem !important;
           }
         }
         @media (max-width: 640px) {
-          .portal-title-row h2 {
+          .is-portal-outgoings :global(.portal-title-row h2) {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;
           }
@@ -2321,24 +2322,24 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           }
         }
         @media (max-width: 479px) {
-          .portal-kpi-grid {
+          .is-portal-outgoings :global(.portal-kpi-grid) {
             grid-template-columns: 1fr !important;
           }
-          .portal-contractors-switcher {
+          .is-portal-outgoings :global(.portal-contractors-switcher) {
             width: 100% !important;
           }
-          .portal-contractors-switcher button {
+          .is-portal-outgoings :global(.portal-contractors-switcher button) {
             flex: 1 1 0 !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {
-          .fy-table-scroll-wrapper {
+          .is-portal-outgoings :global(.fy-table-scroll-wrapper) {
             margin: 0 !important;
             width: 100% !important;
           }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-table-scroll-wrapper {
+          .is-portal-outgoings :global(.fy-table-scroll-wrapper) {
             margin: 0 !important;
             width: 100% !important;
           }

@@ -323,8 +323,9 @@ export default function JobsView({
       {!noJobsClient && jobsClient?.clientId && (
         <PulseNotesProvider
           clientId={jobsClient.clientId}
-          enabled={Boolean(jobsClient.clientId)}
-          canWrite={!auth?.user?.isReadOnly}
+          clientName={jobsClient.clientName || ""}
+          user={auth?.user}
+          isReadOnly={Boolean(auth?.user?.isReadOnly)}
         >
           <PortalJobsView
             key={jobsClient.clientId}

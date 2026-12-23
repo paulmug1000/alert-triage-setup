@@ -450,12 +450,31 @@ export function isClientSheetBridgeOff(ctx) {
  * advisory lock RPC, with a deterministic JS scan fallback if RPC is not deployed
  * or pre-0040 ceiling (`p_count > 200`) rejects a large batch.
  */
-export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 2, maxRow = 50000) {
+const _allocQueues = new Map();
+
+export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 2, maxRow = 50000, options = {}) {
   if (!ctx?.clientId) throw new Error("Client context with clientId is required.");
+  const normTab = String(tabType || "").toLowerCase();
+  const qKey = `${ctx.clientId}:${normTab}`;
+  const prev = _allocQueues.get(qKey) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() =>
+    allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count, minRow, maxRow, options)
+  );
+  const tracked = run.then(
+    () => {},
+    () => {}
+  );
+  tracked.then(() => {
+    if (_allocQueues.get(qKey) === tracked) _allocQueues.delete(qKey);
+  });
+  _allocQueues.set(qKey, tracked);
+  return run;
+}
+
+async function allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count = 1, minRow = 2, maxRow = 50000, options = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const normTab = String(tabType || "").toLowerCase();
   const isJobTab = normTab === "confirmed" || normTab === "pipeline";
   let layoutOccupied = null;
   if (isJobTab) {
@@ -544,12 +563,17 @@ export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 
         : normTab === "budget"
           ? "pulse_budget_items"
           : "pulse_outgoing_items";
-    const { data: rows, error: qErr } = await supabase
+    let q = supabase
       .from(table)
       .select("sheet_row_num")
       .eq("client_id", ctx.clientId)
       .gte("sheet_row_num", minRow)
       .lte("sheet_row_num", maxRow);
+    const fyStartYm = options?.fyStartYm || ctx?.fyStartYm || null;
+    if (normTab === "budget" && fyStartYm) {
+      q = q.eq("fy_start_ym", String(fyStartYm).trim());
+    }
+    const { data: rows, error: qErr } = await q;
     if (qErr) throw new Error(qErr.message);
     for (const r of rows || []) {
       if (Number.isInteger(Number(r.sheet_row_num))) occupied.add(Number(r.sheet_row_num));

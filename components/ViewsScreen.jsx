@@ -700,10 +700,18 @@ export default function ViewsScreen({
     const minSpin = silent ? Promise.resolve() : new Promise((r) => setTimeout(r, 600));
     const fetchOpts = { forceNetwork: true };
     try {
-      const tasks = [minSpin, fetchPayload(client, serverBypass, silent, fetchOpts)];
+      const tasks = [minSpin];
+      const payloadPromise = fetchPayload(client, serverBypass, silent, fetchOpts);
+      tasks.push(payloadPromise);
       if (tab === "fyPerformance") {
         tasks.push(
-          fetchPerformance(client, serverBypass, silent, fetchOpts),
+          payloadPromise.then((pl) => {
+            if (!cacheRef.current.perf[cid] || serverBypass) {
+              const bundledPerf = getCachedClientData(cid, "portal_perf", VIEWS_STALE_AFTER_MS);
+              if (bundledPerf && !bundledPerf.isStale && !pl?._needsSeparatePerf) return;
+              return fetchPerformance(client, serverBypass, silent, fetchOpts);
+            }
+          }),
           fetchKeyData(client, serverBypass, silent, fetchOpts)
         );
       } else if (tab === "cashflow") {
@@ -730,7 +738,7 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setIsRefreshing(false);
     }
-  }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
+  }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, getCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
 
   useEffect(() => {
     let debounceTimer = null;
@@ -779,6 +787,7 @@ export default function ViewsScreen({
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
+    client: selectedClient,
     resetKey: `${getClientId(selectedClient)}_${activeTab}`,
     canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget && !loadingLeadSource,
     onRevalidate: () => {

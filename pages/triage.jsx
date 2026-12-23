@@ -11,6 +11,7 @@ import ErrorBoundary from "../components/ErrorBoundary";
 import dynamic from "next/dynamic";
 import { calculateIntegrationsAttentionCount } from "../utils/integrationsBadge";
 import { getPmaPageTitle, VALID_PMA_EOM_SUBVIEWS } from "../utils/pmaPageTitle";
+import { invalidateAllControlPlaneBrowserCaches } from "../utils/pmaControlPlaneCache";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 // Core initial views loaded statically for instant render
@@ -2557,6 +2558,7 @@ function TriageSystemContent({
           onClearManagedClient={handleClearManagedClient}
           onEditingProcessChange={setSetupEditingProcess}
           onClientsChanged={() => {
+            invalidateAllControlPlaneBrowserCaches();
             loadClients(true);
             reloadFromCache?.(true);
           }}
@@ -2595,6 +2597,7 @@ function TriageSystemContent({
           }}
           onRegisterNavGuard={registerNavGuard}
           onClientsChanged={() => {
+            invalidateAllControlPlaneBrowserCaches();
             loadClients(true);
             reloadFromCache?.(true);
           }}

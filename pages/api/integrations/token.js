@@ -433,18 +433,29 @@ export default async function handler(req, res) {
         accessToken = refreshResult.accessToken;
         expiresIn = refreshResult.expiresIn;
       } catch (refreshErr) {
-        console.error(`🚨 Token Broker: QuickBooks refresh failed for ${record.clientKey}:`, refreshErr.message);
-        try {
-          await markIntegrationReconnectRequired({
-            clientKey: record.clientKey,
-            tool: "quickbooks",
-            error: refreshErr.message
+        const msg = String(refreshErr?.message || refreshErr || "");
+        const isPermanentAuthError =
+          /invalid_grant|unauthorized_client|invalid refresh token|revoked|401/i.test(msg) &&
+          !/TOKEN_REFRESH_CONTENTION|timeout|timed out|ECONN|ENOTFOUND|429|500|502|503|504/i.test(msg);
+        console.error(`🚨 Token Broker: QuickBooks refresh failed for ${record.clientKey}:`, msg);
+        if (isPermanentAuthError) {
+          try {
+            await markIntegrationReconnectRequired({
+              clientKey: record.clientKey,
+              tool: "quickbooks",
+              error: msg
+            });
+          } catch (_) { }
+          return res.status(401).json({
+            success: false,
+            error: `Failed to refresh QuickBooks connection (${msg}). Re-authorization required.`,
+            reconnectRequired: true
           });
-        } catch (_) { }
-        return res.status(401).json({
+        }
+        return res.status(503).json({
           success: false,
-          error: `Failed to refresh QuickBooks connection (${refreshErr.message}). Re-authorization required.`,
-          reconnectRequired: true
+          error: `Temporary QuickBooks refresh failure (${msg}). Please retry.`,
+          reconnectRequired: false
         });
       }
     } else if (isExpiringSoon && tool === "pipedrive") {
@@ -873,18 +884,23 @@ export default async function handler(req, res) {
 
           if (!testRes.ok) {
             const errBody = await testRes.text();
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: `HTTP ${testRes.status}: ${errBody}` });
+            const isPermanentCloseAuthError = testRes.status === 401 || testRes.status === 403;
+            if (isPermanentCloseAuthError) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
             const closeErrPayload = {
               success: false,
               verified: false,
               status: testRes.status,
-              error: `Close CRM API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
-              reconnectRequired: true
+              error: isPermanentCloseAuthError
+                ? `Close CRM API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`
+                : `Close CRM API Error: HTTP ${testRes.status} (${testRes.statusText}). Temporary failure, please retry.`,
+              reconnectRequired: isPermanentCloseAuthError
             };
             if (!isBrowserSessionCall || sessionUser?.isAdmin) {
               closeErrPayload.providerDetails = errBody;
             }
-            return res.status(testRes.status === 401 ? 401 : 502).json(closeErrPayload);
+            return res.status(isPermanentCloseAuthError ? 401 : 502).json(closeErrPayload);
           }
 
           const accData = await testRes.json();

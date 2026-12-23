@@ -1577,6 +1577,7 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
   if (error) {
     throw new Error(`upsertTenantKeyInfo failed: ${error.message}`);
   }
+  invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
 
   invalidateTenantKeyInfoCache(
     ctx.clientName || cleanPayload.client_name,

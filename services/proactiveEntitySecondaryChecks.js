@@ -3248,7 +3248,11 @@ export function checkDuplicateConfirmedJobsFromEntities_(clientName, sharedData)
   try {
     const bundle = sharedData?.relationalBundle;
     if (!bundle) return alerts;
-    const confirmedJobs = Array.isArray(bundle.jobsByTab?.Confirmed) ? bundle.jobsByTab.Confirmed : [];
+    const confirmedJobs = Array.isArray(bundle.confirmedJobs)
+      ? bundle.confirmedJobs
+      : Array.isArray(bundle.jobsByTab?.Confirmed)
+        ? bundle.jobsByTab.Confirmed
+        : [];
     const invoicesByJobId = bundle.invoicesByJobId instanceof Map ? bundle.invoicesByJobId : new Map();
 
     const groups = new Map();

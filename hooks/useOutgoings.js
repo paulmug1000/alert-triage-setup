@@ -190,8 +190,8 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
     if (bypassCache) {
       if (typeof invalidateCachedClientData === "function") {
-        invalidateCachedClientData(cid, "outgoings");
-        invalidateCachedClientData(cid, "outgoings_inbox");
+        invalidateCachedClientData(cid, "outgoings", { fromBroadcast: true });
+        invalidateCachedClientData(cid, "outgoings_inbox", { fromBroadcast: true });
       }
     }
 

@@ -4082,16 +4082,23 @@ export async function saveTableDataDirect({
   // Semantic-first entity writes (coordinate-free Salaries / Outgoings / NBtoFind mutations)
   if (hasEntityWrites) {
     const preloadedEntities = [];
+    const loadedEntityCache = new Map();
     const entityConflictsByTab = { Salaries: [], Outgoings: [], NBtoFind: [] };
     for (const ew of entityWrites) {
       if (!ew || typeof ew !== "object") continue;
       if (ew.employeeUuid && UUID_REGEX.test(String(ew.employeeUuid))) {
-        const { data: emp } = await supabase
-          .from("pulse_employees")
-          .select("*")
-          .eq("id", ew.employeeUuid)
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle();
+        const cacheK = `emp:${ew.employeeUuid}`;
+        let emp = loadedEntityCache.get(cacheK);
+        if (!emp) {
+          const { data } = await supabase
+            .from("pulse_employees")
+            .select("*")
+            .eq("id", ew.employeeUuid)
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          emp = data || null;
+          if (emp?.id) loadedEntityCache.set(cacheK, emp);
+        }
         if (!emp?.id) continue;
         preloadedEntities.push({ kind: "employee", ew, rec: emp });
         if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
@@ -4111,12 +4118,18 @@ export async function saveTableDataDirect({
           }
         }
       } else if (ew.outgoingItemUuid && UUID_REGEX.test(String(ew.outgoingItemUuid))) {
-        const { data: og } = await supabase
-          .from("pulse_outgoing_items")
-          .select("*")
-          .eq("id", ew.outgoingItemUuid)
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle();
+        const cacheK = `og:${ew.outgoingItemUuid}`;
+        let og = loadedEntityCache.get(cacheK);
+        if (!og) {
+          const { data } = await supabase
+            .from("pulse_outgoing_items")
+            .select("*")
+            .eq("id", ew.outgoingItemUuid)
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          og = data || null;
+          if (og?.id) loadedEntityCache.set(cacheK, og);
+        }
         if (!og?.id) continue;
         preloadedEntities.push({ kind: "outgoing_item", ew, rec: og });
         if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
@@ -4136,7 +4149,13 @@ export async function saveTableDataDirect({
           }
         }
       } else if (ew.nbFieldKey && ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
-        const { data: nbRec } = await supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle();
+        const cacheK = `nb:singleton`;
+        let nbRec = loadedEntityCache.get(cacheK);
+        if (!nbRec) {
+          const { data } = await supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle();
+          nbRec = data || null;
+          if (nbRec?.id) loadedEntityCache.set(cacheK, nbRec);
+        }
         if (!nbRec?.id) continue;
         preloadedEntities.push({ kind: "nb_to_find", ew, rec: nbRec });
         const semPrefix = `${ew.nbFieldKey}_ym`;
@@ -4229,6 +4248,7 @@ export async function saveTableDataDirect({
         }
         const { error } = await supabase.from("pulse_employees").update(patch).eq("id", emp.id).eq("client_id", sbCtx.clientId);
         if (error) throw new Error(`Failed semantic employee write: ${error.message}`);
+        Object.assign(emp, patch);
         entityWriteCount++;
         affectedTabs.push("Salaries");
       } else if (kind === "outgoing_item") {
@@ -4292,6 +4312,7 @@ export async function saveTableDataDirect({
         }
         const { error } = await supabase.from("pulse_outgoing_items").update(patch).eq("id", og.id).eq("client_id", sbCtx.clientId);
         if (error) throw new Error(`Failed semantic outgoings write: ${error.message}`);
+        Object.assign(og, patch);
         entityWriteCount++;
         affectedTabs.push("Outgoings");
       } else if (kind === "nb_to_find") {
@@ -4352,18 +4373,20 @@ export async function saveTableDataDirect({
           tabName: "NBtoFind",
           colToYm: ymLookups?.NBtoFind?.colToYm,
         });
+        const nbPatch = {
+          [pair[0]]: nextColObj,
+          [pair[1]]: nextYmObj,
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: split.fieldFormulas,
+          field_notes: split.fieldNotes,
+        };
         const { error } = await supabase
           .from("pulse_nb_to_find")
-          .update({
-            [pair[0]]: nextColObj,
-            [pair[1]]: nextYmObj,
-            custom_formulas: customFormulas,
-            cell_notes: cellNotes,
-            field_formulas: split.fieldFormulas,
-            field_notes: split.fieldNotes,
-          })
+          .update(nbPatch)
           .eq("id", nbRec.id);
         if (error) throw new Error(`Failed semantic NBtoFind write: ${error.message}`);
+        Object.assign(nbRec, nbPatch);
         entityWriteCount++;
         affectedTabs.push("NBtoFind");
       }

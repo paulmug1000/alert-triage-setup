@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
-import { memoryCache } from "./cacheService.js";
+import { memoryCache, decodeRedisPayload } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
 import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser } from "../utils/helpers.js";
 import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
@@ -789,31 +789,37 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
             if (!initialPayload) {
               const rawP = vals[idx++];
               if (rawP) {
-                const parsedP = JSON.parse(rawP);
-                if (
-                  parsedP &&
-                  (parsedP.hasLeadSourceAnalysis !== undefined || parsedP.clientInfo?.hasLeadSourceAnalysis !== undefined) &&
-                  (parsedP.hasNBToFindMenu !== undefined || parsedP.clientInfo?.hasNBToFindMenu !== undefined)
-                ) {
-                  initialPayload = parsedP;
-                  memoryCache.set(payloadKey, initialPayload, 60);
-                }
+                try {
+                  const parsedP = await decodeRedisPayload(rawP);
+                  if (
+                    parsedP &&
+                    (parsedP.hasLeadSourceAnalysis !== undefined || parsedP.clientInfo?.hasLeadSourceAnalysis !== undefined) &&
+                    (parsedP.hasNBToFindMenu !== undefined || parsedP.clientInfo?.hasNBToFindMenu !== undefined)
+                  ) {
+                    initialPayload = parsedP;
+                    memoryCache.set(payloadKey, initialPayload, 60);
+                  }
+                } catch { }
               }
             }
             if (!initialPerformanceData) {
               const rawPerf = vals[idx++];
               if (rawPerf) {
-                initialPerformanceData = JSON.parse(rawPerf);
-                memoryCache.set(perfKey, initialPerformanceData, 60);
+                try {
+                  initialPerformanceData = await decodeRedisPayload(rawPerf);
+                  memoryCache.set(perfKey, initialPerformanceData, 60);
+                } catch { }
               }
             }
             const rawSetup = vals[idx];
             if (rawSetup) {
-              selectedSetupConfig = JSON.parse(rawSetup);
-              const rawSetupMode = selectedSetupConfig?.setupMode === true;
-              const nextPulseLive = !rawSetupMode || Boolean(selectedSetupConfig?.pulseLive);
-              selectedRaw.pulseLive = nextPulseLive;
-              selectedRaw.setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !nextPulseLive);
+              try {
+                selectedSetupConfig = await decodeRedisPayload(rawSetup);
+                const rawSetupMode = selectedSetupConfig?.setupMode === true;
+                const nextPulseLive = !rawSetupMode || Boolean(selectedSetupConfig?.pulseLive);
+                selectedRaw.pulseLive = nextPulseLive;
+                selectedRaw.setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !nextPulseLive);
+              } catch { }
             }
           }
         } catch { }

@@ -46,6 +46,8 @@ export const HIGH_VOLUME_TABLES = new Set([
   "alert_memory",
   "pulse_pipeline_snapshot_items",
   "pulse_job_commission_instalments",
+  "pulse_job_commissions",
+  "pulse_cash_adjustment_items",
   "pulse_alerts",
 ]);
 

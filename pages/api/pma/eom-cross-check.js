@@ -46,7 +46,7 @@ import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePrecomputedMemoryCache } from "../../../services/triageEngine.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
-export const maxDuration = 300;
+export const config = { maxDuration: 300 };
 
 const EOM_REVENUE_CHECKS_STATE_KEY = "eom_revenue_checks_state";
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;

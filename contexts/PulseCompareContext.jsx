@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useCallback,
   useRef,
+  useMemo,
 } from "react";
 import PulseCompareBar from "../components/portal/PulseCompareBar";
 import PulseCompareDrawer from "../components/portal/PulseCompareDrawer";
@@ -405,32 +406,56 @@ export function PulseCompareProvider({
     setIsCompareMode(true);
   }, []);
 
+  const contextValue = useMemo(
+    () => ({
+      isCompareMode,
+      isComparisonActive,
+      setIsCompareMode,
+      toggleCompareMode,
+      handleToolbarCompareClick,
+      selectedFigures,
+      isDrawerOpen,
+      openCompareDrawer,
+      closeCompareDrawer,
+      toggleFigure,
+      removeFigure,
+      clearFigures,
+      swapPairOrder,
+      comparePairImmediately,
+      pinAndStartPicking,
+      getSelectionOrder,
+      shouldInterceptCellClick,
+      handleCompareMouseDown,
+      handleCompareMouseEnter,
+      buildPresetsForSnapshot,
+      triggerQuickPreset,
+    }),
+    [
+      isCompareMode,
+      isComparisonActive,
+      toggleCompareMode,
+      handleToolbarCompareClick,
+      selectedFigures,
+      isDrawerOpen,
+      openCompareDrawer,
+      closeCompareDrawer,
+      toggleFigure,
+      removeFigure,
+      clearFigures,
+      swapPairOrder,
+      comparePairImmediately,
+      pinAndStartPicking,
+      getSelectionOrder,
+      shouldInterceptCellClick,
+      handleCompareMouseDown,
+      handleCompareMouseEnter,
+      buildPresetsForSnapshot,
+      triggerQuickPreset,
+    ]
+  );
+
   return (
-    <PulseCompareContext.Provider
-      value={{
-        isCompareMode,
-        isComparisonActive,
-        setIsCompareMode,
-        toggleCompareMode,
-        handleToolbarCompareClick,
-        selectedFigures,
-        isDrawerOpen,
-        openCompareDrawer,
-        closeCompareDrawer,
-        toggleFigure,
-        removeFigure,
-        clearFigures,
-        swapPairOrder,
-        comparePairImmediately,
-        pinAndStartPicking,
-        getSelectionOrder,
-        shouldInterceptCellClick,
-        handleCompareMouseDown,
-        handleCompareMouseEnter,
-        buildPresetsForSnapshot,
-        triggerQuickPreset,
-      }}
-    >
+    <PulseCompareContext.Provider value={contextValue}>
       {children}
 
       {!isDrawerOpen && (

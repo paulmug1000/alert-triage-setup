@@ -579,7 +579,6 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           headerRow: matrix[0] || [],
           contractorRows: matrix.slice(12, 110), // rows 13 to 110 (editable)
           totalRows: matrix.slice(110, 114), // rows 111 to 114 (summary/totals, non-editable)
-          mainRows: matrix.slice(12, 114), // rows 13 to 114 (kept for backwards compatibility)
           section1Rows: matrix.slice(117, 123), // rows 118 to 123
           section2Rows: matrix.slice(230, 237), // rows 231 to 237
         });

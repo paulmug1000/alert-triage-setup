@@ -41,7 +41,7 @@ import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePrecomputedMemoryCache } from "../../../services/triageEngine.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
-export const maxDuration = 300;
+export const config = { maxDuration: 300 };
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);

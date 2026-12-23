@@ -452,7 +452,7 @@ export default async function handler(req, res) {
     };
 
     const originalJson = res.json.bind(res);
-    res.json = function (data) {
+    res.json = async function (data) {
       const callerIsPrivileged = Boolean(
         req.isSystemAuthorized ||
         (!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"))
@@ -532,7 +532,7 @@ export default async function handler(req, res) {
           });
         }
         if (invPromise) {
-          try { waitUntil(invPromise); } catch (_) { }
+          try { await invPromise; } catch (_) { }
         }
       }
       return originalJson(data);

@@ -364,6 +364,7 @@ export default function Year0EditView({
 
   useFocusRevalidate({
     enabled: Boolean(selectedClient?.clientName),
+    client: selectedClient,
     resetKey: selectedClient?.clientName || "",
     canRevalidate: () => !loading && !pulling && !saving && !isDirty && !showUnsavedModal,
     onRevalidate: () => {

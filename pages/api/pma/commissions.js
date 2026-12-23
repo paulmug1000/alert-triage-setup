@@ -253,18 +253,18 @@ export default async function handler(req, res) {
     if (shouldRecalc) {
       await markClientRelationalInputsDirty(clientId).catch(() => {});
     }
-    const [, payload] = await Promise.all([
-      shouldRecalc
-        ? recalculateClientPureRelational({
-            clientId,
-            clientName,
-            persist: true,
-            ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-            ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-          }).catch((err) => {
-            console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
-          })
-        : Promise.resolve(),
+    if (shouldRecalc) {
+      await recalculateClientPureRelational({
+        clientId,
+        clientName,
+        persist: true,
+        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+      }).catch((err) => {
+        console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
+      });
+    }
+    const [payload] = await Promise.all([
       loadClientCommissionsPayload({ clientId, clientName }),
       clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
     ]);

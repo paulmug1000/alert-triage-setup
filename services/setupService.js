@@ -30,7 +30,6 @@ import {
   isVirtualSupabaseSheetId,
   seedNewClientTemplatesToSupabase,
 } from "./masterEngineService.js";
-import { mirrorAutomationFrequenciesToSyncSchedules } from "./masterSyncEngine.js";
 import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 
 export const TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
@@ -448,8 +447,17 @@ export async function getClientSetupConfig({ clientName, masterSheetId, clientSh
   return fullConfig;
 }
 
-const PORTAL_LIVE_GATE_TTL_MS = 3000;
+const PORTAL_LIVE_GATE_TTL_MS = 30000;
+const PORTAL_LIVE_GATE_MAX_ENTRIES = 500;
 const _portalLiveGateCache = new Map();
+
+export function invalidatePortalLiveGateCache(clientName = null) {
+  if (!clientName) {
+    _portalLiveGateCache.clear();
+    return;
+  }
+  _portalLiveGateCache.delete(normalizeKey(clientName));
+}
 
 /**
  * Blocks Pulse-only users from accessing tenant portal APIs while the client is
@@ -488,6 +496,10 @@ export async function assertClientPortalLive(sessionUser, clientName, res = null
       } catch { }
     }
     gated = Boolean(cfg && cfg.setupMode === true && !cfg.pulseLive);
+    if (_portalLiveGateCache.size >= PORTAL_LIVE_GATE_MAX_ENTRIES) {
+      const oldestKey = _portalLiveGateCache.keys().next().value;
+      if (oldestKey !== undefined) _portalLiveGateCache.delete(oldestKey);
+    }
     _portalLiveGateCache.set(norm, { gated, expiresAt: Date.now() + PORTAL_LIVE_GATE_TTL_MS });
   }
   if (gated) {
@@ -2277,6 +2289,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     }
 
     if (freqChanged && targetClientName) {
+      const { mirrorAutomationFrequenciesToSyncSchedules } = await import("./masterSyncEngine.js");
       await mirrorAutomationFrequenciesToSyncSchedules(targetClientName, {
         invoices: settings.invoicesFrequency,
         crm: settings.crmFrequency,
@@ -2455,6 +2468,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
   }
 
   if (dcaUpdates.length > 0 && clientName) {
+    const { mirrorAutomationFrequenciesToSyncSchedules } = await import("./masterSyncEngine.js");
     await mirrorAutomationFrequenciesToSyncSchedules(clientName, {
       invoices: settings.invoicesFrequency,
       crm: settings.crmFrequency,

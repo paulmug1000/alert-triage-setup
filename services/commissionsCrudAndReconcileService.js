@@ -125,12 +125,21 @@ export async function loadClientJobCommissionTotalsMap({ clientId, supabase: sup
   if (!schema.schemaReady) return { schemaReady: false, jobTotalsByJobId: {}, seriesTotalsBySeriesId: {} };
 
   const [agrRes, instRes] = await Promise.all([
-    supabase.from("pulse_job_commissions").select("id, job_id, retainer_series_id").eq("client_id", clientId),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_commissions")
+        .select("id, job_id, retainer_series_id")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("id, commission_id, job_id, status, unweighted_amount, effective_amount")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
   ]);
   if (agrRes.error || instRes.error) {
@@ -281,22 +290,34 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
 
   const mappedPayeeCol = String(settings.crmFieldMappings?.commissionPayee || "").trim();
   const [agrRes, instRes, aliasRes, jobsRes, seriesRes, accDcRes, crmDealsRes] = await Promise.all([
-    supabase.from("pulse_job_commissions").select("*").eq("client_id", clientId).order("sort_order", { ascending: true }),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_commissions")
+        .select("*")
+        .eq("client_id", clientId)
+        .order("sort_order", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("*")
         .eq("client_id", clientId)
         .order("scheduled_ym", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase.from("pulse_commission_payee_aliases").select("*").eq("client_id", clientId).order("alias_normalized", { ascending: true }),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_jobs")
         .select(
           "id, tab_type, customer_name, job_name, project_code, lead_source, revenue, direct_costs, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, job_type, uneven_split, retainer_series_id, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct"
         )
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase
       .from("pulse_retainer_series")
@@ -306,11 +327,13 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
       .eq("client_id", clientId),
     (async () => {
       try {
-        return await fetchAllPagedRows(() =>
+        return await fetchAllPagedRows((from, to) =>
           supabase
             .from("accounting_direct_costs")
-            .select("supplier_name, vat_amount, bill_details")
+            .select("id, supplier_name, vat_amount, bill_details")
             .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to)
         );
       } catch {
         return { data: [] };
@@ -319,11 +342,13 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     mappedPayeeCol
       ? (async () => {
           try {
-            return await fetchAllPagedRows(() =>
+            return await fetchAllPagedRows((from, to) =>
               supabase
                 .from("crm_deals_raw")
                 .select("id, raw_payload")
                 .eq("client_id", clientId)
+                .order("id", { ascending: true })
+                .range(from, to)
             );
           } catch {
             return { data: [] };
@@ -1259,7 +1284,15 @@ async function applyPayrollImportCommissionSplitForMonth_({
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
     loadClientYmLookups_({ clientId, clientName }, supabase).catch(() => null),
     supabase.from("pulse_employees").select("*").eq("client_id", clientId),
-    supabase.from("pulse_job_commissions").select("*").eq("client_id", clientId).eq("payee_type", "employee"),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_commissions")
+        .select("*")
+        .eq("client_id", clientId)
+        .eq("payee_type", "employee")
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     supabase
       .from("pulse_job_commission_instalments")
       .select("*")
@@ -1846,11 +1879,15 @@ export async function upsertClientCommissionPayeeAlias({
   if (upErr) throw new Error(`Failed saving payee alias: ${upErr.message}`);
 
   // Backfill any unlinked commission agreements matching this alias
-  const { data: unlinkedRows } = await supabase
-    .from("pulse_job_commissions")
-    .select("id, payee_display_name, crm_raw_payee")
-    .eq("client_id", clientId)
-    .eq("payee_type", "unlinked");
+  const { data: unlinkedRows } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select("id, payee_display_name, crm_raw_payee")
+      .eq("client_id", clientId)
+      .eq("payee_type", "unlinked")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
 
   const matchedIds = (unlinkedRows || [])
     .filter((row) => {
@@ -2071,11 +2108,15 @@ export async function reconcileClientInvoiceCommissionTriggers({
     return { ok: true, skipped: true, reason: "schema_not_ready", transitionedCount: 0, transitions: [], logs: [], dirtyDomains: [] };
   }
 
-  const { data: agrRows, error: agrErr } = await supabase
-    .from("pulse_job_commissions")
-    .select("*")
-    .eq("client_id", clientId)
-    .order("sort_order", { ascending: true });
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select("*")
+      .eq("client_id", clientId)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr) {
     if (isMissingCommissionsSchemaError(agrErr)) {
       return { ok: true, skipped: true, reason: "schema_not_ready", transitionedCount: 0, transitions: [], logs: [], dirtyDomains: [] };
@@ -2382,11 +2423,15 @@ export async function reconcileClientContractorCommissionBills({
     return { ok: true, skipped: true, matchedCount: 0, paidUpgradeCount: 0, logs: [], dirtyDomains: [] };
   }
 
-  const { data: agrRows, error: agrErr } = await supabase
-    .from("pulse_job_commissions")
-    .select("id, client_id, payee_type, outgoing_item_id, payee_display_name, crm_raw_payee, job_id, retainer_series_id")
-    .eq("client_id", clientId)
-    .eq("payee_type", "contractor");
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select("id, client_id, payee_type, outgoing_item_id, payee_display_name, crm_raw_payee, job_id, retainer_series_id")
+      .eq("client_id", clientId)
+      .eq("payee_type", "contractor")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr) {
     if (isMissingCommissionsSchemaError(agrErr)) {
       return { ok: true, skipped: true, matchedCount: 0, paidUpgradeCount: 0, logs: [], dirtyDomains: [] };
@@ -3015,11 +3060,15 @@ export async function loadClientPayrollCommissionsPromptForMonth({
   const schema = await checkCommissionsSchemaStatus(supabase);
   if (!schema.schemaReady) return null;
 
-  const { data: agrRows, error: agrErr } = await supabase
-    .from("pulse_job_commissions")
-    .select("*")
-    .eq("client_id", clientId)
-    .eq("payee_type", "employee");
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select("*")
+      .eq("client_id", clientId)
+      .eq("payee_type", "employee")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr || !agrRows || agrRows.length === 0) return null;
 
   const [instRes, empRes, jobsRes, seriesRes, tenantKeyInfo] = await Promise.all([
@@ -3161,18 +3210,24 @@ export async function loadEomPayableCommissionsSummaryByClient({
   const schema = await checkCommissionsSchemaStatus(supabase);
   if (!schema.schemaReady) return {};
 
-  const { data: agrRows, error: agrErr } = await supabase
-    .from("pulse_job_commissions")
-    .select("id, client_id, client_name")
-    .eq("payee_type", "employee");
+  const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select("id, client_id, client_name")
+      .eq("payee_type", "employee")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (agrErr || !agrRows || agrRows.length === 0) return {};
 
-  const instRes = await fetchAllPagedRows(() =>
+  const instRes = await fetchAllPagedRows((from, to) =>
     supabase
       .from("pulse_job_commission_instalments")
       .select("id, commission_id, status, scheduled_ym, effective_amount")
       .in("status", ["payable", "scheduled"])
       .lte("scheduled_ym", cleanYm)
+      .order("id", { ascending: true })
+      .range(from, to)
   );
   if (instRes.error || !instRes.data) return {};
 
@@ -3301,12 +3356,16 @@ export async function reconcileClientCrmCommissions({
   const hasCrmMappings = Boolean(cfm.commissionPayee || cfm.commissionRateOrAmount);
   const activeLeadRules = (clientConfig.leadSourceRules || []).filter((r) => r.enabled && r.leadSource);
 
-  const { data: existingCommData, error: existingErr } = await supabase
-    .from("pulse_job_commissions")
-    .select(
-      "id, client_id, client_name, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, source, crm_locked, crm_raw_payee, crm_raw_rate, crm_raw_terms"
-    )
-    .eq("client_id", clientId);
+  const { data: existingCommData, error: existingErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_job_commissions")
+      .select(
+        "id, client_id, client_name, job_id, retainer_series_id, tab_type, payee_type, employee_id, outgoing_item_id, payee_display_name, calc_basis, rate_pct, fixed_amount, payment_trigger, spread_months, spread_anchor, retainer_duration_mode, retainer_duration_months, source, crm_locked, crm_raw_payee, crm_raw_rate, crm_raw_terms"
+      )
+      .eq("client_id", clientId)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (existingErr) throw new Error(`Failed loading commissions for CRM reconcile: ${existingErr.message}`);
   const existingAgreements = existingCommData || [];
 

@@ -452,17 +452,28 @@ async function sendViaApns(device, { title, body, data }) {
     });
 
     let statusCode = 0;
+    let bodyText = "";
     req.on("response", (headers) => {
       statusCode = Number(headers[":status"] || 0);
     });
+    req.on("data", (chunk) => {
+      if (bodyText.length < 1024) bodyText += String(chunk);
+    });
     req.on("end", async () => {
       try { client.close(); } catch { }
-      if (statusCode === 410 || statusCode === 400) {
+      let apnsReason = "";
+      if (bodyText) {
+        try { apnsReason = String(JSON.parse(bodyText)?.reason || ""); } catch { }
+      }
+      const isPermanentTokenInvalid =
+        statusCode === 410 ||
+        (statusCode === 400 && (apnsReason === "BadDeviceToken" || apnsReason === "DeviceTokenNotForTopic"));
+      if (isPermanentTokenInvalid) {
         await disableStalePushToken(device.user_email, device.push_token).catch(() => { });
-        done({ sent: false, disabled: true });
+        done({ sent: false, disabled: true, reason: apnsReason || "unregistered" });
         return;
       }
-      done({ sent: statusCode >= 200 && statusCode < 300, status: statusCode });
+      done({ sent: statusCode >= 200 && statusCode < 300, status: statusCode, ...(apnsReason ? { reason: apnsReason } : {}) });
     });
     req.on("error", () => {
       try { client.close(); } catch { }

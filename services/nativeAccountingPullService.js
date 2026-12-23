@@ -2885,8 +2885,6 @@ async function fetchXeroCostTransactions_({
       } else {
         keepFetching = false;
       }
-    } else if (statusCode === 401 || statusCode === 403) {
-      keepFetching = false;
     } else {
       throw new Error(`Xero ManualJournals API Error (HTTP ${statusCode}) on page ${page}: ${jnlResp.text?.slice(0, 300) || ""}`);
     }
@@ -2913,10 +2911,11 @@ async function fetchQBBillPaymentDates_({ paymentIds, accessToken, realmId, fetc
       { headers, fetchImpl, sleepImpl: sleeper },
       { label: "QB Invoices Query", fetchImpl, sleepImpl: sleeper }
     );
-    if (res.ok) {
-      for (const p of res.json?.QueryResponse?.BillPayment || []) {
-        if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
-      }
+    if (!res.ok) {
+      throw new Error(`QuickBooks BillPayment lookup failed (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
+    }
+    for (const p of res.json?.QueryResponse?.BillPayment || []) {
+      if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
     }
     if (i + 30 < uniqueIds.length) await sleeper(50);
   }

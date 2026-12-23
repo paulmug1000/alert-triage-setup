@@ -16,7 +16,7 @@
 import { fetchAllPagedRows } from "./supabaseClient.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
-import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
+import { NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
 import {
   formatPulseDateDmy,
   summarizeBankAccountsByRole,
@@ -1125,8 +1125,9 @@ export async function buildClientWeeklyCashflow(
         .eq("client_id", cid)
         .eq("scenario_id", "base")
         .eq("statement_scope", "cashflow")
-        .in("metric_key", ["R4", "R8", "R9", "R10", "R11", "R19", "R20", "R21", "R22", "R36"])
+        .in("metric_key", ["R4", "R8", "R9", "R10", "R11", "R19", "R20", "R21", "R22", "R36", ...NB_CASH_METRIC_KEYS])
         .order("period_ym", { ascending: true })
+        .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
     fetchAllPagedRows(() =>
       supabase
@@ -1136,7 +1137,6 @@ export async function buildClientWeeklyCashflow(
         .eq("is_reconciled", true)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
-    loadClientContinuousMetricSeries(supabase, { clientId: cid }).catch(() => null),
   ]);
 
   // Anchor opening balance to latest reconciled bank balance or current month R4
@@ -1178,6 +1178,34 @@ export async function buildClientWeeklyCashflow(
     }
   }
 
+  let nbCashSeries = null;
+  const calMonths = Array.isArray(resolvedFyCalendar?.months) ? resolvedFyCalendar.months : [];
+  const nbKeySet = new Set(NB_CASH_METRIC_KEYS);
+  const nbRows = (seriesRes?.data || []).filter((r) => nbKeySet.has(String(r?.metric_key || "").trim()));
+  if (nbRows.length > 0) {
+    const monthYms = Array.from(
+      new Set([
+        ...calMonths.map((m) => String(m?.ym || "").trim()).filter(Boolean),
+        ...nbRows.map((r) => String(r?.period_ym || "").trim()).filter((ym) => /^\d{4}-\d{2}$/.test(ym)),
+      ])
+    ).sort();
+    const ymIdx = new Map(monthYms.map((ym, i) => [ym, i]));
+    const nbSeriesObj = {};
+    for (const k of NB_CASH_METRIC_KEYS) nbSeriesObj[k] = new Array(monthYms.length).fill(0);
+    let hasAnyNb = false;
+    for (const r of nbRows) {
+      const k = String(r.metric_key || "").trim();
+      const idx = ymIdx.get(String(r.period_ym || "").trim());
+      if (idx === undefined || !nbSeriesObj[k]) continue;
+      const num = Number(r.numeric_value) || 0;
+      nbSeriesObj[k][idx] = num;
+      if (Math.abs(num) > 1e-6) hasAnyNb = true;
+    }
+    if (hasAnyNb) {
+      nbCashSeries = { hasAnyNb: true, months: monthYms, series: nbSeriesObj };
+    }
+  }
+
   const baseArgs = {
     todayYmd: startYmd,
     openingBalance,
@@ -1197,7 +1225,7 @@ export async function buildClientWeeklyCashflow(
     fyCalendar: resolvedFyCalendar,
     cashAdjustmentItems: adjItemsRes?.data || [],
     monthlyCashflowSeries: seriesRes?.data || [],
-    nbCashSeries: continuousSeries?.nbCashSeries || null,
+    nbCashSeries,
     reconItems: reconRes?.data || [],
     isSeniorUser,
   };

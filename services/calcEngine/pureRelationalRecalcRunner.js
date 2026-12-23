@@ -884,12 +884,22 @@ async function executeRecalculateClientPureRelational_({
   let effectiveDirtyDomains = dirtyDomains;
   let commSyncDirtyDomains = [];
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
-  const shouldSyncCommissions =
+  const domainWantsCommSync =
     persist &&
     !skipCommissionsSync &&
     (!Array.isArray(dirtyDomains) ||
       dirtyDomains.length === 0 ||
       dirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));
+  let shouldSyncCommissions = domainWantsCommSync;
+  if (shouldSyncCommissions) {
+    try {
+      const { loadTenantKeyInfo } = await import("../tenantKeyInfoService.js");
+      const commTki = await loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null);
+      if (commTki && commTki.key_info_extra?.commissions?.enabled !== true) {
+        shouldSyncCommissions = false;
+      }
+    } catch { }
+  }
   if (shouldSyncCommissions) {
     try {
       const { syncClientCommissionsBeforeRecalc } = await import("../commissionsService.js");
@@ -2242,11 +2252,43 @@ async function executeRecalculateClientPureRelational_({
       }
     : null;
 
-  const { cleanSeq: latestCleanSeq } = await readCurrentRecalcSeqs_(clientId);
-  const supersededByNewerRun = Boolean(observedDirtySeq > 0 && latestCleanSeq > observedDirtySeq);
+  const { dirtySeq: latestDirtySeq, cleanSeq: latestCleanSeq } = await readCurrentRecalcSeqs_(clientId);
+  const supersededByNewerRun = Boolean(
+    observedDirtySeq > 0 && (latestCleanSeq > observedDirtySeq || latestDirtySeq > observedDirtySeq)
+  );
+
+  if (supersededByNewerRun) {
+    return {
+      ok: true,
+      persisted: false,
+      skippedSuperseded: true,
+      clientId,
+      clientName: resolvedName,
+      commSyncDirtyDomains: [],
+      counts: {
+        rollups: 0,
+        statements: 0,
+        vat: 0,
+        cash: 0,
+        year0: 0,
+        employeesUpdated: 0,
+        nbRollupsUpdated: 0,
+        systemOutgoingRowsUpdated: 0,
+        outgoingItemTotalsUpdated: 0,
+        metricSeriesUpserted: 0,
+        metricSeriesDeleted: 0,
+        jobRecognitionsUpserted: 0,
+        jobRecognitionsDeleted: 0,
+        dagStateUpdated: false,
+        skippedSuperseded: true,
+      },
+      inputs,
+      result,
+    };
+  }
 
   const stage5StatsPromise =
-    stage5Status.stage5Ready && !supersededByNewerRun
+    stage5Status.stage5Ready
       ? persistStage5ContinuousArtifacts_({
           supabase,
           clientId,
@@ -2265,7 +2307,7 @@ async function executeRecalculateClientPureRelational_({
           jobRecognitionsUpserted: 0,
           jobRecognitionsDeleted: 0,
           dagStateUpdated: false,
-          skippedSuperseded: supersededByNewerRun,
+          skippedSuperseded: false,
         });
 
   const [, , , , , stage5Stats] = await Promise.all([

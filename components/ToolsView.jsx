@@ -457,7 +457,9 @@ export default function ToolsView({
     if (eomStatusLoading) return;
     if (eomClientSettings === null || eomTemplates === null || eomDefaultTasks === null) return;
     const bootstrapKey = `default::${eomMonthKey || ""}`;
+    const prevBoot = _eomBootstrapCacheByMonth.get(bootstrapKey);
     _eomBootstrapCacheByMonth.set(bootstrapKey, {
+      ...(prevBoot && typeof prevBoot === "object" ? prevBoot : {}),
       tasks: eomAllTasks || [],
       statusOverrides: eomStatusOverrides || [],
       defaultTasks: eomDefaultTasks || [],

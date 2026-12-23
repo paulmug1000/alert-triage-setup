@@ -158,7 +158,7 @@ function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
       redisClient.del(`pma_nbtofind_${id}`).catch(() => {});
     }
   }
-  invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "dashboard", "expenses", "cash"]).catch(() => {});
+  return invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "dashboard", "expenses", "cash", "taxes"]).catch(() => {});
 }
 
 function extractDashR88ByYmFromStmtRow_(stmtRow, fyMonthYms = [], fyStartYms = []) {

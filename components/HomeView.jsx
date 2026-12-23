@@ -10,7 +10,7 @@ import {
   computeClientVisibleAlertCount,
 } from "../utils/helpers";
 import { getCrmToolType } from "../utils/integrationsBadge";
-import { formatMoney as formatDeepMoney } from "../services/deepDiveHelper";
+import { formatMoney as formatDeepMoney } from "../utils/formatMoney";
 
 function formatHomeMoney(amount, symbol = "£", thousandsSep = ",") {
   return formatDeepMoney(Number(amount) || 0, 2, symbol || "£", thousandsSep || ",");

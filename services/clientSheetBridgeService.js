@@ -374,7 +374,7 @@ async function recordAndAlertInboundRetainerInvoiceEdits_(supabase, ctx, mergeRe
   const { insertAutomationLogEntries } = await import("./nativeSyncOrchestratorService.js");
   await insertAutomationLogEntries(ctx, logEntries, { source: "sheet_bridge" }).catch(() => { });
 
-  const { checkPulseAlertsSchemaStatus } = await import("./relationalAlertsService.js");
+  const { checkPulseAlertsSchemaStatus } = await import("./pulseAlertsSchemaStatus.js");
   const schema = await checkPulseAlertsSchemaStatus(supabase).catch(() => ({ alertsTableReady: false }));
   if (schema?.alertsTableReady) {
     const { deriveAlertSubjectAndCondition } = await import("./relationalAlertsIdentityService.js");
@@ -3599,7 +3599,7 @@ export async function fetchRealSheetTabsAndNotes_(
     }
   }
 
-  const chunkSize = 8;
+  const chunkSize = 24;
   const batches = [];
   for (let i = 0; i < existingTabs.length; i += chunkSize) {
     batches.push(existingTabs.slice(i, i + chunkSize));

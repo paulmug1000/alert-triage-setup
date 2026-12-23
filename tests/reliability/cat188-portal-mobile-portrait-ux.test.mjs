@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.062", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.068", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.062,
-    `Expected SYSTEM_VERSION >= 3.062, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.068,
+    `Expected SYSTEM_VERSION >= 3.068, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -504,15 +504,16 @@ test("Cat188.9: Wave 6 applies mobile portrait layouts across all shared PMA scr
   );
 });
 
-test("Cat188.10: Portal and PMA align mobile portrait left/right gutters at 12px while preserving desktop layouts", () => {
+test("Cat188.10: Portal aligns mobile portrait brand text & logo body with 16px content gutters while PMA keeps 12px", () => {
   const portalShellSrc = readRel("components/portal/PortalShell.jsx");
   assert.ok(
-    portalShellSrc.includes("padding: 0.5rem 0.75rem !important;") &&
-      portalShellSrc.includes("padding: 0.75rem 0.75rem 4.5rem !important;") &&
+    portalShellSrc.includes("padding: 0.5rem 1rem 0.5rem 0.625rem !important;") &&
+      portalShellSrc.includes("padding: 0.75rem 1rem 4.5rem !important;") &&
       portalShellSrc.includes("margin-left: -5.5px !important;") &&
       portalShellSrc.includes(".portal-client-selector-btn:disabled") &&
+      portalShellSrc.includes("padding-left: 6px !important;") &&
       portalShellSrc.includes("padding: 4px 0 4px 4px !important;"),
-    "PortalShell must align mobile header, logo, disabled client label, toggle, and main wrapper at 0.75rem (12px)"
+    "PortalShell must align mobile header (10px left / 16px right), logo, disabled client label, toggle, and main wrapper (16px)"
   );
   assert.ok(
     portalShellSrc.includes('padding: "0.75rem 2rem"') &&
@@ -520,12 +521,20 @@ test("Cat188.10: Portal and PMA align mobile portrait left/right gutters at 12px
     "PortalShell must preserve 2rem desktop header and main content padding"
   );
 
+  const monthSrc = readRel("components/portal/MonthView.jsx");
+  assert.ok(
+    /@media \(max-width: 768px\)\s*\{[\s\S]*?\.home-view-container\s*\{\s*padding:\s*0 0 3rem 0 !important;\s*\}/.test(
+      monthSrc
+    ),
+    "MonthView must reset extra mobile inner horizontal padding at <= 768px"
+  );
+
   const fySrc = readRel("components/portal/PerformanceFYView.jsx");
   const ytdSrc = readRel("components/portal/PerformanceYTDView.jsx");
   assert.ok(
-    fySrc.includes("--fy-month-w: calc((100vw - 26px - 135px) / 3);") &&
-      ytdSrc.includes("--fy-month-w: calc((100vw - 26px - 135px) / var(--ytd-vis-cols, 3));"),
-    "FY and YTD non-cqi fallbacks must match 12px mobile gutters + 2px border (26px)"
+    fySrc.includes("--fy-month-w: calc((100vw - 34px - 135px) / 3);") &&
+      ytdSrc.includes("--fy-month-w: calc((100vw - 34px - 135px) / var(--ytd-vis-cols, 3));"),
+    "FY and YTD non-cqi fallbacks must match 16px mobile gutters + 2px border (34px)"
   );
 
   const navSrc = readRel("components/NavShell.jsx");

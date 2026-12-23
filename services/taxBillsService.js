@@ -14,7 +14,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
 import { compileCategoryMonthProjection } from "./cashAdjustmentsCompiler.js";
@@ -1394,13 +1394,16 @@ export async function loadClientTaxBillsSchedule({
   ]);
   let composableItems = [];
   if (compSchema?.itemsTableReady) {
-    const { data: compRows } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym, pipeline_scope, effect_mode, amount, is_active")
-      .eq("client_id", sbCtx.clientId)
-      .in("target_row_key", ["vat_adjustment", "corporation_tax_adjustment"])
-      .eq("is_active", true)
-      .limit(2000);
+    const { data: compRows } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id, target_row_key, period_ym, pipeline_scope, effect_mode, amount, is_active")
+        .eq("client_id", sbCtx.clientId)
+        .in("target_row_key", ["vat_adjustment", "corporation_tax_adjustment"])
+        .eq("is_active", true)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (Array.isArray(compRows)) composableItems = compRows;
   }
 
@@ -1663,13 +1666,16 @@ async function syncTaxBillsToCashAdjustments_(
   const compSchema = await checkCashAdjustmentsSchemaStatus(supabase);
   const compItemsByYm = new Map();
   if (compSchema.itemsTableReady) {
-    const { data: compRows } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("target_row_key", targetRowKeyForTax)
-      .eq("is_active", true)
-      .limit(2000);
+    const { data: compRows } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("target_row_key", targetRowKeyForTax)
+        .eq("is_active", true)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     for (const cr of compRows || []) {
       const cYm = String(cr.period_ym || "").trim();
       if (!YM_RE.test(cYm)) continue;

@@ -278,10 +278,16 @@ export default function NBToFindView({
     }
   }, [selectedClient, getClientId, getCachedClientData, fetchNBData]);
 
-  useFocusRevalidate(() => {
-    if (selectedClient) {
-      fetchNBData(selectedClient, true, false);
-    }
+  useFocusRevalidate({
+    enabled: Boolean(selectedClient),
+    client: selectedClient,
+    resetKey: getClientId(selectedClient) || "",
+    canRevalidate: () => !loading,
+    onRevalidate: () => {
+      if (selectedClient) {
+        fetchNBData(selectedClient, true, false);
+      }
+    },
   });
 
   const handleRefresh = useCallback(() => {

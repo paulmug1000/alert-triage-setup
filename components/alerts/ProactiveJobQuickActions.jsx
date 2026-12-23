@@ -66,6 +66,18 @@ export default function ProactiveJobQuickActions({
   const defaultExtraAmt = isMixedRetainerInvoice
     ? (parseFloat(mixedSplit.extraTotal) || overDiffNum)
     : Math.max(0.01, Math.round((feeInvoiced - defaultRetainerKeep) * 100) / 100);
+  const isExactRetainerMultiple = (() => {
+    const explicit = m.isExactRetainerMultiple ?? alert?.isExactRetainerMultiple;
+    if (explicit !== undefined && explicit !== null && explicit !== "") return Boolean(explicit);
+    if (!(feeRevenue > 0) || !(feeInvoiced > feeRevenue * 1.01)) return false;
+    const mult = Math.round(feeInvoiced / feeRevenue);
+    return mult >= 2 && Math.abs(feeInvoiced - mult * feeRevenue) <= Math.max(1.0, feeRevenue * 0.01);
+  })();
+  const collapseSplitByDefault =
+    alertType === "revenue_mismatch" &&
+    isFixedRetainerPeriod &&
+    !isMixedRetainerInvoice &&
+    isExactRetainerMultiple;
   const showSplitPanel =
     (alertType === "sheet_bridge_retainer_edit" || (alertType === "revenue_mismatch" && isFixedRetainerPeriod && !isRechargedOnlyMismatch)) &&
     Boolean(primaryJobInvoiceId) &&
@@ -89,6 +101,7 @@ export default function ProactiveJobQuickActions({
   const [splitJobName, setSplitJobName] = useState(() => String(mixedSplit?.suggestedExtraLabel || "Additional hours"));
   const [splitMonthYm, setSplitMonthYm] = useState(() => initialSplitYm);
   const [splitCopyCommission, setSplitCopyCommission] = useState(true);
+  const [splitPanelExpanded, setSplitPanelExpanded] = useState(() => !collapseSplitByDefault);
   const [busyMode, setBusyMode] = useState("");
   const [statusMsg, setStatusMsg] = useState(null);
   const [overridePrompt, setOverridePrompt] = useState(null);
@@ -101,7 +114,8 @@ export default function ProactiveJobQuickActions({
     setSplitJobName(String(mixedSplit?.suggestedExtraLabel || "Additional hours"));
     setSplitMonthYm(initialSplitYm);
     setSplitCopyCommission(true);
-  }, [alert?.alertKey, alertType, feeInvoiced, rechargedInvoiced, receivedExpenses, totalExpenses, todayIso, initialStartIso, mixedSplit?.suggestedExtraLabel, initialSplitYm]);
+    setSplitPanelExpanded(!collapseSplitByDefault);
+  }, [alert?.alertKey, alertType, feeInvoiced, rechargedInvoiced, receivedExpenses, totalExpenses, todayIso, initialStartIso, mixedSplit?.suggestedExtraLabel, initialSplitYm, collapseSplitByDefault]);
 
   if (isReadOnly) return null;
   if (alertType === "direct_costs_mismatch" && (alert?.isRetainer || m.isRetainer)) return null;
@@ -241,6 +255,41 @@ export default function ProactiveJobQuickActions({
       }}
     >
       {showSplitPanel && (() => {
+        if (collapseSplitByDefault && !splitPanelExpanded) {
+          const multipleCount = Math.round(feeInvoiced / feeRevenue);
+          return (
+            <div
+              style={{
+                padding: "7px 9px",
+                backgroundColor: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                borderRadius: "5px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}
+            >
+              <div style={{ fontSize: "11px", color: "#334155", lineHeight: "1.45" }}>
+                This invoice is an exact multiple of the monthly retainer fee ({multipleCount}×). If it legitimately covers multiple retainer months rather than extra ad-hoc work, ignore or dismiss this alert instead of splitting it.
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isBusy}
+                  onClick={() => setSplitPanelExpanded(true)}
+                  style={{
+                    fontSize: "11px", fontWeight: "500", padding: "3px 9px",
+                    backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
+                    cursor: isBusy ? "wait" : "pointer",
+                  }}
+                >
+                  Split extra amount to an ad-hoc project
+                </button>
+              </div>
+            </div>
+          );
+        }
         const computeMonthBounds = (ym) => {
           if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) return { start: "", end: "" };
           const [yy, mm] = ym.split("-").map(Number);
@@ -313,7 +362,7 @@ export default function ProactiveJobQuickActions({
                 Apply retainer commission{retainerCommissionSummary ? ` (${retainerCommissionSummary})` : ""}
               </label>
             )}
-            <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="triage-btn"
@@ -329,6 +378,21 @@ export default function ProactiveJobQuickActions({
                   ? "Splitting..."
                   : `Split £${defaultExtraAmt.toFixed(2)} to ad-hoc project`}
               </button>
+              {collapseSplitByDefault && (
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isBusy}
+                  onClick={() => setSplitPanelExpanded(false)}
+                  style={{
+                    fontSize: "11px", fontWeight: "500", padding: "4px 8px",
+                    backgroundColor: "transparent", color: "#475569", border: "none",
+                    cursor: isBusy ? "wait" : "pointer", textDecoration: "underline",
+                  }}
+                >
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
         );

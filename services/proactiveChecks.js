@@ -1705,6 +1705,9 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
               periodLabel,
               mixedLines,
               primaryInv,
+              primaryInvoiceDescription,
+              recognizedSpreadPeriodLabel,
+              isExactRetainerMultiple,
             } = entryLeg;
             if (jobEndFiniteRet && periodStartDate > jobEndDateRet) continue;
             const ovRev = sharedData?.periodRevenueOverridesByRow?.[cr.sheetRow];
@@ -1724,6 +1727,10 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
                 baseMonthlyDirectCosts: parseMoney_(row[33]),
                 rowInterval: mult,
               });
+              const recognizedMonthlyRevenue = recSnap.recognizedSpreadMonths > 0
+                ? (Math.round((parseFloat(recSnap.recognisedRevenue || 0) / recSnap.recognizedSpreadMonths) * 100) / 100).toFixed(2)
+                : recSnap.recognisedRevenue;
+              const primaryInvSendDate = primaryInv?.sendDateRaw ? toSheetDateFormat(primaryInv.sendDateRaw) : "";
               const overDiff = Math.round((cbBd.feeTotal - expectedAmt) * 100) / 100;
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;
               const endStr = `${endMonthDate.getDate()}-${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][endMonthDate.getMonth()]}-${String(endMonthDate.getFullYear()).slice(-2)}`;
@@ -1740,9 +1747,16 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
                 legacyAlertKey: `revenue_mismatch|${clientName}|${jobClient}|${jobName}${projectCode ? `|${projectCode}` : ""}|period:${periodYm}`,
                 stableJobKey: periodStableKey,
                 ...(matchedRelJobRet?.id ? { jobUuid: matchedRelJobRet.id } : {}),
-                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap,
+                baseMonthlyFee: feeBudget.toFixed(2),
+                recognizedMonthlyRevenue,
+                recognizedSpreadPeriodLabel: recognizedSpreadPeriodLabel || "",
+                isExactRetainerMultiple: Boolean(isExactRetainerMultiple),
+                periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
                 ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
                 primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                primaryInvoiceSendDate: primaryInvSendDate,
+                primaryInvoiceDescription: primaryInvoiceDescription || "",
                 scheduleOverflow: scheduleLegacy.scheduleOverflow,
                 overflowMonths: scheduleLegacy.overflowMonths,
                 shiftedPeriodsCount: scheduleLegacy.shiftedPeriodsCount,
@@ -1762,9 +1776,16 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
                 metadata: {
                   jobClient, endClientName: jobClient, jobName, projectCode, confirmedRow: cr.sheetRow,
                   ...(matchedRelJobRet?.id ? { jobUuid: matchedRelJobRet.id } : {}),
-                  jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap, periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
+                  jobType: "Retainer", isRetainer: true, isFixedRetainerPeriod: true, ...recSnap,
+                  baseMonthlyFee: feeBudget.toFixed(2),
+                  recognizedMonthlyRevenue,
+                  recognizedSpreadPeriodLabel: recognizedSpreadPeriodLabel || "",
+                  isExactRetainerMultiple: Boolean(isExactRetainerMultiple),
+                  periodIndex: ci, rowOffset: ci + 1, periodYm, periodLabel,
                   ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
                   primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                  primaryInvoiceSendDate: primaryInvSendDate,
+                  primaryInvoiceDescription: primaryInvoiceDescription || "",
                   scheduleOverflow: scheduleLegacy.scheduleOverflow,
                   overflowMonths: scheduleLegacy.overflowMonths,
                   shiftedPeriodsCount: scheduleLegacy.shiftedPeriodsCount,

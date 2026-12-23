@@ -1371,9 +1371,38 @@ function addLineItemsToIndexMap_(map, key, items) {
   map.set(key, list);
 }
 
+function addDescToIndexMap_(map, key, desc) {
+  if (!key || !desc) return;
+  const list = map.get(key) || [];
+  if (!list.includes(desc)) list.push(desc);
+  map.set(key, list);
+}
+
+function summarizeAccountingInvoiceDescription_(rawDesc, rawItems) {
+  const direct = String(rawDesc ?? "").replace(/\s+/g, " ").trim();
+  let combined = direct;
+  if (!combined && Array.isArray(rawItems) && rawItems.length > 0) {
+    const seen = new Set();
+    const parts = [];
+    for (const it of rawItems) {
+      if (!it || typeof it !== "object") continue;
+      const d = String(it.d ?? it.description ?? "").replace(/\s+/g, " ").trim();
+      if (!d) continue;
+      const dk = d.toLowerCase();
+      if (seen.has(dk)) continue;
+      seen.add(dk);
+      parts.push(d);
+    }
+    combined = parts.join("; ");
+  }
+  if (!combined) return "";
+  return combined.length > 180 ? `${combined.slice(0, 179).trim()}…` : combined;
+}
+
 /**
  * Builds a lookup index for `accounting_invoices.line_items` (compact `{ a, d, r, ac, an }`
- * or verbose `{ amountGbp, description, isRecharged, accountCode, accountName }`).
+ * or verbose `{ amountGbp, description, isRecharged, accountCode, accountName }`)
+ * as well as accounting invoice descriptions.
  */
 export function buildAccountingInvoiceLineItemsIndex_(sharedData) {
   const byId = new Map();
@@ -1381,6 +1410,11 @@ export function buildAccountingInvoiceLineItemsIndex_(sharedData) {
   const byContactStrippedRef = new Map();
   const byExactRef = new Map();
   const byStrippedRef = new Map();
+  const descById = new Map();
+  const descByContactExactRef = new Map();
+  const descByContactStrippedRef = new Map();
+  const descByExactRef = new Map();
+  const descByStrippedRef = new Map();
 
   const relInvoices = Array.isArray(sharedData?.relationalBundle?.accountingInvoices)
     ? sharedData.relationalBundle.accountingInvoices
@@ -1393,25 +1427,81 @@ export function buildAccountingInvoiceLineItemsIndex_(sharedData) {
     const rawItems = Array.isArray(row.line_items)
       ? row.line_items
       : (Array.isArray(row.lineItems) ? row.lineItems : null);
-    if (!rawItems || rawItems.length === 0) continue;
-    if (row.id) byId.set(String(row.id), rawItems);
+    const hasItems = Boolean(rawItems && rawItems.length > 0);
+    const rowDesc = summarizeAccountingInvoiceDescription_(row.description, rawItems);
+    if (!hasItems && !rowDesc) continue;
+
+    if (row.id) {
+      if (hasItems) byId.set(String(row.id), rawItems);
+      if (rowDesc) descById.set(String(row.id), rowDesc);
+    }
     const exactRef = String(row.invoice_number ?? row.invoiceNumber ?? "").trim().toLowerCase();
     if (!exactRef) continue;
     const strippedRef = stripInvoiceRefPrefix_(exactRef);
     const contactNorm = String(row.contact_name ?? row.contactName ?? "").trim().toLowerCase();
     if (contactNorm) {
-      addLineItemsToIndexMap_(byContactExactRef, `${contactNorm}::${exactRef}`, rawItems);
+      if (hasItems) addLineItemsToIndexMap_(byContactExactRef, `${contactNorm}::${exactRef}`, rawItems);
+      if (rowDesc) addDescToIndexMap_(descByContactExactRef, `${contactNorm}::${exactRef}`, rowDesc);
       if (strippedRef.length >= 2) {
-        addLineItemsToIndexMap_(byContactStrippedRef, `${contactNorm}::${strippedRef}`, rawItems);
+        if (hasItems) addLineItemsToIndexMap_(byContactStrippedRef, `${contactNorm}::${strippedRef}`, rawItems);
+        if (rowDesc) addDescToIndexMap_(descByContactStrippedRef, `${contactNorm}::${strippedRef}`, rowDesc);
       }
     }
-    addLineItemsToIndexMap_(byExactRef, exactRef, rawItems);
+    if (hasItems) addLineItemsToIndexMap_(byExactRef, exactRef, rawItems);
+    if (rowDesc) addDescToIndexMap_(descByExactRef, exactRef, rowDesc);
     if (strippedRef.length >= 2) {
-      addLineItemsToIndexMap_(byStrippedRef, strippedRef, rawItems);
+      if (hasItems) addLineItemsToIndexMap_(byStrippedRef, strippedRef, rawItems);
+      if (rowDesc) addDescToIndexMap_(descByStrippedRef, strippedRef, rowDesc);
     }
   }
 
-  return { byId, byContactExactRef, byContactStrippedRef, byExactRef, byStrippedRef };
+  return {
+    byId,
+    byContactExactRef,
+    byContactStrippedRef,
+    byExactRef,
+    byStrippedRef,
+    descById,
+    descByContactExactRef,
+    descByContactStrippedRef,
+    descByExactRef,
+    descByStrippedRef,
+  };
+}
+
+export function lookupAccountingInvoiceDescription_(inv, customerName, lineItemsIndex) {
+  if (!inv) return "";
+  const direct = summarizeAccountingInvoiceDescription_(inv.description, null);
+  if (direct) return direct;
+  if (lineItemsIndex) {
+    if (inv.accountingInvoiceId && lineItemsIndex.descById?.has(String(inv.accountingInvoiceId))) {
+      return lineItemsIndex.descById.get(String(inv.accountingInvoiceId)) || "";
+    }
+    const exactRef = String(inv.invoiceRef || "").trim().toLowerCase();
+    if (exactRef) {
+      const strippedRef = stripInvoiceRefPrefix_(exactRef);
+      const contactNorm = String(customerName || "").trim().toLowerCase();
+      if (contactNorm) {
+        const exactHits = lineItemsIndex.descByContactExactRef?.get(`${contactNorm}::${exactRef}`);
+        if (exactHits && exactHits.length === 1) return exactHits[0];
+        if (strippedRef.length >= 2) {
+          const strippedHits = lineItemsIndex.descByContactStrippedRef?.get(`${contactNorm}::${strippedRef}`);
+          if (strippedHits && strippedHits.length === 1) return strippedHits[0];
+        }
+      }
+      const globalExact = lineItemsIndex.descByExactRef?.get(exactRef);
+      if (globalExact && globalExact.length === 1) return globalExact[0];
+      if (strippedRef.length >= 2) {
+        const globalStripped = lineItemsIndex.descByStrippedRef?.get(strippedRef);
+        if (globalStripped && globalStripped.length === 1) return globalStripped[0];
+      }
+    }
+  }
+  const fallbackItems = lookupAccountingInvoiceLineItems_(inv, customerName, lineItemsIndex);
+  if (fallbackItems) {
+    return summarizeAccountingInvoiceDescription_("", fallbackItems);
+  }
+  return "";
 }
 
 export function lookupAccountingInvoiceLineItems_(inv, customerName, lineItemsIndex) {
@@ -1615,6 +1705,42 @@ function sumBucketFeeAmount_(invoices = []) {
   return totalInvAmt > 0.005 ? totalInvAmt : positiveInvAmt;
 }
 
+const MULTI_MONTH_PHRASE_RE = /\b(quarterly|bi-?monthly|q[1-4]|(?:2|3|4|6|12|two|three|four|six)\s*months?)\b/i;
+const MONTH_TOKEN_RE = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
+
+/**
+ * ReDoS-safe check for invoice descriptions that explicitly cover multiple months
+ * (e.g. "October, November and December", "January and February 2026", "Quarterly").
+ * Lowercase "may" is skipped so modal verbs ("may vary") do not trigger false matches.
+ */
+export function hasExplicitMultiMonthDescription_(rawText) {
+  const s = String(rawText || "").slice(0, 500).trim();
+  if (!s) return false;
+  if (MULTI_MONTH_PHRASE_RE.test(s)) return true;
+  const seen = new Set();
+  MONTH_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = MONTH_TOKEN_RE.exec(s)) !== null) {
+    const token = match[0];
+    if (token === "may") continue;
+    seen.add(token.toLowerCase().slice(0, 3));
+    if (seen.size >= 2) return true;
+  }
+  return false;
+}
+
+function hasMatchingForwardSendGap_(activeDrafts, idx, rawMult) {
+  if (!Number.isInteger(rawMult) || rawMult < 2) return false;
+  const curDt = parseConfirmedDate_(activeDrafts[idx]?.primaryInv?.sendDateRaw);
+  const nextDt = parseConfirmedDate_(activeDrafts[idx + 1]?.primaryInv?.sendDateRaw);
+  if (!curDt || !nextDt || Number.isNaN(curDt.getTime()) || Number.isNaN(nextDt.getTime())) {
+    return false;
+  }
+  const monthGap = (nextDt.getFullYear() - curDt.getFullYear()) * 12 + (nextDt.getMonth() - curDt.getMonth());
+  const daysGap = Math.round((nextDt.getTime() - curDt.getTime()) / 86400000);
+  return monthGap >= rawMult && daysGap >= rawMult * 24;
+}
+
 /**
  * Resolves the billing-period schedule across a fixed retainer's child buckets,
  * tightening multi-month multiplier inference against mixed line items,
@@ -1698,6 +1824,10 @@ export function resolveFixedRetainerChildSchedule_({
       }
     }
 
+    const primaryInvoiceDescription = primaryInv
+      ? lookupAccountingInvoiceDescription_(primaryInv, customerName, lineItemsIndex)
+      : "";
+
     activeDrafts.push({
       ci,
       cb,
@@ -1708,6 +1838,7 @@ export function resolveFixedRetainerChildSchedule_({
       hasMatchingPeriodOverride,
       mixedLines,
       primaryInv,
+      primaryInvoiceDescription,
     });
   }
 
@@ -1715,22 +1846,30 @@ export function resolveFixedRetainerChildSchedule_({
   const activeBucketCount = activeDrafts.length;
   const causesContractOverflow = contractMonths !== null && totalRawMult > contractMonths;
 
+  const totalSingleMonth = activeDrafts.filter((d) => d.rawMult === 1).length;
+  const totalMultiMonth = activeDrafts.filter((d) => d.rawMult > 1).length;
+  const hasMinorityMultiMonthPattern =
+    totalSingleMonth >= 2 && totalSingleMonth > totalMultiMonth;
+
   const baseStartYmVal = startDate ? startDate.getFullYear() * 12 + startDate.getMonth() : 0;
   let cumulativePrevMonths = 0;
+  let cumulativeRawPrevMonths = 0;
   let shiftedPeriodsCount = 0;
   const entries = [];
 
   for (let idx = 0; idx < activeDrafts.length; idx++) {
     const b = activeDrafts[idx];
-    let singleMonthSiblings = 0;
-    let multiMonthSiblings = 0;
-    for (let j = 0; j < activeDrafts.length; j++) {
-      if (j === idx) continue;
-      if (activeDrafts[j].rawMult === 1) singleMonthSiblings++;
-      else if (activeDrafts[j].rawMult > 1) multiMonthSiblings++;
-    }
+    const confirmedMultiMonthByEvidence =
+      b.rawMult > 1 &&
+      !b.nonIntegerMultiple &&
+      !b.mixedLines?.isMixedRetainerInvoice &&
+      !causesContractOverflow &&
+      (
+        hasMatchingForwardSendGap_(activeDrafts, idx, b.rawMult) ||
+        hasExplicitMultiMonthDescription_(b.primaryInvoiceDescription)
+      );
     const minorityOutlierInMonthlyRetainer =
-      singleMonthSiblings >= 2 && singleMonthSiblings > multiMonthSiblings;
+      hasMinorityMultiMonthPattern && !confirmedMultiMonthByEvidence;
     const isSuspectMultiMonth =
       b.rawMult > 1 &&
       effSeriesInterval <= 1 &&
@@ -1747,6 +1886,16 @@ export function resolveFixedRetainerChildSchedule_({
 
     const schedStartYmVal = baseStartYmVal + cumulativePrevMonths;
     cumulativePrevMonths += expectedMult;
+    const calcStartYmVal = baseStartYmVal + cumulativeRawPrevMonths;
+    cumulativeRawPrevMonths += b.rawMult;
+    const calcStartYr = Math.floor(calcStartYmVal / 12);
+    const calcStartMo0 = ((calcStartYmVal % 12) + 12) % 12;
+    const calcEndYmVal = calcStartYmVal + b.rawMult - 1;
+    const calcEndYr = Math.floor(calcEndYmVal / 12);
+    const calcEndMo0 = ((calcEndYmVal % 12) + 12) % 12;
+    const recognizedSpreadPeriodLabel = b.rawMult > 1
+      ? `${MONTHS_SHORT[calcStartMo0]} ${calcStartYr}–${MONTHS_SHORT[calcEndMo0]} ${calcEndYr}`
+      : `${MONTHS_SHORT[calcStartMo0]} ${calcStartYr}`;
     const startYr = Math.floor(schedStartYmVal / 12);
     const startMo0 = ((schedStartYmVal % 12) + 12) % 12;
     const endYmVal = schedStartYmVal + expectedMult - 1;
@@ -1778,12 +1927,15 @@ export function resolveFixedRetainerChildSchedule_({
       expectedMult,
       mult: expectedMult,
       isSuspectMultiMonth,
+      isExactRetainerMultiple: b.rawMult > 1 && !b.nonIntegerMultiple,
       effFee: b.effFee,
       nonIntegerMultiple: b.nonIntegerMultiple,
       matchedPeriod: b.matchedPeriod,
       hasMatchingPeriodOverride: b.hasMatchingPeriodOverride,
       mixedLines: b.mixedLines,
       primaryInv: b.primaryInv,
+      primaryInvoiceDescription: b.primaryInvoiceDescription,
+      recognizedSpreadPeriodLabel,
       periodStartDate,
       endMonthDate,
       startYr,
@@ -2674,6 +2826,9 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
               periodTarget,
               mixedLines,
               primaryInv,
+              primaryInvoiceDescription,
+              recognizedSpreadPeriodLabel,
+              isExactRetainerMultiple,
             } = entry;
             if (jobEndFinite && periodStartDate > jobEndDate) continue;
             const cbBd = sumEntityInvBreakdown_(cb.invoices);
@@ -2690,6 +2845,9 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
                 baseMonthlyDirectCosts: directCostsAmt,
                 rowInterval: mult,
               });
+              const recognizedMonthlyRevenue = recSnap.recognizedSpreadMonths > 0
+                ? r2(parseFloat(recSnap.recognisedRevenue || 0) / recSnap.recognizedSpreadMonths).toFixed(2)
+                : recSnap.recognisedRevenue;
               const overDiff = r2(cbBd.feeTotal - periodTarget.targetRevenue);
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;
               const periodIdxResolved = matchedPeriod ? Number(matchedPeriod.period_index) : ci;
@@ -2717,12 +2875,17 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
                 isRetainer: true,
                 isFixedRetainerPeriod: true,
                 ...recSnap,
+                baseMonthlyFee: feeBudget.toFixed(2),
+                recognizedMonthlyRevenue,
+                recognizedSpreadPeriodLabel: recognizedSpreadPeriodLabel || "",
+                isExactRetainerMultiple: Boolean(isExactRetainerMultiple),
                 periodIndex: periodIdxResolved,
                 rowOffset: cb.rowOffset,
                 periodYm,
                 periodLabel,
                 ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
                 primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                primaryInvoiceDescription: primaryInvoiceDescription || "",
                 primaryJobInvoiceId: primaryInv?.id || "",
                 primaryInvoiceSendDate: primaryInvSendDate,
                 primaryInvoiceDaysToPay: primaryInvDaysToPay,
@@ -2772,12 +2935,17 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
                   isRetainer: true,
                   isFixedRetainerPeriod: true,
                   ...recSnap,
+                  baseMonthlyFee: feeBudget.toFixed(2),
+                  recognizedMonthlyRevenue,
+                  recognizedSpreadPeriodLabel: recognizedSpreadPeriodLabel || "",
+                  isExactRetainerMultiple: Boolean(isExactRetainerMultiple),
                   periodIndex: periodIdxResolved,
                   rowOffset: cb.rowOffset,
                   periodYm,
                   periodLabel,
                   ...(isMixed ? { mixedRetainerSplit: mixedLines } : {}),
                   primaryInvoiceRef: primaryInv?.invoiceRef || "",
+                  primaryInvoiceDescription: primaryInvoiceDescription || "",
                   primaryJobInvoiceId: primaryInv?.id || "",
                   primaryInvoiceSendDate: primaryInvSendDate,
                   primaryInvoiceDaysToPay: primaryInvDaysToPay,

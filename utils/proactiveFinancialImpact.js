@@ -411,24 +411,46 @@ export function buildProactiveFinancialImpactNote(alert) {
       const isMixed = Boolean(mixedSplit?.isMixedRetainerInvoice);
       const hasOverflow = Boolean(getField_(alert, m, "scheduleOverflow"));
       const overflowMonths = parseInt(getField_(alert, m, "overflowMonths") ?? 0, 10) || 0;
+      const shiftedPeriodsCount = parseInt(getField_(alert, m, "shiftedPeriodsCount") ?? 0, 10) || 0;
+      const spreadSpan = String(getField_(alert, m, "recognizedSpreadPeriodLabel") || "").trim();
+      const expectedSpan = String(getField_(alert, m, "periodLabel") || "").trim();
+      const perMonthRec = recognizedSpreadMonths > 0 ? r2_(recRev / recognizedSpreadMonths) : recRev;
+      const monthlyBudget = expectedPeriodMonths > 0 ? r2_(feeRev / expectedPeriodMonths) : feeRev;
+      const spreadSpanPart = spreadSpan ? ` (${spreadSpan})` : "";
+      const expectedSpanPart = expectedSpan ? ` (${expectedSpan})` : "";
+      const spreadMoUnit = recognizedSpreadMonths === 1 ? "month" : "months";
+      const expectedMoUnit = expectedPeriodMonths === 1 ? "month" : "months";
       const overflowNote = hasOverflow
         ? ` The billing schedule overflows the contract duration by ${overflowMonths} month${overflowMonths === 1 ? "" : "s"}, which can shift later billing periods.`
         : "";
       if (isMixed) {
         const retAmt = toMoneyNum_(mixedSplit.retainerTotal);
         const extAmt = toMoneyNum_(mixedSplit.extraTotal);
+        const mixedSpreadNote =
+          spreadMonthMismatch && recognizedSpreadMonths > 1
+            ? ` Pulse is currently spreading the full ${fmtGbp_(recRev)} at ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} instead of ${expectedPeriodMonths} ${expectedMoUnit}${expectedSpanPart}.`
+            : "";
         return {
           severity: "warning",
           headline: `Revenue impact: invoice mixes ${fmtGbp_(retAmt)} retainer fee with ${fmtGbp_(extAmt)} extra items`,
-          detail: `Because this invoice combines the regular retainer fee (${fmtGbp_(retAmt)}) with extra ad-hoc items (${fmtGbp_(extAmt)}), keeping it on the retainer can distort monthly revenue recognition and spread periods.${overflowNote} Split the extra items into a separate ad-hoc project to recognise each amount in the right month.`,
+          detail: `Because this invoice combines the regular retainer fee (${fmtGbp_(retAmt)}) with extra ad-hoc items (${fmtGbp_(extAmt)}), keeping it on the retainer can distort monthly revenue recognition and spread periods.${mixedSpreadNote}${overflowNote} Split the extra items into a separate ad-hoc project to recognise each amount in the right month.`,
         };
       }
       if ((recognitionSource === "period_invoices" || recognitionSource === "primary_invoice") && hasRecRev) {
         if (spreadMonthMismatch && recognizedSpreadMonths > 0 && expectedPeriodMonths > 0) {
+          const sameMonthlyRate = Math.abs(perMonthRec - monthlyBudget) <= 1.0;
+          const spreadExplanation = sameMonthlyRate
+            ? `Pulse divides the attached invoice (${fmtGbp_(recRev)}) by the ${fmtGbp_(monthlyBudget)} monthly retainer fee, so it recognises ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} rather than booking all ${fmtGbp_(recRev)} into ${expectedSpan || "this period"}.`
+            : `Pulse divides the attached invoice (${fmtGbp_(recRev)}) by the ${fmtGbp_(monthlyBudget)} monthly retainer fee to infer duration, recognising ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} instead of ${fmtGbp_(monthlyBudget)}/month in ${expectedSpan || "this period"}.`;
+          const shiftNote = hasOverflow
+            ? overflowNote
+            : (shiftedPeriodsCount > 0
+              ? ` Later billing periods may be pushed forward unless this invoice genuinely covers ${recognizedSpreadMonths} retainer months.`
+              : "");
           return {
             severity: "warning",
-            headline: `Revenue impact: ${fmtGbp_(recRev)} is counted, but spread across ${recognizedSpreadMonths} months instead of ${expectedPeriodMonths}`,
-            detail: `Because fixed retainer period revenue sums all attached invoice and credit-note entries, the net ${fmtGbp_(recRev)} is recognised. However, Pulse divides it by the monthly retainer fee to infer duration, so it is spread across ${recognizedSpreadMonths} months and may shift later billing periods.${overflowNote}`,
+            headline: `Revenue impact: ${fmtGbp_(recRev)} is recognised at ${fmtGbp_(perMonthRec)}/month across ${recognizedSpreadMonths} ${spreadMoUnit}${spreadSpanPart} instead of ${expectedPeriodMonths} ${expectedMoUnit}${expectedSpanPart}`,
+            detail: `${spreadExplanation}${shiftNote}`,
           };
         }
         return {

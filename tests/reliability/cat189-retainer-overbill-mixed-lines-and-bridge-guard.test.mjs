@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   analyzeRetainerInvoiceMixedLines_,
+  buildAccountingInvoiceLineItemsIndex_,
+  hasExplicitMultiMonthDescription_,
   resolveFixedRetainerChildSchedule_,
   checkRevenueMismatchFromEntities_,
   checkRetainerScheduleAnomaliesFromEntities_,
@@ -390,4 +392,180 @@ test("Cat189.7: Rule 13 isolation — admin-only guard and zero spreadsheet jarg
     const combined = `${n.headline} ${n.detail}`;
     assert.equal(/\b(sheet|spreadsheet|tab|cell|workbook|row)\b/i.test(combined), false, `Found sheet jargon: ${combined}`);
   }
+});
+
+test("Cat189.8: hasExplicitMultiMonthDescription_ handles explicit month phrases and skips lowercase 'may'", () => {
+  assert.equal(hasExplicitMultiMonthDescription_("Marketing Retainer Services - October, November and December"), true);
+  assert.equal(hasExplicitMultiMonthDescription_("Marketing Retainer Services - January and February 2026"), true);
+  assert.equal(hasExplicitMultiMonthDescription_("Quarterly retainer Q1"), true);
+  assert.equal(hasExplicitMultiMonthDescription_("Marketing retainer - April (may vary)"), false);
+  assert.equal(hasExplicitMultiMonthDescription_("Marketing retainer - April and May"), true);
+  assert.equal(hasExplicitMultiMonthDescription_("Monthly retainer - March 2026"), false);
+});
+
+test("Cat189.9: Martina Quinn Finance [3, 2, 1, 1] produces 0 shifts and 0 revenue_mismatch alerts; [3, 1, 1, 1] & [1, 1, 2, 1] behave accurately", () => {
+  // 1) Martina Quinn Finance [3, 2, 1, 1] (9-month contract, 1 Aug 2025 – 30 Apr 2026, £1,150/mo)
+  const mqJobId = "11111111-1111-4111-8111-111111111111";
+  const mqSeriesId = "22222222-2222-4222-8222-222222222222";
+  const mqBundle = {
+    confirmedJobs: [
+      {
+        id: mqJobId,
+        retainer_series_id: mqSeriesId,
+        sheet_row_num: 100,
+        sheet_child_row_count: 4,
+        customer_name: "Martina Quinn Finance",
+        job_name: "RMO outsourcing",
+        project_code: "",
+        revenue: 1150,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        job_type: "Retainer",
+        start_date: "1-Aug-25",
+        end_date: "30-Apr-26",
+        raw_scalars: {},
+      },
+    ],
+    pipelineJobs: [],
+    invoicesByJobId: new Map([
+      [mqJobId, [
+        { id: "mq-1", job_id: mqJobId, accounting_invoice_id: "ac-1", row_offset: 1, slot_index: 0, amount: 3450, invoice_ref: "2008-1", send_date: "1-Oct-25", status: "Paid", days_to_pay: 44 },
+        { id: "mq-2", job_id: mqJobId, accounting_invoice_id: "ac-2", row_offset: 2, slot_index: 0, amount: 2300, invoice_ref: "2071-1", send_date: "9-Jan-26", status: "Paid", days_to_pay: 14 },
+        { id: "mq-3", job_id: mqJobId, accounting_invoice_id: "ac-3", row_offset: 3, slot_index: 0, amount: 1150, invoice_ref: "2092-1", send_date: "1-Mar-26", status: "Paid", days_to_pay: 51 },
+        { id: "mq-4", job_id: mqJobId, accounting_invoice_id: "ac-4", row_offset: 4, slot_index: 0, amount: 1150, invoice_ref: "2119-1", send_date: "1-Apr-26", status: "Paid", days_to_pay: 29 },
+      ]],
+    ]),
+    expensesByJobId: new Map(),
+    retainerPeriodsByJobId: new Map(),
+    seriesById: new Map([[mqSeriesId, { id: mqSeriesId, billing_interval_months: 1 }]]),
+    accountingInvoices: [
+      { id: "ac-1", contact_name: "Martina Quinn Finance", invoice_number: "2008-1", description: "Marketing Retainer Services - October, November and December", line_items: [{ a: 3450, d: "Marketing Retainer Services - October, November and December", r: 0 }] },
+      { id: "ac-2", contact_name: "Martina Quinn Finance", invoice_number: "2071-1", description: "Marketing Retainer Services - January and February 2026", line_items: [{ a: 2300, d: "Marketing Retainer Services - January and February 2026", r: 0 }] },
+      { id: "ac-3", contact_name: "Martina Quinn Finance", invoice_number: "2092-1", description: "Marketing Retainer - March 2026", line_items: [{ a: 1150, d: "Marketing Retainer - March 2026", r: 0 }] },
+      { id: "ac-4", contact_name: "Martina Quinn Finance", invoice_number: "2119-1", description: "Marketing Retainer fee - April,", line_items: [{ a: 1150, d: "Marketing Retainer fee - April,", r: 0 }] },
+    ],
+    automationLogEntries: [],
+  };
+
+  const mqLineIdx = buildAccountingInvoiceLineItemsIndex_({ relationalBundle: mqBundle });
+  const mqSched = resolveFixedRetainerChildSchedule_({
+    effectiveBuckets: [
+      mkBucket(1, 101, [{ id: "mq-1", accountingInvoiceId: "ac-1", invoiceRef: "2008-1", amount: 3450, sendDate: "1-Oct-25" }]),
+      mkBucket(2, 102, [{ id: "mq-2", accountingInvoiceId: "ac-2", invoiceRef: "2071-1", amount: 2300, sendDate: "9-Jan-26" }]),
+      mkBucket(3, 103, [{ id: "mq-3", accountingInvoiceId: "ac-3", invoiceRef: "2092-1", amount: 1150, sendDate: "1-Mar-26" }]),
+      mkBucket(4, 104, [{ id: "mq-4", accountingInvoiceId: "ac-4", invoiceRef: "2119-1", amount: 1150, sendDate: "1-Apr-26" }]),
+    ],
+    feeBudget: 1150,
+    startDate: new Date(2025, 7, 1),
+    endDate: new Date(2026, 3, 30),
+    jobEndFinite: true,
+    seriesInterval: 1,
+    customerName: "Martina Quinn Finance",
+    lineItemsIndex: mqLineIdx,
+  });
+  assert.equal(mqSched.shiftedPeriodsCount, 0);
+  assert.deepEqual(mqSched.entries.map((e) => e.expectedMult), [3, 2, 1, 1]);
+
+  const mqAlerts = checkRevenueMismatchFromEntities_("Thrive Recruitment Marketing", {
+    relationalBundle: mqBundle,
+    now: new Date("2026-12-23T00:00:00Z"),
+  });
+  assert.equal(mqAlerts.length, 0);
+
+  // 2) Quarterly-then-monthly switch [3, 1, 1, 1] protected by forward send-date gap
+  const switchSched = resolveFixedRetainerChildSchedule_({
+    effectiveBuckets: [
+      mkBucket(1, 10, [{ invoiceRef: "SW-1", amount: 3000, sendDate: "01-Oct-25" }]),
+      mkBucket(2, 11, [{ invoiceRef: "SW-2", amount: 1000, sendDate: "01-Jan-26" }]),
+      mkBucket(3, 12, [{ invoiceRef: "SW-3", amount: 1000, sendDate: "01-Feb-26" }]),
+      mkBucket(4, 13, [{ invoiceRef: "SW-4", amount: 1000, sendDate: "01-Mar-26" }]),
+    ],
+    feeBudget: 1000,
+    startDate: new Date(2025, 9, 1),
+    endDate: new Date(2026, 8, 30),
+    jobEndFinite: true,
+    seriesInterval: 1,
+  });
+  assert.equal(switchSched.shiftedPeriodsCount, 0);
+  assert.equal(switchSched.entries[0].expectedMult, 3);
+
+  // 3) Accidental double-bill on monthly cadence [1, 1, 2, 1] is STILL caught with metadata
+  const dblJobId = "33333333-3333-4333-8333-333333333333";
+  const dblSeriesId = "44444444-4444-4444-8444-444444444444";
+  const dblBundle = {
+    confirmedJobs: [
+      {
+        id: dblJobId,
+        retainer_series_id: dblSeriesId,
+        sheet_row_num: 50,
+        sheet_child_row_count: 4,
+        customer_name: "Beta Co",
+        job_name: "Monthly Retainer",
+        project_code: "",
+        revenue: 1000,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        job_type: "Retainer",
+        start_date: "01-Jan-26",
+        end_date: "31-Dec-26",
+        raw_scalars: {},
+      },
+    ],
+    pipelineJobs: [],
+    invoicesByJobId: new Map([
+      [dblJobId, [
+        { id: "d-1", job_id: dblJobId, accounting_invoice_id: "da-1", row_offset: 1, slot_index: 0, amount: 1000, invoice_ref: "DB-1", send_date: "01-Jan-26", status: "Paid" },
+        { id: "d-2", job_id: dblJobId, accounting_invoice_id: "da-2", row_offset: 2, slot_index: 0, amount: 1000, invoice_ref: "DB-2", send_date: "01-Feb-26", status: "Paid" },
+        { id: "d-3", job_id: dblJobId, accounting_invoice_id: "da-3", row_offset: 3, slot_index: 0, amount: 2000, invoice_ref: "DB-3", send_date: "01-Mar-26", status: "Paid" },
+        { id: "d-4", job_id: dblJobId, accounting_invoice_id: "da-4", row_offset: 4, slot_index: 0, amount: 1000, invoice_ref: "DB-4", send_date: "01-Apr-26", status: "Paid" },
+      ]],
+    ]),
+    expensesByJobId: new Map(),
+    retainerPeriodsByJobId: new Map(),
+    seriesById: new Map([[dblSeriesId, { id: dblSeriesId, billing_interval_months: 1 }]]),
+    accountingInvoices: [
+      { id: "da-3", contact_name: "Beta Co", invoice_number: "DB-3", description: "Monthly retainer - March", line_items: [{ a: 2000, d: "Monthly retainer - March", r: 0 }] },
+    ],
+    automationLogEntries: [],
+  };
+  const dblAlerts = checkRevenueMismatchFromEntities_("Beta Client", {
+    relationalBundle: dblBundle,
+    now: new Date("2026-12-23T00:00:00Z"),
+  });
+  assert.equal(dblAlerts.length, 1);
+  assert.equal(dblAlerts[0].periodLabel, "Mar 2026");
+  assert.equal(dblAlerts[0].isExactRetainerMultiple, true);
+  assert.equal(dblAlerts[0].primaryInvoiceDescription, "Monthly retainer - March");
+  assert.equal(dblAlerts[0].recognizedSpreadPeriodLabel, "Mar 2026–Apr 2026");
+  assert.equal(dblAlerts[0].recognizedMonthlyRevenue, "1000.00");
+  assert.equal(dblAlerts[0].metadata.isExactRetainerMultiple, true);
+  assert.equal(dblAlerts[0].metadata.primaryInvoiceDescription, "Monthly retainer - March");
+  assert.equal(dblAlerts[0].metadata.recognizedSpreadPeriodLabel, "Mar 2026–Apr 2026");
+  assert.equal(dblAlerts[0].metadata.recognizedMonthlyRevenue, "1000.00");
+});
+
+test("Cat189.10: buildProactiveFinancialImpactNote reconciles monthly spread rate and omits shift warning when unshifted", () => {
+  const note = buildProactiveFinancialImpactNote({
+    alertType: "revenue_mismatch",
+    jobType: "Retainer",
+    isRetainer: true,
+    isFixedRetainerPeriod: true,
+    recognitionSource: "period_invoices",
+    recognisedRevenue: "2625.00",
+    feeRevenue: "1250.00",
+    periodLabel: "Nov 2026",
+    recognizedSpreadPeriodLabel: "Nov 2026–Dec 2026",
+    spreadMonthMismatch: true,
+    recognizedSpreadMonths: 2,
+    expectedPeriodMonths: 1,
+    scheduleOverflow: false,
+    shiftedPeriodsCount: 0,
+  });
+  assert.ok(note);
+  assert.match(note.headline, /£1,312\.50\/month/);
+  assert.match(note.headline, /2 months \(Nov 2026–Dec 2026\)/);
+  assert.match(note.headline, /1 month \(Nov 2026\)/);
+  assert.doesNotMatch(note.detail, /shift|pushed forward/i);
+  assert.doesNotMatch(`${note.headline} ${note.detail}`, /\b(sheet|spreadsheet|tab|cell|workbook|row|slot|formula)\b/i);
+  assert.doesNotMatch(`${note.headline} ${note.detail}`, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
 });

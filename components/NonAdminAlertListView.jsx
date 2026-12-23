@@ -1957,16 +1957,30 @@ export default function NonAdminAlertListView({
                           const manualPhNote = manualPhCount > 0
                             ? `Includes ${manualPhCount} manual placeholder${manualPhCount === 1 ? "" : "s"} (${formatSignedGbp(manualPhTotal, { useCommas: true })})`
                             : "";
+                          const isFixedRetPeriod = Boolean(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod);
+                          const primaryInvRef = String(m.primaryInvoiceRef || alert.primaryInvoiceRef || "").trim();
+                          const primaryInvSendDate = String(m.primaryInvoiceSendDate || alert.primaryInvoiceSendDate || "").trim();
+                          const rawPrimaryInvDesc = String(m.primaryInvoiceDescription || alert.primaryInvoiceDescription || "").trim();
+                          const primaryInvDesc = rawPrimaryInvDesc ? sanitizeSpreadsheetTerms(rawPrimaryInvDesc) : "";
 
                           return (
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
-                              {(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) && (m.periodLabel || alert.periodLabel) && (
+                              {isFixedRetPeriod && (m.periodLabel || alert.periodLabel) && (
                                 <div><strong>Billing period:</strong> {m.periodLabel || alert.periodLabel}</div>
                               )}
-                              {eDate && <div><strong>{(m.isFixedRetainerPeriod || alert.isFixedRetainerPeriod) ? "Period ended:" : endLabel}</strong> {eDate}</div>}
+                              {eDate && <div><strong>{isFixedRetPeriod ? "Period ended:" : endLabel}</strong> {eDate}</div>}
+                              {isFixedRetPeriod && primaryInvRef && (
+                                <div>
+                                  <strong>Invoice:</strong> {primaryInvRef}
+                                  {primaryInvSendDate ? ` (sent ${toSheetDateFormat(primaryInvSendDate)})` : ""}
+                                </div>
+                              )}
+                              {isFixedRetPeriod && primaryInvDesc && (
+                                <div><strong>Description:</strong> {primaryInvDesc}</div>
+                              )}
                               <ProactiveFinancialComparisonTable
                                 alertType="revenue_mismatch"
                                 actualsHeader="Invoiced"
@@ -1977,7 +1991,7 @@ export default function NonAdminAlertListView({
                                     { label: "Recharged expenses", budget: rechExpNum, actuals: rechInvNum, diff: rechInvNum - rechExpNum, signedDiff: true },
                                   ] : []),
                                   {
-                                    label: "Total billable",
+                                    label: isFixedRetPeriod && !hasRechargedContext ? "Period fee" : "Total billable",
                                     budget: parseFloat(rev || 0),
                                     actuals: parseFloat(inv || 0),
                                     ...(manualPhNote ? { actualsNote: manualPhNote } : {}),

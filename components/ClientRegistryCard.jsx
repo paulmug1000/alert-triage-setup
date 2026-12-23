@@ -214,6 +214,7 @@ export default function ClientRegistryCard({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [showNonLive, setShowNonLive] = useState(false);
   const [error, setError] = useState("");
   const setNotice = useCallback((msg) => {
     if (!msg) {
@@ -410,6 +411,44 @@ export default function ClientRegistryCard({
       return haystack.includes(q);
     });
   }, [rows, searchQuery, statusFilter]);
+
+  // Group by saved status so editing a row's status dropdown inline does not yank it away before saving
+  const { liveRows, nonLiveRows, nonLiveStatusCounts, dirtyNonLiveCount } = useMemo(() => {
+    const live = [];
+    const nonLive = [];
+    const counts = { setup: 0, paused: 0, suspended: 0, archived: 0 };
+    let dirtyNonLive = 0;
+
+    for (const row of filteredRows) {
+      const key = getRowKey(row);
+      const savedStatus = String(originalMap[key]?.status || row.status || "live").trim().toLowerCase();
+      if (savedStatus === "live") {
+        live.push(row);
+      } else {
+        nonLive.push(row);
+        if (Object.prototype.hasOwnProperty.call(counts, savedStatus)) {
+          counts[savedStatus] += 1;
+        }
+        if (dirtyKeySet.has(key)) {
+          dirtyNonLive += 1;
+        }
+      }
+    }
+
+    return {
+      liveRows: live,
+      nonLiveRows: nonLive,
+      nonLiveStatusCounts: counts,
+      dirtyNonLiveCount: dirtyNonLive,
+    };
+  }, [filteredRows, originalMap, dirtyKeySet]);
+
+  const isNonLiveStatusFilter = statusFilter !== "all" && statusFilter !== "live";
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const isNonLiveExpanded =
+    isNonLiveStatusFilter ||
+    showNonLive ||
+    (hasSearchQuery && liveRows.length === 0 && nonLiveRows.length > 0);
 
   const handleFieldChange = (rowKey, field, value) => {
     setRows(prev =>
@@ -617,6 +656,102 @@ export default function ClientRegistryCard({
     );
   };
 
+  const renderClientsTable = (
+    tableRows,
+    emptyMessage,
+    { maxHeight = "540px", attachedToHeader = false } = {}
+  ) => (
+    <div
+      style={{
+        border: "1px solid #e2e8f0",
+        borderTop: attachedToHeader ? "none" : "1px solid #e2e8f0",
+        borderRadius: attachedToHeader ? "0 0 8px 8px" : "8px",
+        overflowX: "auto",
+        overflowY: "auto",
+        maxHeight,
+        position: "relative",
+      }}
+    >
+      <table style={{ width: "max-content", minWidth: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px" }}>
+        <thead>
+          <tr>
+            {COLUMNS.map(col => (
+              <th
+                key={col.key}
+                style={{
+                  position: "sticky",
+                  top: 0,
+                  left: col.stickyLeft !== undefined ? col.stickyLeft : undefined,
+                  zIndex: col.stickyLeft !== undefined ? 4 : 2,
+                  background: "#f8fafc",
+                  color: "#334155",
+                  fontWeight: "700",
+                  fontSize: "11.5px",
+                  textAlign: "left",
+                  padding: "8px 8px",
+                  borderBottom: "1px solid #cbd5e1",
+                  borderRight: col.key === "client_name" ? "2px solid #cbd5e1" : "1px solid #e2e8f0",
+                  minWidth: col.width,
+                  width: col.width,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {col.key === "status" ? (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                    <span>{col.label}</span>
+                    {renderStatusHelpButton()}
+                  </div>
+                ) : (
+                  col.label
+                )}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {tableRows.length === 0 ? (
+            <tr>
+              <td colSpan={COLUMNS.length} style={{ padding: "20px", textAlign: "center", color: "#64748b" }}>
+                {emptyMessage}
+              </td>
+            </tr>
+          ) : (
+            tableRows.map(row => {
+              const rowKey = getRowKey(row);
+              const isDirty = dirtyKeySet.has(rowKey);
+              const rowBg = isDirty ? "#fffbeb" : "#ffffff";
+
+              return (
+                <tr key={rowKey} style={{ background: rowBg }}>
+                  {COLUMNS.map(col => (
+                    <td
+                      key={col.key}
+                      style={{
+                        position: col.stickyLeft !== undefined ? "sticky" : undefined,
+                        left: col.stickyLeft !== undefined ? col.stickyLeft : undefined,
+                        zIndex: col.stickyLeft !== undefined ? 1 : undefined,
+                        background: rowBg,
+                        padding: "6px 6px",
+                        borderBottom: "1px solid #e2e8f0",
+                        borderRight: col.key === "client_name" ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                        minWidth: col.width,
+                        width: col.width,
+                        verticalAlign: "middle",
+                        textAlign: col.type === "readonly_mode" ? "center" : "left",
+                      }}
+                    >
+                      {renderCellInput(row, col)}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+
   return (
     <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
       {/* Header Row */}
@@ -781,85 +916,102 @@ export default function ClientRegistryCard({
           <Spinner size={14} color="#0047AB" /> Loading clients...
         </div>
       ) : (
-        <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", overflowY: "auto", maxHeight: "540px", position: "relative" }}>
-          <table style={{ width: "max-content", minWidth: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px" }}>
-            <thead>
-              <tr>
-                {COLUMNS.map(col => (
-                  <th
-                    key={col.key}
+        <>
+          {!isNonLiveStatusFilter &&
+            renderClientsTable(
+              liveRows,
+              hasSearchQuery ? "No matching live clients found." : "No live clients found."
+            )}
+
+          {(nonLiveRows.length > 0 || isNonLiveStatusFilter) && (
+            <div style={{ marginTop: isNonLiveStatusFilter ? 0 : "14px" }}>
+              <button
+                type="button"
+                aria-expanded={isNonLiveExpanded}
+                disabled={isNonLiveStatusFilter}
+                onClick={() => setShowNonLive(v => !v)}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                  padding: "9px 12px",
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: isNonLiveExpanded ? "8px 8px 0 0" : "8px",
+                  color: "#334155",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: isNonLiveStatusFilter ? "default" : "pointer",
+                  textAlign: "left",
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11px", color: "#64748b", width: "12px", display: "inline-block" }}>
+                    {isNonLiveExpanded ? "▾" : "▸"}
+                  </span>
+                  <span style={{ color: "#0f172a", fontWeight: "700" }}>Non-live clients</span>
+                  <span
                     style={{
-                      position: "sticky",
-                      top: 0,
-                      left: col.stickyLeft !== undefined ? col.stickyLeft : undefined,
-                      zIndex: col.stickyLeft !== undefined ? 4 : 2,
-                      background: "#f8fafc",
+                      fontSize: "11px",
+                      fontWeight: "600",
+                      padding: "1px 8px",
+                      borderRadius: "999px",
+                      background: "#e2e8f0",
                       color: "#334155",
-                      fontWeight: "700",
-                      fontSize: "11.5px",
-                      textAlign: "left",
-                      padding: "8px 8px",
-                      borderBottom: "1px solid #cbd5e1",
-                      borderRight: col.key === "client_name" ? "2px solid #cbd5e1" : "1px solid #e2e8f0",
-                      minWidth: col.width,
-                      width: col.width,
-                      whiteSpace: "nowrap",
                     }}
                   >
-                    {col.key === "status" ? (
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                        <span>{col.label}</span>
-                        {renderStatusHelpButton()}
-                      </div>
-                    ) : (
-                      col.label
-                    )}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRows.length === 0 ? (
-                <tr>
-                  <td colSpan={COLUMNS.length} style={{ padding: "20px", textAlign: "center", color: "#64748b" }}>
-                    No matching clients found.
-                  </td>
-                </tr>
-              ) : (
-                filteredRows.map(row => {
-                  const rowKey = getRowKey(row);
-                  const isDirty = dirtyKeySet.has(rowKey);
-                  const rowBg = isDirty ? "#fffbeb" : "#ffffff";
-
-                  return (
-                    <tr key={rowKey} style={{ background: rowBg }}>
-                      {COLUMNS.map(col => (
-                        <td
-                          key={col.key}
-                          style={{
-                            position: col.stickyLeft !== undefined ? "sticky" : undefined,
-                            left: col.stickyLeft !== undefined ? col.stickyLeft : undefined,
-                            zIndex: col.stickyLeft !== undefined ? 1 : undefined,
-                            background: rowBg,
-                            padding: "6px 6px",
-                            borderBottom: "1px solid #e2e8f0",
-                            borderRight: col.key === "client_name" ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
-                            minWidth: col.width,
-                            width: col.width,
-                            verticalAlign: "middle",
-                            textAlign: col.type === "readonly_mode" ? "center" : "left",
-                          }}
-                        >
-                          {renderCellInput(row, col)}
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                    {nonLiveRows.length}
+                  </span>
+                  {STATUS_DEFINITIONS.filter(def => def.value !== "live" && (nonLiveStatusCounts[def.value] || 0) > 0).map(def => (
+                    <span
+                      key={def.value}
+                      style={{
+                        fontSize: "10.5px",
+                        fontWeight: "600",
+                        padding: "1px 7px",
+                        borderRadius: "999px",
+                        background: def.bg,
+                        color: def.color,
+                        border: `1px solid ${def.border}`,
+                      }}
+                    >
+                      {nonLiveStatusCounts[def.value]} {def.value}
+                    </span>
+                  ))}
+                  {dirtyNonLiveCount > 0 && (
+                    <span
+                      style={{
+                        fontSize: "10.5px",
+                        fontWeight: "700",
+                        padding: "1px 7px",
+                        borderRadius: "999px",
+                        background: "#fef3c7",
+                        color: "#92400e",
+                        border: "1px solid #fde68a",
+                      }}
+                    >
+                      {dirtyNonLiveCount} unsaved
+                    </span>
+                  )}
+                </span>
+                {!isNonLiveStatusFilter && (
+                  <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#475569" }}>
+                    {isNonLiveExpanded ? "Hide" : "Show"}
+                  </span>
+                )}
+              </button>
+              {isNonLiveExpanded &&
+                renderClientsTable(
+                  nonLiveRows,
+                  isNonLiveStatusFilter ? "No matching clients found." : "No matching non-live clients found.",
+                  { maxHeight: "420px", attachedToHeader: true }
+                )}
+            </div>
+          )}
+        </>
       )}
 
       {showStatusModal && (

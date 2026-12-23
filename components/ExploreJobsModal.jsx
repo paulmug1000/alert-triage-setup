@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
@@ -214,7 +215,7 @@ export default function ExploreJobsModal({
     ? `Expense: ${formatSignedGbp(rawAmt)}${vatSuffix}${itemDesc ? ` — ${itemDesc}` : ""}${expRef ? ` (#${expRef})` : ""}`
     : `${isCreditNote ? "Credit note" : "Invoice"}: ${invNo ? `#${invNo.replace(/^#/, "")}` : "Unnumbered"} (${formatSignedGbp(rawAmt)}${vatSuffix})`;
 
-  return (
+  const modalContent = (
     <div
       style={{
         position: "fixed",
@@ -656,4 +657,9 @@ export default function ExploreJobsModal({
       )}
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

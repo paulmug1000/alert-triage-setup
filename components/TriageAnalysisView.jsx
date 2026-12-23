@@ -954,7 +954,7 @@ export default function TriageAnalysisView({
           position: "relative",
           ...getAlertExitCardStyle(triageCardExit),
           opacity: triageCardExit?.phase === "collapsing" ? 0 : 1,
-          transform: triageCardExit?.phase === "collapsing" ? "translateX(24px) scale(0.985)" : "translateX(0) scale(1)",
+          transform: triageCardExit?.phase === "collapsing" ? "translateX(24px) scale(0.985)" : "none",
           transition: "background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, opacity 220ms ease, transform 220ms cubic-bezier(0.4, 0, 0.2, 1)",
           pointerEvents: triageCardExit ? "none" : "auto",
         }}
@@ -3348,9 +3348,10 @@ export default function TriageAnalysisView({
             </div>
           );
         })()}
+      </div>
 
-        {/* Ignore reason modal */}
-        {showIgnoreModal && (
+      {/* Ignore reason modal */}
+      {showIgnoreModal && (
           <div style={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget) setShowIgnoreModal(false); }}>
             <div style={styles.modalCard}>
               <h3 style={styles.modalTitle}>Ignore alert</h3>
@@ -4177,7 +4178,6 @@ export default function TriageAnalysisView({
             onClose={() => setViewingExpenseDetails(null)}
           />
         )}
-      </div>
     </div>
   );
 }

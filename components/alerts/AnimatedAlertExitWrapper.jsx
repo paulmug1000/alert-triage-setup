@@ -129,7 +129,7 @@ export default function AnimatedAlertExitWrapper({
         display: "grid",
         gridTemplateRows: isCollapsing ? "0fr" : "1fr",
         opacity: isCollapsing ? 0 : 1,
-        transform: isCollapsing ? "translateX(28px)" : "translateX(0)",
+        transform: isCollapsing ? "translateX(28px)" : "none",
         transition:
           "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 280ms cubic-bezier(0.4, 0, 0.2, 1)",
         pointerEvents: isExiting ? "none" : "auto",

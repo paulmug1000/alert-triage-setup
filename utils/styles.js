@@ -27,7 +27,7 @@ export const GLOBAL_STYLES = `
   }
   @media (max-width: 768px) {
     .pma-page-container {
-      padding: 16px 16px 48px !important;
+      padding: 12px 16px 88px !important;
     }
   }
   @media (max-width: 640px) {

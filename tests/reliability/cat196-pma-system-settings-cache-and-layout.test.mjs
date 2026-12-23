@@ -175,3 +175,18 @@ test("Cat196.4: obsolete Triage diagnostic UI, API route, service export, and he
     assert.doesNotMatch(src, /system\.triageDiagnostic/, `${rel} must not reference "system.triageDiagnostic"`);
   }
 });
+
+test("Cat196.5: ClientRegistryCard groups non-live clients into a collapsed-by-default section beneath the main live table", () => {
+  const src = readRel("components/ClientRegistryCard.jsx");
+  assert.match(src, /const \[showNonLive, setShowNonLive\] = useState\(false\);/);
+  assert.match(src, /const savedStatus = String\(originalMap\[key\]\?\.status \|\| row\.status \|\| "live"\)/);
+  assert.match(src, /const isNonLiveStatusFilter = statusFilter !== "all" && statusFilter !== "live";/);
+  assert.match(src, /\(hasSearchQuery && liveRows\.length === 0 && nonLiveRows\.length > 0\)/);
+  assert.match(src, /aria-expanded=\{isNonLiveExpanded\}/);
+  assert.match(src, />Non-live clients</);
+
+  const liveTableIdx = src.indexOf("renderClientsTable(\n              liveRows,");
+  const nonLiveSectionIdx = src.indexOf(">Non-live clients<");
+  assert.ok(liveTableIdx > 0, "Main live clients table render must exist");
+  assert.ok(nonLiveSectionIdx > liveTableIdx, "Non-live clients section must sit beneath the main live table");
+});

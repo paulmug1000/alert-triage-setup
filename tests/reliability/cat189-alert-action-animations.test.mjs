@@ -187,3 +187,22 @@ test("Cat189.4: All alert views, snooze menu/modal, triage engine, and global CS
   assert.ok(ignoredHookSrc.includes("beforeRemove"));
   assert.doesNotMatch(ignoredHookSrc, /setAcceptError\(/);
 });
+
+test("Cat189.5: Alert detail modals portal to document.body and idle exit wrappers avoid transform containing blocks", () => {
+  const exploreSrc = readRel("components/ExploreJobsModal.jsx");
+  assert.ok(exploreSrc.includes("createPortal("), "ExploreJobsModal must render via createPortal");
+  assert.ok(exploreSrc.includes("document.body"), "ExploreJobsModal must portal to document.body");
+
+  const pickerSrc = readRel("components/OutgoingsContractorPickerModal.jsx");
+  assert.ok(pickerSrc.includes("createPortal("), "OutgoingsContractorPickerModal must render via createPortal");
+  assert.ok(pickerSrc.includes("document.body"), "OutgoingsContractorPickerModal must portal to document.body");
+
+  const detailSrc = readRel("components/TriageAnalysisView.jsx");
+  assert.ok(!detailSrc.includes("translateX(0) scale(1)"), "TriageAnalysisView detail card must not keep an idle transform");
+  assert.match(detailSrc, /triageCardExit\?\.phase === "collapsing" \? "translateX\(24px\) scale\(0\.985\)" : "none"/);
+  assert.match(detailSrc, /\)\(\)\}\r?\n\s*<\/div>\r?\n\r?\n\s*\{\/\* Ignore reason modal \*\/\}/);
+
+  const wrapperSrc = readRel("components/alerts/AnimatedAlertExitWrapper.jsx");
+  assert.ok(!wrapperSrc.includes("translateX(0)"), "AnimatedAlertExitWrapper must not keep an idle transform");
+  assert.match(wrapperSrc, /isCollapsing \? "translateX\(28px\)" : "none"/);
+});

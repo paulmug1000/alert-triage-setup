@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.068", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.071", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.068,
-    `Expected SYSTEM_VERSION >= 3.068, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.071,
+    `Expected SYSTEM_VERSION >= 3.071, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -504,7 +504,7 @@ test("Cat188.9: Wave 6 applies mobile portrait layouts across all shared PMA scr
   );
 });
 
-test("Cat188.10: Portal aligns mobile portrait brand text & logo body with 16px content gutters while PMA keeps 12px", () => {
+test("Cat188.10: Portal and PMA align mobile portrait brand/bars with unified 16px content gutters", () => {
   const portalShellSrc = readRel("components/portal/PortalShell.jsx");
   assert.ok(
     portalShellSrc.includes("padding: 0.5rem 1rem 0.5rem 0.625rem !important;") &&
@@ -539,18 +539,37 @@ test("Cat188.10: Portal aligns mobile portrait brand text & logo body with 16px 
 
   const navSrc = readRel("components/NavShell.jsx");
   assert.ok(
-    navSrc.includes("padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;") &&
-      navSrc.includes("padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;") &&
-      navSrc.includes("padding: 0 12px !important;") &&
-      navSrc.includes("padding: 7px 12px !important;") &&
+    navSrc.includes("padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;") &&
+      navSrc.includes("padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;") &&
+      navSrc.includes("padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 6px;") &&
+      navSrc.includes("padding: 0 16px !important;") &&
+      navSrc.includes("padding: 7px 16px !important;") &&
       navSrc.includes(".pma-navbar > .pulse-nav-item:first-child") &&
       navSrc.includes(".pma-navbar > .nav-more-btn") &&
-      navSrc.includes("padding: 12px 12px 88px !important;"),
-    "NavShell must align PMA topbar, navbar, managed banner, and page containers at 12px on mobile portrait"
+      navSrc.includes(".pma-nbtofind-page-container") &&
+      navSrc.includes(".pma-compact1400-skeleton") &&
+      navSrc.includes("padding: 12px 16px 88px !important;"),
+    "NavShell must align PMA topbar, navbar, subbars, managed banner, and all page containers/skeletons at 16px on mobile portrait"
   );
   assert.equal(
-    (navSrc.match(/padding: isMobile \? "7px 12px"/g) || []).length,
+    (navSrc.match(/padding: isMobile \? "7px 16px"/g) || []).length,
     3,
-    "NavShell Data, Views, and Tools subbars must use 12px horizontal padding on mobile"
+    "NavShell Data, Views, and Tools subbars must use 16px horizontal padding on mobile"
+  );
+  assert.ok(
+    navSrc.includes('padding: isMobile ? "0 16px" :'),
+    "NavShell navbar inline mobile padding must be 16px"
+  );
+
+  const stylesSrc = readRel("utils/styles.js");
+  assert.ok(
+    stylesSrc.includes("padding: 12px 16px 88px !important;"),
+    "utils/styles.js must sync .pma-page-container mobile padding to 12px 16px 88px"
+  );
+
+  const skelSrc = readRel("components/Skeleton.jsx");
+  assert.ok(
+    skelSrc.includes('className="pma-compact1400-skeleton"'),
+    "Skeleton.jsx compact1400 wrapper must carry .pma-compact1400-skeleton without .pma-page-container"
   );
 });

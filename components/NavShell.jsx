@@ -67,10 +67,12 @@ const GLOBAL_STYLES = `
     .pma-salaries-page-container,
     .pma-expenses-page-container,
     .pma-commissions-page-container,
+    .pma-nbtofind-page-container,
     .pma-cash-page-container,
     .pma-taxes-page-container,
-    .pma-budget-page-container {
-      padding: 12px 12px 88px !important;
+    .pma-budget-page-container,
+    .pma-compact1400-skeleton {
+      padding: 12px 16px 88px !important;
     }
     .pma-host-header-card {
       padding: 10px 12px !important;
@@ -200,7 +202,7 @@ const GLOBAL_STYLES = `
 
   @media (max-width: 768px) {
     .pma-topbar {
-      padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     }
   }
 
@@ -212,7 +214,7 @@ const GLOBAL_STYLES = `
       grid-template-rows: auto auto;
       row-gap: 8px;
       column-gap: 8px;
-      padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;
     }
     .pma-topbar-brand {
       grid-column: 1 / 2;
@@ -275,14 +277,14 @@ const GLOBAL_STYLES = `
       padding: 12px !important;
     }
     .pma-managed-banner {
-      padding: 7px 12px !important;
+      padding: 7px 16px !important;
       font-size: 12px !important;
     }
   }
 
   @media (max-width: 480px) {
     .pma-navbar {
-      padding: 0 12px !important;
+      padding: 0 16px !important;
     }
     .pma-navbar .pulse-nav-item {
       padding: 11px 7px !important;
@@ -291,18 +293,26 @@ const GLOBAL_STYLES = `
   }
 
   @media (max-width: 768px) {
+    .pma-navbar {
+      padding: 0 16px !important;
+    }
     .pma-navbar > .pulse-nav-item:first-child {
       padding-left: 0 !important;
     }
     .pma-navbar > .nav-more-btn {
       padding-right: 0 !important;
     }
+    .pma-edit-subbar,
+    .pma-views-subbar,
+    .pma-admintools-subbar {
+      padding: 7px 16px !important;
+    }
   }
 
   /* Extra small screens (e.g. 320px - 360px) */
   @media (max-width: 360px) {
     .pma-topbar {
-      padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
+      padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 6px;
       row-gap: 6px;
       column-gap: 6px;
     }
@@ -322,7 +332,15 @@ const GLOBAL_STYLES = `
     .pma-views-subbar,
     .pma-admintools-subbar,
     .pma-managed-banner,
-    .pma-page-container {
+    .pma-page-container,
+    .pma-salaries-page-container,
+    .pma-expenses-page-container,
+    .pma-commissions-page-container,
+    .pma-nbtofind-page-container,
+    .pma-cash-page-container,
+    .pma-taxes-page-container,
+    .pma-budget-page-container,
+    .pma-compact1400-skeleton {
       padding-left: max(2.5rem, calc(env(safe-area-inset-left, 0px) + 1.25rem)) !important;
       padding-right: max(2.5rem, calc(env(safe-area-inset-right, 0px) + 1.25rem)) !important;
     }
@@ -1338,7 +1356,7 @@ export default function NavShell({
       <div className="pma-navbar" style={{
         background: "#ffffff",
         borderBottom: "1px solid #e2e8f0",
-        padding: isMobile ? "0 12px" : "0 max(18px, calc((100% - 1440px) / 2 + 18px))",
+        padding: isMobile ? "0 16px" : "0 max(18px, calc((100% - 1440px) / 2 + 18px))",
         display: "flex",
         alignItems: "stretch",
         position: "relative",
@@ -1674,7 +1692,7 @@ export default function NavShell({
           style={{
             background: "#f1f5f9",
             borderBottom: "1px solid #e2e8f0",
-            padding: isMobile ? "7px 12px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
+            padding: isMobile ? "7px 16px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
             display: "flex",
             alignItems: "center",
             gap: "6px",
@@ -1739,7 +1757,7 @@ export default function NavShell({
           style={{
             background: "#f1f5f9",
             borderBottom: "1px solid #e2e8f0",
-            padding: isMobile ? "7px 12px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
+            padding: isMobile ? "7px 16px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
             display: "flex",
             alignItems: "center",
             gap: "6px",
@@ -1804,7 +1822,7 @@ export default function NavShell({
           style={{
             background: "#f1f5f9",
             borderBottom: "1px solid #e2e8f0",
-            padding: isMobile ? "7px 12px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
+            padding: isMobile ? "7px 16px" : "7px max(32px, calc((100% - 1440px) / 2 + 32px))",
             display: "flex",
             alignItems: "center",
             gap: "6px",

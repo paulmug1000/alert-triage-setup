@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { formatCurrency } from "./jobsViewHelpers";
@@ -215,7 +216,7 @@ export default function OutgoingsContractorPickerModal({
 
   const expAmountStr = `£${(parseFloat(String(expense?.amount || "0").replace(/[£$€,\s]/g, "")) || 0).toFixed(2)}`;
 
-  return (
+  const modalContent = (
     <div
       style={{
         position: "fixed",
@@ -891,4 +892,9 @@ export default function OutgoingsContractorPickerModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

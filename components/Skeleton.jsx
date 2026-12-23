@@ -910,6 +910,7 @@ function PmaDataPageSkeletonShell({ children, variant = "compact1400", style = {
   return (
     <div
       data-pulse-skeleton="true"
+      className="pma-compact1400-skeleton"
       style={{ ...PMA_DATA_1400_CONTAINER_STYLE, ...style }}
     >
       {children}

@@ -171,11 +171,34 @@ export default function WeeklyCashflowView({
     );
   }
 
-  const closingVals = weeks.map((w) => Number(w.closingBalance) || 0);
-  const troughVals = weeks.map((w) => Number(w.lowestDailyBalance) || 0);
-  const baselineVals = Array.isArray(baselineWeeklyData?.weeks)
-    ? baselineWeeklyData.weeks.map((w) => Number(w.closingBalance) || 0)
-    : null;
+  const openingAnchorBal = Number(weeklyData?.summary?.openingBalance ?? weeks[0]?.openingBalance) || 0;
+  const chartPoints = [
+    {
+      pointIndex: 0,
+      isOpeningPoint: true,
+      dateYmd: weeks[0].startYmd,
+      closingBalance: openingAnchorBal,
+      lowestDailyBalance: openingAnchorBal,
+      week: weeks[0],
+    },
+    ...weeks.map((w, idx) => ({
+      pointIndex: idx + 1,
+      isOpeningPoint: false,
+      dateYmd: w.endYmd,
+      closingBalance: Number(w.closingBalance) || 0,
+      lowestDailyBalance: Number(w.lowestDailyBalance) || 0,
+      week: w,
+    })),
+  ];
+  const closingVals = chartPoints.map((pt) => pt.closingBalance);
+  const troughVals = chartPoints.map((pt) => pt.lowestDailyBalance);
+  const baselineVals =
+    Array.isArray(baselineWeeklyData?.weeks) && baselineWeeklyData.weeks.length === weeks.length
+      ? [
+          Number(baselineWeeklyData?.summary?.openingBalance ?? baselineWeeklyData.weeks[0]?.openingBalance) || 0,
+          ...baselineWeeklyData.weeks.map((w) => Number(w.closingBalance) || 0),
+        ]
+      : null;
   const resolvedScenarioKey = activeScenarioKey || comparisonSeries?.activeScenarioKey || "";
   const activeCurveColor =
     resolvedScenarioKey === "excl_pipeline"
@@ -185,7 +208,7 @@ export default function WeeklyCashflowView({
         : resolvedScenarioKey === "incl_new_business"
           ? "#0d9488"
           : "#0047AB";
-  const curveLegendLabel = activeScenarioLabel || "Week closing";
+  const curveLegendLabel = activeScenarioLabel ? `${activeScenarioLabel} (closing)` : "Week closing";
   const allChartVals = [
     ...closingVals,
     ...troughVals,
@@ -206,7 +229,7 @@ export default function WeeklyCashflowView({
       : 960;
   const effectiveW = chartBoxWidth > 0 ? chartBoxWidth : fallbackW;
   const isMobileChart = effectiveW < 520;
-  const isTabletChart = effectiveW >= 520 && effectiveW < 760;
+  const isTabletChart = effectiveW >= 520 && effectiveW < 920;
   const svgW = Math.max(260, Math.round(effectiveW));
   const svgH = isMobileChart ? 232 : 280;
   const padL = isMobileChart ? 42 : 62;
@@ -214,11 +237,12 @@ export default function WeeklyCashflowView({
   const padT = isMobileChart ? 16 : 20;
   const padB = isMobileChart ? 32 : 42;
   const labelStep = isMobileChart ? 3 : isTabletChart ? 2 : 1;
-  const getX = (i) => padL + (i / Math.max(1, weeks.length - 1)) * (svgW - padL - padR);
+  const getX = (i) => padL + (i / Math.max(1, chartPoints.length - 1)) * (svgW - padL - padR);
   const getY = (v) => padT + (1 - (v - niceMin) / effRange) * (svgH - padT - padB);
   const toPath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"} ${getX(i).toFixed(1)} ${getY(v).toFixed(1)}`).join(" ");
-  const hoveredWeek = hoveredIdx !== null ? weeks[hoveredIdx] || null : null;
-  const stepW = (svgW - padL - padR) / Math.max(1, weeks.length - 1);
+  const hoveredPoint = hoveredIdx !== null ? chartPoints[hoveredIdx] || null : null;
+  const hoveredWeek = hoveredPoint?.week || null;
+  const stepW = (svgW - padL - padR) / Math.max(1, chartPoints.length - 1);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
@@ -362,27 +386,29 @@ export default function WeeklyCashflowView({
               <path d={toPath(troughVals)} fill="none" stroke="#f59e0b" strokeWidth="1.75" strokeDasharray="2 3" />
               <path d={toPath(closingVals)} fill="none" stroke={activeCurveColor} strokeWidth="2.5" strokeLinejoin="round" />
 
-              {weeks.map((w, i) => {
+              {chartPoints.map((pt, i) => {
                 const cx = getX(i);
-                const cyClose = getY(w.closingBalance);
-                const cyLow = getY(w.lowestDailyBalance);
+                const cyClose = getY(pt.closingBalance);
+                const cyLow = getY(pt.lowestDailyBalance);
                 const isHover = hoveredIdx === i;
-                const hasDip = (Number(w.lowestDailyBalance) || 0) < (Number(w.closingBalance) || 0) - 1;
+                const hasDip = !pt.isOpeningPoint && pt.lowestDailyBalance < pt.closingBalance - 1;
                 const hitX = Math.max(padL - 10, cx - stepW / 2);
                 const hitW = Math.min(svgW - padR + 10 - hitX, stepW);
-                const showLabel = i % labelStep === 0 || i === weeks.length - 1;
                 const isFirst = i === 0;
-                const isLast = i === weeks.length - 1;
+                const isLast = i === chartPoints.length - 1;
+                const showLabel =
+                  isLast ||
+                  (i % labelStep === 0 && (labelStep === 1 || chartPoints.length - 1 - i >= 2));
                 const labelAnchor = isMobileChart || isTabletChart ? (isFirst ? "start" : isLast ? "end" : "middle") : "middle";
                 const labelX = isMobileChart || isTabletChart ? (isFirst ? Math.max(2, cx - 6) : isLast ? Math.min(svgW - 2, cx + 4) : cx) : cx;
                 return (
-                  <g key={w.startYmd}>
+                  <g key={pt.isOpeningPoint ? `open_${pt.dateYmd}` : `close_${pt.dateYmd}`}>
                     {hasDip && (
                       <circle
                         cx={cx}
                         cy={cyLow}
                         r={isHover ? "4.5" : isMobileChart ? "2.5" : "3"}
-                        fill={w.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b"}
+                        fill={pt.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b"}
                         stroke="#ffffff"
                         strokeWidth="1.5"
                       />
@@ -391,7 +417,7 @@ export default function WeeklyCashflowView({
                       cx={cx}
                       cy={cyClose}
                       r={isHover ? "5.5" : isMobileChart ? "3" : "4"}
-                      fill={w.closingBalance < 0 ? "#dc2626" : activeCurveColor}
+                      fill={pt.closingBalance < 0 ? "#dc2626" : activeCurveColor}
                       stroke="#ffffff"
                       strokeWidth="1.5"
                     />
@@ -404,7 +430,7 @@ export default function WeeklyCashflowView({
                         fontWeight={isHover ? "700" : "600"}
                         fill={isHover ? "#0047AB" : "#64748b"}
                       >
-                        {formatPulseDateDmy(w.startYmd)}
+                        {pt.isOpeningPoint ? formatPulseDateDmy(pt.week.startYmd) : formatPulseDateDmy(pt.dateYmd)}
                       </text>
                     )}
                     <rect
@@ -418,7 +444,9 @@ export default function WeeklyCashflowView({
                       onMouseLeave={() => setHoveredIdx(null)}
                       onClick={() => {
                         setHoveredIdx((p) => (p === i ? null : i));
-                        setExpandedWeekIdx((p) => (p === w.weekIndex ? null : w.weekIndex));
+                        if (pt.week) {
+                          setExpandedWeekIdx((p) => (p === pt.week.weekIndex ? null : pt.week.weekIndex));
+                        }
                       }}
                     />
                   </g>
@@ -472,38 +500,50 @@ export default function WeeklyCashflowView({
             )}
 
             {/* Interactive Hover Popup */}
-            {hoveredWeek && (() => {
+            {hoveredPoint && (() => {
               const cx = getX(hoveredIdx);
-              const cy = Math.min(getY(hoveredWeek.closingBalance), getY(hoveredWeek.lowestDailyBalance));
+              const cy = Math.min(getY(hoveredPoint.closingBalance), getY(hoveredPoint.lowestDailyBalance));
               const pctX = (cx / svgW) * 100;
               const pctY = (cy / svgH) * 100;
               const clampedLeft = `${Math.max(14, Math.min(86, pctX))}%`;
               const clampedTop = `${Math.max(14, Math.min(76, pctY))}%`;
+              const popupStyle = {
+                position: "absolute",
+                left: isMobileChart ? "50%" : clampedLeft,
+                top: clampedTop,
+                transform: pctY < 32 ? "translate(-50%, 14px)" : "translate(-50%, -112%)",
+                background: "#0f172a",
+                color: "#ffffff",
+                padding: isMobileChart ? "7px 10px" : "9px 12px",
+                borderRadius: "8px",
+                fontSize: isMobileChart ? "11px" : "11.5px",
+                maxWidth: "calc(100% - 8px)",
+                boxSizing: "border-box",
+                pointerEvents: "none",
+                boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
+                border: "1px solid rgba(255, 255, 255, 0.12)",
+                zIndex: 15,
+                whiteSpace: "nowrap",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+              };
+              if (hoveredPoint.isOpeningPoint) {
+                return (
+                  <div style={popupStyle}>
+                    <div style={{ fontWeight: 700, color: "#e2e8f0", borderBottom: "1px solid rgba(255, 255, 255, 0.14)", paddingBottom: "3px" }}>
+                      Opening balance · {formatPulseDateDmy(hoveredPoint.dateYmd)}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: "14px", color: hoveredPoint.closingBalance < 0 ? "#fca5a5" : "#93c5fd" }}>
+                      <span>Opening</span>
+                      <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredPoint.closingBalance)}</strong>
+                    </div>
+                  </div>
+                );
+              }
               const combinedOut = (Number(hoveredWeek.payrollAndTaxOut) || 0) + (Number(hoveredWeek.suppliersAndOverheadsOut) || 0);
               return (
-                <div
-                  style={{
-                    position: "absolute",
-                    left: isMobileChart ? "50%" : clampedLeft,
-                    top: clampedTop,
-                    transform: pctY < 32 ? "translate(-50%, 14px)" : "translate(-50%, -112%)",
-                    background: "#0f172a",
-                    color: "#ffffff",
-                    padding: isMobileChart ? "7px 10px" : "9px 12px",
-                    borderRadius: "8px",
-                    fontSize: isMobileChart ? "11px" : "11.5px",
-                    maxWidth: "calc(100% - 8px)",
-                    boxSizing: "border-box",
-                    pointerEvents: "none",
-                    boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
-                    border: "1px solid rgba(255, 255, 255, 0.12)",
-                    zIndex: 15,
-                    whiteSpace: "nowrap",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "4px",
-                  }}
-                >
+                <div style={popupStyle}>
                   <div style={{ fontWeight: 700, color: "#e2e8f0", borderBottom: "1px solid rgba(255, 255, 255, 0.14)", paddingBottom: "3px" }}>
                     {formatPulseDateDmy(hoveredWeek.startYmd)} – {formatPulseDateDmy(hoveredWeek.endYmd)}
                   </div>
@@ -528,7 +568,7 @@ export default function WeeklyCashflowView({
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.closingBalance < 0 ? "#fca5a5" : "#93c5fd", borderTop: "1px solid rgba(255, 255, 255, 0.1)", paddingTop: "3px" }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
                       <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.closingBalance < 0 ? "#dc2626" : activeCurveColor }} />
-                      Week closing
+                      Closing ({formatPulseDateDmy(hoveredWeek.endYmd)})
                     </span>
                     <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredWeek.closingBalance)} ({fmtSigned(hoveredWeek.netMovement)})</strong>
                   </div>
@@ -550,7 +590,7 @@ export default function WeeklyCashflowView({
 
       {/* 13-week Cashflow Table */}
       <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
-        <div style={{ overflowX: "auto" }}>
+        <div className="weekly-cf-desktop-table" style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
@@ -784,7 +824,343 @@ export default function WeeklyCashflowView({
             </tbody>
           </table>
         </div>
+
+        {/* Mobile portrait zero-scroll 4-column table (<= 640px) */}
+        <div className="weekly-cf-mobile-table">
+          <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11px" }}>
+            <colgroup>
+              <col style={{ width: "28%" }} />
+              <col style={{ width: "24%" }} />
+              <col style={{ width: "24%" }} />
+              <col style={{ width: "24%" }} />
+            </colgroup>
+            <thead>
+              <tr style={{ background: "#0047AB", color: "#ffffff" }}>
+                <th style={{ padding: "8px 6px 8px 8px", textAlign: "left", fontWeight: 700 }}>Week</th>
+                <th style={{ padding: "8px 5px", textAlign: "right", fontWeight: 700 }}>In / out</th>
+                <th style={{ padding: "8px 5px", textAlign: "right", fontWeight: 700 }}>Closing</th>
+                <th style={{ padding: "8px 8px 8px 4px", textAlign: "right", fontWeight: 700 }}>Week low</th>
+              </tr>
+            </thead>
+            <tbody>
+              {weeks.map((w) => {
+                const isOpen = expandedWeekIdx === w.weekIndex;
+                const lowBreach = w.lowestDailyBalance < 0 || (reserveThreshold && w.lowestDailyBalance < reserveThreshold);
+                const combinedOut = round2Simple((Number(w.payrollAndTaxOut) || 0) + (Number(w.suppliersAndOverheadsOut) || 0));
+                const hasDip = (Number(w.lowestDailyBalance) || 0) < (Number(w.closingBalance) || 0) - 1;
+                const hasAdj = Math.abs(Number(w.adjustmentsNet) || 0) >= 1;
+                return (
+                  <React.Fragment key={`m_${w.startYmd}`}>
+                    <tr
+                      onClick={() => setExpandedWeekIdx(isOpen ? null : w.weekIndex)}
+                      style={{
+                        cursor: "pointer",
+                        background: isOpen ? "#f0f7ff" : "#ffffff",
+                        borderBottom: "1px solid #f1f5f9",
+                      }}
+                    >
+                      <td style={{ padding: "8px 4px 8px 8px", verticalAlign: "top" }}>
+                        <div style={{ fontSize: "11px", fontWeight: 700, color: "#0f172a", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          {isOpen ? "▾ " : "▸ "}{formatPulseDateDmy(w.startYmd)}
+                        </div>
+                        <div style={{ fontSize: "10px", color: "#64748b", paddingLeft: "10px", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          to {formatPulseDateDmy(w.endYmd).replace(/-\d{2}$/, "")}
+                          {w.items?.length > 0 ? ` (${w.items.length})` : ""}
+                        </div>
+                      </td>
+                      <td style={{ padding: "8px 5px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
+                        <div style={{ fontSize: "11px", fontWeight: 600, color: w.inflows > 0 ? "#15803d" : "#94a3b8", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          {w.inflows > 0 ? `+${fmt(w.inflows)}` : fmt(0)}
+                        </div>
+                        <div style={{ fontSize: "10.5px", color: combinedOut < 0 ? "#b91c1c" : "#94a3b8", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          {fmt(combinedOut)}
+                        </div>
+                        {hasAdj && (
+                          <div style={{ fontSize: "10px", color: "#475569", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                            Adj {fmtSigned(w.adjustmentsNet)}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: "8px 5px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
+                        <div style={{ fontSize: "11px", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          {fmt(w.closingBalance)}
+                        </div>
+                        <div style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          Op {fmtShort(w.openingBalance)}
+                        </div>
+                      </td>
+                      <td style={{ padding: "8px 8px 8px 4px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
+                        <div style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          {fmt(w.lowestDailyBalance)}
+                        </div>
+                        {hasDip && w.lowestDailyDate && (
+                          <div style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                            {formatPulseDateDmy(w.lowestDailyDate).replace(/-\d{2}$/, "")}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                    {isOpen && (() => {
+                      const breakdown = buildWeeklyRunningBalanceRows(w, { reserveThreshold });
+                      const pillBase = {
+                        display: "inline-block",
+                        marginLeft: "4px",
+                        padding: "0px 5px",
+                        borderRadius: "9999px",
+                        fontSize: "9.5px",
+                        fontWeight: 700,
+                        lineHeight: "1.45",
+                        verticalAlign: "middle",
+                        whiteSpace: "nowrap",
+                      };
+                      const redPill = {
+                        ...pillBase,
+                        background: "#fee2e2",
+                        color: "#b91c1c",
+                        border: "1px solid #fecaca",
+                      };
+                      const amberPill = {
+                        ...pillBase,
+                        background: "#fef3c7",
+                        color: "#b45309",
+                        border: "1px solid #fde68a",
+                      };
+                      return (
+                        <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                          <td colSpan={4} style={{ padding: "8px" }}>
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                                gap: "4px 10px",
+                                padding: "6px 8px",
+                                marginBottom: "8px",
+                                background: "#ffffff",
+                                border: "1px solid #e2e8f0",
+                                borderRadius: "6px",
+                                fontSize: "11px",
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Opening</span>
+                                <strong style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>{fmt(w.openingBalance)}</strong>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Inflows</span>
+                                <strong style={{ color: w.inflows > 0 ? "#15803d" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.inflows)}</strong>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Payroll &amp; tax</span>
+                                <strong style={{ color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.payrollAndTaxOut)}</strong>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Suppliers &amp; overheads</span>
+                                <strong style={{ color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.suppliersAndOverheadsOut)}</strong>
+                              </div>
+                              {hasAdj && (
+                                <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                  <span style={{ color: "#64748b" }}>Adjustments</span>
+                                  <strong style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>{fmtSigned(w.adjustmentsNet)}</strong>
+                                </div>
+                              )}
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Closing</span>
+                                <strong style={{ color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>{fmt(w.closingBalance)}</strong>
+                              </div>
+                            </div>
+
+                            {breakdown.rows.length === 0 ? (
+                              <div style={{ fontSize: "11px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
+                            ) : (
+                              <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "10.5px" }}>
+                                <colgroup>
+                                  <col style={{ width: "52%" }} />
+                                  <col style={{ width: "24%" }} />
+                                  <col style={{ width: "24%" }} />
+                                </colgroup>
+                                <thead>
+                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "10px", fontWeight: 700 }}>
+                                    <th style={{ padding: "4px 4px 5px 6px", textAlign: "left" }}>Transaction</th>
+                                    <th style={{ padding: "4px 4px 5px", textAlign: "right" }}>Amount</th>
+                                    <th style={{ padding: "4px 6px 5px 2px", textAlign: "right" }}>Balance</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  <tr
+                                    style={{
+                                      background: breakdown.openingIsBelowZero ? "#fef2f2" : "#f1f5f9",
+                                      borderBottom: "1px solid #e2e8f0",
+                                    }}
+                                  >
+                                    <td
+                                      style={{
+                                        padding: "5px 4px 5px 5px",
+                                        color: "#334155",
+                                        fontWeight: 600,
+                                        borderLeft: breakdown.openingIsBelowZero ? "3px solid #dc2626" : "3px solid transparent",
+                                      }}
+                                    >
+                                      <div>
+                                        Opening balance
+                                        {breakdown.openingIsBelowZero && <span style={redPill}>Below zero</span>}
+                                      </div>
+                                      <div style={{ fontSize: "9.5px", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.startYmd)}</div>
+                                    </td>
+                                    <td style={{ padding: "5px 4px", textAlign: "right", color: "#94a3b8", verticalAlign: "top" }}>—</td>
+                                    <td
+                                      style={{
+                                        padding: "5px 6px 5px 2px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#b45309" : "#0f172a",
+                                        fontVariantNumeric: "tabular-nums",
+                                        verticalAlign: "top",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmt(breakdown.openingBalance)}
+                                    </td>
+                                  </tr>
+                                  {breakdown.rows.map((it) => {
+                                    let badge = null;
+                                    if (it.pushedBelowZero && it.isWeekLow) {
+                                      badge = <span style={redPill}>Below zero · week low</span>;
+                                    } else if (it.pushedBelowZero) {
+                                      badge = <span style={redPill}>Below zero</span>;
+                                    } else if (it.isWeekLow) {
+                                      badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
+                                    }
+                                    return (
+                                      <tr
+                                        key={`m_${it.id}`}
+                                        style={{
+                                          background: it.isBelowZero ? "#fef2f2" : "transparent",
+                                          borderBottom: it.isDayLast ? "1px solid #e2e8f0" : "1px dashed #e2e8f0",
+                                        }}
+                                      >
+                                        <td
+                                          style={{
+                                            padding: "5px 4px 5px 5px",
+                                            color: "#0f172a",
+                                            overflowWrap: "anywhere",
+                                            wordBreak: "break-word",
+                                            borderLeft: it.isBelowZero ? "3px solid #dc2626" : "3px solid transparent",
+                                          }}
+                                        >
+                                          <div>
+                                            <strong>{it.label}</strong>
+                                            {badge}
+                                          </div>
+                                          <div style={{ fontSize: "9.5px", color: "#64748b", marginTop: "1px" }}>
+                                            {formatPulseDateDmy(it.dateYmd)}
+                                            {it.subLabel ? ` · ${it.subLabel}` : ""}
+                                          </div>
+                                        </td>
+                                        <td
+                                          style={{
+                                            padding: "5px 4px",
+                                            textAlign: "right",
+                                            fontWeight: 700,
+                                            color: it.amount < 0 ? "#b91c1c" : it.amount > 0 ? "#15803d" : "#64748b",
+                                            fontVariantNumeric: "tabular-nums",
+                                            verticalAlign: "top",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {fmtSigned(it.amount)}
+                                        </td>
+                                        <td
+                                          style={{
+                                            padding: "5px 6px 5px 2px",
+                                            textAlign: "right",
+                                            fontWeight: it.isBelowZero || it.isBelowReserve || it.isWeekLow ? 700 : 500,
+                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#b45309" : "#0f172a",
+                                            fontVariantNumeric: "tabular-nums",
+                                            verticalAlign: "top",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {fmt(it.runningBalance)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                  <tr style={{ background: "#f1f5f9", borderTop: "1px solid #cbd5e1" }}>
+                                    <td
+                                      style={{
+                                        padding: "5px 4px 5px 5px",
+                                        color: "#0f172a",
+                                        fontWeight: 700,
+                                        borderLeft: "3px solid transparent",
+                                      }}
+                                    >
+                                      <div>Closing balance</div>
+                                      <div style={{ fontSize: "9.5px", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.endYmd)}</div>
+                                    </td>
+                                    <td
+                                      style={{
+                                        padding: "5px 4px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: (Number(w.netMovement) || 0) < 0 ? "#b91c1c" : (Number(w.netMovement) || 0) > 0 ? "#15803d" : "#64748b",
+                                        fontVariantNumeric: "tabular-nums",
+                                        verticalAlign: "top",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmtSigned(w.netMovement)}
+                                    </td>
+                                    <td
+                                      style={{
+                                        padding: "5px 6px 5px 2px",
+                                        textAlign: "right",
+                                        fontWeight: 700,
+                                        color: w.closingBalance < 0 ? "#dc2626" : "#0047AB",
+                                        fontVariantNumeric: "tabular-nums",
+                                        verticalAlign: "top",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {fmt(w.closingBalance)}
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })()}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      <style jsx>{`
+        .weekly-cf-desktop-table {
+          display: block;
+        }
+        .weekly-cf-mobile-table {
+          display: none;
+          width: 100%;
+          overflow-x: hidden;
+        }
+        @media (max-width: 640px) {
+          .weekly-cf-desktop-table {
+            display: none;
+          }
+          .weekly-cf-mobile-table {
+            display: block;
+          }
+        }
+      `}</style>
     </div>
   );
+}
+
+function round2Simple(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
 }

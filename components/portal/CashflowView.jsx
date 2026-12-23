@@ -266,7 +266,7 @@ export default function CashflowView({
       clientId && typeof getCachedClientData === "function"
         ? getCachedClientData(clientId, weeklyCacheType)?.data
         : null;
-    return cached || null;
+    return cached && cached._schemaV === 2 ? cached : null;
   });
   const [weeklyLoading, setWeeklyLoading] = useState(false);
   const [weeklyError, setWeeklyError] = useState("");
@@ -430,7 +430,8 @@ export default function CashflowView({
       !isManualRefresh && clientId && typeof getCachedClientData === "function"
         ? getCachedClientData(clientId, weeklyCacheType)
         : null;
-    const cachedWeekly = cachedEntry?.data || null;
+    const rawCachedWeekly = cachedEntry?.data || null;
+    const cachedWeekly = rawCachedWeekly && rawCachedWeekly._schemaV === 2 ? rawCachedWeekly : null;
     if (cachedWeekly) {
       setWeeklyData(cachedWeekly);
       setWeeklyError("");
@@ -449,7 +450,7 @@ export default function CashflowView({
             await inFlight;
             if (cancelled) return;
             const fresh = getCachedClientData?.(clientId, weeklyCacheType)?.data;
-            if (fresh) {
+            if (fresh && fresh._schemaV === 2) {
               setWeeklyData(fresh);
               setWeeklyLoading(false);
               return;

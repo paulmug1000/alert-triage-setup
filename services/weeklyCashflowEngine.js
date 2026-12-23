@@ -112,6 +112,67 @@ function msToYmd(ms) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
+function edateYmd(baseYmd, deltaMonths = 0) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(baseYmd || "").trim());
+  if (!m) return String(baseYmd || "");
+  const baseYr = Number(m[1]);
+  const baseMo = Number(m[2]) - 1;
+  const baseDay = Number(m[3]);
+  const totalMo = baseYr * 12 + baseMo + Math.trunc(Number(deltaMonths) || 0);
+  const targetYr = Math.floor(totalMo / 12);
+  const targetMo = ((totalMo % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYr, targetMo + 1, 0)).getUTCDate();
+  const clampedDay = Math.max(1, Math.min(lastDay, baseDay));
+  return `${targetYr}-${String(targetMo + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+function isPrimaryTemplateSlot(item) {
+  if (!item || typeof item !== "object") return false;
+  const ro = item.row_offset;
+  const si = item.slot_index;
+  const roOk = ro === null || ro === undefined || ro === "" || Number(ro) === 0;
+  const siOk = si === null || si === undefined || si === "" || Number(si) === 0;
+  return roOk && siOk;
+}
+
+function resolvePipelineRetainerMonthSpan(job, baseYmd, windowStartYmd) {
+  if (!job || String(job.tab_type || "").toLowerCase() !== "pipeline") {
+    return { minMonthOffset: 0, maxMonthOffset: 0 };
+  }
+  if (String(job.job_type || "").trim().toLowerCase() !== "retainer") {
+    return { minMonthOffset: 0, maxMonthOffset: 0 };
+  }
+  const bm = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(baseYmd || "").trim());
+  if (!bm) return { minMonthOffset: 0, maxMonthOffset: 0 };
+  const baseYr = Number(bm[1]);
+  const baseMo = Number(bm[2]);
+
+  let endYm = "";
+  if (Boolean(job.no_end_date)) {
+    endYm = "2050-12";
+  } else {
+    const endMs = parseYmdUtcMs(job.end_date);
+    if (Number.isFinite(endMs)) {
+      endYm = msToYmd(endMs).slice(0, 7);
+    }
+  }
+  const em = /^(\d{4})-(\d{2})$/.exec(endYm);
+  if (!em) return { minMonthOffset: 0, maxMonthOffset: 0 };
+  const endYr = Number(em[1]);
+  const endMo = Number(em[2]);
+  const maxMonthOffset = Math.max(0, (endYr * 12 + endMo) - (baseYr * 12 + baseMo));
+  if (maxMonthOffset <= 0) return { minMonthOffset: 0, maxMonthOffset: 0 };
+
+  let minMonthOffset = 0;
+  const wm = /^(\d{4})-(\d{2})/.exec(String(windowStartYmd || "").trim());
+  if (wm) {
+    const winYr = Number(wm[1]);
+    const winMo = Number(wm[2]);
+    minMonthOffset = Math.max(0, (winYr * 12 + winMo) - (baseYr * 12 + baseMo) - 14);
+  }
+  return { minMonthOffset, maxMonthOffset };
+}
+
 function formatDayShort(ymd) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
   if (!m) return String(ymd || "");
@@ -380,6 +441,7 @@ export function extractUpcomingUnpaidInvoices({
   for (const j of jobs || []) {
     if (j?.id) jobsById.set(j.id, j);
   }
+  const primaryPipeRetainerInvSeen = new Set();
   const out = [];
   for (const inv of invoices || []) {
     if (!inv || !inv.job_id) continue;
@@ -393,6 +455,17 @@ export function extractUpcomingUnpaidInvoices({
     if (amt <= 0.01) continue;
     const sendMs = parseYmdUtcMs(inv.send_date);
     if (!Number.isFinite(sendMs)) continue;
+    const baseSendYmd = msToYmd(sendMs);
+    const isPipeRetainerPrimary =
+      isPipe &&
+      String(j.job_type || "").trim().toLowerCase() === "retainer" &&
+      isPrimaryTemplateSlot(inv) &&
+      !primaryPipeRetainerInvSeen.has(j.id);
+    if (isPipeRetainerPrimary) primaryPipeRetainerInvSeen.add(j.id);
+    const span = isPipeRetainerPrimary
+      ? resolvePipelineRetainerMonthSpan(j, baseSendYmd, startYmd)
+      : { minMonthOffset: 0, maxMonthOffset: 0 };
+    const isRecurringPipeTemplate = span.maxMonthOffset > 0;
     const acct = inv.accounting_invoice_id && accountingInvoicesById
       ? accountingInvoicesById.get(inv.accounting_invoice_id) || null
       : null;
@@ -405,71 +478,78 @@ export function extractUpcomingUnpaidInvoices({
         invMeta.termsDueDate ||
         acct?.due_date
     );
-    let payMs;
-    let dtp;
-    let resolvedTiming = null;
-    if (hasTimingIntel) {
-      resolvedTiming = resolveInvoicePaymentDates({
-        status: inv.status,
-        isCreditNote: false,
-        sendDateYmd: msToYmd(sendMs),
-        termsDueDateYmd: invMeta.termsDueDate,
-        termsDays: invMeta.termsDaysToPay,
-        acctDueDateYmd: acct?.due_date || "",
-        defaultDaysToPay,
-        expectedPaymentDateMode,
-        customerStat: customerPaymentStats
-          ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
-          : null,
-        overridePaymentDateYmd: invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "",
-        overrideNote: invMeta.overrideNote || acctOv?.overrideNote || "",
-        overrideStatus: invMeta.overrideStatus || acctOv?.overrideStatus || "",
-        todayYmd: startYmd,
-        stalePushDays,
-        rollPastDueToFuture: true,
-        existingDaysToPay: inv.days_to_pay,
-        storedPredictedDateYmd: invMeta.predictedPaymentDate,
-        storedPredictedDaysToPay: invMeta.predictedDaysToPay,
-      });
-      payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
-      dtp = resolvedTiming.effectiveDaysToPay;
-    } else {
-      dtp = Number.isFinite(Number(inv.days_to_pay))
-        ? Math.max(0, Math.round(Number(inv.days_to_pay)))
-        : defaultDaysToPay;
-      payMs = sendMs + dtp * MS_PER_DAY;
-    }
-    if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
     const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
     const unweightedGross = round2(amt * vatMult);
     if (unweightedGross <= 0.01) continue;
     const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
     const isHighProb = !isPipe || frac >= 0.75 - 1e-6;
-    const expectedDateYmd = msToYmd(payMs);
-    out.push({
-      id: `inv_${inv.id}`,
-      customerName: String(j.customer_name || "Customer"),
-      jobName: String(j.job_name || ""),
-      invoiceRef: String(inv.invoice_ref || ""),
-      sendDateYmd: msToYmd(sendMs),
-      expectedDateYmd,
-      periodYm: expectedDateYmd.slice(0, 7),
-      assumedDaysToPay: dtp,
-      termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : dtp,
-      termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
-      predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
-      paymentDateSource: resolvedTiming ? resolvedTiming.paymentDateSource : "terms",
-      hasActiveOverride: Boolean(resolvedTiming?.hasActiveOverride),
-      hasLapsedOverride: Boolean(resolvedTiming?.hasLapsedOverride),
-      unweightedGrossAmount: unweightedGross,
-      weightedGrossAmount: round2(unweightedGross * frac),
-      highProbGrossAmount: isHighProb ? unweightedGross : 0,
-      confirmedGrossAmount: isPipe ? 0 : unweightedGross,
-      isPipeline: isPipe,
-      isHighProb,
-      rawLikelihoodPct: Math.round(frac * 100),
-      isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
-    });
+
+    for (let mOffset = span.minMonthOffset; mOffset <= span.maxMonthOffset; mOffset++) {
+      const occSendYmd = mOffset === 0 ? baseSendYmd : edateYmd(baseSendYmd, mOffset);
+      const occSendMs = parseYmdUtcMs(occSendYmd);
+      if (!Number.isFinite(occSendMs)) continue;
+      if (isRecurringPipeTemplate && occSendMs > endMs) break;
+      let payMs;
+      let dtp;
+      let resolvedTiming = null;
+      if (hasTimingIntel) {
+        resolvedTiming = resolveInvoicePaymentDates({
+          status: inv.status,
+          isCreditNote: false,
+          sendDateYmd: occSendYmd,
+          termsDueDateYmd: mOffset === 0 ? invMeta.termsDueDate : "",
+          termsDays: invMeta.termsDaysToPay,
+          acctDueDateYmd: mOffset === 0 ? (acct?.due_date || "") : "",
+          defaultDaysToPay,
+          expectedPaymentDateMode,
+          customerStat: customerPaymentStats
+            ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
+            : null,
+          overridePaymentDateYmd: mOffset === 0 ? (invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "") : "",
+          overrideNote: mOffset === 0 ? (invMeta.overrideNote || acctOv?.overrideNote || "") : "",
+          overrideStatus: mOffset === 0 ? (invMeta.overrideStatus || acctOv?.overrideStatus || "") : "",
+          todayYmd: startYmd,
+          stalePushDays,
+          rollPastDueToFuture: !isRecurringPipeTemplate,
+          existingDaysToPay: inv.days_to_pay,
+          storedPredictedDateYmd: mOffset === 0 ? invMeta.predictedPaymentDate : "",
+          storedPredictedDaysToPay: invMeta.predictedDaysToPay,
+        });
+        payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
+        dtp = resolvedTiming.effectiveDaysToPay;
+      } else {
+        dtp = Number.isFinite(Number(inv.days_to_pay))
+          ? Math.max(0, Math.round(Number(inv.days_to_pay)))
+          : defaultDaysToPay;
+        payMs = occSendMs + dtp * MS_PER_DAY;
+      }
+      if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
+      const expectedDateYmd = msToYmd(payMs);
+      out.push({
+        id: mOffset === 0 ? `inv_${inv.id}` : `inv_${inv.id}_m${mOffset}`,
+        customerName: String(j.customer_name || "Customer"),
+        jobName: String(j.job_name || ""),
+        invoiceRef: String(inv.invoice_ref || ""),
+        sendDateYmd: occSendYmd,
+        expectedDateYmd,
+        periodYm: expectedDateYmd.slice(0, 7),
+        assumedDaysToPay: dtp,
+        termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : dtp,
+        termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
+        predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
+        paymentDateSource: resolvedTiming ? resolvedTiming.paymentDateSource : "terms",
+        hasActiveOverride: Boolean(resolvedTiming?.hasActiveOverride),
+        hasLapsedOverride: Boolean(resolvedTiming?.hasLapsedOverride),
+        unweightedGrossAmount: unweightedGross,
+        weightedGrossAmount: round2(unweightedGross * frac),
+        highProbGrossAmount: isHighProb ? unweightedGross : 0,
+        confirmedGrossAmount: isPipe ? 0 : unweightedGross,
+        isPipeline: isPipe,
+        isHighProb,
+        rawLikelihoodPct: Math.round(frac * 100),
+        isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
+      });
+    }
   }
   out.sort((a, b) => b.unweightedGrossAmount - a.unweightedGrossAmount);
   return out;
@@ -549,6 +629,8 @@ export function compileWeeklyCashflowModel({
       invoiceRef: String(evt.invoiceRef || ""),
       sendDateYmd: String(evt.sendDateYmd || ""),
       assumedDaysToPay: Number.isFinite(Number(evt.assumedDaysToPay)) ? Number(evt.assumedDaysToPay) : undefined,
+      hasActiveOverride: Boolean(evt.hasActiveOverride),
+      paymentDateSource: String(evt.paymentDateSource || ""),
       rawLikelihoodPct: Number.isFinite(Number(evt.rawLikelihoodPct)) ? Number(evt.rawLikelihoodPct) : undefined,
       isPipeline: Boolean(evt.isPipeline),
       isPlaceholder: Boolean(evt.isPlaceholder),
@@ -563,6 +645,7 @@ export function compileWeeklyCashflowModel({
   }
   const scheduledConfInflowByYm = new Map();
   const scheduledPipeInflowByYm = new Map();
+  const primaryPipeRetainerInvSeen = new Set();
 
   for (const inv of invoices || []) {
     if (!inv || !inv.job_id) continue;
@@ -579,6 +662,17 @@ export function compileWeeklyCashflowModel({
     if (weight <= 0) continue;
     const sendMs = parseYmdUtcMs(inv.send_date);
     if (!Number.isFinite(sendMs)) continue;
+    const baseSendYmd = msToYmd(sendMs);
+    const isPipeRetainerPrimary =
+      isPipe &&
+      String(j.job_type || "").trim().toLowerCase() === "retainer" &&
+      isPrimaryTemplateSlot(inv) &&
+      !primaryPipeRetainerInvSeen.has(j.id);
+    if (isPipeRetainerPrimary) primaryPipeRetainerInvSeen.add(j.id);
+    const span = isPipeRetainerPrimary
+      ? resolvePipelineRetainerMonthSpan(j, baseSendYmd, startYmd)
+      : { minMonthOffset: 0, maxMonthOffset: 0 };
+    const isRecurringPipeTemplate = span.maxMonthOffset > 0;
     const acct = inv.accounting_invoice_id && accountingInvoicesById
       ? accountingInvoicesById.get(inv.accounting_invoice_id) || null
       : null;
@@ -591,76 +685,84 @@ export function compileWeeklyCashflowModel({
         invMeta.termsDueDate ||
         acct?.due_date
     );
-    let payMs;
-    let dtp;
-    let resolvedTiming = null;
-    if (hasTimingIntel) {
-      resolvedTiming = resolveInvoicePaymentDates({
-        status: inv.status,
-        isCreditNote: false,
-        sendDateYmd: msToYmd(sendMs),
-        termsDueDateYmd: invMeta.termsDueDate,
-        termsDays: invMeta.termsDaysToPay,
-        acctDueDateYmd: acct?.due_date || "",
-        defaultDaysToPay,
-        expectedPaymentDateMode,
-        customerStat: customerPaymentStats
-          ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
-          : null,
-        overridePaymentDateYmd: invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "",
-        overrideNote: invMeta.overrideNote || acctOv?.overrideNote || "",
-        overrideStatus: invMeta.overrideStatus || acctOv?.overrideStatus || "",
-        todayYmd: startYmd,
-        stalePushDays,
-        rollPastDueToFuture: true,
-        existingDaysToPay: inv.days_to_pay,
-        storedPredictedDateYmd: invMeta.predictedPaymentDate,
-        storedPredictedDaysToPay: invMeta.predictedDaysToPay,
-      });
-      payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
-      dtp = resolvedTiming.effectiveDaysToPay;
-    } else {
-      dtp = Number.isFinite(Number(inv.days_to_pay)) ? Math.max(0, Math.round(Number(inv.days_to_pay))) : defaultDaysToPay;
-      payMs = sendMs + dtp * MS_PER_DAY;
-    }
-    if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
-    const payYmd = msToYmd(payMs);
-    const payYm = payYmd.slice(0, 7);
     const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
     const gross = round2(amt * vatMult * weight);
     if (gross <= 0.01) continue;
-
-    if (isPipe) {
-      scheduledPipeInflowByYm.set(payYm, (scheduledPipeInflowByYm.get(payYm) || 0) + gross);
-    } else {
-      scheduledConfInflowByYm.set(payYm, (scheduledConfInflowByYm.get(payYm) || 0) + gross);
-    }
-
     const pipeTag = isPipe
       ? isHighProbBasis
         ? ` (${Math.round(frac * 100)}% pipeline · 100% incl.)`
         : ` (${Math.round(weight * 100)}% pipeline)`
       : "";
-    pushEvent(payYmd, "inflow", {
-      id: `inv_${inv.id}`,
-      label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
-      subLabel: `${inv.invoice_ref || "Planned invoice"}${pipeTag}`,
-      amount: gross,
-      category: isPipe ? "pipeline_in" : "confirmed_in",
-      customerName: j.customer_name || "",
-      jobName: j.job_name || "",
-      invoiceRef: inv.invoice_ref || "",
-      sendDateYmd: msToYmd(sendMs),
-      assumedDaysToPay: dtp,
-      hasActiveOverride: Boolean(resolvedTiming?.hasActiveOverride),
-      paymentDateSource: resolvedTiming?.paymentDateSource || "terms",
-      rawLikelihoodPct: Math.round(frac * 100),
-      isPipeline: isPipe,
-      isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
-    });
+
+    for (let mOffset = span.minMonthOffset; mOffset <= span.maxMonthOffset; mOffset++) {
+      const occSendYmd = mOffset === 0 ? baseSendYmd : edateYmd(baseSendYmd, mOffset);
+      const occSendMs = parseYmdUtcMs(occSendYmd);
+      if (!Number.isFinite(occSendMs)) continue;
+      if (isRecurringPipeTemplate && occSendMs > endMs) break;
+      let payMs;
+      let dtp;
+      let resolvedTiming = null;
+      if (hasTimingIntel) {
+        resolvedTiming = resolveInvoicePaymentDates({
+          status: inv.status,
+          isCreditNote: false,
+          sendDateYmd: occSendYmd,
+          termsDueDateYmd: mOffset === 0 ? invMeta.termsDueDate : "",
+          termsDays: invMeta.termsDaysToPay,
+          acctDueDateYmd: mOffset === 0 ? (acct?.due_date || "") : "",
+          defaultDaysToPay,
+          expectedPaymentDateMode,
+          customerStat: customerPaymentStats
+            ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
+            : null,
+          overridePaymentDateYmd: mOffset === 0 ? (invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "") : "",
+          overrideNote: mOffset === 0 ? (invMeta.overrideNote || acctOv?.overrideNote || "") : "",
+          overrideStatus: mOffset === 0 ? (invMeta.overrideStatus || acctOv?.overrideStatus || "") : "",
+          todayYmd: startYmd,
+          stalePushDays,
+          rollPastDueToFuture: !isRecurringPipeTemplate,
+          existingDaysToPay: inv.days_to_pay,
+          storedPredictedDateYmd: mOffset === 0 ? invMeta.predictedPaymentDate : "",
+          storedPredictedDaysToPay: invMeta.predictedDaysToPay,
+        });
+        payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
+        dtp = resolvedTiming.effectiveDaysToPay;
+      } else {
+        dtp = Number.isFinite(Number(inv.days_to_pay)) ? Math.max(0, Math.round(Number(inv.days_to_pay))) : defaultDaysToPay;
+        payMs = occSendMs + dtp * MS_PER_DAY;
+      }
+      if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
+      const payYmd = msToYmd(payMs);
+      const payYm = payYmd.slice(0, 7);
+
+      if (isPipe) {
+        scheduledPipeInflowByYm.set(payYm, (scheduledPipeInflowByYm.get(payYm) || 0) + gross);
+      } else {
+        scheduledConfInflowByYm.set(payYm, (scheduledConfInflowByYm.get(payYm) || 0) + gross);
+      }
+
+      pushEvent(payYmd, "inflow", {
+        id: mOffset === 0 ? `inv_${inv.id}` : `inv_${inv.id}_m${mOffset}`,
+        label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
+        subLabel: `${inv.invoice_ref || "Planned invoice"}${pipeTag}`,
+        amount: gross,
+        category: isPipe ? "pipeline_in" : "confirmed_in",
+        customerName: j.customer_name || "",
+        jobName: j.job_name || "",
+        invoiceRef: inv.invoice_ref || "",
+        sendDateYmd: occSendYmd,
+        assumedDaysToPay: dtp,
+        hasActiveOverride: Boolean(resolvedTiming?.hasActiveOverride),
+        paymentDateSource: resolvedTiming?.paymentDateSource || "terms",
+        rawLikelihoodPct: Math.round(frac * 100),
+        isPipeline: isPipe,
+        isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
+      });
+    }
   }
 
   // 2) Exact-dated direct-cost bills & contractor entries
+  const primaryPipeRetainerExpSeen = new Set();
   for (const exp of jobExpenses || []) {
     if (!exp || !exp.job_id) continue;
     const statusLower = String(exp.status || "").trim().toLowerCase();
@@ -669,13 +771,23 @@ export function compileWeeklyCashflowModel({
     if (amt <= 0.01) continue;
     const j = jobsById.get(exp.job_id);
     const isPipe = j ? String(j.tab_type || "").toLowerCase() === "pipeline" : false;
+    if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
     const expWeight = isPipe ? resolvePipelineJobWeight(j, cleanBasis) : 1;
     if (expWeight <= 0) continue;
     const recMs = parseYmdUtcMs(exp.received_date);
     if (!Number.isFinite(recMs)) continue;
+    const baseRecYmd = msToYmd(recMs);
+    const isPipeRetainerPrimary =
+      isPipe &&
+      String(j.job_type || "").trim().toLowerCase() === "retainer" &&
+      isPrimaryTemplateSlot(exp) &&
+      !primaryPipeRetainerExpSeen.has(j.id);
+    if (isPipeRetainerPrimary) primaryPipeRetainerExpSeen.add(j.id);
+    const span = isPipeRetainerPrimary
+      ? resolvePipelineRetainerMonthSpan(j, baseRecYmd, startYmd)
+      : { minMonthOffset: 0, maxMonthOffset: 0 };
+    const isRecurringPipeTemplate = span.maxMonthOffset > 0;
     const dtp = Number.isFinite(Number(exp.days_to_pay)) ? Math.max(0, Math.round(Number(exp.days_to_pay))) : defaultDaysToPay;
-    const payMs = recMs + dtp * MS_PER_DAY;
-    if (payMs < startMs || payMs > endMs) continue;
     const vatMult = String(exp.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
     const grossOut = -round2(amt * vatMult * expWeight);
     if (Math.abs(grossOut) <= 0.01) continue;
@@ -685,14 +797,23 @@ export function compileWeeklyCashflowModel({
         ? ` (${Math.round(frac * 100)}% pipeline · 100% incl.)`
         : ` (${Math.round(expWeight * 100)}% pipeline)`
       : "";
-    pushEvent(msToYmd(payMs), "supplier_overhead", {
-      id: `jexp_${exp.id}`,
-      label: exp.description || j?.job_name || "Direct cost",
-      subLabel: `${j?.customer_name ? `Direct cost (${j.customer_name})` : "Direct cost"}${pipeSuffix}`,
-      amount: grossOut,
-      category: "direct_cost",
-      isPipeline: isPipe,
-    });
+
+    for (let mOffset = span.minMonthOffset; mOffset <= span.maxMonthOffset; mOffset++) {
+      const occRecYmd = mOffset === 0 ? baseRecYmd : edateYmd(baseRecYmd, mOffset);
+      const occRecMs = parseYmdUtcMs(occRecYmd);
+      if (!Number.isFinite(occRecMs)) continue;
+      if (isRecurringPipeTemplate && occRecMs > endMs) break;
+      const payMs = occRecMs + dtp * MS_PER_DAY;
+      if (payMs < startMs || payMs > endMs) continue;
+      pushEvent(msToYmd(payMs), "supplier_overhead", {
+        id: mOffset === 0 ? `jexp_${exp.id}` : `jexp_${exp.id}_m${mOffset}`,
+        label: exp.description || j?.job_name || "Direct cost",
+        subLabel: `${j?.customer_name ? `Direct cost (${j.customer_name})` : "Direct cost"}${pipeSuffix}`,
+        amount: grossOut,
+        category: "direct_cost",
+        isPipeline: isPipe,
+      });
+    }
   }
 
   const outgById = new Map();
@@ -1157,7 +1278,7 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, revenue, direct_costs, recharged_expenses, vat_applicable, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
+        .select("id, tab_type, job_type, customer_name, job_name, revenue, direct_costs, recharged_expenses, vat_applicable, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
         .eq("client_id", cid)
         .in("tab_type", ["confirmed", "pipeline"])
         .order("id", { ascending: true })
@@ -1165,14 +1286,14 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(async (from, to) => {
       const withTiming = await supabase
         .from("pulse_job_invoices")
-        .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, terms_due_date, terms_days_to_pay, predicted_payment_date, predicted_days_to_pay, override_payment_date, override_note, override_status, payment_date_source")
+        .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, row_offset, slot_index, terms_due_date, terms_days_to_pay, predicted_payment_date, predicted_days_to_pay, override_payment_date, override_note, override_status, payment_date_source")
         .eq("client_id", cid)
         .order("id", { ascending: true })
         .range(from, to);
       if (withTiming?.error && isMissingInvoiceTimingColumnError(withTiming.error)) {
         return await supabase
           .from("pulse_job_invoices")
-          .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes")
+          .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, row_offset, slot_index")
           .eq("client_id", cid)
           .order("id", { ascending: true })
           .range(from, to);
@@ -1182,7 +1303,7 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_job_expenses")
-        .select("id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder")
+        .select("id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder, row_offset, slot_index")
         .eq("client_id", cid)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
@@ -1415,6 +1536,7 @@ export async function buildClientWeeklyCashflow(
   });
 
   return {
+    _schemaV: 2,
     ...modelsByBasis.weighted,
     modelsByBasis,
     upcomingUnpaidInvoices,

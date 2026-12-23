@@ -84,7 +84,7 @@ export default async function handler(req, res) {
       minBypassAgeMs: isSysAdmin ? 0 : 15000,
       l1TtlSecs: 60,
       redisTtlSecs: 86400,
-      isValidPayload: (p) => Boolean(p && typeof p === "object"),
+      isValidPayload: (p) => Boolean(p && typeof p === "object" && p._schemaV === 2),
       fetchFreshFn: async () =>
         buildClientWeeklyCashflow(supabase, {
           clientId: auth.clientId,

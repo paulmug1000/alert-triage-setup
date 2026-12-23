@@ -373,7 +373,12 @@ export async function fetchAllPagedRows(queryFactory, pageSize = 1000) {
   const rows = [];
   const step = Math.max(1, Math.min(1000, Number(pageSize) || 1000));
   for (let from = 0; ; from += step) {
-    const { data, error } = await queryFactory().range(from, from + step - 1);
+    const to = from + step - 1;
+    const built = queryFactory(from, to);
+    const { data, error } =
+      built && typeof built.range === "function"
+        ? await built.range(from, to)
+        : await built;
     if (error) return { data: null, error };
     if (Array.isArray(data) && data.length > 0) rows.push(...data);
     if (!Array.isArray(data) || data.length < step) break;

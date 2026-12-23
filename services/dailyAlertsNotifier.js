@@ -66,7 +66,7 @@ import {
 } from "./systemHealthWatchdog.js";
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
-import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
+import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_, isTransientBridgeNetworkError_ } from "./systemHealthWatchdog.js";
 import {
   readSequenceLocksFromFlags,
   parseSequenceLockTimestampMs,
@@ -1269,7 +1269,7 @@ export function filterActiveConsecutiveSyncFailures_({
   return active;
 }
 
-async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFailures = [], { phase7aReady = false } = {}) {
+export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFailures = [], { phase7aReady = false } = {}) {
   const perClientMetrics = new Map();
   const perClientIssues = new Map();
   const platformIssues = [];
@@ -1360,6 +1360,18 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         .in("key", ["supabase_cron_clock", ALERTS_BURNIN_TELEMETRY_KEY, "daily_log_retention_state"]),
       listClientSnapshots().catch((err) => ({ error: err?.message || "Failed listing snapshots", snapshots: [] })),
     ]);
+
+    for (const [tblName, res] of [
+      ["pulse_discrepancies", discMetaRes],
+      ["sync_schedules", schedRes],
+      ["pulse_execution_logs", execLogsRes],
+      ["tenant_integrations", intRes],
+      ["system_config", cronCfgRes],
+    ]) {
+      if (res?.error) {
+        throw new Error(`${tblName} health query failed: ${res.error.message || res.error}`);
+      }
+    }
 
     const countNotes_ = (r) => {
       const cn = r?.cell_notes && typeof r.cell_notes === "object" ? r.cell_notes : {};
@@ -1570,6 +1582,8 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       });
     }
   } catch (healthErr) {
+    perClientMetrics.clear();
+    perClientIssues.clear();
     platformIssues.push({
       tab: "Health telemetry",
       cell: "collector",
@@ -2949,8 +2963,17 @@ export function evaluateClientParityNotificationTransition_({
   }
 
   const curTabs = extractParityMismatchTabs_(enrichedRow);
+  const samples = Array.isArray(enrichedRow?.sampleMismatches) ? enrichedRow.sampleMismatches : [];
+  const isTransientPlatformOnly =
+    name === "System (platform health)" &&
+    samples.length > 0 &&
+    samples.every(
+      (m) =>
+        (m?.tab === "Health telemetry" || m?.tab === "Verifier suite error") &&
+        isTransientBridgeNetworkError_(m?.supabaseValue)
+    );
   const isImmediate =
-    name === "System (platform health)" ||
+    (name === "System (platform health)" && !isTransientPlatformOnly) ||
     anomalyDiffsCount > 0 ||
     Number(requireConsecutiveRuns) <= 1;
 

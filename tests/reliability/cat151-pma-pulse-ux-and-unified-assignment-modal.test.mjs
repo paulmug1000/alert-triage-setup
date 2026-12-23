@@ -367,7 +367,7 @@ test("Cat151.7: v2.921 polish — Salaries breakdown hides FY bar, bottom paddin
   const portalShellSrc = readRel("components/portal/PortalShell.jsx");
   assert.ok(
     portalShellSrc.includes('padding: "1.5rem 2rem 6.5rem"') &&
-      portalShellSrc.includes("padding: 0.75rem 0.5rem 4.5rem !important;"),
+      portalShellSrc.includes("padding: 0.75rem 0.75rem 4.5rem !important;"),
     "PortalShell must provide generous bottom whitespace on desktop and mobile"
   );
   for (const rel of [

@@ -2837,8 +2837,8 @@ export default function PerformanceFYView({
           }
           .perf-fy-matrix-scope > * {
             --fy-sticky-w: 135px;
-            --fy-month-w: calc((100vw - 34px - 135px) / 3);
-            --fy-total-w: calc((100vw - 34px - 135px) / 3);
+            --fy-month-w: calc((100vw - 26px - 135px) / 3);
+            --fy-total-w: calc((100vw - 26px - 135px) / 3);
           }
           @supports (width: 100cqi) {
             .perf-fy-matrix-scope > * {

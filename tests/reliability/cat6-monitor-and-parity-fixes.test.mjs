@@ -39,6 +39,7 @@ const {
   evaluateClientParityNotificationTransition_,
   filterActiveConsecutiveSyncFailures_,
   selectDateRolledMasterComparisonClients,
+  collectZeroGridHealthAndMetrics_,
 } = await import("../../services/dailyAlertsNotifier.js");
 const {
   computeAndPersistRelationalDiscrepancies,
@@ -1125,9 +1126,23 @@ test("18. isTransientBridgeNetworkError_ debounces transient DNS/network/5xx bri
   assert.equal(isTransientBridgeNetworkError_("connect ETIMEDOUT 142.250.187.202:443"), true);
   assert.equal(isTransientBridgeNetworkError_("Google Sheets API HTTP 503 service unavailable"), true);
   assert.equal(isTransientBridgeNetworkError_("429 rate limit exceeded"), true);
+  assert.equal(
+    isTransientBridgeNetworkError_("<title>supabase.co | 522: Connection timed out</title>"),
+    true
+  );
+  assert.equal(
+    isTransientBridgeNetworkError_(
+      'pulse_retainer_periods read failed: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![end'
+    ),
+    true
+  );
+  assert.equal(isTransientBridgeNetworkError_("Cloudflare HTTP 520"), true);
+  assert.equal(isTransientBridgeNetworkError_("524 A timeout occurred"), true);
 
   assert.equal(isTransientBridgeNetworkError_("Row-shift circuit breaker tripped on Confirmed"), false);
   assert.equal(isTransientBridgeNetworkError_("HTTP 403 Forbidden: permission denied"), false);
+  assert.equal(isTransientBridgeNetworkError_("<!DOCTYPE html><title>403 Forbidden</title>"), false);
+  assert.equal(isTransientBridgeNetworkError_("<!DOCTYPE html><title>401 Unauthorized</title>"), false);
   assert.equal(isTransientBridgeNetworkError_("Invalid range: Outgoings!A1:Z999"), false);
   assert.equal(isTransientBridgeNetworkError_(""), false);
 });
@@ -2804,4 +2819,110 @@ test("computeThreeWayTabMerge preserves cleared JobCosting Col K default formula
   });
   const outCellsC = new Set(resC.outboundCellChanges.map((c) => c.cellA1));
   assert.equal(outCellsC.has("A2") && outCellsC.has("B2") && outCellsC.has("AG2"), true, "New Pulse job pushes out normally");
+});
+
+test("Cloudflare 52x telemetry failures clear perClientMetrics (no zeroed Anomaly guard drops) and debounce transient platform alerts", async () => {
+  const cf522Html =
+    '<!DOCTYPE html>\n<!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->\n<title>supabase.co | 522: Connection timed out</title>';
+  const activeClients = [
+    { id: makeSyntheticUuid(6981), client_name: "APPTEST" },
+    { id: makeSyntheticUuid(6982), client_name: "Rascal Ventures" },
+  ];
+
+  // 1a. Paginated table query failure (e.g. pulse_outgoing_items returns CF 522) clears perClientMetrics and perClientIssues
+  const makeMockSb = ({ failTable, errorMessage }) => ({
+    from(tableName) {
+      const chain = {
+        select() { return chain; },
+        eq() { return chain; },
+        in() { return chain; },
+        order() { return chain; },
+        limit() {
+          if (tableName === failTable) return Promise.resolve({ data: null, error: { message: errorMessage } });
+          return Promise.resolve({ data: [], error: null });
+        },
+        range() { return chain; },
+        then(resolve, reject) {
+          const payload = tableName === failTable
+            ? { data: null, error: { message: errorMessage } }
+            : { data: [], error: null };
+          return Promise.resolve(payload).then(resolve, reject);
+        },
+      };
+      return chain;
+    },
+  });
+
+  const pagedFailRes = await collectZeroGridHealthAndMetrics_(
+    makeMockSb({ failTable: "pulse_outgoing_items", errorMessage: cf522Html }),
+    activeClients,
+    []
+  );
+  assert.equal(pagedFailRes.perClientMetrics.size, 0, "Failed paginated query must clear perClientMetrics instead of returning 0 counts");
+  assert.equal(pagedFailRes.perClientIssues.size, 0, "Failed paginated query must clear perClientIssues");
+  assert.equal(pagedFailRes.platformIssues.length, 1);
+  assert.equal(pagedFailRes.platformIssues[0].tab, "Health telemetry");
+  assert.ok(isTransientBridgeNetworkError_(pagedFailRes.platformIssues[0].supabaseValue));
+
+  // 1b. Direct PostgREST system_config (cronCfgRes) failure throws into catch instead of reporting false "Cron clock: missing"
+  const cronFailRes = await collectZeroGridHealthAndMetrics_(
+    makeMockSb({ failTable: "system_config", errorMessage: cf522Html }),
+    activeClients,
+    []
+  );
+  assert.equal(cronFailRes.perClientMetrics.size, 0, "Failed system_config query must clear perClientMetrics");
+  assert.equal(cronFailRes.platformIssues.length, 1);
+  assert.equal(cronFailRes.platformIssues[0].tab, "Health telemetry");
+  assert.ok(!cronFailRes.platformIssues.some((i) => i.tab === "Cron clock"), "Must not emit false Cron clock missing on CF 522");
+
+  // 2. evaluateClientParityNotificationTransition_ debounces transient CF 522 System (platform health) alerts
+  const transientPlatformRow = {
+    clientName: "System (platform health)",
+    dashboardMismatchCount: 0,
+    cashMismatchCount: 0,
+    relationalMismatchCount: 2,
+    totalMismatchCount: 2,
+    sampleMismatches: [
+      { tab: "Health telemetry", cell: "collector", supabaseValue: `pulse_outgoing_items health query failed: ${cf522Html}` },
+      { tab: "Verifier suite error", cell: "Relational alerts", supabaseValue: "524 A timeout occurred" },
+    ],
+  };
+  const run1 = evaluateClientParityNotificationTransition_({
+    name: "System (platform health)",
+    enrichedRow: transientPlatformRow,
+    fp: "0:0:2|cf522",
+    nowIso: "2026-12-23T02:41:00.000Z",
+    prevNotified: null,
+    prevPending: null,
+  });
+  assert.equal(run1.shouldNotify, false, "Single transient CF 522 platform telemetry blip must debounce on Run 1");
+  assert.equal(run1.nextPending?.count, 1);
+
+  const run2 = evaluateClientParityNotificationTransition_({
+    name: "System (platform health)",
+    enrichedRow: transientPlatformRow,
+    fp: "0:0:2|cf522",
+    nowIso: "2026-12-23T03:41:00.000Z",
+    prevNotified: run1.nextNotified,
+    prevPending: run1.nextPending,
+  });
+  assert.equal(run2.shouldNotify, true, "Persistent platform telemetry failure must notify on Run 2");
+
+  // Non-transient platform health issues (e.g. Cron clock missing, Backup health) still notify immediately on Run 1
+  for (const tab of ["Cron clock", "Backup health", "Alerts parity"]) {
+    const imm = evaluateClientParityNotificationTransition_({
+      name: "System (platform health)",
+      enrichedRow: {
+        clientName: "System (platform health)",
+        dashboardMismatchCount: 0,
+        cashMismatchCount: 0,
+        relationalMismatchCount: 1,
+        totalMismatchCount: 1,
+        sampleMismatches: [{ tab, cell: "check", supabaseValue: "missing" }],
+      },
+      fp: `0:0:1|${tab}`,
+      nowIso: "2026-12-23T02:41:00.000Z",
+    });
+    assert.equal(imm.shouldNotify, true, `Non-transient platform issue "${tab}" must still notify immediately on Run 1`);
+  }
 });

@@ -237,7 +237,7 @@ const NON_CLEAN_EXEC_SUMMARY_RE =
 const TRANSIENT_BRIDGE_NON_TRANSIENT_RE =
   /circuit breaker|row-shift|permission|unauthorized|forbidden|\b40[0134]\b/i;
 const TRANSIENT_BRIDGE_NETWORK_RE =
-  /getaddrinfo|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|network timeout|timed out|fetch failed|rate limit|quota exceeded|\b(?:429|500|502|503|504)\b|backendError|service unavailable/i;
+  /getaddrinfo|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|network timeout|timed out|connection timed out|bad gateway|gateway timeout|cloudflare|fetch failed|rate limit|quota exceeded|\b(?:429|500|502|503|504|520|521|522|523|524|525|526)\b|backendError|service unavailable|<!doctype html|<html\b[^>]*\bie6 oldie\b/i;
 
 /**
  * Returns true when a bridge error string represents a transient network, DNS,

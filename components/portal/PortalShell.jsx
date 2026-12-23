@@ -1867,11 +1867,19 @@ export default function PortalShell({
         }
         @media (max-width: 768px) {
           .portal-header-bar-inner {
-            padding: 0.5rem 0.85rem !important;
+            padding: 0.5rem 0.75rem !important;
             gap: 0.5rem !important;
           }
           .portal-brand-logo {
             height: 40px !important;
+            margin-left: -5.5px !important;
+          }
+          .portal-client-selector-btn:disabled {
+            padding-left: 0 !important;
+            border-left-width: 0 !important;
+          }
+          .portal-mobile-toggle {
+            padding: 4px 0 4px 4px !important;
           }
           .portal-client-title {
             max-width: min(200px, calc(100vw - 150px)) !important;
@@ -1881,7 +1889,7 @@ export default function PortalShell({
             font-size: 0.8rem !important;
           }
           .portal-main-content-wrapper {
-            padding: 0.75rem 0.5rem 4.5rem !important;
+            padding: 0.75rem 0.75rem 4.5rem !important;
           }
         }
         @media (orientation: landscape) and (max-height: 600px) {

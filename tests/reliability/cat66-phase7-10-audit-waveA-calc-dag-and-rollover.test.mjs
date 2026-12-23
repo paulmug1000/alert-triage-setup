@@ -18,11 +18,14 @@ const { computeSalariesRollups, isEmployeeActiveInMonth } = await import("../../
 const { computeBudgetModel, computeNbToFind, computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
 const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
 const { evaluateSemanticFormula } = await import("../../services/semanticFormulaService.js");
-const {
+import {
   expandDirtyDagClosure_,
   runPureRelationalCalculation,
   serializeDomainVectorsForDag_,
-} = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
+  markClientRelationalInputsDirty,
+  recalculateClientPureRelational,
+  _resetLocalRecalcSeqsForTest,
+} from "../../services/calcEngine/pureRelationalCalcEngine.js";
 const {
   resolveSemanticMonthlyColMap_,
   resolveSemanticSalariesColMap_,
@@ -560,5 +563,53 @@ describe("Cat66 — Phase 7–10 Forensic Audit Wave A (Calc Engine, DAG, Semant
     assert.equal(incBud.rows.R21[0], 8000);
     assert.equal(incBud.rows.R24[0], 500);
     assert.equal(incBud.rows.R26[0], 9600);
+  });
+
+  it("markClientRelationalInputsDirty advances strictly past lingering Redis clean_seq when dirty_seq expires, and split_invoice updates raw_scalars['32']", async () => {
+    const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
+    const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
+    const f = buildPureRelationalPhase9TenantFixture({
+      clientId: makeSyntheticUuid(66099),
+      clientName: "Recalc Seq Test Co",
+      clientSheetId: "sb-client-recalc-seq",
+      masterSheetId: "sb-master-recalc-seq",
+      reconSheetId: "sb-recon-recalc-seq",
+    });
+    const h = resetOfflineHarness({
+      supabaseSeed: f.tables,
+      supabaseOptions: { strictSchema: true },
+    });
+
+    // Simulate 24h TTL expiry of dirty_seq while clean_seq=5 remains in Redis
+    _resetLocalRecalcSeqsForTest(f.clientId);
+    await h.redis.del(`pulse:recalc_dirty_seq:${f.clientId}`);
+    await h.redis.set(`pulse:recalc_clean_seq:${f.clientId}`, "5", { EX: 86400 });
+
+    const dirtySeq = await markClientRelationalInputsDirty(f.clientId);
+    assert.equal(dirtySeq, 6, "markClientRelationalInputsDirty must seed from lingering clean_seq=5 and advance to 6");
+    assert.equal(await h.redis.get(`pulse:recalc_dirty_seq:${f.clientId}`), "6");
+
+    const recalcRes = await recalculateClientPureRelational({
+      clientId: f.clientId,
+      clientName: f.clientName,
+      persist: true,
+    });
+    assert.equal(recalcRes.persisted, true, "Recalc must persist rather than aborting as skippedSuperseded");
+    assert.equal(Boolean(recalcRes.skippedSuperseded), false);
+    assert.equal(await h.redis.get(`pulse:recalc_clean_seq:${f.clientId}`), "6");
+
+    // Also verify applyTriageSplitInvoiceDirect uses applyTypedJobFieldWrite_ so raw_scalars['32'] stays synced
+    const rtSrc = readModuleFamilySource(REPO_ROOT, "services/relationalTriageService.js");
+    const splitStart = rtSrc.indexOf("export async function applyTriageSplitInvoiceDirect");
+    assert.ok(splitStart > 0);
+    const splitBody = rtSrc.slice(splitStart);
+    assert.ok(
+      splitBody.includes('applyTypedJobFieldWrite_(draftJob, "revenue", nextRevNum'),
+      "applyTriageSplitInvoiceDirect must update revenue via applyTypedJobFieldWrite_ to keep raw_scalars['32'] in sync"
+    );
+    assert.ok(
+      splitBody.includes('applyTypedJobFieldWrite_(draftJob, "recharged_expenses", newRechNum'),
+      "applyTriageSplitInvoiceDirect must update recharged_expenses via applyTypedJobFieldWrite_"
+    );
   });
 });

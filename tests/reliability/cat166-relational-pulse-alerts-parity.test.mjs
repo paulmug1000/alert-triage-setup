@@ -8,10 +8,13 @@ import {
   OPERATIONAL_ALERT_VIEWS,
   validateAlertTypeManifestCompleteness,
   deriveAlertSubjectAndCondition,
+  resolveCanonicalAlertTypeAndCategory,
+  normalizeCanonicalAlertCategory,
 } from "../../services/relationalAlertsIdentityService.js";
 import {
   reconcileClientPulseAlerts,
   setClientAlertsExecMode,
+  syncAlertMemoryRowsToPulseAlerts,
 } from "../../services/relationalAlertsService.js";
 import {
   ALERTS_BURNIN_TELEMETRY_KEY,
@@ -1555,4 +1558,75 @@ test("Cat166.13: Ignored Draft invoice changing amount/status resurfaces to pend
   const parityAfterFlip = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
   assert.equal(parityAfterFlip.parityReport.results[0].matched, true);
   assert.equal(parityAfterFlip.parityReport.results[0].mismatchCount, 0);
+});
+
+test("Cat166.14: normalizeCanonicalAlertCategory & syncAlertMemoryRowsToPulseAlerts map legacy 'informational' -> 'info'", async () => {
+  assert.equal(normalizeCanonicalAlertCategory("informational"), "info");
+  assert.equal(normalizeCanonicalAlertCategory("INFO"), "info");
+  assert.equal(normalizeCanonicalAlertCategory("actionable"), "discrepancy");
+  assert.equal(normalizeCanonicalAlertCategory("proactive"), "proactive");
+
+  const resolved = resolveCanonicalAlertTypeAndCategory(
+    {
+      clientName: "Eleven",
+      alertType: "crmCopiedConfChecked",
+      category: "informational",
+      timestamp: "2026-12-22T15:50:12.458Z",
+      summary: "Copied Pipeline Project to Confirmed: Divertimenti [869EGF1PV]",
+    },
+    "crmCopiedConfChecked",
+    "informational"
+  );
+  assert.equal(resolved.alertType, "crmCopiedConfChecked");
+  assert.equal(resolved.category, "info");
+
+  resetPulseAlertsSchemaStatusCache();
+  const sb = createInMemorySupabase({
+    clients: [
+      {
+        id: CLIENT_ID,
+        client_name: "Eleven Test",
+        normalized_key: "eleven_test",
+        status: "Active",
+        alerts_exec_mode: "shadow",
+        metadata: {},
+      },
+    ],
+    pulse_alerts: [],
+    alert_memory: [],
+    pma_tasks: [],
+  });
+
+  const mirrorRes = await syncAlertMemoryRowsToPulseAlerts({
+    sb,
+    rows: [
+      {
+        id: "27ef6d26-cc85-4cfe-8e62-8cddcd07396d",
+        fingerprint_hash: "dabf34d3a7a452e2",
+        alert_type: "crmCopiedConfChecked",
+        client_name: "Eleven Test",
+        alert_summary: "Copied Pipeline Project to Confirmed: Divertimenti [869EGF1PV]",
+        status: "task",
+        ignore_reason: "",
+        category: "informational",
+        data_snapshot: JSON.stringify({
+          clientName: "Eleven Test",
+          alertType: "info",
+          summary: "Copied Pipeline Project to Confirmed: Divertimenti [869EGF1PV]",
+          timestamp: "2026-12-22T15:50:12.458Z",
+        }),
+      },
+    ],
+  });
+  assert.equal(mirrorRes.skipped, false);
+  assert.equal(mirrorRes.mirrored, 1);
+
+  const { data: paRows } = await sb
+    .from("pulse_alerts")
+    .select("category, status, alert_type")
+    .eq("client_id", CLIENT_ID);
+  assert.equal(paRows.length, 1);
+  assert.equal(paRows[0].category, "info");
+  assert.equal(paRows[0].status, "snoozed");
+  assert.equal(paRows[0].alert_type, "crmCopiedConfChecked");
 });

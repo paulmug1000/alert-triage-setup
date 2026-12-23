@@ -234,6 +234,14 @@ function parseSnapshotObj_(alert) {
   return alert;
 }
 
+export function normalizeCanonicalAlertCategory(rawCat) {
+  const c = String(rawCat || "").trim().toLowerCase();
+  if (c === "proactive") return "proactive";
+  if (c === "info" || c === "informational") return "info";
+  if (c === "discrepancy" || c === "actionable") return "discrepancy";
+  return "";
+}
+
 export function resolveCanonicalAlertTypeAndCategory(alert, alertTypeOverride = "", categoryOverride = "") {
   const raw = String(
     alertTypeOverride ||
@@ -258,7 +266,11 @@ export function resolveCanonicalAlertTypeAndCategory(alert, alertTypeOverride = 
     ? ALERT_TYPE_MANIFEST[alertType]
     : null;
 
-  let category = categoryOverride || manifest?.category || "";
+  let category =
+    normalizeCanonicalAlertCategory(categoryOverride) ||
+    normalizeCanonicalAlertCategory(manifest?.category) ||
+    normalizeCanonicalAlertCategory(alert?.category) ||
+    "";
   if (!category) {
     if (KNOWN_PROACTIVE_ALERT_TYPES.has(alertType) || alert?.isProactive) category = "proactive";
     else if (INFO_ALERT_TYPE_ORDER.includes(alertType) || alert?.isNoAction) category = "info";

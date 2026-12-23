@@ -32,6 +32,7 @@ import {
   VALID_ALERTS_EXEC_MODES,
   NON_UNIQUE_CRM_EXT_ID_RE,
   deriveAlertSubjectAndCondition,
+  normalizeCanonicalAlertCategory,
 } from "./relationalAlertsIdentityService.js";
 import {
   buildAlertFingerprintLegacy,
@@ -877,7 +878,7 @@ function buildRowFromDerived_(derived, fields = {}) {
   return {
     client_id: derived.clientId,
     client_name: derived.clientName,
-    category: derived.category,
+    category: normalizeCanonicalAlertCategory(derived.category) || "discrepancy",
     alert_type: derived.alertType,
     subject_key: derived.subjectKey,
     condition_hash: derived.conditionHash,

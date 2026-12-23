@@ -3277,7 +3277,9 @@ export async function applyTriageSplitInvoiceDirect({
         }
 
         if (alloc.updateClientName && authInvClient && authInvClient.toLowerCase() !== String(draftJob.customer_name || "").trim().toLowerCase()) {
-          draftJob.customer_name = authInvClient;
+          applyTypedJobFieldWrite_(draftJob, "customer_name", authInvClient, {
+            colIdx0: 0, tabName: "Confirmed", isJobCosting, parentRow1: realParent,
+          });
           totalCellsWritten++;
         }
 
@@ -3310,14 +3312,27 @@ export async function applyTriageSplitInvoiceDirect({
 
         if (alloc.updateJobRecharged && alloc.newJobRecharged !== undefined) {
           const newRechNum = Math.max(0, round2(parseNumericOrDefault_(alloc.newJobRecharged, 0)));
-          draftJob.recharged_expenses = newRechNum;
+          applyTypedJobFieldWrite_(draftJob, "recharged_expenses", newRechNum, {
+            colIdx0: 17, tabName: "Confirmed", isJobCosting, parentRow1: realParent,
+          });
           totalCellsWritten++;
         }
 
         if (alloc.updateJobRevenue && alloc.newJobRevenue !== undefined) {
           const requestedBillable = parseNumericOrDefault_(alloc.newJobRevenue, 0);
           const rechargedExp = parseNumericOrDefault_(draftJob.recharged_expenses, 0);
-          draftJob.revenue = Math.max(0, round2(requestedBillable - rechargedExp));
+          const nextRevNum = Math.max(0, round2(requestedBillable - rechargedExp));
+          applyTypedJobFieldWrite_(draftJob, "revenue", nextRevNum, {
+            colIdx0: 32, tabName: "Confirmed", isJobCosting, parentRow1: realParent,
+          });
+          if (isJobCosting) {
+            draftJob.jc_job_revenue = null;
+            if (draftJob.raw_scalars && typeof draftJob.raw_scalars === "object") {
+              const nextRs = { ...draftJob.raw_scalars };
+              delete nextRs["8"];
+              draftJob.raw_scalars = nextRs;
+            }
+          }
           totalCellsWritten++;
         }
 
@@ -3343,6 +3358,12 @@ export async function applyTriageSplitInvoiceDirect({
           const agForm = String(draftJob.field_formulas?.revenue || draftJob.custom_formulas?.["32"] || "").trim();
           if (hasReal && !agForm.startsWith("=")) {
             draftJob.revenue = round2(realFee);
+            if (draftJob.raw_scalars && typeof draftJob.raw_scalars === "object") {
+              const nextRs = { ...draftJob.raw_scalars };
+              if (draftJob.revenue === 0) delete nextRs["32"];
+              else if (Object.prototype.hasOwnProperty.call(nextRs, "32")) nextRs["32"] = draftJob.revenue;
+              draftJob.raw_scalars = nextRs;
+            }
           }
         }
 

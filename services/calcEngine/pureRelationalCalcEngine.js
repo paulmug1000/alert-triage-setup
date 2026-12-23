@@ -80,10 +80,27 @@ export function mergeDirtyDomains_(a, b) {
   return [...new Set([...a, ...b])];
 }
 
+export function _resetLocalRecalcSeqsForTest(clientId = null) {
+  if (clientId) {
+    const cid = String(clientId).trim();
+    _localDirtySeqByClient.delete(cid);
+    _localCleanSeqByClient.delete(cid);
+    _localDirtyTsByClient.delete(cid);
+    return;
+  }
+  _localDirtySeqByClient.clear();
+  _localCleanSeqByClient.clear();
+  _localDirtyTsByClient.clear();
+}
+
 export async function markClientRelationalInputsDirty(clientId) {
   const cid = String(clientId || "").trim();
   if (!cid) return 0;
-  const nextLocal = (_localDirtySeqByClient.get(cid) || 0) + 1;
+  const prevLocalMax = Math.max(
+    _localDirtySeqByClient.get(cid) || 0,
+    _localCleanSeqByClient.get(cid) || 0
+  );
+  const nextLocal = prevLocalMax + 1;
   _localDirtySeqByClient.set(cid, nextLocal);
   _localDirtyTsByClient.set(cid, Date.now());
   import("../metricSeriesService.js")
@@ -94,13 +111,25 @@ export async function markClientRelationalInputsDirty(clientId) {
       await ensureRedisConnected(200).catch(() => false);
     }
     if (redisClient?.isOpen) {
-      const rSeq = await redisClient.incr(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`);
+      const dirtyKey = `${RECALC_DIRTY_SEQ_PREFIX}${cid}`;
+      const cleanKey = `${RECALC_CLEAN_SEQ_PREFIX}${cid}`;
+      const dirtyTsKey = `${RECALC_DIRTY_TS_PREFIX}${cid}`;
+      const rCleanRaw = await redisClient.get(cleanKey);
+      const baseFloor = Math.max(prevLocalMax, Number(rCleanRaw) || 0);
+      if (baseFloor > 0) {
+        await redisClient.set(dirtyKey, String(baseFloor), { NX: true, EX: 86400 });
+      }
+      let rSeq = Number(await redisClient.incr(dirtyKey)) || 0;
+      if (rSeq <= baseFloor) {
+        rSeq = baseFloor + 1;
+        await redisClient.set(dirtyKey, String(rSeq), { EX: 86400 });
+      }
       await Promise.all([
-        redisClient.expire(`${RECALC_DIRTY_SEQ_PREFIX}${cid}`, 86400),
-        redisClient.set(`${RECALC_DIRTY_TS_PREFIX}${cid}`, String(Date.now()), { EX: 86400 }),
+        redisClient.expire(dirtyKey, 86400),
+        redisClient.set(dirtyTsKey, String(Date.now()), { EX: 86400 }),
       ]).catch(() => {});
-      if (Number.isFinite(Number(rSeq)) && Number(rSeq) > nextLocal) {
-        _localDirtySeqByClient.set(cid, Number(rSeq));
+      if (Number.isFinite(rSeq) && rSeq > nextLocal) {
+        _localDirtySeqByClient.set(cid, rSeq);
       }
     }
   } catch { }
@@ -148,8 +177,8 @@ async function readCurrentRecalcSeqs_(cid) {
 }
 
 async function markClientRelationalInputsClean_(cid, targetSeq) {
-  if (!cid) return;
   const seqNum = Number(targetSeq) || 0;
+  if (!cid || !(seqNum > 0)) return;
   const nextLocal = Math.max(_localCleanSeqByClient.get(cid) || 0, seqNum);
   _localCleanSeqByClient.set(cid, nextLocal);
   try {
@@ -157,10 +186,14 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
       await ensureRedisConnected(250).catch(() => false);
     }
     if (redisClient?.isOpen) {
-      const existing = Number(await redisClient.get(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`)) || 0;
+      const cleanKey = `${RECALC_CLEAN_SEQ_PREFIX}${cid}`;
+      const dirtyKey = `${RECALC_DIRTY_SEQ_PREFIX}${cid}`;
+      const existing = Number(await redisClient.get(cleanKey)) || 0;
       const finalSeq = Math.max(existing, nextLocal);
       if (finalSeq > 0) {
-        await redisClient.set(`${RECALC_CLEAN_SEQ_PREFIX}${cid}`, String(finalSeq), { EX: 86400 });
+        await redisClient.set(cleanKey, String(finalSeq), { EX: 86400 });
+        await redisClient.set(dirtyKey, String(finalSeq), { NX: true, EX: 86400 });
+        await redisClient.expire(dirtyKey, 86400);
         _localCleanSeqByClient.set(cid, finalSeq);
       }
     }

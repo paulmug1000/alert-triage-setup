@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -656,8 +657,8 @@ test("Cat60: handleEomGetBankReconStatus enforces auth, read-only lock, tenant s
 
 test("Cat60: UI and API contracts enforce rate limit, sentence case, and zero spreadsheet jargon", () => {
   const triageSrc = fs.readFileSync(path.join(ROOT, "pages/api/triage.js"), "utf8");
-  const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
-  const reconTabSrc = fs.readFileSync(path.join(ROOT, "components/CashflowReconTab.jsx"), "utf8");
+  const toolsSrc = readModuleFamilySource(ROOT, "components/ToolsView.jsx");
+  const reconTabSrc = readModuleFamilySource(ROOT, "components/CashflowReconTab.jsx");
   const modalSrc = fs.readFileSync(path.join(ROOT, "components/BankReconDetailModal.jsx"), "utf8");
 
   assert.match(triageSrc, /action === "eom_get_bank_recon_status"[\s\S]{0,400}checkRateLimit\("eom-bank-recon-status"/);

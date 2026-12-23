@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,9 +33,7 @@ const CLIENT_REL_ONLY = "44444444-4444-4444-8444-444444444444";
 const DELETED_JOB_ID = "99999999-9999-4999-8999-999999999999";
 const LIVE_INV_ID = "55555555-5555-4555-8555-555555555555";
 
-function readSource(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readSource(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 function makeBaseTables(extra = {}) {
   return {

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -347,7 +348,7 @@ test("Cat61.4: Utilisation tables ([Util10], [Util15], [Util20], etc.) centre-ju
   }
 
   // Verify Google Slides updater forces CENTER on cols >= 1 for [Util*]
-  const engSrc = fs.readFileSync(path.join(ROOT, "services/mgmtRepEngine.js"), "utf8");
+  const engSrc = readModuleFamilySource(ROOT, "services/mgmtRepEngine.js");
   assert.ok(engSrc.includes("const isUtilSlideTable = /^\\[util\\d*\\]$/.test(matchedCodeLower);"));
   assert.ok(engSrc.includes("isUtilSlideTable && c >= 1"));
 });

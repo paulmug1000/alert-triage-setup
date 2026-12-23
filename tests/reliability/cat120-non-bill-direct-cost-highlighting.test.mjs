@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,7 +34,7 @@ const { assembleUnifiedPortalDirectCosts } = await import("../../utils/portalDir
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat120.1: getExpenseSourceTypeInfo classifies bills vs non-bills across Xero and QuickBooks with sentence-case labels", () => {
   // Standard bills

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -760,7 +761,7 @@ test("Cat106.4: CLI --dry-run default, horizon API security gates, and AdminShee
   assert.doesNotMatch(cardSrc, /Change financial year or start month/);
   assert.match(cardSrc, /toSheetDateFormat/);
 
-  const settingsViewSrc = fs.readFileSync(path.join(pkgRoot, "components/ClientSettingsView.jsx"), "utf8");
+  const settingsViewSrc = readModuleFamilySource(pkgRoot, "components/ClientSettingsView.jsx");
   assert.match(settingsViewSrc, /delete nextMain\.pulseStartDate/);
   assert.match(settingsViewSrc, /setting-main-pulseStartDate[\s\S]{0,600}readOnly[\s\S]{0,100}disabled/);
 });

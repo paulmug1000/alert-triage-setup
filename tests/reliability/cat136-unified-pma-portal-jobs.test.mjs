@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -5,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 const { buildPureRelationalPhase9TenantFixture } = await import("./fixtures/format-v2-snapshots.mjs");
 const { resolveSupabaseSheetContext, invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
@@ -179,7 +180,7 @@ test("Cat136.3: Pure role-based gating across Pulse & PMA + unified PMA containe
   );
   assert.ok(jobsViewSrc.includes("EditClientSelector"), "JobsView must render EditClientSelector when no client is selected");
 
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(
     portalJobsSrc.includes("const isSysAdmin = Boolean(") &&
       portalJobsSrc.includes("const canManageAdvanced = Boolean("),
@@ -286,7 +287,7 @@ test("Cat136.5: Shared PMA views hide 4 KPI cards and PortalJobsView places Sync
     `ViewsScreen.jsx must pass showKpis={false} to all 5 embedded Pulse views (got ${viewsKpiFalseCount})`
   );
 
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   const filterStart = portalJobsSrc.indexOf('className="portal-filter-container"');
   const tableStart = portalJobsSrc.indexOf("{/* Main Jobs Table (Fitting desktop width) */}");
   assert.ok(filterStart !== -1 && tableStart > filterStart, "PortalJobsView must render filter container before main table");
@@ -305,7 +306,7 @@ test("Cat136.5: Shared PMA views hide 4 KPI cards and PortalJobsView places Sync
 });
 
 test("Cat136.6: Mobile search-bar full-width input rule excludes checkboxes so checkbox pills stay compact", () => {
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(
     portalJobsSrc.includes('.portal-jobs-search-bar :global(input:not([type="checkbox"]))') &&
       !portalJobsSrc.includes(".portal-jobs-search-bar input {"),

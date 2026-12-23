@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -319,7 +320,7 @@ test("Cat187.4: Security isolation, UI labels, guided 5-step components, and in-
   assert.ok(adminApiSrc.includes("System administrator access is required."));
 
   // ToolsView label & RevenueCheckTab guided 5-step + 5 modals
-  const toolsSrc = fs.readFileSync(path.join(APP_ROOT, "components/ToolsView.jsx"), "utf8");
+  const toolsSrc = readModuleFamilySource(APP_ROOT, "components/ToolsView.jsx");
   assert.ok(toolsSrc.includes('["revenue_check", "Cross check"]'));
 
   const tabSrc = fs.readFileSync(path.join(APP_ROOT, "components/RevenueCheckTab.jsx"), "utf8");

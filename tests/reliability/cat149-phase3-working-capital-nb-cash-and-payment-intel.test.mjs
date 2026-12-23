@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -479,6 +480,6 @@ test("Cat149.5: Phase 3 UI/API static compliance (zero emojis, security guards, 
     assert.equal(routeSrc.includes(guard), true, `customer-payment-stats API must call ${guard}`);
   }
 
-  const alertSrc = fs.readFileSync(path.join(REPO_ROOT, "components/AlertSelectionView.jsx"), "utf8");
+  const alertSrc = readModuleFamilySource(REPO_ROOT, "components/AlertSelectionView.jsx");
   assert.equal(alertSrc.includes("/pma?nav=taxes"), true, "PMA taxes alert link must use canonical /pma prefix");
 });

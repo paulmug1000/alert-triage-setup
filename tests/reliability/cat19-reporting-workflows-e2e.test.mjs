@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import {
   resetOfflineHarness,
   createMockReqRes,
@@ -682,8 +683,7 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   assert.equal(finalGetRes.body.leftRows.filter((r) => r.checked).length, 0, "All checkboxes stay unchecked after reload");
 
   // 6. Verify ReportingTab.jsx Overhead Expenses modal has single vertical scroller, tall height, and tall Non-delivery section
-  const reportingTabPath = path.join(process.cwd(), "components", "ReportingTab.jsx");
-  const reportingTabSrc = fs.readFileSync(reportingTabPath, "utf8");
+  const reportingTabSrc = readModuleFamilySource(process.cwd(), "components/ReportingTab.jsx");
   const ovhModalStart = reportingTabSrc.indexOf("OVERHEAD EXPENSES MODAL");
   const ovhModalEnd = reportingTabSrc.indexOf("NARRATIVE WORKBENCH MODAL");
   assert.ok(ovhModalStart > 0 && ovhModalEnd > ovhModalStart, "Located Overhead Expenses modal block");

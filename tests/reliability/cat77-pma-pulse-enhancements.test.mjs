@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -297,7 +298,7 @@ test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_r
   assert.match(budgetModalSrc, /\buseModalEscape\s*\(/);
 
   // BudgetView removes Cost/mth column, formats Del % as %, and narrows Name column by 10%
-  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budgetViewSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.equal(budgetViewSrc.includes("<span>Cost/mth</span>"), false);
   assert.ok(
     budgetViewSrc.includes("colSpan={isAdmin ? (isSalaryParityFy ? 22 : 20) : (isSalaryParityFy ? 20 : 18)}")
@@ -334,7 +335,7 @@ test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in man
   assert.ok(parseFloat(SYSTEM_VERSION) >= 2.688, `Expected SYSTEM_VERSION >= 2.688, got ${SYSTEM_VERSION}`);
 
   // Verify ToolsView no longer hides .eom-subview-tabs behind {!managedClient && (
-  const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
+  const toolsSrc = readModuleFamilySource(ROOT, "components/ToolsView.jsx");
   assert.ok(toolsSrc.includes('className="eom-subview-tabs"'));
   assert.equal(toolsSrc.includes("{!managedClient && (\n            <div className=\"eom-subview-tabs\""), false);
 
@@ -349,7 +350,7 @@ test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardeni
   assert.ok(appSrc.includes("/iPhone|iPod/i.test"));
   assert.equal(/font-size:\s*16px\s*!important/i.test(appSrc), false);
 
-  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
+  const portalJobsSrc = readModuleFamilySource(ROOT, "components/portal/PortalJobsView.jsx");
   assert.ok(portalJobsSrc.includes("minmax(0, 1fr)"));
 
   const helpersSrc = fs.readFileSync(path.join(ROOT, "components/jobsViewHelpers.jsx"), "utf8");
@@ -358,7 +359,7 @@ test("Nuanced iPhone auto-zoom guard and PMA Jobs date/likelihood layout hardeni
 });
 
 test("Budget month-header Copy from expenses option and single-month targetMonthIndices safety", async () => {
-  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budgetViewSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budgetViewSrc.includes("Copy from expenses ({expColMenu.label})"));
   assert.ok(budgetViewSrc.includes("targetMonthIdx={pullCurrentExpensesTarget?.monthIdx ?? null}"));
 
@@ -381,7 +382,7 @@ test("Budget month-header Copy from expenses option and single-month targetMonth
     /targetMonthIndices must contain valid month indices between 0 and 11/i
   );
 
-  const svcSrc = fs.readFileSync(path.join(ROOT, "services/budgetPmaService.js"), "utf8");
+  const svcSrc = readModuleFamilySource(ROOT, "services/budgetPmaService.js");
   assert.ok(svcSrc.includes("const isPartialMonthCopy = activeMonthIndices.length < 12;"));
   assert.ok(svcSrc.includes("const allowRowRemoval = Boolean(removeUnusedUnlistedCategories && !isPartialMonthCopy);"));
 });
@@ -533,7 +534,7 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   assert.ok(modalSrc.includes("sanitizeSpreadsheetTerms"));
   assert.match(modalSrc, /\buseModalEscape\s*\(/);
 
-  const viewSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const viewSrc = readModuleFamilySource(ROOT, "components/portal/PortalOutgoingsView.jsx");
   const extSrc = fs.readFileSync(path.join(ROOT, "components/expenses/ExpensesRoleExtensions.jsx"), "utf8");
   assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));
   assert.ok(extSrc.includes("Import spreadsheet"));
@@ -678,7 +679,7 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
     assert.ok(src.includes("scrollGridCellIntoView"), `Expected scrollGridCellIntoView in ${rel}`);
   }
 
-  const portalOutSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const portalOutSrc = readModuleFamilySource(ROOT, "components/portal/PortalOutgoingsView.jsx");
   const commitPortalOutBlock = portalOutSrc.slice(
     portalOutSrc.indexOf("const commitInlineCellEdit ="),
     portalOutSrc.indexOf("const commitInlineCellEdit =") + 2400
@@ -702,7 +703,7 @@ test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA g
   assert.ok(portalSalSrc.includes('<PortalOutgoingsView'));
   assert.ok(portalSalSrc.includes('category="dividends"'));
 
-  const budSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budSrc.includes("editableOpts?.selectAllOnFocus !== false"));
 
   const sheetEdSrc = fs.readFileSync(path.join(ROOT, "components/EditableSheetEditor.jsx"), "utf8");

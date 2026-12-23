@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,9 +10,7 @@ resetOfflineHarness();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const { buildSafeAttachmentHeaders_ } = await import("../../services/expenseDetailsService.js");
 const { applyAlertRemovalToTriageData } = await import("../../services/alertState.js");

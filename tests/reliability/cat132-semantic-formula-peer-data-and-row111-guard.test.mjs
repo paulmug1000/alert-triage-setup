@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -399,7 +400,7 @@ test("Cat132.4: PMA alert views recognize proactiveChecks conflictType 'intra_ru
     "components/AlertSelectionView.jsx",
     "components/NonAdminAlertListView.jsx",
   ]) {
-    const src = fs.readFileSync(path.join(appRoot, relPath), "utf8");
+    const src = readModuleFamilySource(appRoot, relPath);
     assert.ok(
       src.includes('md.conflictType === "intra_run"'),
       `${relPath} must check md.conflictType === "intra_run" before rendering Within-run oscillation`

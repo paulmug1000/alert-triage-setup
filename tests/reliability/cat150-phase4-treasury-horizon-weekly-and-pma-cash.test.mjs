@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 /**
  * Reliability Suite: Cat 150 — Phase 4 Strategic Treasury, Horizon Switcher,
  * 13-Week Rolling Cashflow Engine, What-if Sandbox & PMA Cash Selector Fix.
@@ -43,9 +44,7 @@ const {
   applyWhatIfSandboxToWeekly,
 } = await import("../../utils/cashWhatIfSandboxHelper.js");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 function makeSampleMonthlyCashData() {
   const allMonthKeys = [];

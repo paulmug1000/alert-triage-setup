@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,9 +9,7 @@ import { makeSyntheticUuid, makeClientRowRecord } from "./fixtures/format-v2-sna
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const {
   sanitizeFyVisibilityMap,

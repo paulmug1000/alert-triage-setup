@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -6,7 +7,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "..");
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 const {
   detectRetainerCadence,
@@ -131,7 +132,7 @@ test("Cat149.4: Variable retainer display rate helper resolves current-month ove
 });
 
 test("Cat149.5: PortalJobsView enforces Stage 7B forbidden-token ban and exposes unified retainer controls", () => {
-  const src = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const src = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.equal(
     /\b(parentRowNum|sheetRow|rowIndex|colLetter|colIndex|clientSheetId|masterSheetId|reconSheetId)\b/.test(src),
     false,

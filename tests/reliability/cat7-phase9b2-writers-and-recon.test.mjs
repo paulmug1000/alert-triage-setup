@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -92,7 +93,7 @@ test("Stage 9B-2a: getLiveClientTabGrid_ returns empty wrapper for missing conte
 test("Stage 9B-2a: relational writers eliminate unconditional virtual grid writes and { handled: false } fallbacks", () => {
   const wsSrc = [
     fs.readFileSync(path.join(process.cwd(), "services/relationalWorkspaceCashService.js"), "utf8"),
-    fs.readFileSync(path.join(process.cwd(), "services/relationalWorkspaceInputsService.js"), "utf8"),
+    readModuleFamilySource(process.cwd(), "services/relationalWorkspaceInputsService.js"),
   ].join("\n");
   const viewsSrc = fs.readFileSync(
     path.join(process.cwd(), "services/relationalViewsService.js"),
@@ -309,10 +310,7 @@ test("Rollout Regression #4: tenantKeyInfoService defaults blank D12/D13 day rat
 });
 
 test("Rollout Regression #5: pureRelationalCalcEngine populates HS..HZ and rollup breakdown rawRow indices", () => {
-  const engineSrc = fs.readFileSync(
-    path.join(process.cwd(), "services/calcEngine/pureRelationalCalcEngine.js"),
-    "utf8"
-  );
+  const engineSrc = readModuleFamilySource(process.cwd(), "services/calcEngine/pureRelationalCalcEngine.js");
   for (const idx of [34, 35, 37, 39, 40, 42, 43, 45, 226, 227, 228, 229, 230, 231, 232, 233]) {
     assert.match(engineSrc, new RegExp(`rawRow\\[${idx}\\]\\s*=`));
   }

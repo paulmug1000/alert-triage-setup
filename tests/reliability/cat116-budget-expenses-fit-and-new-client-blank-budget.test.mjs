@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,9 +9,7 @@ import { makeSyntheticUuid } from "./fixtures/format-v2-snapshots.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const { seedNewClientTemplatesToSupabase } = await import("../../services/masterEngineAdminService.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
@@ -60,7 +59,7 @@ function extractExpBlockVars(cssText, blockRegex) {
 // 1. PMA BUDGET "OTHER EXPENSES" TABLE DESKTOP WIDTH FIT
 // ─────────────────────────────────────────────────────────────────────────────
 test("Cat116-1: PMA BudgetView 'Other expenses' table fits within desktop screen widths without horizontal scroll", () => {
-  const budgetViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budgetViewSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
 
   assert.ok(budgetViewSrc.includes('className="budget-expenses-table"'), "Other expenses table must carry .budget-expenses-table class");
   assert.ok(budgetViewSrc.includes('tableLayout: "fixed"'), "Other expenses table must use fixed table layout");

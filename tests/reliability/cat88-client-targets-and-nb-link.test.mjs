@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -373,7 +374,7 @@ test("Cat88.4: runPureRelationalCalculation updates Dashboard R88, R90, and quar
 
 test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", () => {
   const root = path.resolve(process.cwd());
-  const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+  const read = (rel) => readModuleFamilySource(root, rel);
 
   const budgetApi = read("pages/api/pma/budget.js");
   assert.match(budgetApi, /action === "save_targets"/);
@@ -388,7 +389,7 @@ test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", (
   const nbView = read("components/portal/PortalNBToFindView.jsx");
   assert.match(nbView, /\.\.\.\(newBudget !== undefined \? \{ useBudgetForIncomeTargets: newBudget \} : \{\}\)/);
 
-  const budgetView = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budgetView = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   const startIdx = budgetView.indexOf('data-testid="budget-targets-section"');
   const endIdx = budgetView.indexOf("<style jsx>", startIdx);
   assert.ok(startIdx > 0 && endIdx > startIdx, "Targets section should exist before Spread modal");

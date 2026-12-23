@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -581,7 +582,7 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
   );
 
   // 7. ClientSettingsView marks pulse section adminOnly and renders toggle inside pulse section
-  const clientSettingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  const clientSettingsViewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
   assert.match(clientSettingsViewSrc, /\{\s*id:\s*"pulse",\s*label:\s*"Pulse portal",[^}]*adminOnly:\s*true\s*\}/);
   assert.match(clientSettingsViewSrc, /effectiveIsAdmin\s*&&\s*activeSection\s*===\s*"pulse"/);
   assert.match(clientSettingsViewSrc, /setting-pulse-showLeadSourceAnalysis/);

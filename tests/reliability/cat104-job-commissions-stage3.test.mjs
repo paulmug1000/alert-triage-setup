@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -553,7 +554,7 @@ test("Cat104.4: Payroll & EoM commission prompt loaders aggregate current + carr
 
 test("Cat104.5: Stage 3 files satisfy Rule 11/13/15 UI & contract guards", () => {
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}]/u;
-  const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
+  const toolsSrc = readModuleFamilySource(ROOT, "components/ToolsView.jsx");
   const idx = toolsSrc.indexOf("Employee commissions payable this month");
   assert.ok(idx > 0, "ToolsView.jsx must render payroll commissions prompt");
   const commSlice = toolsSrc.slice(idx - 800, idx + 4500);

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,9 +13,7 @@ const { isSysAdminUser } = await import("../../services/sheetTokenService.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 function makeMockRes() {
   const headers = {};
@@ -180,7 +179,7 @@ test("FE-W-M1..M6 & FE-W-L1..L3: Wave 4 PMA Core Views & Hooks contracts hold", 
   const pmaJobHost = readRel("components/jobs/PmaJobModalHost.jsx");
   assert.match(pmaJobHost, /isReadOnly=\{isReadOnly\}/);
 
-  assert.match((fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8")), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
+  assert.match((readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8")), /invalidateCachedClientData\(targetKey,\s*"budget"\)/);
   assert.match(readRel("components/OutgoingsView.jsx"), /invalidateCachedClientData\?\.\(activeCid,\s*\["portal_key_data",\s*"portal_direct_costs"\]\)/);
   assert.match(readRel("components/CashEditView.jsx"), /invalidateCachedClientData\(targetCleanId,\s*"cash"\)/);
   assert.doesNotMatch(readRel("components/CashEditView.jsx"), /£0/);

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -241,7 +242,7 @@ test("Cat165.7: static contracts verify rollback UX, unmarkProactiveAlertDismiss
   assert.match(hookSrc, /const unmarkProactiveAlertDismissed = useCallback\(/);
   assert.match(hookSrc, /unmarkProactiveAlertDismissed,/);
 
-  const viewSrc = fs.readFileSync(path.join(ROOT, "components/AlertSelectionView.jsx"), "utf8");
+  const viewSrc = readModuleFamilySource(ROOT, "components/AlertSelectionView.jsx");
   assert.match(viewSrc, /unmarkProactiveAlertDismissed/);
   assert.match(viewSrc, /if \(!res\.ok \|\| !data\?\.success\)/);
   assert.match(viewSrc, /toast\.error\(displayMsg\)/);
@@ -271,7 +272,7 @@ test("Cat165.7: static contracts verify rollback UX, unmarkProactiveAlertDismiss
   assert.equal((nonAdminSrc.match(/Previously acknowledged/g) || []).length, 1, "NonAdminAlertListView should render banner only on proactive cards");
   assert.equal((viewSrc.match(/Previously acknowledged/g) || []).length, 1, "AlertSelectionView should render banner only on proactive cards");
 
-  const sweepSrc = fs.readFileSync(path.join(ROOT, "services/triageSweepService.js"), "utf8");
+  const sweepSrc = readModuleFamilySource(ROOT, "services/triageSweepService.js");
   assert.match(sweepSrc, /if \(oldSnap\.previousAckInfo && !snapshotToSave\.previousAckInfo\)/);
   assert.match(sweepSrc, /"previousAckInfo"\]/);
 });

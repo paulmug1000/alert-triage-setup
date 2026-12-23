@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
@@ -348,10 +349,7 @@ test("Cat140.5: API, Cron, Navigation, Security, Stage 7C, Test Tagging, and Ver
 
   assert.match(viewSrc, /Failed:/);
 
-  const bridgeSvcSrc = fs.readFileSync(
-    path.join(rootDir, "services/clientSheetBridgeService.js"),
-    "utf8"
-  );
+  const bridgeSvcSrc = readModuleFamilySource(rootDir, "services/clientSheetBridgeService.js");
   assert.match(bridgeSvcSrc, /CASH_IMPACTING_RECALC_TABS[\s\S]*"NBtoFind"/);
   assert.match(bridgeSvcSrc, /touchedNbToFind/);
 

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +31,7 @@ const { resolveContractorDisplayMeta } = await import("../../utils/portalDirectC
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat179.1: resolveContractorDisplayMeta normalizes delivery % values and fallbacks", () => {
   assert.deepEqual(resolveContractorDisplayMeta({ deliveryPct: "100%", vat: "Yes" }), {

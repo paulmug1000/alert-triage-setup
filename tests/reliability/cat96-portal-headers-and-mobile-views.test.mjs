@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +13,7 @@ import { computePortalCashflowKpis } from "../../utils/portalKeyDataKpis.js";
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 const TWO_ROW_HEADER_VIEWS = [
   "components/portal/PerformanceFYView.jsx",
@@ -381,11 +382,15 @@ test("Cat96.9: Top Pulse KPI grids (.portal-kpi-grid and .cashflow-kpi-strip) ar
   // Confirm no unexpected component or page uses portal-kpi-grid or cashflow-kpi-strip
   const allowedPortalGridSet = new Set([
     ...expectedCounts.map(([rel]) => rel),
+    "components/portal/outgoings/OutgoingsSurfaceAndModals.jsx",
+    "components/portal/jobs/PortalJobsSurfaceSection.jsx",
+    "components/taxes/VATViewSurfaceSection.jsx",
     "components/Skeleton.jsx",
     "pages/_app.jsx",
   ]);
   const allowedCashflowStripSet = new Set([
     "components/portal/CashflowView.jsx",
+    "components/portal/cashflow/CashflowSurfaceSection.jsx",
     "components/Skeleton.jsx",
     "pages/_app.jsx",
   ]);

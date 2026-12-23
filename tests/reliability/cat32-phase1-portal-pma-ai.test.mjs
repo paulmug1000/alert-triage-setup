@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -152,7 +153,7 @@ test("Cat32 (Portal UI feedback): MonthView non-wrapping arrows, centered Revenu
   assert.ok(!shellSrc.includes("portal-freshness-pill"), "Timestamp pill should be removed from PortalShell");
   assert.ok(!shellSrc.includes("Updated just now"), "Freshness label should be removed from PortalShell");
 
-  const cashSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const cashSrc = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
   assert.ok(!cashSrc.includes("Current closing"), "Current closing should be renamed to Latest closing");
   assert.match(cashSrc, /hasActualClosingForLatest \? "Latest closing" : "Latest closing \(forecast\)"/);
 });

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import {
   resetOfflineHarness,
   createMockReqRes,
@@ -25,7 +26,7 @@ const saveTableDataHandler = (await import("../../pages/api/portal/save-table-da
 const updateExpenseCategoryHandler = (await import("../../pages/api/portal/update-expense-category.js")).default;
 const portalSalariesHandler = (await import("../../pages/api/portal/salaries.js")).default;
 
-const readRel = (relPath) => fs.readFileSync(path.join(ROOT, relPath), "utf8");
+const readRel = (relPath) => readModuleFamilySource(ROOT, relPath);
 
 function makeBatch1Fixture() {
   const f = buildPureRelationalPhase9TenantFixture();

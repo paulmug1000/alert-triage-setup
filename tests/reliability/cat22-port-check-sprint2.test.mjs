@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -323,7 +324,7 @@ test("Cat22.6 (A1-H6): computeYear0 blanks R20 in No GP mode and computes Col T 
 });
 
 test("Cat22.7 (A1-H7): loadDomainContextData_ selects sheet_child_row_count & maps pinned child rows into confirmedJobsByRow", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalComparisonEngine.js"), "utf8");
+  const src = readModuleFamilySource(path.resolve(SERVICES_DIR, ".."), "services/relationalComparisonEngine.js");
   const idx = src.indexOf("async function loadDomainContextData_");
   assert.ok(idx > 0);
   const nextFnOffset = src.slice(idx + 1).search(/\n(?:export\s+)?(?:async\s+)?function\s+/);

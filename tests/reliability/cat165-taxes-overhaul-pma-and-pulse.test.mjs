@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -31,7 +32,7 @@ const ROOT = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
 
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 function makeSampleTaxesPayload(isTransfersMode = false) {
   return {

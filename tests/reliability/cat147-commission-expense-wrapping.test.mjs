@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +9,7 @@ import { createInMemorySupabase } from "./helpers/in-memory-supabase.mjs";
 resetOfflineHarness();
 
 const ROOT = process.cwd();
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 const {
   buildDeepDiveData,

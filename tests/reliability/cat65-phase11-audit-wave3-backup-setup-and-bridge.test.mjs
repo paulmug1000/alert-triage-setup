@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -37,7 +38,7 @@ describe("Cat65 — Phase 11 Forensic Audit Wave 3 (Backup, Setup, Tools & Sheet
   });
 
   it("W3.2: VAT skeleton seeding, connector config arg order, setup bindings & unpinned employee identity", () => {
-    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, "services/calcEngine/pureRelationalCalcEngine.js"), "utf8");
+    const engineSrc = readModuleFamilySource(REPO_ROOT, "services/calcEngine/pureRelationalCalcEngine.js");
     assert.ok(engineSrc.includes("const skeletonVatRows = buildCanonicalVatSkeletonRows("));
 
     const taxSrc = fs.readFileSync(path.join(REPO_ROOT, "services/taxSetupService.js"), "utf8");
@@ -48,7 +49,7 @@ describe("Cat65 — Phase 11 Forensic Audit Wave 3 (Backup, Setup, Tools & Sheet
     assert.ok(adminSrc.includes("patchTenantConnectorConfig(ctx, { script_properties: spMap }, { supabase })"));
 
     const useToolsSrc = fs.readFileSync(path.join(REPO_ROOT, "hooks/useTools.js"), "utf8");
-    const toolsViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/ToolsView.jsx"), "utf8");
+    const toolsViewSrc = readModuleFamilySource(REPO_ROOT, "components/ToolsView.jsx");
     const nonAdminAlertsSrc = fs.readFileSync(path.join(REPO_ROOT, "components/NonAdminAlertListView.jsx"), "utf8");
     const importToolsSrc = fs.readFileSync(path.join(REPO_ROOT, "services/importTools.js"), "utf8");
     assert.ok(useToolsSrc.includes("e?.employeeUuid || e?.sheetRow"));
@@ -201,7 +202,7 @@ describe("Cat65 — Phase 11 Forensic Audit Wave 3 (Backup, Setup, Tools & Sheet
     assert.ok(triageSrc.includes("delete copy.cellRef;"));
     assert.ok(triageSrc.includes('"get_refresh_status"'));
 
-    const wbSrc = fs.readFileSync(path.join(REPO_ROOT, "components/CashflowWorkbenchView.jsx"), "utf8");
+    const wbSrc = readModuleFamilySource(REPO_ROOT, "components/CashflowWorkbenchView.jsx");
     assert.ok(wbSrc.includes("salariesRowObj?.targetAdjustmentRowKey"));
 
     assert.ok(parseFloat(SYSTEM_VERSION) >= 2.637, `Expected SYSTEM_VERSION >= 2.637, got ${SYSTEM_VERSION}`);

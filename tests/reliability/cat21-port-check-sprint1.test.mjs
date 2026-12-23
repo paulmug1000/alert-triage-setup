@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -354,7 +355,7 @@ test("Cat21.5 (A3-C1): createTriageJobDirect propagates createFixedRetainerJobDi
 });
 
 test("Cat21.6 (A3-C2): writeOutgoingsExpenseDirect unconditionally commits Outgoings/OutgNotes projection regardless of cosNoteChanged", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceInputsService.js"), "utf8");
+  const src = readModuleFamilySource(path.resolve(SERVICES_DIR, ".."), "services/relationalWorkspaceInputsService.js");
   const startIdx = src.indexOf("export async function writeOutgoingsExpenseDirect(");
   const endIdx = src.indexOf("export async function updatePartPaidDateDirect(", startIdx);
   assert.ok(startIdx > 0 && endIdx > startIdx);

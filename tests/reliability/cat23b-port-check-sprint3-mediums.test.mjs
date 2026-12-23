@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -776,7 +777,7 @@ test("Cat23B.15 (A2-M9): Job blocked metadata, useJobCostingCols flag, and force
   assert.equal(typeof handleUpdateJobFields, "function");
   assert.equal(typeof handleCreateRetainerJob, "function");
 
-  const relRetSrc = fs.readFileSync(path.join(SERVICES_DIR, "relationalRetainersService.js"), "utf8");
+  const relRetSrc = readModuleFamilySource(path.resolve(SERVICES_DIR, ".."), "services/relationalRetainersService.js");
   const repackCalls = relRetSrc.match(/repackClientBridgeLayoutMap\([\s\S]*?\}\)/g) || [];
   assert.equal(repackCalls.length, 5, "Expected 5 repackClientBridgeLayoutMap calls in relationalRetainersService.js");
   for (const call of repackCalls) {

@@ -139,12 +139,16 @@ function resolveRelativeImportTarget(fromFile, spec) {
   let target = path.resolve(path.dirname(fromFile), spec);
   if (!fs.existsSync(target)) {
     if (fs.existsSync(`${target}.js`)) target = `${target}.js`;
+    else if (fs.existsSync(`${target}.jsx`)) target = `${target}.jsx`;
     else if (fs.existsSync(`${target}.mjs`)) target = `${target}.mjs`;
     else if (fs.existsSync(path.join(target, "index.js"))) target = path.join(target, "index.js");
+    else if (fs.existsSync(path.join(target, "index.jsx"))) target = path.join(target, "index.jsx");
     else return null;
   } else if (fs.statSync(target).isDirectory()) {
     const idx = path.join(target, "index.js");
+    const idxJsx = path.join(target, "index.jsx");
     if (fs.existsSync(idx)) target = idx;
+    else if (fs.existsSync(idxJsx)) target = idxJsx;
     else return null;
   }
   return target;
@@ -159,8 +163,8 @@ function collectRouteContractGraph(apiFilePath) {
   const tokens = new Set();
   const stringLiterals = new Set();
   let hasReqBody = false;
-  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 350 : 120;
-  const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 6 : 3;
+  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 400 : 250;
+  const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 7 : 5;
 
   while (queue.length > 0) {
     const { file: cur, depth } = queue.shift();

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -5,9 +6,7 @@ import assert from "node:assert/strict";
 
 const appRoot = path.resolve(process.cwd());
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(appRoot, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(appRoot, relPath); }
 
 const { buildJobDetailModalTarget } = await import("../../utils/jobItemsHelpers.js");
 

@@ -317,6 +317,8 @@ test("Cat110.7: All Modal and Drawer components (except pure wrappers/host) use 
     "TaxTransferBreakdownDrawer.jsx",
     "AlertUnassignedModalHost.jsx",
     "BudgetLowerSectionsAndModals.jsx",
+    "BudgetMobileDrawersAndStyles.jsx",
+    "OutgoingsSurfaceAndModals.jsx",
     "PortalJobEditModal.jsx",
     "PortalJobModalItemsSection.jsx",
   ]);

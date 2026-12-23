@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,9 +10,7 @@ import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 test("Cat126.1 (Issue 1): saveClientDefaultMaternityPolicy and saveClientSmallEmployersRelief persist via 3-arg upsertTenantKeyInfo", async () => {
   const clientId = "11111111-1111-4111-8111-111111111111";

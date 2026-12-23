@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -670,7 +671,7 @@ test("Cat188.6: Static wiring checks for UI views, helper purity, and SYSTEM_VER
   assert.doesNotMatch(noteCompSrc, EMOJI_RE, "ProactiveFinancialImpactNote must contain no emojis");
 
   for (const viewPath of ["components/AlertSelectionView.jsx", "components/NonAdminAlertListView.jsx"]) {
-    const src = fs.readFileSync(path.join(process.cwd(), viewPath), "utf8");
+    const src = readModuleFamilySource(process.cwd(), viewPath);
     const jobTypeCount = (src.match(/resolveProactiveJobTypeLabel\(alert\)/g) || []).length;
     assert.ok(jobTypeCount >= 5, `${viewPath}: expected >=5 resolveProactiveJobTypeLabel renders, got ${jobTypeCount}`);
     const impactNoteCount = (src.match(/<ProactiveFinancialImpactNote alert=\{alert\} \/>/g) || []).length;

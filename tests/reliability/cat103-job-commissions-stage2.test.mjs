@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -785,7 +786,7 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
     assert.equal(src.includes("After comm:"), false, `${rel} must not render "After comm:"`);
     assert.equal(src.includes("Margin after commission"), false, `${rel} must not render "Margin after commission"`);
   }
-  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
+  const portalJobsSrc = readModuleFamilySource(ROOT, "components/portal/PortalJobsView.jsx");
   const pmaJobsSrc = fs.readFileSync(path.join(ROOT, "components/JobsView.jsx"), "utf8");
   assert.equal(/base:\s*"margin"/.test(portalJobsSrc), false, "PortalJobsView must not define Margin column");
   assert.equal(/colBase:\s*"margin"/.test(pmaJobsSrc), false, "JobsView must not define Margin column");
@@ -857,7 +858,7 @@ test("Cat103: Rule 11/13/15 security & UI invariants across Stage 2 files", asyn
 
   const pmaRouteSrc = fs.readFileSync(path.join(ROOT, "pages/api/pma/commissions.js"), "utf8");
   const portalRouteSrc = fs.readFileSync(path.join(ROOT, "pages/api/portal/commissions.js"), "utf8");
-  const bridgeSrc = fs.readFileSync(path.join(ROOT, "services/clientSheetBridgeService.js"), "utf8");
+  const bridgeSrc = readModuleFamilySource(ROOT, "services/clientSheetBridgeService.js");
   assert.ok(pmaRouteSrc.includes("markClientRecentDirectEdit"), "/api/pma/commissions must stamp markClientRecentDirectEdit");
   assert.ok(portalRouteSrc.includes("markClientRecentDirectEdit"), "/api/portal/commissions must stamp markClientRecentDirectEdit");
   assert.ok(bridgeSrc.includes("markClientRecentDirectEdit(cleanName)"), "scheduleOutboundSheetBridgeSync must stamp markClientRecentDirectEdit");

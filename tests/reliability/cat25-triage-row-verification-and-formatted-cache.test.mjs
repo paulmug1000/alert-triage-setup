@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import {
   resetOfflineHarness,
   createMockReqRes,
@@ -614,7 +615,7 @@ test("Cat25.6: buildRelationalFormattedTabRowsFromBundle formats dates & currenc
   assert.equal(row97[42], "1006");
   assert.equal(row97[43], "28-May-25");
 
-  const sweepSrc = fs.readFileSync(path.resolve("services/triageSweepService.js"), "utf8");
+  const sweepSrc = readModuleFamilySource(process.cwd(), "services/triageSweepService.js");
   const buildFnStart = sweepSrc.indexOf("export async function handleBuildCachedAlertOptions");
   assert.ok(buildFnStart !== -1, "handleBuildCachedAlertOptions found in triageSweepService.js");
   const nextExportIdx = sweepSrc.indexOf("\nexport ", buildFnStart + 1);

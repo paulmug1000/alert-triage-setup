@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -587,7 +588,7 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
     );
   }
 
-  const sweepSrc = fs.readFileSync(path.join(ROOT, "services/triageSweepService.js"), "utf8");
+  const sweepSrc = readModuleFamilySource(ROOT, "services/triageSweepService.js");
   assert.ok(sweepSrc.includes("checkPayableCommissionsOnClientPayment_"), "triageSweepService must call checkPayableCommissionsOnClientPayment_");
   assert.ok(sweepSrc.includes('"commission_payable_on_payment"'), "triageSweepService must include commission_payable_on_payment in proactiveTypes");
 
@@ -605,7 +606,7 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
   const payableCardSrc = fs.readFileSync(path.join(ROOT, "components/alerts/PayableCommissionAlertCard.jsx"), "utf8");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(payableCardSrc), "PayableCommissionAlertCard must not contain decorative emojis");
 
-  const settingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  const settingsViewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
   assert.ok(settingsViewSrc.includes("CRM_COMMISSION_FIELDS"), "ClientSettingsView must define CRM_COMMISSION_FIELDS in the main CRM table");
   assert.ok(settingsViewSrc.includes("colSpan={16}"), "ClientSettingsView must render colSpan={16} for the 13 core + 3 commission columns");
   assert.ok(!settingsViewSrc.includes("Optional commission field mappings"), "ClientSettingsView must not render a separate Optional commission field mappings section");
@@ -1068,7 +1069,7 @@ test("Cat105.8: per-client default commission terms fallback (config bounds, par
   assert.equal(createdAgr.source, "crm");
 
   // 4. ClientSettingsView UI source guards
-  const settingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  const settingsViewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
   assert.ok(settingsViewSrc.includes("DEFAULT TERMS (IF UNMAPPED / BLANK):"));
   assert.ok(settingsViewSrc.includes("formatDefaultCommissionTermsPreview"));
 });
@@ -1136,7 +1137,7 @@ test("Cat105.9: commission_payable_on_payment View job target & client-scoped Op
 
   // 4. Source/wiring contracts for PmaJobModalHost, PortalJobsView, triage.jsx, AlertSelectionView, NonAdminAlertListView, CommissionsView
   const pmaHostSrc = fs.readFileSync(path.join(ROOT, "components/jobs/PmaJobModalHost.jsx"), "utf8");
-  const portalJobsSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalJobsView.jsx"), "utf8");
+  const portalJobsSrc = readModuleFamilySource(ROOT, "components/portal/PortalJobsView.jsx");
   assert.ok(
     portalJobsSrc.includes("targetSeriesId") && portalJobsSrc.includes("j?.retainerSeriesId === targetSeriesId"),
     "PortalJobsView must match retainerSeriesId for externalOpenJobTarget"
@@ -1158,7 +1159,7 @@ test("Cat105.9: commission_payable_on_payment View job target & client-scoped Op
     "pages/triage.jsx must pass onNavCommissions={handleNavCommissionsForClient} to AlertSelectionView"
   );
 
-  const alertSelSrc = fs.readFileSync(path.join(ROOT, "components/AlertSelectionView.jsx"), "utf8");
+  const alertSelSrc = readModuleFamilySource(ROOT, "components/AlertSelectionView.jsx");
   assert.ok(alertSelSrc.includes("onNavCommissions={onNavCommissions}"), "AlertSelectionView must forward onNavCommissions to NonAdminAlertListView");
   assert.equal(
     (alertSelSrc.match(/onNavCommissions\(targetClient\)/g) || []).length,

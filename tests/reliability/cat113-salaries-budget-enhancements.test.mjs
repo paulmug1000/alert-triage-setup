@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,9 +10,7 @@ resetOfflineHarness();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const {
   computeBudgetDefaultFyIndex,
@@ -368,7 +367,7 @@ test("Cat113-7: UI surfaces & Portal API implement required controls without Rul
   const salMatrixSrc = readRel("components/salaries/SalariesMonthlyMatrix.jsx");
   const portalSalSrc = readRel("components/portal/PortalSalariesView.jsx");
   const portalBudSrc = readRel("components/portal/BudgetView.jsx") + "\n" + readRel("components/BudgetView.jsx");
-  const pmaBudSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const pmaBudSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   const modalsSrc = readRel("components/budget/BudgetSalaryModals.jsx");
   const portalSalApiSrc = readRel("pages/api/portal/salaries.js");
 

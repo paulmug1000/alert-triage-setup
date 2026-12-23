@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -196,7 +197,7 @@ test("Cat160.3: Search index, help registry, and ClientSettingsView expose Tax r
   assert.equal(helpEntry.settingId, "setting-accounting-taxReserveBankAccounts");
   assert.equal(helpEntry.adminOnly, false);
 
-  const viewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  const viewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
   assert.ok(
     viewSrc.includes('data-setting-id="setting-accounting-taxReserveBankAccounts"'),
     "ClientSettingsView must render tax reserve section with matching setting id"

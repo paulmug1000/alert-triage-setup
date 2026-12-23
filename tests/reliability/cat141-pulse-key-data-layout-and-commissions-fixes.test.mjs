@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -6,7 +7,7 @@ import assert from "node:assert/strict";
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat141.1: PortalSalariesView removes top FY selector, locks KPIs to current FY, and renames Card 3", () => {
   const src = readRel("components/portal/PortalSalariesView.jsx");

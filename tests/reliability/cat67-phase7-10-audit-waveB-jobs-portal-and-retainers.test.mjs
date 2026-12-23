@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -25,9 +26,7 @@ const { syncAndEvaluatePureJobFormulas_ } = await import("../../services/relatio
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(REPO_ROOT, relPath); }
 
 describe("Cat67 — Phase 7–10 Forensic Audit Wave B (Jobs, Portal, Catalog & Retainers)", () => {
   it("Track B: splitEntityFormulasAndNotes preserves pre-existing field_formulas/field_notes & ignores non-numeric col keys", () => {

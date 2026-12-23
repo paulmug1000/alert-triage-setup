@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -203,7 +204,7 @@ test("Cat163.2: buildPortalCashPayloadFromSeries emits accurate hasNBToFind for 
 });
 
 test("Cat163.3: CashflowView, CashRoleExtensions, and CashAdjustmentModal gate NB selector, chart elements, and modal scope option on usesNbToFind", () => {
-  const cashflowSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const cashflowSrc = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
   const roleExtSrc = fs.readFileSync(path.join(ROOT, "components/cash/CashRoleExtensions.jsx"), "utf8");
   const modalSrc = fs.readFileSync(path.join(ROOT, "components/cash/CashAdjustmentModal.jsx"), "utf8");
 

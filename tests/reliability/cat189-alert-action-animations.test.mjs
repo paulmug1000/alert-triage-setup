@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,7 +19,7 @@ import {
 import { getProactiveAlertIdentityKey } from "../../utils/alertIdentityKeys.js";
 
 const REPO_ROOT = process.cwd();
-const readRel = (relPath) => fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+const readRel = (relPath) => readModuleFamilySource(REPO_ROOT, relPath);
 
 test("Cat189.1: ALERT_EXIT_THEMES defines all 7 action kinds with valid colors and sentence-case defaults", () => {
   const expectedKinds = [

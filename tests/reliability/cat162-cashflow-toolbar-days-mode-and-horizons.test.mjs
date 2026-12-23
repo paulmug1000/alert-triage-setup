@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -39,7 +40,7 @@ test("Cat162.1: buildAvailableCashHorizons returns only Rolling 7m and Rolling 1
     ["7m"]
   );
 
-  const cashflowSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const cashflowSrc = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
   assert.ok(!cashflowSrc.includes("/^fy[1-5]$/.test(rawHorizon)"), "stale FY URL params must fall back safely to Rolling 7m");
 });
 
@@ -52,7 +53,7 @@ test("Cat162.2: Compact selector labels and styled hover tooltips cover every ca
     assert.ok(opt.title && opt.description, `Option ${opt.key} should include title and description tooltip`);
   }
 
-  const src = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const src = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
 
   const viewIdx = src.indexOf('aria-label="Forecast view"');
   const scenarioIdx = src.indexOf('aria-label="Forecast scenario"');
@@ -72,7 +73,7 @@ test("Cat162.2: Compact selector labels and styled hover tooltips cover every ca
 });
 
 test("Cat162.3: Client Users hide Control Row 1 and see What-if planner directly left of Rolling 7m", () => {
-  const src = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const src = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
 
   assert.ok(src.includes("const showManagerActionsRow = Boolean(canManageCash && (clientId || clientName));"));
   assert.ok(src.includes("{showManagerActionsRow && ("));
@@ -87,7 +88,7 @@ test("Cat162.3: Client Users hide Control Row 1 and see What-if planner directly
 
 test("Cat162.4: Help text reflects updated compact labels with zero emojis or spreadsheet jargon", () => {
   const helpSrc = fs.readFileSync(path.join(ROOT, "config/portalHelpContent.js"), "utf8");
-  const cashflowSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const cashflowSrc = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
 
   assert.ok(helpSrc.includes("Monthly (Rolling 7m and Rolling 13m views) and Weekly"));
   assert.ok(helpSrc.includes("Excl pipeline, Incl pipeline (Weighted or All 75%+), and Incl NB"));

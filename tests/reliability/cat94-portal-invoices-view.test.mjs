@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -22,7 +23,7 @@ const {
 const { VIEW_ALLOWED_PARAM_KEYS } = await import("../../utils/portalUrlState.js");
 
 const appRoot = path.resolve(process.cwd());
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat94.1: Assembles Confirmed (real + None placeholders), Pipeline (real only), Unassigned & Credit notes", () => {
   const confirmedJobs = [
@@ -1001,7 +1002,7 @@ test("Cat94.9: PortalJobsView and PortalInvoicesView share unified controls, URL
   assert.ok(invSrc.includes("useIsomorphicLayoutEffect"), "PortalInvoicesView must position scroll synchronously via layout effect");
   assert.ok(!invSrc.includes('behavior: "smooth"'), "PortalInvoicesView must position instantaneously without smooth scroll animation");
 
-  const jobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const jobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(jobsSrc), "PortalJobsView must not contain decorative emojis");
   assert.ok(jobsSrc.includes("portal-jobs-period"), "PortalJobsView must render Time period dropdown");
   assert.ok(jobsSrc.includes("Show completed jobs"), "PortalJobsView must include Show completed jobs checkbox");
@@ -1069,7 +1070,7 @@ test("Cat94.10: Invoice numbers omit '#', Jobs/Invoices share matching tall tabl
   );
 
   const invSrc = readRel("components/portal/PortalInvoicesView.jsx");
-  const jobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const jobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   const pmaJobsSrc = readRel("components/JobsView.jsx");
   assert.ok(invSrc.includes("usePortalTableViewportMaxHeight"), "PortalInvoicesView must use shared viewport maxHeight hook");
   assert.ok(jobsSrc.includes("usePortalTableViewportMaxHeight"), "PortalJobsView must use shared viewport maxHeight hook");

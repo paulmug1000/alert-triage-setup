@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -311,7 +312,7 @@ describe("Cat66 — Phase 7–10 Forensic Audit Wave A (Calc Engine, DAG, Semant
     assert.equal(reconGrid.valuesGrid[125][36], undefined);
 
     // C04: Pure relational engine refreshes Row-1 headers & invalidates YM cache
-    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, "services/calcEngine/pureRelationalCalcEngine.js"), "utf8");
+    const engineSrc = readModuleFamilySource(REPO_ROOT, "services/calcEngine/pureRelationalCalcEngine.js");
     assert.ok(engineSrc.includes("invalidateClientYmLookupsCache(clientId)"));
     assert.ok(engineSrc.includes("refreshRow1MonthHeaders_"));
   });

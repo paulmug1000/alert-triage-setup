@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -314,7 +315,7 @@ test("Cat23A.3 (A2-H3): verifyExpenseInPulseDirect & scanOutgoingsContractorsMap
   assert.equal(vRes.payload?.found, true);
   assert.equal(vRes.payload?.periodYm, ym0);
 
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalWorkspaceInputsService.js"), "utf8");
+  const src = readModuleFamilySource(path.resolve(SERVICES_DIR, ".."), "services/relationalWorkspaceInputsService.js");
   assert.ok(src.includes("fieldNotes[`ym:${ym}`] || fieldNotes[ym]"), "Outgoings scans must check ym:YYYY-MM key");
 });
 

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -17,9 +18,7 @@ const { computeLiveJobParentAndChildRollupCols } = await import("../../services/
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(REPO_ROOT, relPath); }
 
 describe("Cat69 — Phase 7–10 Forensic Audit Wave D (Automators, Bridge, Reads & Triage)", () => {
   it("Track F C4: isCrmDrivenTab supports Confirmed-only mode alongside Pipe & Conf and Pipeline", () => {

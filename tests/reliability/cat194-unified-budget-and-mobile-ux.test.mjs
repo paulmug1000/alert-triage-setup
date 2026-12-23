@@ -1,10 +1,11 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 test("Cat194.1: Portal BudgetView wrapper delegates cleanly to unified BudgetView", () => {
   const wrapperSrc = readRel("components/portal/BudgetView.jsx");

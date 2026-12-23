@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +31,7 @@ const { formatOutgoingsAssignmentMonth } = await import("../../utils/helpers.js"
 const appRoot = fs.existsSync(path.join(process.cwd(), "utils"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat164.1: formatOutgoingsAssignmentMonth formats target month using writeOutgoingsExpense precedence", () => {
   assert.equal(formatOutgoingsAssignmentMonth({ expenseMonth: "2026-12" }), "Dec 2026");

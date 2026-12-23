@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -303,17 +304,17 @@ test("Cat162.4: tax_pot_shortfall alert registry, evaluator guards, and canonica
 });
 
 test("Cat162.5: CashflowView KPI card cleaned, VATView renders bottom tax savings summary, and Alert views handle tax_pot_shortfall", () => {
-  const cashSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  const cashSrc = readModuleFamilySource(ROOT, "components/portal/CashflowView.jsx");
   assert.equal(cashSrc.includes("taxPotAdequacy"), false, "CashflowView KPI card must not reference taxPotAdequacy");
   assert.equal(cashSrc.includes("shortfall"), false, "CashflowView must not show shortfall inside KPI card");
 
-  const vatSrc = fs.readFileSync(path.join(ROOT, "components/VATView.jsx"), "utf8");
+  const vatSrc = readModuleFamilySource(ROOT, "components/VATView.jsx");
   assert.ok(vatSrc.includes("Tax transfers overview"), "VATView must render tax transfers overview heading");
   assert.ok(vatSrc.includes("Accrued unpaid tax breakdown"), "VATView must render accrued unpaid tax breakdown table");
   assert.ok(vatSrc.includes("Set aside in tax accounts"), "VATView must render set aside KPI card");
   assert.ok(vatSrc.includes("Funding status"), "VATView must render funding status KPI card");
 
-  const adminAlerts = fs.readFileSync(path.join(ROOT, "components/AlertSelectionView.jsx"), "utf8");
+  const adminAlerts = readModuleFamilySource(ROOT, "components/AlertSelectionView.jsx");
   const mgrAlerts = fs.readFileSync(path.join(ROOT, "components/NonAdminAlertListView.jsx"), "utf8");
   assert.ok(adminAlerts.includes('alert.alertType === "tax_pot_shortfall"'));
   assert.ok(mgrAlerts.includes('alert.alertType === "tax_pot_shortfall"'));

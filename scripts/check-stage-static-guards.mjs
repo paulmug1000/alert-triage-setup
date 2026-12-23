@@ -125,6 +125,29 @@ const SERVER_ONLY_IMPORTS = [
   "mobileAuthService",
   "mobilePushService",
   "contractorRelatedExpensesService",
+  "proactiveOutgoingsAndPartPaidChecks",
+  "proactiveAdvisoryAndActionChecks",
+  "commissionsSharedHelpers",
+  "commissionsCrudAndReconcileService",
+  "commissionsPortalModelsService",
+  "relationalRetainersShared",
+  "relationalVariableRetainersService",
+  "budgetPmaShared",
+  "budgetPmaStructureAndSnapshotsService",
+  "relationalWorkspaceOutgoingsService",
+  "clientSheetBridgeSyncAndParityService",
+  "proactiveEntitySecondaryChecks",
+  "phase8BridgeRepackAndCutoverService",
+  "triageAnalyzerExpenseAndCrmService",
+  "nativeAccountingPlAndJournalsService",
+  "triageFlagSweepRunnerService",
+  "relationalJobsReadAndParityService",
+  "pureRelationalRecalcRunner",
+  "workspacesJobsCreationAndLifecycleService",
+  "relationalInputsReconcileAndParityService",
+  "relationalComparisonPersistenceService",
+  "mgmtRepChartsAndSlidesService",
+  "systemHealthNotifierAndStageAudits",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -1136,11 +1159,15 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/portalDataService.js",
   "services/metricSeriesService.js",
   "services/systemHealthWatchdog.js",
+  "services/systemHealthNotifierAndStageAudits.js",
   "services/apiErrorTelemetryService.js",
   "services/accountingBalanceSheetPullService.js",
   "services/accountingCrossCheckService.js",
   "services/nativeAccountingPullService.js",
+  "services/nativeAccountingPlAndJournalsService.js",
   "services/budgetPmaService.js",
+  "services/budgetPmaShared.js",
+  "services/budgetPmaStructureAndSnapshotsService.js",
   "services/masterEngineCore.js",
   "services/masterEngineAdminService.js",
   "services/crmPreflightService.js",
@@ -1149,12 +1176,15 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/relationalJobWriteEngine.js",
   "services/relationalReconService.js",
   "services/relationalRetainersService.js",
+  "services/relationalRetainersShared.js",
+  "services/relationalVariableRetainersService.js",
   "services/relationalTriageService.js",
   "services/relationalViewsService.js",
   "services/relationalWorkspaceCashService.js",
   "services/relationalWorkspaceCatalogService.js",
   "services/relationalWorkspaceCore.js",
   "services/relationalWorkspaceInputsService.js",
+  "services/relationalWorkspaceOutgoingsService.js",
   "services/relationalWorkspaceJobsCoreService.js",
   "services/taxBillsSchemaStatus.js",
   "services/taxBillsService.js",
@@ -1166,6 +1196,9 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/commissionsSchemaStatus.js",
   "services/commissionsScheduleEngine.js",
   "services/commissionsService.js",
+  "services/commissionsSharedHelpers.js",
+  "services/commissionsCrudAndReconcileService.js",
+  "services/commissionsPortalModelsService.js",
   "pages/api/pma/commissions.js",
   "services/portalInvoicesService.js",
   "services/portalDirectCostsService.js",
@@ -1178,6 +1211,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/relationalAlertsIdentityService.js",
   "services/relationalAlertsService.js",
   "services/proactiveEntityChecks.js",
+  "services/proactiveEntitySecondaryChecks.js",
   "services/weeklyCashflowEngine.js",
   "services/employeeBonusesService.js",
   "services/yeJournalTreatmentsService.js",
@@ -1311,7 +1345,10 @@ export function validateAlertTypeManifestGuard(appRoot, { fileCache = null } = {
     return violations;
   }
 
-  const helpersSrc = getCachedFile(helpersPath, fileCache).src;
+  const helpersJobsPath = path.join(appRoot, "utils", "helpersJobsAndAlerts.js");
+  const helpersSrc =
+    getCachedFile(helpersPath, fileCache).src +
+    (fs.existsSync(helpersJobsPath) ? "\n" + getCachedFile(helpersJobsPath, fileCache).src : "");
   const manifestSrc = getCachedFile(manifestPath, fileCache).src;
 
   const expectedTypes = new Set();
@@ -1361,6 +1398,30 @@ export function validateAlertTypeManifestGuard(appRoot, { fileCache = null } = {
   return violations;
 }
 
+const MAX_SOURCE_FILE_LINES = 5000;
+const MAX_SOURCE_FILE_DIRS = ["services", "components", "pages", "utils"];
+
+export function scanMaxSourceFileLines(appRoot, { fileCache = null, dirCache = null } = {}) {
+  const violations = [];
+  for (const relDir of MAX_SOURCE_FILE_DIRS) {
+    const absDir = path.join(appRoot, relDir);
+    for (const absPath of walkFilesCached(absDir, [".js", ".jsx", ".mjs"], dirCache)) {
+      const { src } = getCachedFile(absPath, fileCache);
+      const lineCount = src.split(/\r?\n/).length;
+      if (lineCount >= MAX_SOURCE_FILE_LINES) {
+        const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+        violations.push({
+          rule: "MAX_SOURCE_FILE_LINES_EXCEEDED",
+          file: relPath,
+          line: lineCount,
+          message: `Source file "${relPath}" has ${lineCount} lines (must remain strictly under ${MAX_SOURCE_FILE_LINES} lines).`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
@@ -1404,6 +1465,7 @@ export function runStaticStageGuards() {
   violations.push(...validateConnectorContextCfgRowColumns(appRoot, { fileCache, dirCache }));
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
+  violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
 
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;

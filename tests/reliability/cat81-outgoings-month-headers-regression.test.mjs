@@ -2,6 +2,7 @@ import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -183,7 +184,7 @@ test("Cat81.3: handleGetOutgoings cache validator requires non-empty months and 
 test("Cat81.4: Unified PortalOutgoingsView uses horizontal scroll wrapper cleanly without mobile header overlap", () => {
   const componentsDir = path.resolve(SERVICES_DIR, "../components");
   const outWrapSrc = fs.readFileSync(path.join(componentsDir, "OutgoingsView.jsx"), "utf8");
-  const src = fs.readFileSync(path.join(componentsDir, "portal/PortalOutgoingsView.jsx"), "utf8");
+  const src = readModuleFamilySource(path.resolve(componentsDir, ".."), "components/portal/PortalOutgoingsView.jsx");
 
   assert.ok(
     outWrapSrc.includes("<PortalOutgoingsView"),

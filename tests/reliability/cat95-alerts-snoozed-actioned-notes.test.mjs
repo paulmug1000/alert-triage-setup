@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -19,9 +20,7 @@ import { getPmaPageTitle } from "../../utils/pmaPageTitle.js";
 
 const REPO_ROOT = process.cwd();
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(REPO_ROOT, relPath); }
 
 test("Cat95.1: normalizeAlertNotesFromSnapshot normalizes object notes + preserves taskNote & furtherNotes", () => {
   const snap = {

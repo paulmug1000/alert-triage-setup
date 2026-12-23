@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaSetupOverviewSkeleton, PmaSetupDetailSkeleton } from "./Skeleton";
-import EditableSheetEditor from "./EditableSheetEditor";
-import OnboardClientModal from "./OnboardClientModal";
-import OnboardingChecklistView from "./OnboardingChecklistView";
-import EditSetupProcessView from "./EditSetupProcessView";
+const EditableSheetEditor = dynamic(() => import("./EditableSheetEditor"), { ssr: false });
+const OnboardClientModal = dynamic(() => import("./OnboardClientModal"), { ssr: false });
+const OnboardingChecklistView = dynamic(() => import("./OnboardingChecklistView"), { ssr: false });
+const EditSetupProcessView = dynamic(() => import("./EditSetupProcessView"), { ssr: false });
 import { toast, dismissToast } from "../utils/toastManager";
 
 export default function SetupView({

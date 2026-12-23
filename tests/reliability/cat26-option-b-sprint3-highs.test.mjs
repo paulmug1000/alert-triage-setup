@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,9 +13,7 @@ const { stripCurrency } = await import("../../utils/helpers.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 function buildMaskedSeniorActiveYear() {
   const monthLabels = [
@@ -270,7 +269,7 @@ test("FE-W-H6 & FE-W-H7: Request-sequence guards across workspaces & enforced is
   assert.ok(cashEdit.includes("const readOnly = !isAdmin"), "CashEditView passes readOnly = !isAdmin to CashRow and CellNoteModal");
   assert.ok(cashEdit.includes("if (!isAdmin) return"), "CashEditView enforces !isAdmin in key/double-click/drag/commit handlers");
 
-  const budEdit = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const budEdit = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(budEdit.includes("if (!isAdmin) return null;"), "BudgetView gates getEditableOpts by isAdmin");
   assert.ok(budEdit.includes("{isAdmin && r.isEditable &&"), "BudgetView gates Spread button & Editable badge by isAdmin");
   assert.ok(budEdit.includes("isAdmin && isEditingCosTarget"), "BudgetView gates CoS target editor by isAdmin");

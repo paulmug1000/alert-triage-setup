@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -111,7 +112,7 @@ test("Cat73 Wave2: JobCosting Pipeline % Likelihood allows col AN directly and p
   assert.equal(isProtectedTriageJobCol_("J", "Pipeline", true), true);
   assert.equal(isProtectedTriageJobCol_("AN", "Pipeline", false), false);
 
-  const analyzerSrc = fs.readFileSync(path.join(REPO_ROOT, "services/triageAnalyzerService.js"), "utf8");
+  const analyzerSrc = readModuleFamilySource(REPO_ROOT, "services/triageAnalyzerService.js");
   assert.match(analyzerSrc, /name:\s*"% Likelihood"[^}]*col:\s*"AN"/);
 });
 
@@ -123,7 +124,7 @@ test("Cat73 Wave2: task_resolved included in AlertMemory handled hashes and pres
   assert.equal(handled.has("fp_done"), true);
   assert.equal(handled.has("fp_open"), false);
 
-  const sweepSrc = fs.readFileSync(path.join(REPO_ROOT, "services/triageSweepService.js"), "utf8");
+  const sweepSrc = readModuleFamilySource(REPO_ROOT, "services/triageSweepService.js");
   assert.match(sweepSrc, /from\s+"\.\/systemConfig\.js"/);
   assert.doesNotMatch(sweepSrc, /async function readSweepSchedule_/);
   assert.doesNotMatch(sweepSrc, /async function markCategoryChecked_/);

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -25,9 +26,7 @@ const EMP_OVERFLOW_FC_ONLY = "33333333-3333-4333-8333-333333333333";
 const EMP_OVERFLOW_ACTUAL = "44444444-4444-4444-8444-444444444444";
 const EMP_OVERFLOW_FC_OVERRIDE = "55555555-5555-4555-8555-555555555555";
 
-function readSource(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readSource(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 test("Cat167.1 (0A): masterEngineCore reads alerts_exec_mode with pre-0061 fallback", () => {
   const src = readSource("services/masterEngineCore.js");

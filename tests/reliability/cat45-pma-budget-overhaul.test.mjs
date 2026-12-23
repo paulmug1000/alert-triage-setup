@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,9 +10,7 @@ resetOfflineHarness();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const {
   DEFAULT_PAYROLL_TAX_TABLE,
@@ -356,7 +355,7 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
   assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API must sanitize non-admin errors");
   assert.ok(apiSrc.includes("add_salary_employee") && apiSrc.includes("delete_salary_employee") && apiSrc.includes("add_contractor"));
 
-  const viewSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const viewSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   // Existing test anchors preserved
   assert.ok(viewSrc.includes('import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal"'));
   assert.ok(viewSrc.includes("requiresFormulaOverride"));
@@ -923,7 +922,7 @@ test("Cat45-9: saveBudgetBatch preserves numeric drag-fill values on expense row
     apiSrc.includes('action === "reorder_expense_rows"') && apiSrc.includes("orderedSheetRows.length > 103"),
     "budget.js API must support bounded reorder_expense_rows action"
   );
-  const uiSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const uiSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.ok(
     uiSrc.includes("budget-exp-grip-") &&
       uiSrc.includes('action: "reorder_expense_rows"') &&

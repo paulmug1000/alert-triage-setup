@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +9,7 @@ const APP_ROOT = fs.existsSync(path.join(ROOT, "pages"))
   ? ROOT
   : path.join(ROOT, "pulse-management-system");
 
-const readRel = (rel) => fs.readFileSync(path.join(APP_ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(APP_ROOT, rel);
 
 test("Cat178.1: PortalShell and SetupHoldingGate render View as client user menu items in sentence case with amber shading and zero emojis", () => {
   const portalShell = readRel("components/portal/PortalShell.jsx");

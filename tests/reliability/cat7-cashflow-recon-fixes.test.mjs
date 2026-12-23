@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -209,8 +210,8 @@ test("computeCash evaluates vertical range SUM(T19:T21), future-month offset =-U
 });
 
 test("Frontend guards: CashflowWorkbenchView narrows reconData deps and both views guard Difference/In balance behind non-empty value", () => {
-  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
-  const tabSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowReconTab.jsx"), "utf8");
+  const wbSrc = readModuleFamilySource(process.cwd(), "components/CashflowWorkbenchView.jsx");
+  const tabSrc = readModuleFamilySource(process.cwd(), "components/CashflowReconTab.jsx");
 
   // Ensure defaultAccount & nonCashAccounts no longer depend on whole `[reconData]`
   assert.match(wbSrc, /const defaultAccount = useMemo\([\s\S]*?\}, \[reconData\?\.trackedBankAccounts\]\);/);
@@ -359,8 +360,8 @@ test("buildCombinedTaxBreakdown & formatTaxTotalTooltip compute signed Transfer 
 });
 
 test("Frontend guards: TaxTransferBreakdownDrawer is wired into both CashflowWorkbenchView and CashflowReconTab", () => {
-  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
-  const tabSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowReconTab.jsx"), "utf8");
+  const wbSrc = readModuleFamilySource(process.cwd(), "components/CashflowWorkbenchView.jsx");
+  const tabSrc = readModuleFamilySource(process.cwd(), "components/CashflowReconTab.jsx");
   const drawerSrc = fs.readFileSync(path.join(process.cwd(), "components/TaxTransferBreakdownDrawer.jsx"), "utf8");
 
   assert.match(wbSrc, /import TaxTransferBreakdownDrawer from "\.\/TaxTransferBreakdownDrawer";/);
@@ -474,7 +475,7 @@ test("filterNonCashAdditions filters by category, account, and search term witho
   assert.deepEqual(filterNonCashAdditions(nonCashItems, { searchTerm: "hmrc" }), []);
 
   // Source-contract assertions for CashflowWorkbenchView
-  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
+  const wbSrc = readModuleFamilySource(process.cwd(), "components/CashflowWorkbenchView.jsx");
   assert.match(wbSrc, /filterNonCashAdditions\(nonCashUnreconItems,\s*\{\s*filterCategory,\s*filterAccount,\s*searchTerm,?\s*\}\)/);
   assert.match(wbSrc, /\{filteredNonCashUnreconItems\.length > 0 && \(/);
   assert.match(wbSrc, /\{reviewNonCashItems\.length > 0 && \(/);

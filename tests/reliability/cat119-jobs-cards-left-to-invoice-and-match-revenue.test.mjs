@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -5,9 +6,7 @@ import assert from "node:assert/strict";
 
 const ROOT = path.resolve(process.cwd());
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const {
   computeMatchInvoicedRevenueTarget,
@@ -192,7 +191,7 @@ test("Cat119.3: PMA JobsView embeds PortalJobsView, PmaJobModalHost delegates mo
   const hostSrc = readRel("components/jobs/PmaJobModalHost.jsx");
   assert.ok(hostSrc.includes("modalOnly={true}") && hostSrc.includes("PortalJobsModalHost"), "PmaJobModalHost must render unified PortalJobsModalHost");
 
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(portalJobsSrc.includes("onlyLeftToInvoice"), "PortalJobsView must implement onlyLeftToInvoice state");
   assert.ok(portalJobsSrc.includes("leftToInv"), "PortalJobsView must sync leftToInv URL param");
   assert.ok(portalJobsSrc.includes("Show left to invoice only ("), "PortalJobsView must render Show left to invoice only toggle");
@@ -357,13 +356,13 @@ test("Cat119.5: extra_fields persistence preserves _matchContractorToBills acros
 });
 
 test("Cat119.6: UI and backend services wire Auto-match attached bills and Match billed across Portal, PMA, Bridge, and Expense Automator", () => {
-  const src = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const src = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(src.includes("Auto-match attached bills"), "components/portal/PortalJobsView.jsx must render Auto-match attached bills toggle");
   assert.ok(src.includes("Match billed ("), "components/portal/PortalJobsView.jsx must render Match billed button");
   assert.ok(src.includes("Reset to day-rate"), "components/portal/PortalJobsView.jsx must render Reset to day-rate control");
 
   const pmaJobsSrc = readRel("components/JobsView.jsx");
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(pmaJobsSrc.includes("<PortalJobsView") && pmaJobsSrc.includes('surface="pma"'), "JobsView must embed unified PortalJobsView");
   assert.ok(portalJobsSrc.includes("computeMatchBilledDirectCostsTarget"), "PortalJobsView must compute Standard match-billed target");
   assert.ok(portalJobsSrc.includes("computeMatchBilledContractorCostsTarget"), "PortalJobsView must compute Job Costing match-billed target");

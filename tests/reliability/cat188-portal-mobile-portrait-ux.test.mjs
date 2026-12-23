@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +13,7 @@ import {
 const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
-const readRel = (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
 test("Cat188.1: SYSTEM_VERSION bumped to >= 3.061", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);

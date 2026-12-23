@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,9 +8,7 @@ const ROOT = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
   : path.join(process.cwd(), "pulse-management-system");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 function sliceBetween(src, startMarker, endMarker) {
   const start = src.indexOf(startMarker);

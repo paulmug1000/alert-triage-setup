@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -84,7 +85,7 @@ test("Cat60.3: Time import backend and UI wire previous-month default and task-l
   const importSrc = fs.readFileSync(path.join(ROOT, "services/importTools.js"), "utf8");
   const useEomSrc = fs.readFileSync(path.join(ROOT, "hooks/useEoM.js"), "utf8");
   const useToolsSrc = fs.readFileSync(path.join(ROOT, "hooks/useTools.js"), "utf8");
-  const toolsViewSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
+  const toolsViewSrc = readModuleFamilySource(ROOT, "components/ToolsView.jsx");
 
   assert.equal(typeof handleProcessTimeDocument, "function");
 

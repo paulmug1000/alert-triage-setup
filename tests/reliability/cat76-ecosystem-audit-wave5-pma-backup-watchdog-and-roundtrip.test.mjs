@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -229,7 +230,7 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
   assert.match(outSvcSrc, /resolvedUnpinnedUuid/);
   assert.match(outSvcSrc, /String\(oe\?\.section \|\| ""\)\.trim\(\)\.toLowerCase\(\) !== "contractor"/);
 
-  const portalOutSrc = fs.readFileSync(path.join(REPO_ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const portalOutSrc = readModuleFamilySource(REPO_ROOT, "components/portal/PortalOutgoingsView.jsx");
   const outWrapSrc = fs.readFileSync(path.join(REPO_ROOT, "components/OutgoingsView.jsx"), "utf8");
   assert.match(portalOutSrc, /getOutgoingItemKey/);
   assert.match(portalOutSrc, /outgoingItemUuid:\s*contractor/);
@@ -239,7 +240,7 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
   assert.match(outModalSrc, /resolvedOutgoingItemUuid/);
   assert.match(outModalSrc, /\(sheetRow \|\| outgoingItemUuid\)/);
 
-  const csViewSrc = fs.readFileSync(path.join(REPO_ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  const csViewSrc = readModuleFamilySource(REPO_ROOT, "components/ClientSettingsView.jsx");
   assert.match(csViewSrc, /effectiveIsAdmin && showCellRefs && \(\s*<div[\s\S]*?JnlAppList!F2/);
   assert.match(csViewSrc, /appGlobals\?\.invalidateCachedClientData/);
   assert.match(csViewSrc, /sanitizeSpreadsheetTerms/);
@@ -248,7 +249,7 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
   assert.match(assignSrc, /outgoings_inbox/);
   assert.match(assignSrc, /addAssignedAppId/);
 
-  const budgetSvcSrc = fs.readFileSync(path.join(REPO_ROOT, "services/budgetPmaService.js"), "utf8");
+  const budgetSvcSrc = readModuleFamilySource(REPO_ROOT, "services/budgetPmaService.js");
   assert.match(budgetSvcSrc, /invalidatePmaClientCache\(cleanClientId \|\| ""/);
 
   const jobReadSrc = fs.readFileSync(path.join(REPO_ROOT, "services/relationalJobReadService.js"), "utf8");

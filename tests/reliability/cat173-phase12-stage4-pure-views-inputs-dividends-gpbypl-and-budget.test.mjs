@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 /**
  * Category 173: Phase 12 Stage 4 — Pure-Entity Portal/PMA Views, Operating Inputs,
  * Product Decisions #2 (multi-row dividends) & #3 (GPbyPL Row 19 -> R113),
@@ -28,9 +29,7 @@ import { auditPhase12Stage4InputsAndBudgetIntegrity } from "../../services/syste
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
 
-function readSrc(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readSrc(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 test("Cat173.1: SYSTEM_VERSION >= 2.991, DAG_VECTORS_VERSION >= 4, deferred getSheetsClient & NB semantic fieldKey", () => {
   assert.ok(Number(SYSTEM_VERSION) >= 2.991, `Expected SYSTEM_VERSION >= 2.991, got ${SYSTEM_VERSION}`);

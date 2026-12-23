@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -246,7 +247,7 @@ test("Cat33: parseQuickBooksBalanceSheetBankAccounts handles flat accounts and p
 });
 
 test("Cat33: ToolsView EoM cash wiring fetches live bank accounts, auto-fetches balances on entry, and distinguishes verified vs unverified accounting pills", () => {
-  const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
+  const toolsSrc = readModuleFamilySource(ROOT, "components/ToolsView.jsx");
   assert.equal(
     toolsSrc.includes("if (eomBankAccountsByClient !== null) return;"),
     false,

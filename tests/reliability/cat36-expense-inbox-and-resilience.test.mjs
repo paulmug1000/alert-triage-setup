@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -392,7 +393,7 @@ test("Cat36 (5): reconcileJobPureEntityAdapter_ shifts row-anchored formulas (=A
 
 test("Cat36 (6): Frontend & backend source contracts prevent premature markClientCleared, hung fetches, and stale return-to-inbox suppression", () => {
   const outgoingsExt = fs.readFileSync(path.join(ROOT, "components/outgoings/ContractorsRoleExtensions.jsx"), "utf8");
-  const portalOutView = fs.readFileSync(path.join(ROOT, "components/portal/PortalOutgoingsView.jsx"), "utf8");
+  const portalOutView = readModuleFamilySource(ROOT, "components/portal/PortalOutgoingsView.jsx");
   assert.match(portalOutView, /if \(isPlacingBill\) return;/, "Placement runner must guard against overlapping bill placements");
   assert.match(outgoingsExt, /new AbortController\(\)/, "executeMonthlyContractorBillPlacement must enforce a client timeout");
   assert.match(portalOutView, /onReturnToInbox[\s\S]{0,600}handleReturnContractorBillToInbox/, "Returning expense to inbox must clear assigned IDs");

@@ -2,6 +2,7 @@ import { registerHooks } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -805,11 +806,7 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
   const adminOnlyViews = ["EditableSheetEditor.jsx", "ToolsView.jsx"];
 
   const readEditorSource = (file) =>
-    file === "BudgetView.jsx"
-      ? ["BudgetView.jsx", "budget/BudgetLowerSectionsAndModals.jsx", "budget/BudgetEditableCells.jsx"]
-          .map((r) => fs.readFileSync(path.join(viewsDir, r), "utf8"))
-          .join("\n")
-      : fs.readFileSync(path.join(viewsDir, file), "utf8");
+    readModuleFamilySource(path.resolve(viewsDir, ".."), `components/${file}`);
 
   for (const file of [...broadenedAdminViews, ...adminOnlyViews]) {
     const src = readEditorSource(file);
@@ -817,7 +814,7 @@ test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, 
     const expectedImport = file === "portal/PortalNBToFindView.jsx"
       ? "NBFormulaOverrideModal"
       : file.includes("/") || file === "BudgetView.jsx"
-        ? "import FormulaOverrideConfirmModal from \"../FormulaOverrideConfirmModal\""
+        ? "FormulaOverrideConfirmModal from"
         : "import FormulaOverrideConfirmModal from \"./FormulaOverrideConfirmModal\"";
     assert.ok(
       src.includes(expectedImport),

@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,9 +10,7 @@ resetOfflineHarness();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(ROOT, relPath); }
 
 const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
 const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
@@ -414,7 +413,7 @@ test("Cat53.4: Security, cache version, and UI contracts for Pulse & PMA Budget 
   const skelIdx = portalBudgetSrc.indexOf("return <BudgetSkeleton />;");
   assert.ok(emptyIdx !== -1 && skelIdx !== -1 && emptyIdx < skelIdx);
 
-  const pmaBudgetSrc = (fs.readFileSync(path.join(process.cwd(), "components/BudgetView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
+  const pmaBudgetSrc = (readModuleFamilySource(process.cwd(), "components/BudgetView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetLowerSectionsAndModals.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/budget/BudgetEditableCells.jsx"), "utf8"));
   assert.match(pmaBudgetSrc, /import DeepDivePopover from "\.\.?\/portal\/DeepDivePopover"/);
   assert.match(pmaBudgetSrc, /buildBudgetDeepDiveData/);
   const pmaDdMatches = [...pmaBudgetSrc.matchAll(/addDataRow\([^;]+?"(staffDel|expDel|staffNonDel|expNonDel)"/g)].map(

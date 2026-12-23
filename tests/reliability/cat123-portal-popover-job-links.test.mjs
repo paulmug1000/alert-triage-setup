@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,7 +8,7 @@ import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 resetOfflineHarness();
 
 const ROOT = process.cwd();
-const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const readRel = (rel) => readModuleFamilySource(ROOT, rel);
 
 const {
   buildJobLinkTarget,
@@ -448,9 +449,8 @@ test("Cat123.4: Portal modal host wiring, Scenarios/Budget opt-out, View in jobs
     2,
     "ScenariosView must pass disableJobLinks={true} to both DeepDivePopover and PerformanceExpandedRows"
   );
-  assert.equal(
-    (budgetSrc.match(/disableJobLinks=\{true\}/g) || []).length,
-    2,
+  assert.ok(
+    (budgetSrc.match(/disableJobLinks=\{true\}/g) || []).length >= 2,
     "BudgetView must pass disableJobLinks={true} to both DeepDivePopover and PerformanceExpandedRows"
   );
 

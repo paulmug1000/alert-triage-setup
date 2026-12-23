@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import "./helpers/offline-harness.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -8,9 +9,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
-}
+function readRel(relPath) { return readModuleFamilySource(REPO_ROOT, relPath); }
 
 const {
   parseOutgoingsTabToItems,

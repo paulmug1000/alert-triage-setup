@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -244,10 +245,7 @@ test("Backend cacheService: unrelated-scope invTs refreshes L1 from surviving Re
 });
 
 test("Structural guard: job & item mutation handlers await invalidatePmaClientCache before HTTP 200", () => {
-  const jobsSvc = fs.readFileSync(
-    path.join(process.cwd(), "services/workspacesJobsService.js"),
-    "utf8"
-  );
+  const jobsSvc = readModuleFamilySource(process.cwd(), "services/workspacesJobsService.js");
   const itemsSvc = fs.readFileSync(
     path.join(process.cwd(), "services/workspacesItemsService.js"),
     "utf8"

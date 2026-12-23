@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -340,7 +341,7 @@ test("Cat59.3: createBoundedSupabaseFetch_ retries guaranteed-rolled-back Postgr
 test("Cat59.4: Contention smoothing contracts in pureRelationalCalcEngine, relationalProactiveService, and cron", () => {
   resetOfflineHarness();
 
-  const calcSrc = fs.readFileSync(path.join(appRoot, "services/calcEngine/pureRelationalCalcEngine.js"), "utf8");
+  const calcSrc = readModuleFamilySource(appRoot, "services/calcEngine/pureRelationalCalcEngine.js");
   const persistIdx = calcSrc.indexOf("async function persistStage5ContinuousArtifacts_");
   const persistEnd = calcSrc.indexOf("export async function recalculateClientPureRelational", persistIdx);
   const persistBlock = calcSrc.slice(persistIdx, persistEnd);

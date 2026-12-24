@@ -1166,7 +1166,7 @@ async function main() {
       fetchAllPagedRows((from, to) =>
         sb
           .from("accounting_invoices")
-          .select("id, client_id, external_id, record_kind, source_record_key, invoice_number, contact_name, issue_date, due_date, fully_paid_date, total, sub_total, tax_total, line_items, status, invoice_type, currency_code, currency_rate, recharged_amount, sent_to_contact, raw_row, reference, description, tracking_category")
+          .select("id, client_id, external_id, record_kind, source_record_key, invoice_number, contact_name, issue_date, due_date, fully_paid_date, total, sub_total, tax_total, amount_due, amount_paid, line_items, status, invoice_type, currency_code, currency_rate, recharged_amount, sent_to_contact, raw_row, reference, description, tracking_category")
           .eq("client_id", client.id)
           .eq("record_kind", "invoice")
           .order("id", { ascending: true })
@@ -1341,7 +1341,7 @@ async function main() {
       const freshAcctRes = await fetchAllPagedRows((from, to) =>
         sb
           .from("accounting_invoices")
-          .select("id, client_id, external_id, record_kind, source_record_key, invoice_number, contact_name, issue_date, due_date, fully_paid_date, total, sub_total, tax_total, line_items, status, invoice_type, currency_code, currency_rate, recharged_amount, sent_to_contact, raw_row, reference, description, tracking_category")
+          .select("id, client_id, external_id, record_kind, source_record_key, invoice_number, contact_name, issue_date, due_date, fully_paid_date, total, sub_total, tax_total, amount_due, amount_paid, line_items, status, invoice_type, currency_code, currency_rate, recharged_amount, sent_to_contact, raw_row, reference, description, tracking_category")
           .eq("client_id", client.id)
           .eq("record_kind", "invoice")
           .order("id", { ascending: true })

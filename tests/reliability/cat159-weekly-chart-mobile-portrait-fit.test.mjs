@@ -192,11 +192,11 @@ test("Cat159.5: WeeklyCashflowView aligns chart balances with dates and renders 
   assert.ok(!/fontSize:\s*["']16px["']/.test(src), "must not inflate font size to 16px");
 });
 
-test("Cat159.6: cash-weekly API and CashflowView validate _schemaV === 2 to bypass poisoned pre-fix caches", () => {
+test("Cat159.6: cash-weekly API and CashflowView validate _schemaV === 3 to bypass poisoned pre-fix caches", () => {
   const apiSrc = fs.readFileSync(path.join(ROOT, "pages/api/portal/cash-weekly.js"), "utf8");
   const engineSrc = fs.readFileSync(path.join(ROOT, "services/weeklyCashflowEngine.js"), "utf8");
   const viewSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
-  assert.ok(engineSrc.includes("_schemaV: 2"), "weeklyCashflowEngine stamps _schemaV: 2");
-  assert.ok(apiSrc.includes("p._schemaV === 2"), "cash-weekly API validates _schemaV === 2");
-  assert.ok(viewSrc.includes("_schemaV === 2"), "CashflowView validates _schemaV === 2 on cached entries");
+  assert.ok(engineSrc.includes("_schemaV: 3"), "weeklyCashflowEngine stamps _schemaV: 3");
+  assert.ok(apiSrc.includes("p._schemaV === 3"), "cash-weekly API validates _schemaV === 3");
+  assert.ok(viewSrc.includes("_schemaV === 3"), "CashflowView validates _schemaV === 3 on cached entries");
 });

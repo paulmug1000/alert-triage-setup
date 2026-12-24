@@ -1249,6 +1249,17 @@ export default function CashflowSurfaceSection({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
           showKpis={false}
+          keyData={keyData}
+          isSenior={isSenior}
+          isTransfersMode={Boolean(
+            sandboxWeekly?.isTransfersMode ??
+              data?.isTransfersMode ??
+              String(keyData?.outgoingsMeta?.taxPaymentMethod || keyData?.taxPaymentMethod || "")
+                .trim()
+                .toLowerCase()
+                .includes("transfer")
+          )}
+          taxBillMetaByMonth={data?.taxBillMetaByMonth || null}
           onRetry={() => setWeeklyRefreshTick((t) => t + 1)}
         />
       ) : (

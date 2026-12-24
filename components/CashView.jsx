@@ -7,6 +7,8 @@ import CashflowView from "./portal/CashflowView";
 import { PmaCashSkeleton } from "./Skeleton";
 import { PulseNotesProvider } from "../contexts/PulseNotesContext";
 import { PulseCompareProvider } from "../contexts/PulseCompareContext";
+import { PortalJobModalProvider } from "../contexts/PortalJobModalContext";
+import PmaJobModalHost from "./jobs/PmaJobModalHost";
 import { subscribeClientDataChanged, doesSyncEventMatchClient } from "../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
@@ -141,6 +143,7 @@ export default function CashView({
 
   const [showGridDiagnostics, setShowGridDiagnostics] = useState(false);
   const [pmaHeaderActionsEl, setPmaHeaderActionsEl] = useState(null);
+  const [jobModalTarget, setJobModalTarget] = useState(null);
   const [cashData, setCashData] = useState(null);
   const [keyData, setKeyData] = useState(null);
   const [payloadMeta, setPayloadMeta] = useState(null);
@@ -233,7 +236,7 @@ export default function CashView({
       if (scopes.includes("all") || scopes.includes("cash") || scopes.includes("vat")) {
         const targetId = getClientId(activeClient);
         if (targetId) {
-          invalidateCachedClientData?.(targetId, ["portal_cash", "portal_key_data", "portal_payload"]);
+          invalidateCachedClientData?.(targetId, ["portal_cash", "portal_cash_weekly", "portal_cash_weekly_senior", "portal_key_data", "portal_payload"]);
         }
         loadClientCashBundle(activeClient, true);
       }
@@ -244,10 +247,33 @@ export default function CashView({
     if (!activeClient) return;
     const targetId = getClientId(activeClient);
     if (targetId) {
-      invalidateCachedClientData?.(targetId, ["portal_cash", "portal_key_data", "portal_payload"]);
+      invalidateCachedClientData?.(targetId, ["portal_cash", "portal_cash_weekly", "portal_cash_weekly_senior", "portal_key_data", "portal_payload"]);
     }
     loadClientCashBundle(activeClient, true);
   }, [activeClient, getClientId, invalidateCachedClientData, loadClientCashBundle]);
+
+  const handleOpenJobModal = useCallback(
+    (jobTarget) => {
+      if (!jobTarget || !cid) return;
+      const stageRaw = String(jobTarget.stage || jobTarget.tabName || jobTarget.type || "Confirmed")
+        .trim()
+        .toLowerCase();
+      const tabName = stageRaw.includes("pipe") ? "Pipeline" : "Confirmed";
+      const endClientName = String(jobTarget.customerName || jobTarget.endClientName || jobTarget.client || "").trim();
+      setJobModalTarget({
+        clientId: cid,
+        clientName: cname,
+        jobUuid: jobTarget.jobUuid || jobTarget.jobId || null,
+        retainerSeriesId: jobTarget.retainerSeriesId || null,
+        projectCode: String(jobTarget.projectCode || "").trim(),
+        endClientName,
+        client: endClientName,
+        jobName: String(jobTarget.jobName || jobTarget.rawJobName || "").trim(),
+        tabName,
+      });
+    },
+    [cid, cname]
+  );
 
   const handleSelectClient = (client) => {
     if (!client) {
@@ -257,6 +283,7 @@ export default function CashView({
       setKeyData(null);
       setPayloadMeta(null);
       setError("");
+      setJobModalTarget(null);
       setShowGridDiagnostics(false);
       if (managedClient && onClearManagedClient) {
         onClearManagedClient();
@@ -272,6 +299,7 @@ export default function CashView({
     setKeyData(null);
     setPayloadMeta(null);
     setError("");
+    setJobModalTarget(null);
     onSelectClient?.(resolved);
   };
 
@@ -439,6 +467,7 @@ export default function CashView({
             currencySymbol={currencySymbol}
             thousandsSeparator={thousandsSeparator}
           >
+            <PortalJobModalProvider openJobModal={handleOpenJobModal}>
             <CashflowView
               key={cid || cname || "pma-cash"}
               user={user}
@@ -468,6 +497,20 @@ export default function CashView({
                   : []
               }
             />
+            </PortalJobModalProvider>
+            {jobModalTarget && (
+              <PmaJobModalHost
+                isOpen={Boolean(jobModalTarget)}
+                target={jobModalTarget}
+                isAdmin={isSysAdmin}
+                onClose={(saved) => {
+                  setJobModalTarget(null);
+                  if (saved) handleRefresh();
+                }}
+                onJobSaved={() => handleRefresh()}
+                onJobDeleted={() => handleRefresh()}
+              />
+            )}
           </PulseCompareProvider>
         </PulseNotesProvider>
       )}

@@ -192,6 +192,14 @@ export function extractSandboxCandidateInvoices({
         hasActiveOverride: Boolean(inv.hasActiveOverride),
         paymentDateSource: inv.paymentDateSource || "terms",
         termsDaysToPay: Number.isFinite(Number(inv.termsDaysToPay)) ? Number(inv.termsDaysToPay) : undefined,
+        ...(inv.termsDueDateYmd ? { termsDueDateYmd: String(inv.termsDueDateYmd) } : {}),
+        ...(inv.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(inv.predictedPaymentDateYmd) } : {}),
+        ...(inv.jobTarget && typeof inv.jobTarget === "object" ? { jobTarget: inv.jobTarget } : {}),
+        ...(Number.isFinite(Number(inv.netAmount)) ? { netAmount: round2(inv.netAmount) } : {}),
+        ...(Number.isFinite(Number(inv.vatAmount)) ? { vatAmount: round2(inv.vatAmount) } : {}),
+        ...(typeof inv.vatApplicable === "boolean" ? { vatApplicable: inv.vatApplicable } : {}),
+        ...(inv.status ? { status: String(inv.status) } : {}),
+        ...(inv.overrideNote ? { overrideNote: String(inv.overrideNote) } : {}),
         habitStat,
       });
     }
@@ -245,6 +253,15 @@ export function extractSandboxCandidateInvoices({
           isHighProb: !isPipe || (Number(evt.rawLikelihoodPct) || 0) >= 75,
           hasActiveOverride: Boolean(evt.hasActiveOverride),
           paymentDateSource: evt.paymentDateSource || "terms",
+          ...(Number.isFinite(Number(evt.termsDaysToPay)) ? { termsDaysToPay: Number(evt.termsDaysToPay) } : {}),
+          ...(evt.termsDueDateYmd ? { termsDueDateYmd: String(evt.termsDueDateYmd) } : {}),
+          ...(evt.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(evt.predictedPaymentDateYmd) } : {}),
+          ...(evt.jobTarget && typeof evt.jobTarget === "object" ? { jobTarget: evt.jobTarget } : {}),
+          ...(Number.isFinite(Number(evt.netAmount)) ? { netAmount: round2(evt.netAmount) } : {}),
+          ...(Number.isFinite(Number(evt.vatAmount)) ? { vatAmount: round2(evt.vatAmount) } : {}),
+          ...(typeof evt.vatApplicable === "boolean" ? { vatApplicable: evt.vatApplicable } : {}),
+          ...(evt.status ? { status: String(evt.status) } : {}),
+          ...(evt.overrideNote ? { overrideNote: String(evt.overrideNote) } : {}),
           habitStat,
         });
       }
@@ -492,6 +509,8 @@ export function applyWhatIfSandboxToWeekly({
           weekItems[oldIdx][matchIdx] = {
             ...origItem,
             dateYmd: clampedNewYmd,
+            originalDateYmd: origItem.originalDateYmd || origItem.dateYmd || inv.expectedDateYmd || "",
+            sandboxShiftDays: shiftDays,
             subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
             isSandboxShifted: true,
           };
@@ -528,6 +547,8 @@ export function applyWhatIfSandboxToWeekly({
           ? {
               ...origItem,
               dateYmd: clampedNewYmd,
+              originalDateYmd: origItem.originalDateYmd || origItem.dateYmd || inv.expectedDateYmd || "",
+              sandboxShiftDays: shiftDays,
               amount: round2(inv.grossAmount),
               subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
               isSandboxShifted: true,
@@ -535,6 +556,8 @@ export function applyWhatIfSandboxToWeekly({
           : {
               id: inv.id,
               dateYmd: clampedNewYmd,
+              originalDateYmd: inv.expectedDateYmd || "",
+              sandboxShiftDays: shiftDays,
               bucket: "inflow",
               label: `${inv.customerName || "Customer"}${inv.jobName ? ` — ${inv.jobName}` : ""}`,
               subLabel: origSubLabel ? `${origSubLabel} · ${shiftTag}` : `What-if: ${shiftTag}`,
@@ -543,6 +566,19 @@ export function applyWhatIfSandboxToWeekly({
               customerName: inv.customerName || "",
               jobName: inv.jobName || "",
               invoiceRef: inv.invoiceRef || "",
+              sendDateYmd: inv.sendDateYmd || "",
+              ...(Number.isFinite(Number(inv.assumedDaysToPay)) ? { assumedDaysToPay: Number(inv.assumedDaysToPay) } : {}),
+              ...(Number.isFinite(Number(inv.termsDaysToPay)) ? { termsDaysToPay: Number(inv.termsDaysToPay) } : {}),
+              ...(inv.termsDueDateYmd ? { termsDueDateYmd: String(inv.termsDueDateYmd) } : {}),
+              ...(inv.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(inv.predictedPaymentDateYmd) } : {}),
+              ...(inv.paymentDateSource ? { paymentDateSource: String(inv.paymentDateSource) } : {}),
+              ...(inv.hasActiveOverride ? { hasActiveOverride: true } : {}),
+              ...(inv.overrideNote ? { overrideNote: String(inv.overrideNote) } : {}),
+              ...(inv.status ? { status: String(inv.status) } : {}),
+              ...(inv.jobTarget && typeof inv.jobTarget === "object" ? { jobTarget: inv.jobTarget } : {}),
+              ...(Number.isFinite(Number(inv.netAmount)) ? { netAmount: round2(inv.netAmount) } : {}),
+              ...(Number.isFinite(Number(inv.vatAmount)) ? { vatAmount: round2(inv.vatAmount) } : {}),
+              ...(typeof inv.vatApplicable === "boolean" ? { vatApplicable: inv.vatApplicable } : {}),
               isPipeline: Boolean(inv.isPipeline),
               isSandboxShifted: true,
             };

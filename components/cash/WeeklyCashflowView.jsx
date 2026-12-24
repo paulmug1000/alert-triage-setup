@@ -1,7 +1,46 @@
 import React, { useState, useEffect, useRef } from "react";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { buildWeeklyRunningBalanceRows, formatPulseDateDmy } from "../../utils/cashflowHorizonAndBasisHelper";
+import {
+  buildWeeklyItemPopover,
+  buildWeeklyRunningBalancePopover,
+  buildWeeklySummaryCellPopover,
+  resolveWeeklyItemDisplayLabel,
+} from "../../utils/weeklyCashflowPopoverHelper";
+import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
+import DeepDivePopover from "../portal/DeepDivePopover";
 import Spinner from "../Spinner";
+
+const weeklyPopoverTriggerStyle = {
+  cursor: "pointer",
+  textDecoration: "underline dashed #94a3b8 1px",
+  textUnderlineOffset: "2px",
+};
+
+const weeklyJobLinkBtnStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "#0047AB",
+  textAlign: "left",
+  cursor: "pointer",
+  textDecoration: "underline",
+  textDecorationColor: "rgba(0, 71, 171, 0.32)",
+  textUnderlineOffset: "2px",
+};
+
+const weeklyItemLabelBtnStyle = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  font: "inherit",
+  color: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+};
 
 function computeNiceAxisScale(rawMinVal, rawMaxVal, targetTicks = 6) {
   const safeMin = Number.isFinite(rawMinVal) ? rawMinVal : 0;
@@ -95,14 +134,233 @@ export default function WeeklyCashflowView({
   currencySymbol = "£",
   thousandsSeparator = ",",
   showKpis = true,
+  keyData = null,
+  isSenior = false,
+  isTransfersMode = undefined,
+  taxBillMetaByMonth = null,
+  disableJobLinks = false,
   onRetry,
 }) {
+  const { openJobModal } = usePortalJobModal();
+  const canOpenJobModal = Boolean(!disableJobLinks && typeof openJobModal === "function");
+  const effectiveTransfersMode = Boolean(
+    isTransfersMode !== undefined ? isTransfersMode : weeklyData?.isTransfersMode
+  );
   const [expandedWeekIdx, setExpandedWeekIdx] = useState(null);
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [reserveHoverSource, setReserveHoverSource] = useState(null);
+  const [activePopover, setActivePopover] = useState(null);
   const chartContainerRef = useRef(null);
   const [chartBoxWidth, setChartBoxWidth] = useState(0);
   const weeks = Array.isArray(weeklyData?.weeks) ? weeklyData.weeks : [];
+
+  useEffect(() => {
+    setActivePopover(null);
+  }, [weeklyData?.todayYmd, weeklyData?.basisKey, activeScenarioKey]);
+
+  useEffect(() => {
+    setActivePopover((prev) => {
+      if (!prev?.isOpen || !prev._sourceSpec) return prev;
+      const spec = prev._sourceSpec;
+      const targetWeek = spec.weekIndex !== undefined
+        ? weeks.find((wk) => wk.weekIndex === spec.weekIndex) || spec.week
+        : spec.week;
+      if (!targetWeek) return prev;
+      let nextData = null;
+      if (spec.kind === "summary") {
+        nextData = buildWeeklySummaryCellPopover({
+          columnKey: spec.columnKey,
+          week: targetWeek,
+          weeks,
+          weeklyData,
+          keyData,
+          taxBillMetaByMonth,
+          reserveThreshold,
+          isSenior,
+          isTransfersMode: effectiveTransfersMode,
+          currencySymbol,
+          thousandsSeparator,
+        });
+      } else if (spec.kind === "item") {
+        const freshItem = (targetWeek.items || []).find((it) => it?.id === spec.item?.id) || spec.item;
+        nextData = buildWeeklyItemPopover({
+          item: freshItem,
+          week: targetWeek,
+          weeklyData,
+          keyData,
+          taxBillMetaByMonth,
+          isSenior,
+          isTransfersMode: effectiveTransfersMode,
+          currencySymbol,
+          thousandsSeparator,
+        });
+      }
+      if (!nextData) return prev;
+      return {
+        ...prev,
+        title: nextData.title,
+        period: nextData.period,
+        total: nextData.total,
+        items: nextData.items || [],
+        sections: nextData.sections || null,
+        jobTarget: nextData.jobTarget || null,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyData, effectiveTransfersMode, isSenior, taxBillMetaByMonth]);
+
+  const openSummaryPopover = (e, columnKey, week) => {
+    e.stopPropagation();
+    const rect = e.currentTarget?.getBoundingClientRect?.();
+    if (!rect) return;
+    const pop = buildWeeklySummaryCellPopover({
+      columnKey,
+      week,
+      weeks,
+      weeklyData,
+      keyData,
+      taxBillMetaByMonth,
+      reserveThreshold,
+      isSenior,
+      isTransfersMode: effectiveTransfersMode,
+      currencySymbol,
+      thousandsSeparator,
+    });
+    if (!pop) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: pop.title,
+      period: pop.period,
+      total: pop.total,
+      items: pop.items || [],
+      sections: pop.sections || null,
+      jobTarget: pop.jobTarget || null,
+      _sourceSpec: { kind: "summary", columnKey, weekIndex: week.weekIndex, week },
+    });
+  };
+
+  const openItemPopover = (e, item, week) => {
+    e.stopPropagation();
+    const rect = e.currentTarget?.getBoundingClientRect?.();
+    if (!rect) return;
+    const pop = buildWeeklyItemPopover({
+      item,
+      week,
+      weeklyData,
+      keyData,
+      taxBillMetaByMonth,
+      isSenior,
+      isTransfersMode: effectiveTransfersMode,
+      currencySymbol,
+      thousandsSeparator,
+    });
+    if (!pop) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: pop.title,
+      period: pop.period,
+      total: pop.total,
+      items: pop.items || [],
+      sections: pop.sections || null,
+      jobTarget: pop.jobTarget || null,
+      _sourceSpec: { kind: "item", item, weekIndex: week.weekIndex, week },
+    });
+  };
+
+  const openRunningBalancePopover = (e, row, rowIndex, breakdown, week) => {
+    e.stopPropagation();
+    const rect = e.currentTarget?.getBoundingClientRect?.();
+    if (!rect) return;
+    const pop = buildWeeklyRunningBalancePopover({
+      row,
+      rowIndex,
+      breakdown,
+      week,
+      isTransfersMode: effectiveTransfersMode,
+      isSenior,
+      currencySymbol,
+      thousandsSeparator,
+    });
+    if (!pop) return;
+    setActivePopover({
+      isOpen: true,
+      targetRect: rect,
+      title: pop.title,
+      period: pop.period,
+      total: pop.total,
+      items: pop.items || [],
+      sections: pop.sections || null,
+      jobTarget: pop.jobTarget || null,
+      _sourceSpec: { kind: "running", weekIndex: week.weekIndex, rowIndex },
+    });
+  };
+
+  const handleOpenJobDirect = (e, jobTarget) => {
+    e.stopPropagation();
+    if (!canOpenJobModal || !jobTarget) return;
+    setActivePopover(null);
+    openJobModal(jobTarget);
+  };
+
+  const renderItemTransactionLabel = (it, week) => {
+    const displayLabel = resolveWeeklyItemDisplayLabel(it, { isTransfersMode: effectiveTransfersMode });
+    const hasJobLink = Boolean(canOpenJobModal && it?.jobTarget);
+    const isDirectCost = String(it?.category || "") === "direct_cost";
+    const jobLinkText =
+      it?.customerName && it?.jobName
+        ? `${it.customerName} – ${it.jobName}`
+        : it?.jobName || it?.customerName || "View job";
+
+    if (hasJobLink && !isDirectCost) {
+      return (
+        <button
+          type="button"
+          onClick={(e) => handleOpenJobDirect(e, it.jobTarget)}
+          title="Open job details"
+          style={{ ...weeklyJobLinkBtnStyle, fontWeight: 700 }}
+        >
+          {displayLabel}
+        </button>
+      );
+    }
+
+    if (hasJobLink && isDirectCost) {
+      return (
+        <>
+          <button
+            type="button"
+            onClick={(e) => openItemPopover(e, it, week)}
+            title="View transaction breakdown"
+            style={{ ...weeklyItemLabelBtnStyle, fontWeight: 700 }}
+          >
+            {displayLabel}
+          </button>
+          <span style={{ color: "#64748b" }}>{" · "}</span>
+          <button
+            type="button"
+            onClick={(e) => handleOpenJobDirect(e, it.jobTarget)}
+            title="Open job details"
+            style={weeklyJobLinkBtnStyle}
+          >
+            {jobLinkText}
+          </button>
+        </>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={(e) => openItemPopover(e, it, week)}
+        title="View transaction breakdown"
+        style={{ ...weeklyItemLabelBtnStyle, fontWeight: 700 }}
+      >
+        {displayLabel}
+      </button>
+    );
+  };
 
   useEffect(() => {
     const el = chartContainerRef.current;
@@ -626,13 +884,76 @@ export default function WeeklyCashflowView({
                           </span>
                         )}
                       </td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt(w.openingBalance)}</td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.inflows > 0 ? "#15803d" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.inflows)}</td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.payrollAndTaxOut)}</td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.suppliersAndOverheadsOut)}</td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt(w.adjustmentsNet)}</td>
-                      <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>{fmt(w.closingBalance)}</td>
-                      <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums" }}>
+                      <td
+                        onClick={(e) => openSummaryPopover(e, "opening", w)}
+                        title="View opening balance breakdown"
+                        style={{ padding: "9px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                      >
+                        {fmt(w.openingBalance)}
+                      </td>
+                      <td
+                        onClick={Math.abs(Number(w.inflows) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "inflows", w) : undefined}
+                        title={Math.abs(Number(w.inflows) || 0) >= 0.01 ? "View inflows breakdown" : undefined}
+                        style={{
+                          padding: "9px 10px",
+                          textAlign: "right",
+                          color: w.inflows > 0 ? "#15803d" : "#64748b",
+                          fontVariantNumeric: "tabular-nums",
+                          ...(Math.abs(Number(w.inflows) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                        }}
+                      >
+                        {fmt(w.inflows)}
+                      </td>
+                      <td
+                        onClick={Math.abs(Number(w.payrollAndTaxOut) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "payroll_tax", w) : undefined}
+                        title={Math.abs(Number(w.payrollAndTaxOut) || 0) >= 0.01 ? "View payroll and tax breakdown" : undefined}
+                        style={{
+                          padding: "9px 10px",
+                          textAlign: "right",
+                          color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b",
+                          fontVariantNumeric: "tabular-nums",
+                          ...(Math.abs(Number(w.payrollAndTaxOut) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                        }}
+                      >
+                        {fmt(w.payrollAndTaxOut)}
+                      </td>
+                      <td
+                        onClick={Math.abs(Number(w.suppliersAndOverheadsOut) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "supplier_overhead", w) : undefined}
+                        title={Math.abs(Number(w.suppliersAndOverheadsOut) || 0) >= 0.01 ? "View suppliers and overheads breakdown" : undefined}
+                        style={{
+                          padding: "9px 10px",
+                          textAlign: "right",
+                          color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b",
+                          fontVariantNumeric: "tabular-nums",
+                          ...(Math.abs(Number(w.suppliersAndOverheadsOut) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                        }}
+                      >
+                        {fmt(w.suppliersAndOverheadsOut)}
+                      </td>
+                      <td
+                        onClick={Math.abs(Number(w.adjustmentsNet) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "adjustments", w) : undefined}
+                        title={Math.abs(Number(w.adjustmentsNet) || 0) >= 0.01 ? "View adjustments breakdown" : undefined}
+                        style={{
+                          padding: "9px 10px",
+                          textAlign: "right",
+                          fontVariantNumeric: "tabular-nums",
+                          ...(Math.abs(Number(w.adjustmentsNet) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                        }}
+                      >
+                        {fmt(w.adjustmentsNet)}
+                      </td>
+                      <td
+                        onClick={(e) => openSummaryPopover(e, "closing", w)}
+                        title="View closing balance breakdown"
+                        style={{ padding: "9px 10px", textAlign: "right", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                      >
+                        {fmt(w.closingBalance)}
+                      </td>
+                      <td
+                        onClick={(e) => openSummaryPopover(e, "low", w)}
+                        title="View intra-week low breakdown"
+                        style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                      >
                         {fmt(w.lowestDailyBalance)}
                       </td>
                     </tr>
@@ -700,6 +1021,8 @@ export default function WeeklyCashflowView({
                                     </td>
                                     <td style={{ padding: "5px 10px", textAlign: "right", color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>—</td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "opening", w)}
+                                      title="View opening balance breakdown"
                                       style={{
                                         padding: "5px 10px",
                                         textAlign: "right",
@@ -707,12 +1030,13 @@ export default function WeeklyCashflowView({
                                         color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#b45309" : "#0f172a",
                                         fontVariantNumeric: "tabular-nums",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmt(breakdown.openingBalance)}
                                     </td>
                                   </tr>
-                                  {breakdown.rows.map((it) => {
+                                  {breakdown.rows.map((it, rowIdx) => {
                                     const rowBorderBottom = it.isDayLast ? "1px solid #e2e8f0" : "1px dashed #e2e8f0";
                                     let badge = null;
                                     if (it.pushedBelowZero && it.isWeekLow) {
@@ -722,6 +1046,11 @@ export default function WeeklyCashflowView({
                                     } else if (it.isWeekLow) {
                                       badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
                                     }
+                                    const hideDupCustomerSub =
+                                      canOpenJobModal &&
+                                      Boolean(it.jobTarget) &&
+                                      String(it.category || "") === "direct_cost" &&
+                                      Boolean(it.customerName);
                                     return (
                                       <tr
                                         key={it.id}
@@ -742,11 +1071,13 @@ export default function WeeklyCashflowView({
                                           {formatPulseDateDmy(it.dateYmd)}
                                         </td>
                                         <td style={{ padding: "4px 8px", color: "#0f172a" }}>
-                                          <strong>{it.label}</strong>
-                                          {it.subLabel && <span style={{ color: "#64748b" }}> · {it.subLabel}</span>}
+                                          {renderItemTransactionLabel(it, w)}
+                                          {it.subLabel && !hideDupCustomerSub && <span style={{ color: "#64748b" }}> · {it.subLabel}</span>}
                                           {badge}
                                         </td>
                                         <td
+                                          onClick={(e) => openItemPopover(e, it, w)}
+                                          title="View transaction breakdown"
                                           style={{
                                             padding: "4px 10px",
                                             textAlign: "right",
@@ -754,11 +1085,14 @@ export default function WeeklyCashflowView({
                                             color: it.amount < 0 ? "#b91c1c" : it.amount > 0 ? "#15803d" : "#64748b",
                                             fontVariantNumeric: "tabular-nums",
                                             whiteSpace: "nowrap",
+                                            ...weeklyPopoverTriggerStyle,
                                           }}
                                         >
                                           {fmtSigned(it.amount)}
                                         </td>
                                         <td
+                                          onClick={(e) => openRunningBalancePopover(e, it, rowIdx, breakdown, w)}
+                                          title="View running balance breakdown"
                                           style={{
                                             padding: "4px 10px",
                                             textAlign: "right",
@@ -766,6 +1100,7 @@ export default function WeeklyCashflowView({
                                             color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#b45309" : "#0f172a",
                                             fontVariantNumeric: "tabular-nums",
                                             whiteSpace: "nowrap",
+                                            ...weeklyPopoverTriggerStyle,
                                           }}
                                         >
                                           {fmt(it.runningBalance)}
@@ -787,6 +1122,8 @@ export default function WeeklyCashflowView({
                                     </td>
                                     <td style={{ padding: "5px 8px", color: "#0f172a", fontWeight: 700 }}>Closing balance</td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "net", w)}
+                                      title="View weekly net movement breakdown"
                                       style={{
                                         padding: "5px 10px",
                                         textAlign: "right",
@@ -794,11 +1131,14 @@ export default function WeeklyCashflowView({
                                         color: (Number(w.netMovement) || 0) < 0 ? "#b91c1c" : (Number(w.netMovement) || 0) > 0 ? "#15803d" : "#64748b",
                                         fontVariantNumeric: "tabular-nums",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmtSigned(w.netMovement)}
                                     </td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "closing", w)}
+                                      title="View closing balance breakdown"
                                       style={{
                                         padding: "5px 10px",
                                         textAlign: "right",
@@ -806,6 +1146,7 @@ export default function WeeklyCashflowView({
                                         color: w.closingBalance < 0 ? "#dc2626" : "#0047AB",
                                         fontVariantNumeric: "tabular-nums",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmt(w.closingBalance)}
@@ -869,28 +1210,59 @@ export default function WeeklyCashflowView({
                         </div>
                       </td>
                       <td style={{ padding: "8px 5px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
-                        <div style={{ fontSize: "11px", fontWeight: 600, color: w.inflows > 0 ? "#15803d" : "#94a3b8", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div
+                          onClick={Math.abs(Number(w.inflows) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "inflows", w) : undefined}
+                          style={{
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            color: w.inflows > 0 ? "#15803d" : "#94a3b8",
+                            lineHeight: 1.25,
+                            whiteSpace: "nowrap",
+                            ...(Math.abs(Number(w.inflows) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                          }}
+                        >
                           {w.inflows > 0 ? `+${fmt(w.inflows)}` : fmt(0)}
                         </div>
-                        <div style={{ fontSize: "10.5px", color: combinedOut < 0 ? "#b91c1c" : "#94a3b8", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div
+                          onClick={Math.abs(combinedOut) >= 0.01 ? (e) => openSummaryPopover(e, "outflows", w) : undefined}
+                          style={{
+                            fontSize: "10.5px",
+                            color: combinedOut < 0 ? "#b91c1c" : "#94a3b8",
+                            lineHeight: 1.25,
+                            whiteSpace: "nowrap",
+                            ...(Math.abs(combinedOut) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                          }}
+                        >
                           {fmt(combinedOut)}
                         </div>
                         {hasAdj && (
-                          <div style={{ fontSize: "10px", color: "#475569", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          <div
+                            onClick={(e) => openSummaryPopover(e, "adjustments", w)}
+                            style={{ fontSize: "10px", color: "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                          >
                             Adj {fmtSigned(w.adjustmentsNet)}
                           </div>
                         )}
                       </td>
                       <td style={{ padding: "8px 5px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
-                        <div style={{ fontSize: "11px", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div
+                          onClick={(e) => openSummaryPopover(e, "closing", w)}
+                          style={{ fontSize: "11px", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                        >
                           {fmt(w.closingBalance)}
                         </div>
-                        <div style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div
+                          onClick={(e) => openSummaryPopover(e, "opening", w)}
+                          style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                        >
                           Op {fmtShort(w.openingBalance)}
                         </div>
                       </td>
                       <td style={{ padding: "8px 8px 8px 4px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
-                        <div style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div
+                          onClick={(e) => openSummaryPopover(e, "low", w)}
+                          style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                        >
                           {fmt(w.lowestDailyBalance)}
                         </div>
                         {hasDip && w.lowestDailyDate && (
@@ -943,29 +1315,80 @@ export default function WeeklyCashflowView({
                             >
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                 <span style={{ color: "#64748b" }}>Opening</span>
-                                <strong style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>{fmt(w.openingBalance)}</strong>
+                                <strong
+                                  onClick={(e) => openSummaryPopover(e, "opening", w)}
+                                  style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                                >
+                                  {fmt(w.openingBalance)}
+                                </strong>
                               </div>
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                 <span style={{ color: "#64748b" }}>Inflows</span>
-                                <strong style={{ color: w.inflows > 0 ? "#15803d" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.inflows)}</strong>
+                                <strong
+                                  onClick={Math.abs(Number(w.inflows) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "inflows", w) : undefined}
+                                  style={{
+                                    color: w.inflows > 0 ? "#15803d" : "#64748b",
+                                    fontVariantNumeric: "tabular-nums",
+                                    ...(Math.abs(Number(w.inflows) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                                  }}
+                                >
+                                  {fmt(w.inflows)}
+                                </strong>
                               </div>
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                 <span style={{ color: "#64748b" }}>Payroll &amp; tax</span>
-                                <strong style={{ color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.payrollAndTaxOut)}</strong>
+                                <strong
+                                  onClick={Math.abs(Number(w.payrollAndTaxOut) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "payroll_tax", w) : undefined}
+                                  style={{
+                                    color: w.payrollAndTaxOut < 0 ? "#b91c1c" : "#64748b",
+                                    fontVariantNumeric: "tabular-nums",
+                                    ...(Math.abs(Number(w.payrollAndTaxOut) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                                  }}
+                                >
+                                  {fmt(w.payrollAndTaxOut)}
+                                </strong>
                               </div>
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                 <span style={{ color: "#64748b" }}>Suppliers &amp; overheads</span>
-                                <strong style={{ color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{fmt(w.suppliersAndOverheadsOut)}</strong>
+                                <strong
+                                  onClick={Math.abs(Number(w.suppliersAndOverheadsOut) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "supplier_overhead", w) : undefined}
+                                  style={{
+                                    color: w.suppliersAndOverheadsOut < 0 ? "#b91c1c" : "#64748b",
+                                    fontVariantNumeric: "tabular-nums",
+                                    ...(Math.abs(Number(w.suppliersAndOverheadsOut) || 0) >= 0.01 ? weeklyPopoverTriggerStyle : {}),
+                                  }}
+                                >
+                                  {fmt(w.suppliersAndOverheadsOut)}
+                                </strong>
                               </div>
                               {hasAdj && (
                                 <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                   <span style={{ color: "#64748b" }}>Adjustments</span>
-                                  <strong style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>{fmtSigned(w.adjustmentsNet)}</strong>
+                                  <strong
+                                    onClick={(e) => openSummaryPopover(e, "adjustments", w)}
+                                    style={{ color: "#0f172a", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                                  >
+                                    {fmtSigned(w.adjustmentsNet)}
+                                  </strong>
                                 </div>
                               )}
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
                                 <span style={{ color: "#64748b" }}>Closing</span>
-                                <strong style={{ color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>{fmt(w.closingBalance)}</strong>
+                                <strong
+                                  onClick={(e) => openSummaryPopover(e, "closing", w)}
+                                  style={{ color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                                >
+                                  {fmt(w.closingBalance)}
+                                </strong>
+                              </div>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+                                <span style={{ color: "#64748b" }}>Intra-week low</span>
+                                <strong
+                                  onClick={(e) => openSummaryPopover(e, "low", w)}
+                                  style={{ color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                                >
+                                  {fmt(w.lowestDailyBalance)}
+                                </strong>
                               </div>
                             </div>
 
@@ -1008,6 +1431,7 @@ export default function WeeklyCashflowView({
                                     </td>
                                     <td style={{ padding: "5px 4px", textAlign: "right", color: "#94a3b8", verticalAlign: "top" }}>—</td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "opening", w)}
                                       style={{
                                         padding: "5px 6px 5px 2px",
                                         textAlign: "right",
@@ -1016,12 +1440,13 @@ export default function WeeklyCashflowView({
                                         fontVariantNumeric: "tabular-nums",
                                         verticalAlign: "top",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmt(breakdown.openingBalance)}
                                     </td>
                                   </tr>
-                                  {breakdown.rows.map((it) => {
+                                  {breakdown.rows.map((it, rowIdx) => {
                                     let badge = null;
                                     if (it.pushedBelowZero && it.isWeekLow) {
                                       badge = <span style={redPill}>Below zero · week low</span>;
@@ -1030,6 +1455,11 @@ export default function WeeklyCashflowView({
                                     } else if (it.isWeekLow) {
                                       badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
                                     }
+                                    const hideDupCustomerSub =
+                                      canOpenJobModal &&
+                                      Boolean(it.jobTarget) &&
+                                      String(it.category || "") === "direct_cost" &&
+                                      Boolean(it.customerName);
                                     return (
                                       <tr
                                         key={`m_${it.id}`}
@@ -1048,15 +1478,16 @@ export default function WeeklyCashflowView({
                                           }}
                                         >
                                           <div>
-                                            <strong>{it.label}</strong>
+                                            {renderItemTransactionLabel(it, w)}
                                             {badge}
                                           </div>
                                           <div style={{ fontSize: "9.5px", color: "#64748b", marginTop: "1px" }}>
                                             {formatPulseDateDmy(it.dateYmd)}
-                                            {it.subLabel ? ` · ${it.subLabel}` : ""}
+                                            {it.subLabel && !hideDupCustomerSub ? ` · ${it.subLabel}` : ""}
                                           </div>
                                         </td>
                                         <td
+                                          onClick={(e) => openItemPopover(e, it, w)}
                                           style={{
                                             padding: "5px 4px",
                                             textAlign: "right",
@@ -1065,11 +1496,13 @@ export default function WeeklyCashflowView({
                                             fontVariantNumeric: "tabular-nums",
                                             verticalAlign: "top",
                                             whiteSpace: "nowrap",
+                                            ...weeklyPopoverTriggerStyle,
                                           }}
                                         >
                                           {fmtSigned(it.amount)}
                                         </td>
                                         <td
+                                          onClick={(e) => openRunningBalancePopover(e, it, rowIdx, breakdown, w)}
                                           style={{
                                             padding: "5px 6px 5px 2px",
                                             textAlign: "right",
@@ -1078,6 +1511,7 @@ export default function WeeklyCashflowView({
                                             fontVariantNumeric: "tabular-nums",
                                             verticalAlign: "top",
                                             whiteSpace: "nowrap",
+                                            ...weeklyPopoverTriggerStyle,
                                           }}
                                         >
                                           {fmt(it.runningBalance)}
@@ -1098,6 +1532,7 @@ export default function WeeklyCashflowView({
                                       <div style={{ fontSize: "9.5px", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.endYmd)}</div>
                                     </td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "net", w)}
                                       style={{
                                         padding: "5px 4px",
                                         textAlign: "right",
@@ -1106,11 +1541,13 @@ export default function WeeklyCashflowView({
                                         fontVariantNumeric: "tabular-nums",
                                         verticalAlign: "top",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmtSigned(w.netMovement)}
                                     </td>
                                     <td
+                                      onClick={(e) => openSummaryPopover(e, "closing", w)}
                                       style={{
                                         padding: "5px 6px 5px 2px",
                                         textAlign: "right",
@@ -1119,6 +1556,7 @@ export default function WeeklyCashflowView({
                                         fontVariantNumeric: "tabular-nums",
                                         verticalAlign: "top",
                                         whiteSpace: "nowrap",
+                                        ...weeklyPopoverTriggerStyle,
                                       }}
                                     >
                                       {fmt(w.closingBalance)}
@@ -1138,6 +1576,42 @@ export default function WeeklyCashflowView({
           </table>
         </div>
       </div>
+
+      <DeepDivePopover
+        isOpen={Boolean(activePopover?.isOpen)}
+        targetRect={activePopover?.targetRect}
+        title={activePopover?.title}
+        period={activePopover?.period}
+        total={activePopover?.total}
+        items={activePopover?.items || []}
+        sections={activePopover?.sections || null}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        disableJobLinks={disableJobLinks}
+        onClose={() => setActivePopover(null)}
+        footerContent={
+          activePopover?.jobTarget && canOpenJobModal ? (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={(e) => handleOpenJobDirect(e, activePopover.jobTarget)}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Open job
+              </button>
+            </div>
+          ) : null
+        }
+      />
 
       <style jsx>{`
         .weekly-cf-desktop-table {

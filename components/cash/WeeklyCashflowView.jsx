@@ -77,9 +77,10 @@ export function WeeklyKpiStrip({
     if (r === 0) return fmt(0);
     return r > 0 ? `+${fmt(r)}` : `-${fmt(Math.abs(r))}`;
   };
-  const lowBreach =
-    (summary.lowestDailyBalance || 0) < 0 ||
-    (reserveThreshold && (summary.lowestDailyBalance || 0) < reserveThreshold);
+  const isLowNegative = (summary.lowestDailyBalance || 0) < 0;
+  const isLowReserveBreach =
+    !isLowNegative &&
+    Boolean(reserveThreshold && (summary.lowestDailyBalance || 0) < reserveThreshold);
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
@@ -97,9 +98,9 @@ export function WeeklyKpiStrip({
         </div>
         <div style={{ fontSize: "11.5px", color: "#64748b" }}>91-day rolling window</div>
       </div>
-      <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${lowBreach ? "#fecaca" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
+      <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${isLowNegative ? "#fecaca" : isLowReserveBreach ? "#bae6fd" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
         <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Lowest intra-week balance</div>
-        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.lowestDailyBalance || 0) < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+        <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: isLowNegative ? "#dc2626" : isLowReserveBreach ? "#0369a1" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.lowestDailyBalance || 0)}
         </div>
         <div style={{ fontSize: "11.5px", color: (summary.lowestDailyBalance || 0) < 0 ? "#b91c1c" : "#64748b" }}>
@@ -521,7 +522,7 @@ export default function WeeklyCashflowView({
               <span style={{ display: "inline-block", width: "12px", height: "3px", background: activeCurveColor, marginRight: "5px", verticalAlign: "middle", borderRadius: "2px" }} />
               {curveLegendLabel}
             </span>
-            <span><span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dotted #f59e0b", marginRight: "5px", verticalAlign: "middle" }} />Intra-week low</span>
+            <span><span style={{ display: "inline-block", width: "12px", height: "0", borderTop: "2px dotted #0284c7", marginRight: "5px", verticalAlign: "middle" }} />Intra-week low</span>
             {reserveThreshold && reserveThreshold > 0 && (
               <span
                 style={{ position: "relative", cursor: reserveBasisText ? "help" : "default", display: "inline-flex", alignItems: "center" }}
@@ -641,7 +642,7 @@ export default function WeeklyCashflowView({
               {baselineVals && weeklyData?.hasSandboxOverlay && (
                 <path d={toPath(baselineVals)} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 4" />
               )}
-              <path d={toPath(troughVals)} fill="none" stroke="#f59e0b" strokeWidth="1.75" strokeDasharray="2 3" />
+              <path d={toPath(troughVals)} fill="none" stroke="#0284c7" strokeWidth="1.75" strokeDasharray="2 3" />
               <path d={toPath(closingVals)} fill="none" stroke={activeCurveColor} strokeWidth="2.5" strokeLinejoin="round" />
 
               {chartPoints.map((pt, i) => {
@@ -666,7 +667,7 @@ export default function WeeklyCashflowView({
                         cx={cx}
                         cy={cyLow}
                         r={isHover ? "4.5" : isMobileChart ? "2.5" : "3"}
-                        fill={pt.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b"}
+                        fill={pt.lowestDailyBalance < 0 ? "#dc2626" : "#0284c7"}
                         stroke="#ffffff"
                         strokeWidth="1.5"
                       />
@@ -830,9 +831,9 @@ export default function WeeklyCashflowView({
                     </span>
                     <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(hoveredWeek.closingBalance)} ({fmtSigned(hoveredWeek.netMovement)})</strong>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.lowestDailyBalance < 0 ? "#fca5a5" : "#fcd34d" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", color: hoveredWeek.lowestDailyBalance < 0 ? "#fca5a5" : "#7dd3fc" }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.lowestDailyBalance < 0 ? "#dc2626" : "#f59e0b" }} />
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredWeek.lowestDailyBalance < 0 ? "#dc2626" : "#0284c7" }} />
                       Intra-week low
                     </span>
                     <strong style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -952,7 +953,7 @@ export default function WeeklyCashflowView({
                       <td
                         onClick={(e) => openSummaryPopover(e, "low", w)}
                         title="View intra-week low breakdown"
-                        style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                        style={{ padding: "9px 12px", textAlign: "right", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#0369a1" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
                       >
                         {fmt(w.lowestDailyBalance)}
                       </td>
@@ -976,11 +977,11 @@ export default function WeeklyCashflowView({
                         color: "#b91c1c",
                         border: "1px solid #fecaca",
                       };
-                      const amberPill = {
+                      const weekLowPill = {
                         ...pillBase,
-                        background: "#fef3c7",
-                        color: "#b45309",
-                        border: "1px solid #fde68a",
+                        background: "#e0f2fe",
+                        color: "#0369a1",
+                        border: "1px solid #bae6fd",
                       };
                       return (
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
@@ -1027,7 +1028,7 @@ export default function WeeklyCashflowView({
                                         padding: "5px 10px",
                                         textAlign: "right",
                                         fontWeight: 700,
-                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#b45309" : "#0f172a",
+                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#0369a1" : "#0f172a",
                                         fontVariantNumeric: "tabular-nums",
                                         whiteSpace: "nowrap",
                                         ...weeklyPopoverTriggerStyle,
@@ -1044,7 +1045,7 @@ export default function WeeklyCashflowView({
                                     } else if (it.pushedBelowZero) {
                                       badge = <span style={redPill}>Below zero</span>;
                                     } else if (it.isWeekLow) {
-                                      badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
+                                      badge = <span style={it.isBelowZero ? redPill : weekLowPill}>Week low</span>;
                                     }
                                     const hideDupCustomerSub =
                                       canOpenJobModal &&
@@ -1097,7 +1098,7 @@ export default function WeeklyCashflowView({
                                             padding: "4px 10px",
                                             textAlign: "right",
                                             fontWeight: it.isBelowZero || it.isBelowReserve || it.isWeekLow ? 700 : 500,
-                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#b45309" : "#0f172a",
+                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#0369a1" : "#0f172a",
                                             fontVariantNumeric: "tabular-nums",
                                             whiteSpace: "nowrap",
                                             ...weeklyPopoverTriggerStyle,
@@ -1261,7 +1262,7 @@ export default function WeeklyCashflowView({
                       <td style={{ padding: "8px 8px 8px 4px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
                         <div
                           onClick={(e) => openSummaryPopover(e, "low", w)}
-                          style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                          style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#0369a1" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
                         >
                           {fmt(w.lowestDailyBalance)}
                         </div>
@@ -1291,11 +1292,11 @@ export default function WeeklyCashflowView({
                         color: "#b91c1c",
                         border: "1px solid #fecaca",
                       };
-                      const amberPill = {
+                      const weekLowPill = {
                         ...pillBase,
-                        background: "#fef3c7",
-                        color: "#b45309",
-                        border: "1px solid #fde68a",
+                        background: "#e0f2fe",
+                        color: "#0369a1",
+                        border: "1px solid #bae6fd",
                       };
                       return (
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
@@ -1385,7 +1386,7 @@ export default function WeeklyCashflowView({
                                 <span style={{ color: "#64748b" }}>Intra-week low</span>
                                 <strong
                                   onClick={(e) => openSummaryPopover(e, "low", w)}
-                                  style={{ color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#b45309" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
+                                  style={{ color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#0369a1" : "#475569", fontVariantNumeric: "tabular-nums", ...weeklyPopoverTriggerStyle }}
                                 >
                                   {fmt(w.lowestDailyBalance)}
                                 </strong>
@@ -1436,7 +1437,7 @@ export default function WeeklyCashflowView({
                                         padding: "5px 6px 5px 2px",
                                         textAlign: "right",
                                         fontWeight: 700,
-                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#b45309" : "#0f172a",
+                                        color: breakdown.openingIsBelowZero ? "#dc2626" : breakdown.openingIsBelowReserve ? "#0369a1" : "#0f172a",
                                         fontVariantNumeric: "tabular-nums",
                                         verticalAlign: "top",
                                         whiteSpace: "nowrap",
@@ -1453,7 +1454,7 @@ export default function WeeklyCashflowView({
                                     } else if (it.pushedBelowZero) {
                                       badge = <span style={redPill}>Below zero</span>;
                                     } else if (it.isWeekLow) {
-                                      badge = <span style={it.isBelowZero ? redPill : amberPill}>Week low</span>;
+                                      badge = <span style={it.isBelowZero ? redPill : weekLowPill}>Week low</span>;
                                     }
                                     const hideDupCustomerSub =
                                       canOpenJobModal &&
@@ -1507,7 +1508,7 @@ export default function WeeklyCashflowView({
                                             padding: "5px 6px 5px 2px",
                                             textAlign: "right",
                                             fontWeight: it.isBelowZero || it.isBelowReserve || it.isWeekLow ? 700 : 500,
-                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#b45309" : "#0f172a",
+                                            color: it.isBelowZero ? "#dc2626" : it.isBelowReserve ? "#0369a1" : "#0f172a",
                                             fontVariantNumeric: "tabular-nums",
                                             verticalAlign: "top",
                                             whiteSpace: "nowrap",

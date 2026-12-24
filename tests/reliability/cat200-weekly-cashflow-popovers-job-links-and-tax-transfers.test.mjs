@@ -536,6 +536,13 @@ test("Cat200.4: UI wiring, mobile summary card popovers, PMA job modal, zero emo
   assert.ok(cashViewSrc.includes("PortalJobModalProvider"), "PMA CashView provides PortalJobModalProvider");
   assert.ok(cashViewSrc.includes("PmaJobModalHost"), "PMA CashView mounts PmaJobModalHost");
 
+  // Sky blue intra-week low colour scheme (distinct from purple/orange/teal curves & red deficit)
+  for (const hex of ["#0284c7", "#0369a1", "#e0f2fe", "#7dd3fc"]) {
+    assert.ok(weeklyView.includes(hex), `WeeklyCashflowView.jsx must use ${hex} for intra-week low styling`);
+  }
+  assert.ok(!weeklyView.includes("#f59e0b"), "WeeklyCashflowView.jsx must no longer use #f59e0b for intra-week low");
+  assert.ok(!weeklyView.includes("amberPill"), "WeeklyCashflowView.jsx must rename amberPill to weekLowPill");
+
   for (const [name, src] of [
     ["WeeklyCashflowView.jsx", weeklyView],
     ["weeklyCashflowPopoverHelper.js", helperSrc],

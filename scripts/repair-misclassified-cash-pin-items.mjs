@@ -19,6 +19,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "../services/supabaseClient.js";
+import { redisClient } from "../services/redisClient.js";
 import { resolveComposableCategoryMeta } from "../services/cashAdjustmentsCompiler.js";
 
 const APPLY = process.argv.includes("--apply");
@@ -65,6 +66,7 @@ async function main() {
     `[repair-misclassified-cash-pin-items] Mode: ${APPLY ? "APPLY (writes enabled)" : "DRY-RUN (read-only)"}`
   );
 
+  try {
   const { data: items, error } = await fetchAllPagedRows((from, to) =>
     supabase
       .from("pulse_cash_adjustment_items")
@@ -142,6 +144,11 @@ async function main() {
     console.log(`  UPDATED id=${f.item.id} -> effect_mode='formula'`);
   }
   console.log(`Applied repairs to ${flagged.length} row(s).`);
+  } finally {
+    if (redisClient?.isOpen) {
+      await redisClient.quit().catch(() => {});
+    }
+  }
 }
 
 main().catch((err) => {

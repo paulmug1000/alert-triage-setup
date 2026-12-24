@@ -258,18 +258,42 @@ function isRealExpenseSlot(sl) {
   );
 }
 
-function matchesExcludedSlot(rowNum, slot, targetRowNum, targetSlotNum, replacePlaceholderSlot) {
+function matchesExcludedSlot(rowNum, slot, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs = [], itemType = "invoice") {
   const slNum = Number(slot?.slotNum || slot?.slotNumber || 0);
-  if (targetRowNum != null && targetSlotNum != null && Number(rowNum) === Number(targetRowNum) && slNum === Number(targetSlotNum)) {
-    return true;
+  const coordMatches =
+    (targetRowNum != null &&
+      targetSlotNum != null &&
+      Number(rowNum) === Number(targetRowNum) &&
+      slNum === Number(targetSlotNum)) ||
+    Boolean(
+      replacePlaceholderSlot &&
+        typeof replacePlaceholderSlot === "object" &&
+        Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0) > 0 &&
+        Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0) > 0 &&
+        Number(rowNum) === Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0) &&
+        slNum === Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0)
+    );
+  if (!coordMatches) return false;
+
+  const isBlankForecastChosen = Boolean(
+    replacePlaceholderSlot?._isBlankStatusRef || replacePlaceholderSlot?.allowReplaceBlankStatusRef
+  );
+  const normRef = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
+  const incomingNormSet = new Set(
+    (Array.isArray(incomingRefs) ? incomingRefs : []).map(normRef).filter(Boolean)
+  );
+  const statusStr = String(slot?.status || "").trim();
+
+  if (itemType === "invoice") {
+    if (!isRealInvoiceSlot(slot)) return true;
+    if (isBlankForecastChosen && !statusStr) return true;
+    if (incomingNormSet.has(normRef(slot?.ref))) return true;
+    return false;
   }
-  if (replacePlaceholderSlot && typeof replacePlaceholderSlot === "object") {
-    const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);
-    const repSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
-    if (repRow > 0 && repSlot > 0 && Number(rowNum) === repRow && slNum === repSlot) {
-      return true;
-    }
-  }
+
+  if (!isRealExpenseSlot(slot)) return true;
+  if (isBlankForecastChosen && !statusStr) return true;
+  if (incomingNormSet.has(normRef(slot?.transactionId || slot?.appId))) return true;
   return false;
 }
 
@@ -282,6 +306,7 @@ export function resolveFixedRetainerPlacementPeriod({
   itemMonthKeys = [],
   monthLabelHint = "",
   thousandsSeparator = ",",
+  incomingRefs = [],
 } = {}) {
   if (!isConfirmedFixedRetainerJob(job)) return null;
 
@@ -348,7 +373,7 @@ export function resolveFixedRetainerPlacementPeriod({
         if (!isReal && !isAuto && Math.abs(amt) > 0.005) {
           slotForecastFee += Math.max(0, amt - rech);
         }
-        if (isReal && !matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot)) {
+        if (isReal && !matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "invoice")) {
           existingCommittedAmount += Math.max(0, amt - rech);
         }
       }
@@ -409,7 +434,7 @@ export function resolveFixedRetainerPlacementPeriod({
       if (isAuto || isEmpty) hasOpenSlot = true;
       if (isReal) {
         hasReal = true;
-        if (!matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot)) {
+        if (!matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "directCost")) {
           existingCommittedAmount += amt;
         }
       }
@@ -538,6 +563,7 @@ export function evaluateRetainerDirectCostPlacementPrompt({
   itemMonthKeys = [],
   monthLabelHint = "",
   thousandsSeparator = ",",
+  incomingRefs = [],
 } = {}) {
   const netAmt = ROUND2(parseMoneyVal(incomingNetAmount, thousandsSeparator));
   if (!job || job.isJobCosting || !(netAmt > 0.005)) {
@@ -562,7 +588,7 @@ export function evaluateRetainerDirectCostPlacementPrompt({
     for (const r of allRows) {
       for (const sl of r.expenseSlots || []) {
         if (!sl) continue;
-        if (matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot)) {
+        if (matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "directCost")) {
           continue;
         }
         if (isRealExpenseSlot(sl)) {
@@ -603,6 +629,7 @@ export function evaluateRetainerDirectCostPlacementPrompt({
       itemMonthKeys,
       monthLabelHint,
       thousandsSeparator,
+      incomingRefs,
     });
     if (!period || period.spansMultiplePeriods) {
       return { shouldPrompt: false };

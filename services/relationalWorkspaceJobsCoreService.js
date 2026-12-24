@@ -31,6 +31,10 @@ import {
   sanitizeInheritedPlaceholderDefaults,
   resolveDirectCostPlaceholderVat,
 } from "../utils/helpers.js";
+import {
+  sumRealInvoicesFromGridRows,
+  reconcileIncreasedJobBillableTarget,
+} from "../utils/jobItemsHelpers.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
 import {
@@ -4166,11 +4170,24 @@ export async function updateInvoiceSlotDirect({
 
       let effectiveRevenue = undefined;
       if (updateJobRevenue && newJobRevenue !== undefined) {
-        const requestedBillable = parseFloat(String(newJobRevenue ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        const rawRequestedBillable = parseFloat(String(newJobRevenue ?? "0").replace(/[£$€,\s]/g, "")) || 0;
         const isJobCosting = isJobCostingStyle({ headers: headerRow });
         const rechargedExp = isConfTab
           ? (parseFloat(String(valuesGrid?.[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0)
           : 0;
+        let requestedBillable = rawRequestedBillable;
+        if (!deleteSlot && !isInvPlaceholder) {
+          const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums);
+          requestedBillable = reconcileIncreasedJobBillableTarget({
+            requestedBillable: rawRequestedBillable,
+            postPlacementRealInvoiced: realInvoiced,
+            postPlacementRealFeeInvoiced: realFeeInvoiced,
+            rechargedExpenses: rechargedExp,
+            isVariableRetainer: isConfTab && isVariableRetainerRow(valuesGrid[1]),
+            isFixedRetainer: isConfTab && isFixedScheduleRetainer(valuesGrid[1]),
+            isCreditNotePlacement: Boolean(invoice?.isCreditNote || cleanInvAmt < -0.005),
+          });
+        }
         const pureFeeRevenue = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
         if (isJobCosting) {
           writeCell(1, 8, pureFeeRevenue);

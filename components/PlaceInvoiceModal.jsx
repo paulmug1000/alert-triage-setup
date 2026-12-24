@@ -6,7 +6,11 @@ import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, evaluateInvoicePlacementDateMismatch } from "../utils/helpers";
-import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import {
+  toAssignmentMonthKey,
+  shouldExcludeInvoiceSlotFromProjectedTotal,
+  normalizeInvoiceRefKeyForMatch,
+} from "../utils/jobItemsHelpers";
 import { resolveFixedRetainerPlacementPeriod } from "../utils/retainerPlacementPromptHelpers";
 
 const parseMoney = (v) => {
@@ -116,6 +120,10 @@ export default function PlaceInvoiceModal({
     () => (Array.isArray(invoices) && invoices.length > 0 ? invoices : invoice ? [invoice] : []),
     [invoices, invoice]
   );
+  const incomingInvoiceNos = useMemo(
+    () => invoiceList.map((inv) => inv?.invoiceNo || inv?.ref).filter(Boolean),
+    [invoiceList]
+  );
   const isMulti = invoiceList.length > 1;
 
   const getInvKey = (inv, idx) => `${String(inv?.invoiceNo || "").trim()}__${idx}`;
@@ -150,13 +158,17 @@ export default function PlaceInvoiceModal({
     const rows = Array.isArray(job?.rows) ? job.rows : [];
     for (const r of rows) {
       for (const sl of r.invoiceSlots || []) {
-        const isTargetSlot =
-          (!isMulti || isReplacingManualChosenSlot) &&
-          !createNewRow &&
-          targetRowNum != null &&
-          targetSlotNum != null &&
-          Number(r.rowNum) === Number(targetRowNum) &&
-          Number(sl.slotNum) === Number(targetSlotNum);
+        const isTargetSlot = shouldExcludeInvoiceSlotFromProjectedTotal({
+          slot: sl,
+          rowNum: r.rowNum,
+          targetRowNum,
+          targetSlotNum,
+          createNewRow,
+          isMulti,
+          isReplacingManualChosenSlot,
+          targetSlotObj: slot,
+          incomingInvoiceNos,
+        });
         if (isTargetSlot) continue;
 
         const refStr = String(sl.ref || "").trim();
@@ -164,7 +176,7 @@ export default function PlaceInvoiceModal({
         const rech = parseMoney(sl.ofWhichRechgd);
         if (refStr && !isPlaceholderInvoice(refStr, sl.status) && !isDraftInvoice(refStr, sl.status)) {
           realInv += amt;
-          realFee += Math.max(0, amt - rech);
+          realFee += amt < 0 ? round2(amt - rech) : Math.max(0, round2(amt - rech));
         }
         const isAuto = refStr.toUpperCase().startsWith("PLACE-INV-");
         if (!isAuto && (refStr || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005)) {
@@ -177,7 +189,7 @@ export default function PlaceInvoiceModal({
       currentRealFeeInvoiced: round2(realFee),
       otherNonAutoRechgd: round2(otherRech),
     };
-  }, [job, isMulti, isReplacingManualChosenSlot, createNewRow, targetRowNum, targetSlotNum]);
+  }, [job, isMulti, isReplacingManualChosenSlot, createNewRow, targetRowNum, targetSlotNum, slot, incomingInvoiceNos]);
 
   const unallocatedJobRecharged = useMemo(
     () => Math.max(0, round2(jobRecharged - otherNonAutoRechgd)),
@@ -398,9 +410,10 @@ export default function PlaceInvoiceModal({
               .filter(Boolean),
             monthLabelHint: monthLabel || slotLabel,
             thousandsSeparator,
+            incomingRefs: incomingInvoiceNos,
           })
         : null,
-    [isFixedRetainer, job, targetRowNum, targetSlotNum, slot, invoiceList, monthLabel, slotLabel, thousandsSeparator]
+    [isFixedRetainer, job, targetRowNum, targetSlotNum, slot, invoiceList, incomingInvoiceNos, monthLabel, slotLabel, thousandsSeparator]
   );
 
   if (!isOpen || !job || invoiceList.length === 0) return null;
@@ -798,11 +811,15 @@ export default function PlaceInvoiceModal({
     !isPlaceholderInvoice(slot.ref, slot.status) &&
     !String(slot.status || "").trim()
   );
+  const incomingNormSet = new Set(incomingInvoiceNos.map(normalizeInvoiceRefKeyForMatch).filter(Boolean));
   const isReplacingRealSlot = Boolean(
     slot &&
       (slot.ref || (slot.amount && parseMoney(slot.amount) > 0)) &&
       !isPlaceholderInvoice(slot.ref, slot.status) &&
-      (!isMulti || isReplacingManualChosenSlot)
+      (!isMulti || isReplacingManualChosenSlot) &&
+      (slot._isBlankStatusRef ||
+        !String(slot.status || "").trim() ||
+        incomingNormSet.has(normalizeInvoiceRefKeyForMatch(slot.ref)))
   );
 
   const displayedError = validationError || error;

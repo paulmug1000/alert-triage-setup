@@ -86,6 +86,10 @@ import {
   toSheetDateFormat,
   validateDateRange,
 } from "../utils/helpers.js";
+import {
+  sumRealInvoicesFromEntities,
+  reconcileIncreasedJobBillableTarget,
+} from "../utils/jobItemsHelpers.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -3362,8 +3366,18 @@ export async function applyTriageSplitInvoiceDirect({
         }
 
         if (alloc.updateJobRevenue && alloc.newJobRevenue !== undefined) {
-          const requestedBillable = parseNumericOrDefault_(alloc.newJobRevenue, 0);
+          const rawRequestedBillable = parseNumericOrDefault_(alloc.newJobRevenue, 0);
           const rechargedExp = parseNumericOrDefault_(draftJob.recharged_expenses, 0);
+          const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromEntities(invoices);
+          const requestedBillable = reconcileIncreasedJobBillableTarget({
+            requestedBillable: rawRequestedBillable,
+            postPlacementRealInvoiced: realInvoiced,
+            postPlacementRealFeeInvoiced: realFeeInvoiced,
+            rechargedExpenses: rechargedExp,
+            isVariableRetainer: isVariableRetainerEntity_(draftJob),
+            isFixedRetainer: isFixedScheduleRetainerEntity(draftJob, null),
+            isCreditNotePlacement: Boolean(isCreditNote || Number(alloc.amount) < -0.005),
+          });
           const nextRevNum = Math.max(0, round2(requestedBillable - rechargedExp));
           applyTypedJobFieldWrite_(draftJob, "revenue", nextRevNum, {
             colIdx0: 32, tabName: "Confirmed", isJobCosting, parentRow1: realParent,

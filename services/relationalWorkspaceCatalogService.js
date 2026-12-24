@@ -23,6 +23,7 @@ import {
   formatInvoiceRefForDisplay,
   isJobCostingColJLikelihoodFormula,
 } from "../utils/helpers.js";
+import { sumRealInvoicesFromGridRows, reconcileIncreasedJobBillableTarget } from "../utils/jobItemsHelpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -204,15 +205,6 @@ export async function assignInvoiceToJobDirect({
       }
 
       let effectiveRevenue = undefined;
-      if (updateJobRevenue && newJobRevenue !== undefined) {
-        const requestedBillable = parseFloat(String(newJobRevenue ?? "0").replace(/[£$€,\s]/g, "")) || 0;
-        const rechargedExp = isConfTab
-          ? (parseFloat(String(valuesGrid?.[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0)
-          : 0;
-        const pureFee = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
-        writeCell(1, 32, pureFee);
-        effectiveRevenue = pureFee;
-      }
 
       const placed = [];
       let firstVRow = currVRow;
@@ -388,6 +380,15 @@ export async function assignInvoiceToJobDirect({
         lastVSlot = tSlot;
         currVRow = tVRow;
         currSlot = tSlot + 1;
+      }
+
+      if (updateJobRevenue && newJobRevenue !== undefined) {
+        const rawReq = parseFloat(String(newJobRevenue ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        const rechargedExp = isConfTab ? (parseFloat(String(valuesGrid?.[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
+        const isCreditNotePlacement = invoiceList.some((invItem) => Boolean(invItem?.isCreditNote) || (parseFloat(String(invItem?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0) < -0.005);
+        const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums);
+        const requestedBillable = reconcileIncreasedJobBillableTarget({ requestedBillable: rawReq, postPlacementRealInvoiced: realInvoiced, postPlacementRealFeeInvoiced: realFeeInvoiced, rechargedExpenses: rechargedExp, isVariableRetainer: isConfTab && isVariableRetainerRow(valuesGrid[1]), isFixedRetainer: isConfTab && isFixedScheduleRetainer(valuesGrid[1]), isCreditNotePlacement });
+        writeCell(1, 32, (effectiveRevenue = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100)));
       }
 
       const hasExtRevLink = Boolean(job?.extra_fields?._externalLinks?.revenue?.spreadsheetId);

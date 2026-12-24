@@ -16,6 +16,10 @@ import {
   isVariableRetainerRow,
   isFixedScheduleRetainer,
 } from "../utils/helpers.js";
+import {
+  sumRealInvoicesFromGridRows,
+  reconcileIncreasedJobBillableTarget,
+} from "../utils/jobItemsHelpers.js";
 import { sanitizeFormulaInput, resolveClientNameBySheetId, unwrapSheetId } from "./userPermissions.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveAuthoritativeJobAnchor, resolveAuthoritativeSlotItemAnchor } from "./relationalJobsService.js";
@@ -1717,9 +1721,28 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
     // Update revenue if user chose to increase job revenue to match total invoiced
     let effectiveRevenue = undefined;
     if (req.body.updateJobRevenue && req.body.newJobRevenue !== undefined) {
-      const requestedBillable = parseFloat(req.body.newJobRevenue) || 0;
+      const rawRequestedBillable = parseFloat(req.body.newJobRevenue) || 0;
       const isJobCosting = isJobCostingStyle({ headers: allRows?.[0] || [] });
       const rechargedExp = parseFloat(String(allRows?.[parentRowIndex - 1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0;
+      const invRowNumsForFloor =
+        sortedJobRowNums.length > 0
+          ? [...new Set([...sortedJobRowNums, ...(createNewRow ? [targetRowNum] : [])])]
+          : [targetRowNum];
+      const isCreditNotePlacement = invoiceList.some(
+        (invItem) =>
+          Boolean(invItem?.isCreditNote) ||
+          (parseFloat(String(invItem?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0) < -0.005
+      );
+      const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(allRows, invRowNumsForFloor);
+      const requestedBillable = reconcileIncreasedJobBillableTarget({
+        requestedBillable: rawRequestedBillable,
+        postPlacementRealInvoiced: realInvoiced,
+        postPlacementRealFeeInvoiced: realFeeInvoiced,
+        rechargedExpenses: rechargedExp,
+        isVariableRetainer: isVariableRetainerRow(allRows?.[parentRowIndex - 1]),
+        isFixedRetainer: isFixedScheduleRetainer(allRows?.[parentRowIndex - 1]),
+        isCreditNotePlacement,
+      });
       const pureFeeRevenue = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
       if (isJobCosting) {
         allWriteData.push(
@@ -3834,12 +3857,26 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
     // Update revenue if requested
     let effectiveRevenue = undefined;
     if (req.body.updateJobRevenue && req.body.newJobRevenue !== undefined) {
-      const requestedBillable = parseFloat(req.body.newJobRevenue) || 0;
+      const rawRequestedBillable = parseFloat(req.body.newJobRevenue) || 0;
       const revTargetRow = resolvedParentRowNum || actualRowNum;
       const isJobCosting = isJobCostingStyle({ headers: cachedAllRows?.[0] || [] });
       const rechargedExp = isConfTab
         ? (parseFloat(String(cachedAllRows?.[revTargetRow - 1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0)
         : 0;
+      let requestedBillable = rawRequestedBillable;
+      if (!deleteSlot && !isInvPlaceholder && cachedAllRows) {
+        const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(cachedAllRows, resolvedInvoiceJobRows);
+        const invAmtCheck = parseFloat(String(invoice?.amount ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        requestedBillable = reconcileIncreasedJobBillableTarget({
+          requestedBillable: rawRequestedBillable,
+          postPlacementRealInvoiced: realInvoiced,
+          postPlacementRealFeeInvoiced: realFeeInvoiced,
+          rechargedExpenses: rechargedExp,
+          isVariableRetainer: isConfTab && isVariableRetainerRow(cachedAllRows?.[revTargetRow - 1]),
+          isFixedRetainer: isConfTab && isFixedScheduleRetainer(cachedAllRows?.[revTargetRow - 1]),
+          isCreditNotePlacement: Boolean(invoice?.isCreditNote || invAmtCheck < -0.005),
+        });
+      }
       const pureFeeRevenue = Math.max(0, Math.round((requestedBillable - rechargedExp) * 100) / 100);
       if (isJobCosting) {
         allWriteData.push(

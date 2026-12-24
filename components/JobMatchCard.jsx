@@ -7,6 +7,7 @@ import {
   getJobFinancialMetrics
 } from "./jobsViewHelpers";
 import { isPlaceholderInvoice, isPlaceholderExpense, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay } from "../utils/helpers";
+import { resolveJobMatchCardPlacementTarget } from "../utils/jobItemsHelpers";
 
 const fmtGBP = (val) => {
   const num = typeof val === "number" ? val : (parseFloat(String(val || "0").replace(/[£$€,\s]/g, "")) || 0);
@@ -378,8 +379,14 @@ export default function JobMatchCard({
   const placedItems = mode === "invoice" ? placedInvoices : placedExpenses;
   const unplacedItems = mode === "invoice" ? unplacedInvoices : unplacedExpenses;
 
-  // Determine the active target (first available unplaced slot)
-  const activeTarget = currentItems.find((it) => it.slot?.highlighted) || unplacedItems[0] || currentItems[0] || null;
+  // Determine the active target (never selects an occupied real slot as an overwrite target)
+  const activeTarget = resolveJobMatchCardPlacementTarget({
+    job: normalizedJob,
+    mode,
+    isRetainer,
+    currentItems,
+    unplacedItems,
+  });
 
   // Clean target label (e.g. "Nov-26" or "Invoice 2")
   const getCleanTargetLabel = (item) => {
@@ -734,7 +741,7 @@ export default function JobMatchCard({
               activeTarget.slotNum,
               activeTarget.slot,
               activeTarget.rowNum,
-              false,
+              Boolean(activeTarget.createNewRow),
               activeTargetLabel
             )}
             style={{

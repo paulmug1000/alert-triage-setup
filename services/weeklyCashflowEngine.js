@@ -419,6 +419,29 @@ function resolveRawLikelihoodFrac(job) {
  * timing planner can overlay customer payment habits across both 13-week and
  * Monthly horizons.
  */
+function isSettledOrInactiveSlotStatus(rawStatus) {
+  const st = String(rawStatus || "").trim().toLowerCase();
+  if (!st) return false;
+  if (
+    st === "paid" ||
+    st === "complete" ||
+    st === "void" ||
+    st === "voided" ||
+    st === "deleted" ||
+    st === "cancelled"
+  ) {
+    return true;
+  }
+  if (
+    (st.includes("part-paid") || st.includes("part paid")) &&
+    !st.includes("balance") &&
+    (st.includes("received") || /\(\s*paid\s*\)/.test(st))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function extractUpcomingUnpaidInvoices({
   todayYmd = "",
   horizonDays = 400,
@@ -445,8 +468,7 @@ export function extractUpcomingUnpaidInvoices({
   const out = [];
   for (const inv of invoices || []) {
     if (!inv || !inv.job_id) continue;
-    const statusLower = String(inv.status || "").trim().toLowerCase();
-    if (statusLower === "paid" || statusLower === "void" || statusLower === "cancelled") continue;
+    if (isSettledOrInactiveSlotStatus(inv.status)) continue;
     const j = jobsById.get(inv.job_id);
     if (!j) continue;
     const isPipe = String(j.tab_type || "").toLowerCase() === "pipeline";
@@ -649,8 +671,7 @@ export function compileWeeklyCashflowModel({
 
   for (const inv of invoices || []) {
     if (!inv || !inv.job_id) continue;
-    const statusLower = String(inv.status || "").trim().toLowerCase();
-    if (statusLower === "paid" || statusLower === "void" || statusLower === "cancelled") continue;
+    if (isSettledOrInactiveSlotStatus(inv.status)) continue;
     const j = jobsById.get(inv.job_id);
     if (!j) continue;
     const isPipe = String(j.tab_type || "").toLowerCase() === "pipeline";
@@ -765,8 +786,7 @@ export function compileWeeklyCashflowModel({
   const primaryPipeRetainerExpSeen = new Set();
   for (const exp of jobExpenses || []) {
     if (!exp || !exp.job_id) continue;
-    const statusLower = String(exp.status || "").trim().toLowerCase();
-    if (statusLower === "paid") continue;
+    if (isSettledOrInactiveSlotStatus(exp.status)) continue;
     const amt = Number(exp.amount) || 0;
     if (amt <= 0.01) continue;
     const j = jobsById.get(exp.job_id);
@@ -822,8 +842,7 @@ export function compileWeeklyCashflowModel({
   }
   for (const ce of contractorEntries || []) {
     if (!ce) continue;
-    const statusLower = String(ce.status || "").trim().toLowerCase();
-    if (statusLower === "paid") continue;
+    if (isSettledOrInactiveSlotStatus(ce.status)) continue;
     const amt = Number(ce.amount) || 0;
     if (amt <= 0.01) continue;
     const payMs = parseYmdUtcMs(ce.payment_date || ce.received_date);

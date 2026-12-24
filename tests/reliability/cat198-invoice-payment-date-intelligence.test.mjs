@@ -391,3 +391,119 @@ test("Cat198.5: API route security guards (Rule 15 + Phase 12 lazy sheets) and P
     assert.equal(/fontSize:\s*["']16px["']/.test(src), false, `${rel} must not override input font-size to 16px`);
   }
 });
+
+test("Cat198.6: settled Part-paid (received)/(paid) tranches resolve to actual receipt date and are excluded from open 13-week cashflow", () => {
+  // 1) Part-paid (received) resolves to sendDate + existingDaysToPay as actual settled date
+  const receivedRes = resolveInvoicePaymentDates({
+    status: "Part-paid (received)",
+    sendDateYmd: "2026-12-13",
+    existingDaysToPay: 3,
+    acctDueDateYmd: "2026-12-28",
+    acctPaidDateYmd: "",
+    todayYmd: "2026-12-24",
+    rollPastDueToFuture: true,
+  });
+  assert.equal(receivedRes.paymentDateKind, "actual");
+  assert.equal(receivedRes.paymentDateSource, "actual");
+  assert.equal(receivedRes.effectivePaymentDateYmd, "2026-12-16");
+  assert.equal(receivedRes.effectiveDaysToPay, 3);
+  assert.equal(receivedRes.isOverdue, false);
+
+  // Even when parent accounting doc carries a later final paid date, the partial tranche keeps its own receipt lag
+  const receivedWithParentPaid = resolveInvoicePaymentDates({
+    status: "Part-paid (received)",
+    sendDateYmd: "2026-12-13",
+    existingDaysToPay: 3,
+    acctDueDateYmd: "2026-12-28",
+    acctPaidDateYmd: "2026-12-30",
+    todayYmd: "2026-12-31",
+  });
+  assert.equal(receivedWithParentPaid.effectivePaymentDateYmd, "2026-12-16");
+  assert.equal(receivedWithParentPaid.effectiveDaysToPay, 3);
+
+  // 2) Part-paid (balance) and composite "Part-paid" remain unpaid due items
+  const balDue = resolveInvoicePaymentDates({
+    status: "Part-paid (balance)",
+    sendDateYmd: "2026-12-13",
+    acctDueDateYmd: "2026-12-28",
+    todayYmd: "2026-12-24",
+    rollPastDueToFuture: true,
+  });
+  assert.equal(balDue.paymentDateKind, "due");
+  assert.equal(balDue.effectivePaymentDateYmd, "2026-12-28");
+  assert.equal(balDue.isOverdue, false);
+
+  const balOverdue = resolveInvoicePaymentDates({
+    status: "Part-paid (balance)",
+    sendDateYmd: "2026-12-13",
+    acctDueDateYmd: "2026-12-28",
+    todayYmd: "2026-12-30",
+    rollPastDueToFuture: true,
+    stalePushDays: 7,
+  });
+  assert.equal(balOverdue.paymentDateKind, "due");
+  assert.equal(balOverdue.paymentDateSource, "rolled");
+  assert.equal(balOverdue.effectivePaymentDateYmd, "2027-01-06");
+  assert.equal(balOverdue.isOverdue, true);
+
+  const compositeDue = resolveInvoicePaymentDates({
+    status: "Part-paid",
+    sendDateYmd: "2026-12-13",
+    acctDueDateYmd: "2026-12-28",
+    todayYmd: "2026-12-24",
+  });
+  assert.equal(compositeDue.paymentDateKind, "due");
+  assert.equal(compositeDue.effectivePaymentDateYmd, "2026-12-28");
+
+  // 3) Weekly 13-week cashflow & extractUpcomingUnpaidInvoices exclude settled tranches and keep only unpaid balances
+  const acctMap = new Map([
+    ["acct-2250", { id: "acct-2250", contact_name: "Harvey Nash", due_date: "2026-12-28", status: "AWAITING_PAYMENT" }],
+  ]);
+  const jobs = [
+    { id: "j-hn", tab_type: "confirmed", customer_name: "Harvey Nash", job_name: "USA Landing Pages", vat_applicable: "No" },
+  ];
+  const invoices = [
+    { id: "i-rec", job_id: "j-hn", accounting_invoice_id: "acct-2250", invoice_ref: "2250", amount: 3918, send_date: "2026-12-13", days_to_pay: 3, status: "Part-paid (received)" },
+    { id: "i-bal", job_id: "j-hn", accounting_invoice_id: "acct-2250", invoice_ref: "2250", amount: 12, send_date: "2026-12-13", days_to_pay: 15, status: "Part-paid (balance)" },
+  ];
+  const jobExpenses = [
+    { id: "e-paid", job_id: "j-hn", description: "Supplier P1", amount: 500, received_date: "2026-12-13", days_to_pay: 15, vat_applicable: "No", status: "Part-paid (paid)" },
+    { id: "e-bal", job_id: "j-hn", description: "Supplier bal", amount: 200, received_date: "2026-12-13", days_to_pay: 15, vat_applicable: "No", status: "Part-paid (balance)" },
+  ];
+  const contractorEntries = [
+    { id: "c-paid", outgoing_item_id: "o-1", description: "Contractor P1", amount: 300, payment_date: "2026-12-28", status: "Part-paid (paid)" },
+    { id: "c-bal", outgoing_item_id: "o-1", description: "Contractor bal", amount: 100, payment_date: "2026-12-28", status: "Part-paid (balance)" },
+  ];
+
+  const upcoming = extractUpcomingUnpaidInvoices({
+    todayYmd: "2026-12-24",
+    horizonDays: 91,
+    vatRate: 0.2,
+    expectedPaymentDateMode: "terms",
+    accountingInvoicesById: acctMap,
+    jobs,
+    invoices,
+  });
+  assert.deepEqual(upcoming.map((u) => u.id), ["inv_i-bal"]);
+  assert.equal(upcoming[0].unweightedGrossAmount, 12);
+  assert.equal(upcoming[0].expectedDateYmd, "2026-12-28");
+
+  const model = compileWeeklyCashflowModel({
+    todayYmd: "2026-12-24",
+    basisKey: "confirmed",
+    vatRate: 0.2,
+    expectedPaymentDateMode: "terms",
+    accountingInvoicesById: acctMap,
+    jobs,
+    invoices,
+    jobExpenses,
+    contractorEntries,
+  });
+  const items = model.weeks.flatMap((w) => w.items || []);
+  assert.equal(items.some((e) => e.id === "inv_i-rec"), false);
+  assert.equal(items.some((e) => e.id === "inv_i-bal" && e.amount === 12 && e.dateYmd === "2026-12-28"), true);
+  assert.equal(items.some((e) => e.id === "jexp_e-paid"), false);
+  assert.equal(items.some((e) => e.id === "jexp_e-bal" && e.amount === -200), true);
+  assert.equal(items.some((e) => e.id === "con_c-paid"), false);
+  assert.equal(items.some((e) => e.id === "con_c-bal" && e.amount === -100), true);
+});

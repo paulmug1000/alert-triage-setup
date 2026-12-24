@@ -402,9 +402,13 @@ export function resolveInvoicePaymentDates({
 } = {}) {
   const cleanStatus = String(status || "").trim();
   const statusLower = cleanStatus.toLowerCase();
-  const isPaid = statusLower === "paid";
+  const isPartPaidSettled =
+    (statusLower.includes("part-paid") || statusLower.includes("part paid")) &&
+    !statusLower.includes("balance") &&
+    (statusLower.includes("received") || /\(\s*paid\s*\)/.test(statusLower));
+  const isPaid = statusLower === "paid" || isPartPaidSettled;
   const isSentOrPartPaid =
-    statusLower === "sent" || statusLower.includes("part-paid");
+    !isPaid && (statusLower === "sent" || statusLower.includes("part-paid") || statusLower.includes("part paid"));
   const isDraftOrBlank =
     statusLower === "" || statusLower === "none" || statusLower === "draft";
 
@@ -505,7 +509,17 @@ export function resolveInvoicePaymentDates({
   if (isPaid) {
     let actualDate = cleanPaid;
     let actualDays = resolvedTermsDays;
-    if (cleanPaid && cleanSend) {
+    if (
+      isPartPaidSettled &&
+      cleanSend &&
+      existingDaysToPay !== null &&
+      existingDaysToPay !== undefined &&
+      existingDaysToPay !== "" &&
+      Number.isFinite(Number(existingDaysToPay))
+    ) {
+      actualDays = Math.max(0, Math.round(Number(existingDaysToPay)));
+      actualDate = addDaysYmd(cleanSend, actualDays);
+    } else if (cleanPaid && cleanSend) {
       const diff = diffDaysYmd(cleanSend, cleanPaid);
       if (diff !== null && diff >= 0) actualDays = diff;
     } else if (!actualDate && cleanSend) {

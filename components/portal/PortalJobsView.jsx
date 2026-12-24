@@ -157,6 +157,7 @@ export default function PortalJobsView({
     !isReadOnly && (isSysAdmin || user?.role === "ClientManager" || isAdminProp)
   );
   const externalSheetLinkingEnabled = Boolean(data?.externalSheetLinkingEnabled);
+  const invoiceNumberFormatting = String(data?.invoiceNumberFormatting || data?.clientInfo?.invoiceNumberFormatting || "Full").trim() || "Full";
 
   const [filterType, setFilterType] = useState("all"); // 'all' | 'confirmed' | 'pipeline' | 'stale_pipeline'
   const [jobTypeFilter, setJobTypeFilter] = useState("all"); // 'all' | 'project' | 'retainer'
@@ -4396,6 +4397,7 @@ export default function PortalJobsView({
     existingVarConvertEligibility,
     extLinkModalTarget,
     externalSheetLinkingEnabled,
+    invoiceNumberFormatting,
     filterType,
     filteredJobs,
     formatDateDMmmYy,

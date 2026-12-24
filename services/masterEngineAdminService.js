@@ -2894,7 +2894,7 @@ export async function seedNewClientTemplatesToSupabase(
       primary_currency: "GBP",
       currency_symbol: "£",
       thousands_separator: ",",
-      invoice_method: "Lines",
+      invoice_method: "Whole",
       corp_tax_deadline: derived.corp_tax_deadline || "",
       vat_quarters: "Mar/Jun/Sep/Dec",
       vat_payment_months: "Feb/May/Aug/Nov",

@@ -22,7 +22,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, invalidateSheetContextCache, expandClientTabFromStorage_ } from "./masterEngineService.js";
 import { buildCanonicalJobTabHeaderRow, preloadClientRelationalJobsBundle, projectRelationalModelToTabGrid, resolveAuthoritativeJobAnchor, resolveAuthoritativeSlotItemAnchor } from "./relationalJobsService.js";
 import { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle, resolveAuthoritativeInputAnchor, projectEmployeesToSalariesGrid, projectOutgoingItemsToGrid, projectContractorEntriesToOutgNotesGrid, projectNbToFindRecordToGrid, projectBudgetItemsToGrid, projectCashAdjustmentsToGrid, buildCashSemanticKeys_ } from "./relationalInputsService.js";
-import { evaluateSafeArithmetic, isActiveClientRow, isFixedScheduleRetainer, resolveFixedRetainerPeriodDirectCostOverride, resolveFixedRetainerPeriodRevenueOverride, toSheetDateFormat } from "../utils/helpers.js";
+import { evaluateSafeArithmetic, formatInvoiceRefForDisplay, isActiveClientRow, isFixedScheduleRetainer, resolveFixedRetainerPeriodDirectCostOverride, resolveFixedRetainerPeriodRevenueOverride, toSheetDateFormat } from "../utils/helpers.js";
 import { isBudgetSalaryTemplateFormula, isBudgetMakingUpCosTemplateFormula } from "../utils/budgetCalcHelper.js";
 
 /**
@@ -1762,6 +1762,7 @@ export function reconcileInboundSheetJobSlotsWithBridgeMap({
   bridgeLayoutRows = [],
   liveParsedJobs = [],
   seriesById = new Map(),
+  invDisplayFormatRule = "",
 } = {}) {
   const layoutByEntity = new Map();
   for (const row of bridgeLayoutRows || []) {
@@ -1831,12 +1832,21 @@ export function reconcileInboundSheetJobSlotsWithBridgeMap({
     const inserted = [];
     const usedIds = new Set();
 
-    // Pass 1: exact non-placeholder semantic identity (`invoice_ref` or `external_app_id`)
+    // Pass 1: exact non-placeholder semantic identity (`invoice_ref` / display-formatted ref or `external_app_id`)
     const unmatchedParsed = [];
     for (const pi of parsedItems || []) {
       const refVal = normalizeTextKey_(pi[refField]);
       const pinHit = refVal && !pi.is_placeholder
-        ? (existingItems || []).find((ei) => !usedIds.has(ei.id) && normalizeTextKey_(ei[refField]) === refVal)
+        ? (existingItems || []).find((ei) => {
+            if (usedIds.has(ei.id)) return false;
+            const eiNorm = normalizeTextKey_(ei[refField]);
+            if (eiNorm === refVal) return true;
+            if (entityType === "job_invoice" && invDisplayFormatRule && String(invDisplayFormatRule).toLowerCase() !== "full") {
+              const eiDisp = normalizeTextKey_(formatInvoiceRefForDisplay(ei[refField], invDisplayFormatRule));
+              if (eiDisp && eiDisp === refVal) return true;
+            }
+            return false;
+          })
         : null;
       if (pinHit) {
         usedIds.add(pinHit.id);

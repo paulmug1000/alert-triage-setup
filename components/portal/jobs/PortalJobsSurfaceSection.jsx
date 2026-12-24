@@ -77,6 +77,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
     existingVarConvertEligibility,
     extLinkModalTarget,
     externalSheetLinkingEnabled,
+    invoiceNumberFormatting,
     filterType,
     filteredJobs,
     formatDateDMmmYy,
@@ -1454,6 +1455,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         maxItems: 2,
                         formatAmount: formatGBP,
                         extraNoteText: rowExtraNoteText,
+                        invoiceNumberFormatting,
                       })
                     : null;
                   const scrollAnchorKey = getPortalRowKey(job, globalIdx);
@@ -1731,6 +1733,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       maxItems: 2,
                       formatAmount: formatGBP,
                       extraNoteText: mExtraNoteText,
+                      invoiceNumberFormatting,
                     })
                   : null;
                             const hasActiveJobNotes = Boolean(combinedCount > 0 || combinedOpen > 0 || combinedUnread > 0);
@@ -2419,6 +2422,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       maxItems: 2,
                       formatAmount: formatGBP,
                       extraNoteText: mExtraNoteText,
+                      invoiceNumberFormatting,
                     })
                   : null;
                 const mExtraOutsideTags = isOutsideFilter

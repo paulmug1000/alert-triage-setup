@@ -75,6 +75,11 @@ export function useJobs(initialClient = null) {
     if (payload?.hasAccountingIntegration !== undefined) return Boolean(payload.hasAccountingIntegration);
     return false;
   });
+  const [invoiceNumberFormatting, setInvoiceNumberFormatting] = useState(() => {
+    const cid = getClientKey(initialClient);
+    const payload = cid ? readCachedJobsPayload(cid, "All").payload : null;
+    return String(payload?.invoiceNumberFormatting || payload?.clientInfo?.invoiceNumberFormatting || "Full").trim() || "Full";
+  });
 
   useEffect(() => {
     if (jobsClient?.hasAccountingIntegration !== undefined) {
@@ -204,6 +209,8 @@ export function useJobs(initialClient = null) {
       ? Boolean(d.hasAccountingIntegration)
       : (cInfo.hasAccountingIntegration !== undefined ? Boolean(cInfo.hasAccountingIntegration) : clientObj?.hasAccountingIntegration);
     if (nextHasAcc !== undefined) setHasAccountingIntegration(Boolean(nextHasAcc));
+    const nextInvFmt = d?.invoiceNumberFormatting || cInfo.invoiceNumberFormatting;
+    if (nextInvFmt) setInvoiceNumberFormatting(String(nextInvFmt).trim() || "Full");
     const nextSplit = d?.splitEnabled !== undefined
       ? Boolean(d.splitEnabled)
       : (formOpts.splitEnabled !== undefined ? Boolean(formOpts.splitEnabled) : clientObj?.splitEnabled);
@@ -319,6 +326,7 @@ export function useJobs(initialClient = null) {
     leadSources, setLeadSources,
     existingClients, setExistingClients,
     hasAccountingIntegration,
+    invoiceNumberFormatting,
     crmTool, setCrmTool,
     crmDrives, setCrmDrives,
     crmFieldLocks,

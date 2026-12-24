@@ -2094,7 +2094,7 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
         payeCycle: String(tki.paye_cycle || "").trim(),
         payeQuarterMonths: String(tki.paye_quarterly_months || "").trim(),
         revenueFocus: revFocus,
-        invoiceMethod: String(tki.invoice_method || "").trim() === "Whole" ? "Whole" : "Lines",
+        invoiceMethod: "Whole",
         directCostsMode: dcMode,
         profitShare: fmtPct(tki.profit_share_pct, "0%"),
         contractorMethod: String(tki.cashflow_contractors_method || "").trim(),
@@ -2138,7 +2138,7 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
     payeCycle: getCell(12, 2),       // B12: PAYE cycle
     payeQuarterMonths: getCell(13, 2), // B13: PAYE quarterly months
     revenueFocus: getCell(15, 2),    // B15: Revenue or income focus
-    invoiceMethod: getCell(8, 6) === "Whole" ? "Whole" : "Lines", // F8: Invoice method (Whole / Lines)
+    invoiceMethod: "Whole", // F8: Retired "Lines" mode; always ingest whole canonical invoices
     directCostsMode: getCell(15, 2) === "Income" ? "Pass-through" : (getCell(8, 4) === "Pass-through" ? "Pass-through" : "Contractors"), // D8: Job direct costs treatment
     profitShare: getCell(11, 6),     // F11: Profit share %
     contractorMethod: getCell(20, 2),// B20: Cashflow contractors method
@@ -2225,7 +2225,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     if (settings.taxPaymentMethod !== undefined) typedPatch.tax_payment_method = String(sanitizeFormulaInput(String(settings.taxPaymentMethod))).trim();
     if (settings.payeCycle !== undefined) typedPatch.paye_cycle = String(sanitizeFormulaInput(String(settings.payeCycle))).trim();
     if (settings.payeQuarterMonths !== undefined) typedPatch.paye_quarterly_months = String(sanitizeFormulaInput(String(settings.payeQuarterMonths))).trim();
-    if (settings.invoiceMethod !== undefined) typedPatch.invoice_method = settings.invoiceMethod === "Whole" ? "Whole" : "Lines";
+    if (settings.invoiceMethod !== undefined) typedPatch.invoice_method = "Whole";
     if (settings.profitShare !== undefined) typedPatch.profit_share_pct = parsePercentOrDecimal(settings.profitShare, 0);
     if (settings.contractorMethod !== undefined) {
       const normMethod = String(sanitizeFormulaInput(String(settings.contractorMethod))).trim().toLowerCase().includes("cell")
@@ -2278,7 +2278,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
             : {};
           const hdrRows = Array.isArray(prevMeta.headerRows) ? prevMeta.headerRows.map((r) => (Array.isArray(r) ? [...r] : [])) : [[]];
           if (!Array.isArray(hdrRows[0])) hdrRows[0] = [];
-          hdrRows[0][5] = nextInvFmt;
+          hdrRows[0][5] = "Full";
           await patchTenantConnectorConfig(
             supaCtx,
             { inv_app_list_meta: { ...prevMeta, headerRows: hdrRows } },
@@ -2397,7 +2397,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
   if (settings.vatRate !== undefined) updates.push({ range: "KeyInfo!B9", values: [[sanitizeFormulaInput(String(settings.vatRate))]] });
   if (settings.payeCycle !== undefined) updates.push({ range: "KeyInfo!B12", values: [[sanitizeFormulaInput(String(settings.payeCycle))]] });
   if (settings.revenueFocus !== undefined) updates.push({ range: "KeyInfo!B15", values: [[sanitizeFormulaInput(String(settings.revenueFocus))]] });
-  if (settings.invoiceMethod !== undefined) updates.push({ range: "KeyInfo!F8", values: [[sanitizeFormulaInput(String(settings.invoiceMethod === "Whole" ? "Whole" : "Lines"))]] });
+  if (settings.invoiceMethod !== undefined) updates.push({ range: "KeyInfo!F8", values: [["Whole"]] });
   if (settings.directCostsMode !== undefined || settings.revenueFocus !== undefined) {
     const rf = settings.revenueFocus || "Revenue";
     const dcm = rf === "Income" ? "Pass-through" : (settings.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors");
@@ -2435,7 +2435,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
   if (settings.invoiceNumberFormatting !== undefined) {
     invAppUpdates.push({
       range: "InvAppList!F1",
-      values: [[sanitizeFormulaInput(String(settings.invoiceNumberFormatting || "StripPre").trim() || "StripPre")]],
+      values: [["Full"]],
     });
   }
 

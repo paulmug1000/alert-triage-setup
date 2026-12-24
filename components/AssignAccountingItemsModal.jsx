@@ -42,6 +42,8 @@ const itemMatchesSearch = (item, qLower) => {
   if (!qLower) return true;
   const hay = [
     item.invoiceNo,
+    item.rawInvoiceNo,
+    item.displayRef,
     item.appId,
     item.client,
     item.job,
@@ -886,8 +888,15 @@ export default function AssignAccountingItemsModal({
     return (
       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
         {isInvoice ? (
-          <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
-            {String(item.invoiceNo || "").replace(/^#/, "")}
+          <span
+            style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}
+            title={
+              item.rawInvoiceNo && item.displayRef && item.rawInvoiceNo !== item.displayRef
+                ? `Full reference: ${item.rawInvoiceNo}`
+                : undefined
+            }
+          >
+            {String(item.displayRef || item.invoiceNo || "").replace(/^#/, "")}
           </span>
         ) : (
           <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
@@ -1616,7 +1625,7 @@ export default function AssignAccountingItemsModal({
                             }}
                           >
                             <div style={{ fontSize: "12.5px", color: "#78350f", lineHeight: 1.45 }}>
-                              Move {isInvoice ? `invoice ${String(item.invoiceNo || "").replace(/^#/, "")}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(item.amount, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
+                              Move {isInvoice ? `invoice ${String(item.displayRef || item.invoiceNo || "").replace(/^#/, "")}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(item.amount, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
                             </div>
                             {moveOverruns && (
                               <label style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", color: "#1e293b", cursor: "pointer" }}>

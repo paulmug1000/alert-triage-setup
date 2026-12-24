@@ -20,6 +20,7 @@ import {
   getCrmDisplayName,
   buildJobAddedMeta,
   formatInvoiceNumber,
+  formatInvoiceRefForDisplay,
   isJobCostingColJLikelihoodFormula,
 } from "../utils/helpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
@@ -2118,7 +2119,9 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
   ]);
 
   const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
-  const invFormatRule = String(headerRows?.[0]?.[5] ?? "").trim();
+  const invFormatRule = String(
+    tki?.automation_config?.invoiceNumberFormatting || headerRows?.[0]?.[5] || ""
+  ).trim();
   const ca1Val = String(headerRows?.[0]?.[78] ?? "").trim().toLowerCase(); // CA is col 78 (0-indexed)
   const excludeDeleted = ca1Val !== "no";
   const accountingTool = String(tki?.accounting_tool ?? "None").trim() || "None";
@@ -2150,8 +2153,8 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
     const upperStatus = String(r.status || "").trim().toUpperCase();
     if (excludeDeleted && (upperStatus === "VOIDED" || upperStatus === "DELETED")) continue;
 
-    // Apply InvAppList!F1 format transform to match Confirmed slot references cleanly
-    const formattedInvNo = (invFormatRule ? formatInvoiceNumber(rawInvNo, invFormatRule) : rawInvNo) || rawInvNo;
+    // Apply display format rule for visual display while keeping canonical invoiceNo as key & assignment ref
+    const displayRef = (invFormatRule ? formatInvoiceRefForDisplay(rawInvNo, invFormatRule, { invoiceType: r.invoice_type }) : rawInvNo) || rawInvNo;
 
     const rateRaw = parseFloat(r.currency_rate);
     const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
@@ -2178,14 +2181,15 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       upperStatus === "AUTHORISED" &&
       (r.sent_to_contact === false || String(r.sent_to_contact).toLowerCase() === "false");
     const status = isUnsentXeroAuth ? "Draft" : (canonicalizeInvoiceStatus(r.status) || "Sent");
-    const meta = lookupInvFromAppMeta(metaIndex, formattedInvNo) || lookupInvFromAppMeta(metaIndex, rawInvNo);
-    const key = formattedInvNo.toLowerCase();
+    const meta = lookupInvFromAppMeta(metaIndex, rawInvNo) || lookupInvFromAppMeta(metaIndex, displayRef);
+    const key = rawInvNo.toLowerCase();
 
     const item = {
       key,
       itemType: "invoice",
-      invoiceNo: formattedInvNo,
+      invoiceNo: rawInvNo,
       rawInvoiceNo: rawInvNo,
+      displayRef,
       client: String(r.contact_name || "").trim(),
       sentToContact: String(r.sent_to_contact ?? "").replace(/^'/, "").trim(),
       job: String(r.reference || "").trim(),
@@ -2209,8 +2213,12 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       byKey.set(key, item);
       items.push(item);
     }
-    const rawKey = rawInvNo.toLowerCase();
-    if (!byKey.has(rawKey)) byKey.set(rawKey, item);
+    const dispKey = displayRef.toLowerCase();
+    if (dispKey && !byKey.has(dispKey)) byKey.set(dispKey, item);
+    if (/^\d+$/.test(displayRef)) {
+      const noZeroKey = displayRef.replace(/^0+(?=\d)/, "").toLowerCase();
+      if (noZeroKey && !byKey.has(noZeroKey)) byKey.set(noZeroKey, item);
+    }
   }
 
   return { accountingTool, items, byKey };

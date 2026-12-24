@@ -344,21 +344,6 @@ export const PMA_SETTING_HELP = {
     adminOnly: true,
     legacyNoteKey: "main.thousandsSeparator",
   },
-  "main.invoiceMethod": {
-    title: "Invoice method",
-    summary: "Controls whether accounting invoices are imported as whole invoice totals or split by individual invoice line items.",
-    options: [
-      { label: "Lines", description: "Pulls individual invoice line items (useful when one invoice covers multiple jobs or cost centres)." },
-      { label: "Whole", description: "Treats each invoice as a single whole amount." },
-    ],
-    settingId: "setting-main-invoiceMethod",
-    section: "main",
-    sectionLabel: "Main",
-    group: "Reporting & customisation",
-    articleId: "pma-settings-financial",
-    adminOnly: true,
-    legacyNoteKey: "main.invoiceMethod",
-  },
   "main.profitSharePercent": {
     title: "Profit share %",
     summary: "Percentage of eligible operating profit accrued into the staff/management profit share pool.",
@@ -606,8 +591,8 @@ export const PMA_SETTING_HELP = {
   },
   "accounting.invoiceNumberFormatting": {
     title: "Invoice number formatting",
-    summary: "Controls how accounting invoice prefixes (such as INV-) are formatted when matching and displaying invoice numbers.",
-    details: "StripPre removes common prefixes to improve matching when teams reference numeric invoice IDs.",
+    summary: "Controls how invoice numbers are shortened for display across Pulse while keeping the full accounting reference stored underneath.",
+    details: "Pulse always ingests and matches the full invoice number from Xero or QuickBooks, and applies this format when displaying references in views and synced workspaces.",
     settingId: "setting-accounting-invoiceNumberFormatting",
     section: "accounting",
     sectionLabel: "Accounting",

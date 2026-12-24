@@ -368,6 +368,10 @@ export async function projectRelationalTabsForBridge(
     Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
     Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
 
+  const invDisplayFormatRule = String(
+    tenantKeyInfo?.automation_config?.invoiceNumberFormatting || "Full"
+  ).trim() || "Full";
+
   const outByTab = {};
 
   for (const tabName of reqTabs) {
@@ -384,6 +388,7 @@ export async function projectRelationalTabsForBridge(
         baseValuesGrid: effBaseVals,
         baseFormulasGrid: effBaseVals,
         baseNotesGrid: {},
+        invDisplayFormatRule,
       });
       const finalVals = projected.valuesGrid;
       const finalForms = !valuesOnly ? projected.formulasGrid : [];

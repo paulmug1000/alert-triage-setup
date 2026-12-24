@@ -50,6 +50,7 @@ import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
   classifyExpenseCategory,
+  formatInvoiceRefForDisplay,
   formatLikelihood,
   hasActiveAccountingIntegration,
   isDraftInvoice,
@@ -1844,6 +1845,7 @@ export function buildAllClientJobsDirectFromBundle(
     splitEnabled,
     splitMethod,
     fyStartDate: String(effTki?.fy_start_date || effTki?.sheet_fy_start_date || "").trim(),
+    invoiceNumberFormatting: String(effTki?.automation_config?.invoiceNumberFormatting || "Full").trim() || "Full",
     commissionsEnabled: Boolean(effTki?.key_info_extra?.commissions?.enabled),
     externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
   };
@@ -2595,7 +2597,11 @@ export async function loadAccountingCatalogDirect({
     const invRes = domainEval?.domainRes;
     const invAppSeed = loaded?.seedTabs?.InvAppList || [];
     const buHeaders = (invAppSeed[2] || []).slice(72, 85);
-    const invFormatRule = normalizeStr_(invRes?.controls?.f1Format ?? invAppSeed?.[0]?.[5]);
+    const invFormatRule = normalizeStr_(
+      loaded?.tenantKeyInfo?.automation_config?.invoiceNumberFormatting ??
+        invRes?.controls?.f1Format ??
+        invAppSeed?.[0]?.[5]
+    );
     const excludeDeleted = normalizeStr_(invRes?.controls?.ca1Excl ?? invAppSeed?.[0]?.[78]).toLowerCase() !== "no";
 
     // Build InvFromApp rows cleanly from masterBundle.accountingInvoices + config.inv_headers for metaIndex
@@ -2659,10 +2665,19 @@ export async function loadAccountingCatalogDirect({
       const meta = lookupInvFromAppMeta(metaIndex, invoiceNo);
       const netAmt = exclAmt !== 0 ? exclAmt : grossAmt;
       const isCreditNote = Boolean(meta?.isCreditNote || netAmt < -0.005 || grossAmt < -0.005);
+      const displayRef =
+        (invFormatRule
+          ? formatInvoiceRefForDisplay(invoiceNo, invFormatRule, {
+              invoiceType: meta?.invoiceType || (isCreditNote ? "ACCRECCREDIT" : "ACCREC"),
+              isCreditNote,
+            })
+          : invoiceNo) || invoiceNo;
       items.push({
         key,
         itemType: "invoice",
         invoiceNo,
+        rawInvoiceNo: invoiceNo,
+        displayRef,
         client: normalizeStr_(fmtRow[idxClient]),
         job: normalizeStr_(fmtRow[idxJob]),
         reference: normalizeStr_(fmtRow[idxJob]),
@@ -2700,9 +2715,30 @@ export async function loadAccountingCatalogDirect({
       : resolvedTargetJob;
 
     const seenKeys = new Set();
+    const resolveCatalogPlacements_ = (item) => {
+      const candidateKeys = [item.key];
+      const dispKey = String(item.displayRef || "").trim().toLowerCase();
+      if (dispKey && !candidateKeys.includes(dispKey)) candidateKeys.push(dispKey);
+      if (/^\d+$/.test(String(item.displayRef || "").trim())) {
+        const noZero = String(item.displayRef).trim().replace(/^0+(?=\d)/, "").toLowerCase();
+        if (noZero && !candidateKeys.includes(noZero)) candidateKeys.push(noZero);
+      }
+      const combined = [];
+      const seenPlacement = new Set();
+      for (const ck of candidateKeys) {
+        seenKeys.add(ck);
+        const list = invoiceSlotMap.get(ck) || [];
+        for (const p of list) {
+          const pKey = `${p.job?.parentRowNum}:${p.slot?.rowNum ?? ""}:${p.slot?.slotNum ?? ""}:${p.slot?.ref ?? ""}`;
+          if (seenPlacement.has(pKey)) continue;
+          seenPlacement.add(pKey);
+          combined.push(p);
+        }
+      }
+      return combined;
+    };
     for (const item of items) {
-      seenKeys.add(item.key);
-      const placements = invoiceSlotMap.get(item.key) || [];
+      const placements = resolveCatalogPlacements_(item);
       const currentPlacements = matchedCurrentJob
         ? placements.filter((p) => p.job.parentRowNum === matchedCurrentJob.parentRowNum)
         : [];

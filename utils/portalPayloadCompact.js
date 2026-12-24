@@ -173,6 +173,7 @@ function buildInvoiceSearchText_(inv, attachedJobs) {
   const jobNamesJoined = attachedJobs.map((aj) => aj?.displayJobName || aj?.jobName).filter(Boolean).join(", ");
   return [
     inv?.invoiceNo || "",
+    inv?.canonicalInvoiceNo && inv.canonicalInvoiceNo !== inv.invoiceNo ? inv.canonicalInvoiceNo : "",
     inv?.rawAccountingInvoiceNo && inv.rawAccountingInvoiceNo !== inv.invoiceNo ? inv.rawAccountingInvoiceNo : "",
     inv?.isPlaceholder ? (inv?.isAutoPlaceholder ? "placeholder - auto" : "placeholder - manual") : "",
     inv?.client || "",

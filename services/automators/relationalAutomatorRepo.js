@@ -37,13 +37,17 @@ import {
   syncPulseNotesJobIdsForClient_,
 } from "../relationalJobsService.js";
 import { preloadClientRelationalInputsBundle } from "../relationalInputsService.js";
-import { isPlaceholderExpense } from "../../utils/helpers.js";
+import { isPlaceholderExpense, formatInvoiceRefForDisplay } from "../../utils/helpers.js";
 import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
 import {
   buildJobInvoiceTimingPatch,
   checkInvoiceTimingSchemaStatus,
   extractJobInvoiceTimingMeta,
 } from "../invoiceTimingSchemaStatus.js";
+import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+} from "../invoiceLineAllocationsSchemaStatus.js";
 import {
   computeJobVectors,
   parseDateToExcelSerial,
@@ -122,13 +126,8 @@ function normalizeInvRefKey_(ref, invFormatRule = "") {
   const clean = String(ref ?? "").replace(/^'/, "").trim();
   if (!clean) return "";
   const lower = clean.toLowerCase();
-  if (!invFormatRule) return lower;
-  if (invFormatRule === "strippre") return clean.replace(/^[^-]+-/, "").toLowerCase();
-  if (invFormatRule === "right3" || invFormatRule === "right4" || invFormatRule === "right5") {
-    const n = parseInt(invFormatRule.replace("right", ""), 10);
-    if (n > 0 && clean.length >= n) return clean.slice(-n).toLowerCase();
-  }
-  return lower;
+  if (!invFormatRule || String(invFormatRule).trim().toLowerCase() === "full") return lower;
+  return String(formatInvoiceRefForDisplay(clean, invFormatRule) || clean).trim().toLowerCase();
 }
 
 function parseMonthColFyInfo_(colIdx) {
@@ -270,7 +269,7 @@ function cleanJobRowPayload_(j, clientId, clientName) {
   return out;
 }
 
-function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false } = {}) {
+function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, lineAllocationsReady = false } = {}) {
   const base = {
     id: inv.id,
     client_id: clientId,
@@ -314,6 +313,11 @@ function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false } 
     });
     base.field_notes = patch.field_notes;
   }
+  const linePatch = buildJobInvoiceLineIdsDbPatch(inv, {
+    typedReady: lineAllocationsReady,
+    existingFieldNotes: base.field_notes,
+  });
+  Object.assign(base, linePatch);
   return base;
 }
 
@@ -501,8 +505,12 @@ async function resolveAndValidateAccountingFks_(
               liveInvIds.add(r.id);
               const rawKey = String(r.invoice_number || "").replace(/^'/, "").trim().toLowerCase();
               if (rawKey && !invIdByRef.has(rawKey)) invIdByRef.set(rawKey, r.id);
+              const rawNoZero = rawKey.replace(/^0+(?=\d)/, "");
+              if (rawNoZero && !invIdByRef.has(rawNoZero)) invIdByRef.set(rawNoZero, r.id);
               const fmtKey = normalizeInvRefKey_(r.invoice_number, invFormatRule);
               if (fmtKey && !invIdByRef.has(fmtKey)) invIdByRef.set(fmtKey, r.id);
+              const fmtNoZero = fmtKey.replace(/^0+(?=\d)/, "");
+              if (fmtNoZero && !invIdByRef.has(fmtNoZero)) invIdByRef.set(fmtNoZero, r.id);
             }
             if (data.length < 1000) break;
           }
@@ -540,7 +548,13 @@ async function resolveAndValidateAccountingFks_(
     if (!existingValid) {
       const key = normalizeInvRefKey_(ref, invFormatRule);
       const rawLower = ref.toLowerCase();
-      inv.accounting_invoice_id = invIdByRef.get(rawLower) || invIdByRef.get(key) || null;
+      const rawNoZero = rawLower.replace(/^0+(?=\d)/, "");
+      inv.accounting_invoice_id =
+        invIdByRef.get(rawLower) ||
+        invIdByRef.get(rawNoZero) ||
+        invIdByRef.get(key) ||
+        invIdByRef.get(key.replace(/^0+(?=\d)/, "")) ||
+        null;
     }
   }
 
@@ -755,12 +769,20 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
-  const invoiceTimingSchemaStatus = await checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
-    jobInvoicesTimingReady: false,
-    accountingInvoicesTimingReady: false,
-    tenantKeyInfoModeReady: false,
-  }));
-  const invTimingOpts = { timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady) };
+  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus] = await Promise.all([
+    checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
+      jobInvoicesTimingReady: false,
+      accountingInvoicesTimingReady: false,
+      tenantKeyInfoModeReady: false,
+    })),
+    checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+      lineAllocationsReady: false,
+    })),
+  ]);
+  const invTimingOpts = {
+    timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady),
+    lineAllocationsReady: Boolean(lineAllocSchemaStatus?.lineAllocationsReady),
+  };
   const pendingVatActualsByYm = new Map();
   const pendingTxnsByYm = new Map();
   const deletedJobSeriesIds = new Set();
@@ -1668,7 +1690,9 @@ export async function loadPureAutomatorRepo(
       if (dryRun) return summary;
 
       const invFormatRule = String(
-        masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ?? ""
+        tenantKeyInfo?.automation_config?.invoiceNumberFormatting ||
+          masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+          ""
       ).trim().toLowerCase();
 
       if (invUpserts.length > 0 || expUpserts.length > 0 || ceUpserts.length > 0) {

@@ -26,6 +26,7 @@ import { synthesizeAccountingInvoiceRow, synthesizeDirectCostRow, synthesizeCrmD
 import { todaySerial, serialToYMD, ymdToSerial, edateSerial, eomonthSerial, toSerialOrNull, formatSerialDMMMYY, isBlankCell, gsN, toNumOrNull, toNumOrZero, gsRound, gsEq, gsValEq, gsProper, getCell, matchInRow0, gsSortCompare, buildSafeCommaOrRegex_, getTrackerStartSerial_, classifyExpenseCategory_, getExpenseCategoryConfig_, evaluateOutgoingsMasterTab, isUnpaidPulseInvoiceStatus_, isUnpaidPulseBillStatus_, isRealNonPlaceholderRef_ } from "./utils/sheetPrimitives.js";
 import { sanitizeCrmListRow_, buildExistingPulseJobsByCode, parseCrmSanitizerProps, extractCrmSanitizerTenantConfig } from "./crmDataSanitizer.js";
 import { isCrmExtraFieldMapped, normalizeOverrideProjectCode, resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
+import { extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("relationalComparisonEngine is server-only.");
@@ -687,6 +688,8 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
         ],
         jobId: job.id || null,
         jobInvoiceId: inv.id || null,
+        accountingInvoiceId: inv.accounting_invoice_id || null,
+        accountingLineIds: extractJobInvoiceLineIds(inv),
         retainerPeriodId: inv.retainer_period_id || matchedPeriod?.id || null,
         sheetRowNum: pj.baseRow + ro,
         slotIndex: slotIdx,
@@ -1278,6 +1281,8 @@ export function evaluateRelationalInvDomain({
         mapped,
         jobId: obj.jobId,
         jobInvoiceId: obj.jobInvoiceId || null,
+        accountingInvoiceId: obj.accountingInvoiceId || null,
+        accountingLineIds: Array.isArray(obj.accountingLineIds) ? obj.accountingLineIds : [],
         retainerPeriodId: obj.retainerPeriodId || null,
         sheetRowNum: obj.sheetRowNum,
         slotIndex: obj.slotIndex,
@@ -1380,22 +1385,54 @@ export function evaluateRelationalInvDomain({
 
   const rightByInvNo = new Map();
   const rightAllByInvNo = new Map();
+  const rightAllObjsByInvNo = new Map();
+  const rightAllByAcctId = new Map();
   const rightInvCounts = new Map();
   for (let rIdx = 0; rIdx < rightBaseObjs.length; rIdx++) {
     const rObj = rightBaseObjs[rIdx];
+    const dashEntry = { invCompRow: 6 + rIdx, mapped: rObj.mapped };
+    if (rObj.accountingInvoiceId) {
+      if (!rightAllByAcctId.has(rObj.accountingInvoiceId)) rightAllByAcctId.set(rObj.accountingInvoiceId, []);
+      rightAllByAcctId.get(rObj.accountingInvoiceId).push({ rObj, dashEntry });
+    }
     const key = String(rObj.mapped[5] ?? "");
     if (!key) continue;
     const lowerKey = key.toLowerCase();
     const strippedKey = lowerKey.replace(/^#/, "");
-    const dashEntry = { invCompRow: 6 + rIdx, mapped: rObj.mapped };
     if (!rightByInvNo.has(lowerKey)) rightByInvNo.set(lowerKey, rObj);
     if (!rightAllByInvNo.has(lowerKey)) rightAllByInvNo.set(lowerKey, []);
     rightAllByInvNo.get(lowerKey).push(dashEntry);
+    if (!rightAllObjsByInvNo.has(lowerKey)) rightAllObjsByInvNo.set(lowerKey, []);
+    rightAllObjsByInvNo.get(lowerKey).push({ rObj, dashEntry });
     if (strippedKey !== lowerKey) {
       if (!rightAllByInvNo.has(strippedKey)) rightAllByInvNo.set(strippedKey, []);
       rightAllByInvNo.get(strippedKey).push(dashEntry);
+      if (!rightAllObjsByInvNo.has(strippedKey)) rightAllObjsByInvNo.set(strippedKey, []);
+      rightAllObjsByInvNo.get(strippedKey).push({ rObj, dashEntry });
     }
     rightInvCounts.set(lowerKey, (rightInvCounts.get(lowerKey) || 0) + 1);
+  }
+
+  // Build alt display-format lookup when InvAppList!F1 is "Full" so pre-backfill / manual-shorthand
+  // right-hand refs still reconcile cleanly against canonical left-hand invoice numbers.
+  const displayFmtFallback =
+    gsEq(f1Format, "Full") || isBlankCell(f1Format)
+      ? String(tki?.automation_config?.invoiceNumberFormatting || "").trim()
+      : "";
+  const leftAltKeyCounts = new Map();
+  if (displayFmtFallback && !gsEq(displayFmtFallback, "Full")) {
+    for (const lObj of leftBaseObjs) {
+      const fStr = String(lObj.mapped[5] ?? "").trim();
+      if (!fStr) continue;
+      const altF = formatInvNumber_(fStr, displayFmtFallback, lObj.invoiceType || "").toLowerCase();
+      if (altF && altF !== fStr.toLowerCase()) {
+        leftAltKeyCounts.set(altF, (leftAltKeyCounts.get(altF) || 0) + 1);
+        const altNoZero = /^\d+$/.test(altF) ? altF.replace(/^0+(?=\d)/, "") : "";
+        if (altNoZero && altNoZero !== altF && altNoZero !== fStr.toLowerCase()) {
+          leftAltKeyCounts.set(altNoZero, (leftAltKeyCounts.get(altNoZero) || 0) + 1);
+        }
+      }
+    }
   }
 
   const leftEvalRows = [];
@@ -1409,25 +1446,71 @@ export function evaluateRelationalInvDomain({
     const G = lRow[6], H = lRow[7], I = lRow[8], J = lRow[9], K = lRow[10];
 
     const fKey = String(F ?? "").toLowerCase();
-    const matchedRightObj = fKey ? rightByInvNo.get(fKey) : null;
+    const strippedFKey = fKey.replace(/^#/, "");
+    let matchedPairs = [];
+    if (lObj.accountingId && rightAllByAcctId.has(lObj.accountingId)) {
+      matchedPairs = rightAllByAcctId.get(lObj.accountingId);
+    } else if (fKey && rightAllObjsByInvNo.has(fKey)) {
+      matchedPairs = rightAllObjsByInvNo.get(fKey);
+    } else if (strippedFKey && rightAllObjsByInvNo.has(strippedFKey)) {
+      matchedPairs = rightAllObjsByInvNo.get(strippedFKey);
+    } else if (displayFmtFallback && !gsEq(displayFmtFallback, "Full") && fKey) {
+      const altF = formatInvNumber_(String(F ?? ""), displayFmtFallback, lObj.invoiceType || "").toLowerCase();
+      const altNoZero = /^\d+$/.test(altF) ? altF.replace(/^0+(?=\d)/, "") : "";
+      const hitAltKey =
+        altF && altF !== fKey && rightAllObjsByInvNo.has(altF)
+          ? altF
+          : altNoZero && altNoZero !== fKey && rightAllObjsByInvNo.has(altNoZero)
+            ? altNoZero
+            : "";
+      if (hitAltKey) {
+        const altCandidates = rightAllObjsByInvNo.get(hitAltKey);
+        if ((leftAltKeyCounts.get(hitAltKey) || 0) === 1 || altCandidates.some((p) => gsEq(A, p.rObj.mapped[0]))) {
+          matchedPairs = altCandidates;
+        }
+      }
+    }
+
+    const matchedRightObjs = matchedPairs.map((p) => p.rObj);
+    const matchedDashEntries = matchedPairs.map((p) => p.dashEntry);
+    const matchedRightObj = matchedRightObjs[0] || null;
     const matchedRight = matchedRightObj ? matchedRightObj.mapped : null;
 
     const M = matchedRight ? matchedRight[5] : "";
     const S = !isBlankCell(F) && isBlankCell(M) ? 1 : "";
-    const mKey = String(M ?? "").toLowerCase();
-    const W = S === 1 || isBlankCell(M) ? "" : (rightInvCounts.get(mKey) || 0) > 1 ? 1 : "";
+    const isMultiMatched = S !== 1 && matchedRightObjs.length > 1;
+    let hasDisjointLineAllocations = false;
+    if (isMultiMatched) {
+      const nonBalSlots = matchedRightObjs.filter(
+        (ro) => !String(ro.mapped[8] ?? "").toLowerCase().includes("balance")
+      );
+      if (nonBalSlots.length > 1 && nonBalSlots.every((ro) => Array.isArray(ro.accountingLineIds) && ro.accountingLineIds.length > 0)) {
+        const seenLineIds = new Set();
+        let anyOverlap = false;
+        for (const ro of nonBalSlots) {
+          for (const lid of ro.accountingLineIds) {
+            if (seenLineIds.has(lid)) {
+              anyOverlap = true;
+              break;
+            }
+            seenLineIds.add(lid);
+          }
+          if (anyOverlap) break;
+        }
+        hasDisjointLineAllocations = !anyOverlap;
+      }
+    }
+    const W = S === 1 || isBlankCell(M) ? "" : isMultiMatched && !hasDisjointLineAllocations ? 1 : "";
 
     const N = matchedRight ? matchedRight[0] : "";
     let O = "";
     if (!isBlankCell(F)) {
-      if (W !== 1) {
+      if (!isMultiMatched) {
         O = matchedRight ? matchedRight[2] : "";
       } else {
         let sum = 0;
-        for (const rObj of rightBaseObjs) {
-          if (String(rObj.mapped[5] ?? "").toLowerCase() === mKey) {
-            sum += toNumOrZero(rObj.mapped[2]);
-          }
+        for (const rObj of matchedRightObjs) {
+          sum += toNumOrZero(rObj.mapped[2]);
         }
         O = sum;
       }
@@ -1436,15 +1519,13 @@ export function evaluateRelationalInvDomain({
     const P = matchedRight ? matchedRight[6] : "";
     let Q = "";
     if (!isBlankCell(F)) {
-      if (W !== 1) {
+      if (!isMultiMatched) {
         Q = matchedRight ? matchedRight[7] : "";
       } else {
         let maxPaid = 0;
-        for (const rObj of rightBaseObjs) {
-          if (String(rObj.mapped[5] ?? "").toLowerCase() === mKey) {
-            const baNum = toNumOrZero(rObj.mapped[7]);
-            if (baNum > maxPaid) maxPaid = baNum;
-          }
+        for (const rObj of matchedRightObjs) {
+          const baNum = toNumOrZero(rObj.mapped[7]);
+          if (baNum > maxPaid) maxPaid = baNum;
         }
         Q = maxPaid === 0 ? "" : maxPaid;
       }
@@ -1458,13 +1539,10 @@ export function evaluateRelationalInvDomain({
     let X = "";
     if (S !== 1 && !isBlankCell(F) && !isBlankCell(I)) {
       const iInt = Math.floor(gsN(toSerialOrNull(I) ?? I));
-      if (W === 1) {
+      if (isMultiMatched) {
         let foundMatch = false;
-        for (const rObj of rightBaseObjs) {
-          if (
-            String(rObj.mapped[5] ?? "").toLowerCase() === fKey &&
-            Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === iInt
-          ) {
+        for (const rObj of matchedRightObjs) {
+          if (Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === iInt) {
             foundMatch = true;
             break;
           }
@@ -1491,8 +1569,11 @@ export function evaluateRelationalInvDomain({
     });
 
     if (flagSum > 0) {
-      const strippedFKey = fKey.replace(/^#/, "");
-      const matchedDashList = fKey ? (rightAllByInvNo.get(fKey) || rightAllByInvNo.get(strippedFKey) || []) : [];
+      const matchedDashList = matchedDashEntries.length > 0
+        ? matchedDashEntries
+        : fKey
+          ? (rightAllByInvNo.get(fKey) || rightAllByInvNo.get(strippedFKey) || [])
+          : [];
       flaggedRows.push({
         client_id: clientId,
         client_name: clientName,

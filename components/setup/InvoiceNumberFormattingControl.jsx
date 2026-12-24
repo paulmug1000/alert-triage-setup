@@ -1,7 +1,7 @@
 import React from "react";
 import {
   INVOICE_NUMBER_FORMATTING_OPTIONS,
-  formatInvoiceNumber,
+  formatInvoiceRefForDisplay,
 } from "../../utils/helpers";
 
 export default function InvoiceNumberFormattingControl({
@@ -21,7 +21,7 @@ export default function InvoiceNumberFormattingControl({
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "20px", alignItems: "start" }}>
       <div>
         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "6px" }}>
-          Formatting rule{isAdmin && !showCellRef ? " (InvAppList!F1)" : ""}
+          Display format{isAdmin && !showCellRef ? " (InvAppList!F1)" : ""}
         </label>
         <select
           value={effectiveSetting}
@@ -45,8 +45,9 @@ export default function InvoiceNumberFormattingControl({
         </select>
         {isAdmin && showCellRef && (
           <div style={{ fontSize: "11px", color: "#64748B", marginTop: "6px" }}>
-            Stored in Master Sheet cell{" "}
-            <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>InvAppList!F1</code>
+            Display rule stored in{" "}
+            <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>automation_config.invoiceNumberFormatting</code>{" "}
+            (<code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>InvAppList!F1</code> kept at Full)
           </div>
         )}
       </div>
@@ -69,7 +70,7 @@ export default function InvoiceNumberFormattingControl({
 
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
           {samples.map((rawInv, idx) => {
-            const formatted = formatInvoiceNumber(rawInv, effectiveSetting);
+            const formatted = formatInvoiceRefForDisplay(rawInv, effectiveSetting);
             return (
               <div key={idx} style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12px", fontFamily: "monospace" }}>
                 <span style={{ color: "#475569", fontWeight: "600", minWidth: "95px" }}>{rawInv}</span>

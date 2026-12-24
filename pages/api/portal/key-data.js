@@ -1409,6 +1409,7 @@ export async function buildPortalKeyDataPayload({
       crmFieldLocks: jobsCrmFieldLocks,
       crmOverridesByCode: jobsCrmOverridesByCode,
       hasAccountingIntegration,
+      invoiceNumberFormatting: String(jobsAutoCfg.invoiceNumberFormatting || "Full").trim() || "Full",
       jobs: {
         all: [...jobsConfStaff, ...jobsPipeStaff],
         confirmed: jobsConfStaff,
@@ -1445,6 +1446,7 @@ export async function buildPortalKeyDataPayload({
         vatRate: resolvedVatRate,
         accountingTool,
         hasAccountingIntegration,
+        invoiceNumberFormatting: String(jobsAutoCfg.invoiceNumberFormatting || "Full").trim() || "Full",
         isJobCosting,
         jobCostingStyle,
         standardChargeOutRate,
@@ -3154,12 +3156,16 @@ export async function buildPortalKeyDataPayload({
     crmFieldLocks,
     crmOverridesByCode,
     hasAccountingIntegration,
+    invoiceNumberFormatting:
+      String((preloadedKiCtx?.tki || portalSalTki)?.automation_config?.invoiceNumberFormatting || "Full").trim() || "Full",
     clientInfo: {
       currencySymbol,
       thousandsSeparator,
       vatRate: effVatRate,
       accountingTool,
       hasAccountingIntegration,
+      invoiceNumberFormatting:
+        String((preloadedKiCtx?.tki || portalSalTki)?.automation_config?.invoiceNumberFormatting || "Full").trim() || "Full",
       isJobCosting,
       jobCostingStyle,
       standardChargeOutRate,

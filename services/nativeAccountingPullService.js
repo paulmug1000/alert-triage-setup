@@ -239,12 +239,15 @@ export function summarizeInvoiceLineBreakdown_(lineEntries = [], { allowNegative
     return { rechargedAmount: 0, lineBreakdownJson: "" };
   }
   let rechargedSum = 0;
-  const compact = lineEntries.slice(0, 25).map((e) => {
+  for (const e of lineEntries) {
     const netAmt = Math.round((Number(e?.netAmount) || 0) * 100) / 100;
-    const isRech = Boolean(e?.isRecharged);
-    if (isRech && (allowNegative ? netAmt !== 0 : netAmt > 0)) {
+    if (Boolean(e?.isRecharged) && (allowNegative ? netAmt !== 0 : netAmt > 0)) {
       rechargedSum += netAmt;
     }
+  }
+  const compact = lineEntries.slice(0, 500).map((e) => {
+    const netAmt = Math.round((Number(e?.netAmount) || 0) * 100) / 100;
+    const isRech = Boolean(e?.isRecharged);
     const row = {
       d: String(e?.description || "").trim().slice(0, 120),
       a: netAmt,
@@ -253,6 +256,10 @@ export function summarizeInvoiceLineBreakdown_(lineEntries = [], { allowNegative
       r: isRech ? 1 : 0,
     };
     if (e?.reason) row.rr = String(e.reason);
+    if (e?.lineId) row.id = String(e.lineId).trim().slice(0, 80);
+    if (e?.taxAmount !== undefined && e?.taxAmount !== null && Number.isFinite(Number(e.taxAmount)) && Math.abs(Number(e.taxAmount)) > 0.0001) {
+      row.t = Math.round(Number(e.taxAmount) * 100) / 100;
+    }
     return row;
   });
   const roundedRech = Math.round(rechargedSum * 100) / 100;
@@ -672,10 +679,10 @@ async function fetchXeroInvoicesRows_({
     };
   };
 
-  const buildXeroLineEntries = (inv, eff, sign = 1) => {
+  const buildXeroLineEntries = (inv, eff, sign = 1, parentId = "") => {
     if (!Array.isArray(inv.LineItems) || inv.LineItems.length === 0) return [];
     const type = String(inv.LineAmountTypes || "Exclusive").toUpperCase();
-    return inv.LineItems.map((line) => {
+    return inv.LineItems.map((line, idx) => {
       const rawLineAmt = parseFloat(line.LineAmount) || 0;
       const rawLineTax = parseFloat(line.TaxAmount) || 0;
       const effectiveLineAmt = rawLineAmt * eff.ratio;
@@ -692,9 +699,13 @@ async function fetchXeroInvoicesRows_({
         itemName: line.Item?.Name || line.ItemCode || "",
         isLinkedExpense: false,
       });
+      const rawLineItemId = String(line.LineItemID || "").trim();
+      const lineId = rawLineItemId || (parentId ? `${parentId}-idx-${idx + 1}` : "");
       return {
+        lineId,
         description: line.Description || "",
         netAmount: lineSubTotal * sign,
+        taxAmount: Math.round(effectiveLineTax * sign * 100) / 100,
         accountCode: acctCode,
         accountName: acctMeta?.name || "",
         isRecharged: cls.isRecharged,
@@ -710,7 +721,7 @@ async function fetchXeroInvoicesRows_({
       const isPaid = inv.Status === "PAID";
       const parentRef = inv.Reference || "";
       const eff = getEffectiveValues(inv);
-      const lineEntries = buildXeroLineEntries(inv, eff, 1);
+      const lineEntries = buildXeroLineEntries(inv, eff, 1, String(inv.InvoiceID || "").trim());
       const rawAmountDue =
         inv.AmountDue !== undefined && inv.AmountDue !== null && inv.AmountDue !== ""
           ? Math.max(0, parseFloat(inv.AmountDue) || 0)
@@ -801,7 +812,7 @@ async function fetchXeroInvoicesRows_({
   } else {
     for (const invoice of invoices) {
       const eff = getEffectiveValues(invoice);
-      const lineSummary = summarizeInvoiceLineBreakdown_(buildXeroLineEntries(invoice, eff, 1));
+      const lineSummary = summarizeInvoiceLineBreakdown_(buildXeroLineEntries(invoice, eff, 1, String(invoice.InvoiceID || "").trim()));
       const newBalance =
         invoice.AmountDue !== undefined && invoice.AmountDue !== null && invoice.AmountDue !== ""
           ? Math.max(0, parseFloat(invoice.AmountDue) || 0)
@@ -890,7 +901,7 @@ async function fetchXeroInvoicesRows_({
       : "";
     const parentRef = String(cn.Reference || "").trim() || allocLabel;
     const cnNumber = String(cn.CreditNoteNumber || cn.CreditNoteID || "").trim();
-    const lineEntries = buildXeroLineEntries(cn, { ratio: 1 }, -1);
+    const lineEntries = buildXeroLineEntries(cn, { ratio: 1 }, -1, String(cn.CreditNoteID || "").trim());
 
     if (importMode === "Lines" && Array.isArray(cn.LineItems) && cn.LineItems.length > 0) {
       const type = String(cn.LineAmountTypes || "Exclusive").toUpperCase();
@@ -1238,7 +1249,7 @@ async function fetchQuickBooksInvoicesRows_({
     // Non-fatal
   }
 
-  const buildQBLineEntry = (line, ratioVal, sign = 1) => {
+  const buildQBLineEntry = (line, ratioVal, sign = 1, parentId = "", lineIndex = 0) => {
     const netAmount = Math.round((parseFloat(line.Amount) || 0) * ratioVal * sign * 100) / 100;
     const itemRef = line.SalesItemLineDetail?.ItemRef || {};
     const itemObj = qbItemMap[String(itemRef.value || "")] || null;
@@ -1259,7 +1270,15 @@ async function fetchQuickBooksInvoicesRows_({
       itemName: itemRef.name || "",
       isLinkedExpense,
     });
+    const rawLid = String(line?.Id ?? "").trim();
+    const lineId =
+      parentId && rawLid
+        ? formatQBStableLineId_(parentId, rawLid)
+        : parentId
+          ? `${parentId}-idx-${lineIndex + 1}`
+          : "";
     return {
+      lineId,
       description: descText,
       netAmount,
       accountCode: acctObj?.AcctNum || acctId,
@@ -1382,7 +1401,7 @@ async function fetchQuickBooksInvoicesRows_({
           const lineTotal = rawLineTotals[index];
           const lineAmountPaid = rawLinePaids[index];
           const lineAmountDue = Math.max(0, Math.round((lineTotal - lineAmountPaid) * 100) / 100);
-          const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, ratio, 1)]);
+          const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, ratio, 1, String(inv.Id || "").trim(), index)]);
 
           mappedData.push([
             lineId,
@@ -1414,7 +1433,7 @@ async function fetchQuickBooksInvoicesRows_({
       const validWholeLines = Array.isArray(inv.Line)
         ? inv.Line.filter((l) => l.DetailType === "SalesItemLineDetail")
         : [];
-      const wholeSummary = summarizeInvoiceLineBreakdown_(validWholeLines.map((l) => buildQBLineEntry(l, ratio, 1)));
+      const wholeSummary = summarizeInvoiceLineBreakdown_(validWholeLines.map((l, idx) => buildQBLineEntry(l, ratio, 1, String(inv.Id || "").trim(), idx)));
 
       mappedData.push([
         inv.Id,
@@ -1515,7 +1534,7 @@ async function fetchQuickBooksInvoicesRows_({
         const lineTotal = rawLineTotals[index];
         const linePaid = rawLinePaids[index];
         const lineDue = Math.max(0, Math.round((lineTotal - linePaid) * 100) / 100);
-        const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, 1, -1)], { allowNegative: true });
+        const lineSummary = summarizeInvoiceLineBreakdown_([buildQBLineEntry(line, 1, -1, `CM-${cm.Id}`, index)], { allowNegative: true });
 
         mappedData.push([
           lineId,
@@ -1542,7 +1561,7 @@ async function fetchQuickBooksInvoicesRows_({
       });
     } else {
       const wholeSummary = summarizeInvoiceLineBreakdown_(
-        validCmLines.map((l) => buildQBLineEntry(l, 1, -1)),
+        validCmLines.map((l, idx) => buildQBLineEntry(l, 1, -1, `CM-${cm.Id}`, idx)),
         { allowNegative: true }
       );
       mappedData.push([
@@ -1615,7 +1634,9 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
   const modeVal = hasExplicitKeyInfo
     ? readKeyInfoCellRaw(keyInfoOverride, "F8", "Whole")
     : String(tki?.invoice_method || "Whole").trim() || "Whole";
-  const importMode = String(modeVal).trim().toLowerCase() === "lines" ? "Lines" : "Whole";
+  const resolvedMode = String(modeVal).trim().toLowerCase() === "lines" ? "Lines" : "Whole";
+  // "Lines" invoice ingestion is retired: always ingest 1 whole canonical document per invoice/credit note.
+  const importMode = options._legacyAllowLinesModeForTest ? resolvedMode : "Whole";
 
   let auth;
   try {

@@ -40,7 +40,7 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
   const [vatRate, setVatRate] = useState("20%");
   const [payeCycle, setPayeCycle] = useState("Monthly");
   const [revenueFocus, setRevenueFocus] = useState("Income");
-  const [invoiceMethod, setInvoiceMethod] = useState("Lines");
+  const [invoiceMethod, setInvoiceMethod] = useState("Whole");
   const [directCostsMode, setDirectCostsMode] = useState("Contractors");
   const [profitShare, setProfitShare] = useState("0%");
   const [contractorMethod, setContractorMethod] = useState("Notes metadata");
@@ -313,21 +313,6 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
             onChange={(e) => setProfitShare(e.target.value)}
             style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
           />
-        </div>
-
-        {/* Invoice Type */}
-        <div>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: "700", color: "#334155", marginBottom: "4px" }}>
-            Invoice type{isAdmin ? " (F8)" : ""}
-          </label>
-          <select
-            value={invoiceMethod}
-            onChange={(e) => setInvoiceMethod(e.target.value)}
-            style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
-          >
-            <option value="Lines">Lines</option>
-            <option value="Whole">Whole</option>
-          </select>
         </div>
 
         {/* Contractors Method */}

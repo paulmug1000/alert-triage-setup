@@ -25,8 +25,15 @@ import { renderJobSemanticFormulaToSheetA1, getCompilerJobFieldToColMap } from "
 import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import { computeJobVectors } from "./calcEngine/jobVectors.js";
 import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
 import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
-import { isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
+import { formatInvoiceRefForDisplay, isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalJobsService.js must never run in browser code.");
@@ -1122,11 +1129,21 @@ function writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c0, 
   }
 }
 
-function applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, slotDef, slotRec) {
+function applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, slotDef, slotRec, { invDisplayFormatRule = "" } = {}) {
   const rawCells = Array.isArray(slotRec.raw_cells) ? slotRec.raw_cells : [];
   const customFormulas = slotRec.custom_formulas && typeof slotRec.custom_formulas === "object" ? slotRec.custom_formulas : {};
   const cellNotes = slotRec.cell_notes && typeof slotRec.cell_notes === "object" ? slotRec.cell_notes : {};
   const isExpense = slotDef.startCol >= 75;
+  const rawInvRef = String(slotRec.invoice_ref ?? "").trim();
+  const useDisplayCodec =
+    !isExpense &&
+    Boolean(invDisplayFormatRule) &&
+    String(invDisplayFormatRule).trim().toLowerCase() !== "full" &&
+    Boolean(rawInvRef) &&
+    !isPlaceholderInvoice(rawInvRef, slotRec.status);
+  const projectedInvRef = useDisplayCodec
+    ? formatInvoiceRefForDisplay(rawInvRef, invDisplayFormatRule)
+    : (slotRec.invoice_ref ?? "");
   const typedArr = isExpense
     ? [
       slotRec.description ?? "",
@@ -1139,7 +1156,7 @@ function applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, slot
     ]
     : [
       slotRec.amount ?? "",
-      slotRec.invoice_ref ?? "",
+      projectedInvRef,
       slotRec.send_date ?? "",
       slotRec.days_to_pay ?? "",
       slotRec.status ?? "",
@@ -1154,7 +1171,10 @@ function applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, slot
     const val = pickTypedOverRawValue({
       typedVal: typedArr[rel],
       rawVal: rawCells[rel],
-      hasRaw: rawCells.length > rel && rawCells[rel] !== undefined && rawCells[rel] !== null && rawCells[rel] !== "",
+      hasRaw:
+        useDisplayCodec && rel === 1
+          ? false
+          : rawCells.length > rel && rawCells[rel] !== undefined && rawCells[rel] !== null && rawCells[rel] !== "",
       isDateCol: rel === dateRelIdx,
     });
     const formulaStr = Object.prototype.hasOwnProperty.call(customFormulas, relKey) ? customFormulas[relKey] : undefined;
@@ -1180,6 +1200,7 @@ export function projectRelationalModelToTabGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   occupiedRowRangesToClear = [],
+  invDisplayFormatRule = "",
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) =>
     Array.isArray(r) ? [...r] : []
@@ -1372,7 +1393,7 @@ export function projectRelationalModelToTabGrid({
     for (const inv of invList) {
       const r0 = baseRow0 + (Number(inv.row_offset) || 0);
       const def = invDefs[Number(inv.slot_index) || 0];
-      if (def) applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, def, inv);
+      if (def) applySlotToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, def, inv, { invDisplayFormatRule });
     }
 
     for (const exp of expList) {
@@ -1643,6 +1664,7 @@ export function projectPhase8ModelToTabGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   occupiedRowRangesToClear = [],
+  invDisplayFormatRule = "",
 } = {}) {
   const layoutByEntity =
     bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
@@ -1878,6 +1900,7 @@ export function projectPhase8ModelToTabGrid({
     baseFormulasGrid,
     baseNotesGrid,
     occupiedRowRangesToClear,
+    invDisplayFormatRule,
   });
 }
 
@@ -2350,7 +2373,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       : projectRelationalTabForBridge(ctx, calcsTab, { valuesOnly: true }).catch(() => null);
   });
 
-  const [gridsList, calcsGridsList, existingSeries, existingJobs, existingPeriods, existingLayoutRows, clMetaResp] = await Promise.all([
+  const [gridsList, calcsGridsList, existingSeries, existingJobs, existingPeriods, existingLayoutRows, clMetaResp, bridgeTki, lineAllocSchema] = await Promise.all([
     Promise.all(gridPromises),
     Promise.all(calcsGridPromises),
     fetchAllRowsForClient_(supabase, "pulse_retainer_series", ctx.clientId, { tabType: singleTabType }),
@@ -2360,7 +2383,14 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       extraFilter: (q) => q.in("tab_name", targetTabs),
     }).catch(() => []),
     supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
+    loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
+    checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
   ]);
+  const invDisplayFormatRule = String(
+    bridgeTki?.automation_config?.invoiceNumberFormatting || ""
+  ).trim();
+  const bridgeAccountingTool = String(bridgeTki?.accounting_tool || "").trim();
+  const lineAllocationsReady = Boolean(lineAllocSchema?.lineAllocationsReady);
 
   const existingJobIds = existingJobs.map((j) => j.id);
   const [existingInvs, existingExps] = await Promise.all([
@@ -2415,15 +2445,16 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     if (ek && r.accounting_direct_cost_id) accCostFkByExtId.set(ek, r.accounting_direct_cost_id);
   }
 
-  const missingInvLookup = forceFullUpsert || [...neededInvRefs].some((rk) => !accInvFkByRef.has(rk));
+  const missingInvLookup = forceFullUpsert || fromInboundSheetBridge || [...neededInvRefs].some((rk) => !accInvFkByRef.has(rk));
   const missingExpLookup = forceFullUpsert || [...neededExpAppIds].some((ek) => !accCostFkByExtId.has(ek));
+  let accInvsRowsForCanonical = [];
   if (missingInvLookup || missingExpLookup) {
     const [accInvsRows, accDirectRows] = await Promise.all([
       missingInvLookup && neededInvRefs.size > 0
         ? fetchPaginatedTableForClient_(
           supabase,
           "accounting_invoices",
-          "id, invoice_number",
+          "id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_rate, record_kind",
           ctx.clientId,
           (q) => q.eq("record_kind", "invoice")
         )
@@ -2432,7 +2463,8 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         ? fetchPaginatedTableForClient_(supabase, "accounting_direct_costs", "id, external_id", ctx.clientId)
         : Promise.resolve([]),
     ]);
-    for (const r of accInvsRows || []) {
+    accInvsRowsForCanonical = accInvsRows || [];
+    for (const r of accInvsRowsForCanonical) {
       const refK = normalizeTextKey_(r.invoice_number);
       if (refK) accInvFkByRef.set(refK, r.id);
     }
@@ -2624,6 +2656,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         existingExpenses: tabExistingExps,
         bridgeLayoutRows: tabLayoutRows,
         liveParsedJobs: mod.jobs,
+        invDisplayFormatRule,
       });
       for (const jm of aligned.jobMatches || []) {
         if (jm.existingJobId) {
@@ -3056,18 +3089,73 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         invSplit.fieldNotes = nextFn;
       }
 
+      // Bridge Display Codec (inbound): preserve canonical invoice_ref & FKs/line IDs
+      // when the Sheet cell matches the display-formatted ref; canonicalize new shorthand edits.
+      let effectiveInvRef = inv.invoice_ref;
+      let effectiveAccInvId = refK ? accInvFkByRef.get(refK) || null : null;
+      let effectiveRawCells = Array.isArray(inv.raw_cells) ? [...inv.raw_cells] : [];
+      let effectiveLineIds = extractJobInvoiceLineIds(inv);
+
+      if (fromInboundSheetBridge && !inv.is_placeholder && inv.invoice_ref) {
+        const incomingClean = String(inv.invoice_ref).replace(/^['#]+/, "").trim().toLowerCase();
+        const incomingNoZero = incomingClean.replace(/^0+(?=\d)/, "");
+        let matchedExistingDisplay = false;
+        if (existingRec && !existingRec.is_placeholder && existingRec.invoice_ref) {
+          const exClean = String(existingRec.invoice_ref).replace(/^['#]+/, "").trim().toLowerCase();
+          const exDisp = invDisplayFormatRule
+            ? String(formatInvoiceRefForDisplay(existingRec.invoice_ref, invDisplayFormatRule)).replace(/^['#]+/, "").trim().toLowerCase()
+            : exClean;
+          const exDispNoZero = exDisp.replace(/^0+(?=\d)/, "");
+          if (
+            incomingClean === exClean ||
+            incomingClean === exDisp ||
+            (incomingNoZero && incomingNoZero === exDispNoZero)
+          ) {
+            matchedExistingDisplay = true;
+            effectiveInvRef = existingRec.invoice_ref;
+            effectiveAccInvId = existingRec.accounting_invoice_id || effectiveAccInvId || null;
+            effectiveLineIds = extractJobInvoiceLineIds(existingRec);
+            if (effectiveRawCells.length > 1) effectiveRawCells[1] = effectiveInvRef;
+          }
+        }
+        if (!matchedExistingDisplay && accInvsRowsForCanonical.length > 0) {
+          const canonMatch = resolveCanonicalInvoiceMatch(inv.invoice_ref, accInvsRowsForCanonical, {
+            displayRule: invDisplayFormatRule,
+            hintClient: sourceJob.customer_name || "",
+            hintAmount: inv.amount,
+            hintSendDate: inv.send_date,
+            accountingTool: bridgeAccountingTool,
+          });
+          if (canonMatch) {
+            effectiveInvRef = canonMatch.canonicalRef;
+            effectiveAccInvId = canonMatch.accountingInvoiceId || effectiveAccInvId || null;
+            if (effectiveRawCells.length > 1) effectiveRawCells[1] = effectiveInvRef;
+          }
+        }
+      } else if (existingRec && !inv.is_placeholder && effectiveLineIds.length === 0) {
+        const exCanon = normalizeTextKey_(existingRec.invoice_ref);
+        if (exCanon && exCanon === normalizeTextKey_(effectiveInvRef)) {
+          effectiveLineIds = extractJobInvoiceLineIds(existingRec);
+        }
+      }
+
+      const lineAllocPatch = buildJobInvoiceLineIdsDbPatch(
+        { ...inv, accounting_line_ids: inv.is_placeholder ? [] : effectiveLineIds, field_notes: invSplit.fieldNotes },
+        { typedReady: lineAllocationsReady, existingFieldNotes: invSplit.fieldNotes }
+      );
+
       const rec = {
         ...(existingRec ? { id: existingRec.id } : {}),
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         job_id: jobId,
         retainer_period_id: periodId,
-        accounting_invoice_id: refK ? accInvFkByRef.get(refK) || null : null,
+        accounting_invoice_id: effectiveAccInvId,
         slot_order: inv.slot_order,
         row_offset: inv.row_offset,
         slot_index: inv.slot_index,
         amount: inv.amount,
-        invoice_ref: inv.invoice_ref,
+        invoice_ref: effectiveInvRef,
         send_date: inv.send_date,
         days_to_pay: inv.days_to_pay,
         status: inv.status,
@@ -3075,11 +3163,12 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         cost_month: inv.cost_month,
         description: inv.description,
         is_placeholder: inv.is_placeholder,
-        raw_cells: inv.raw_cells,
+        raw_cells: effectiveRawCells,
         custom_formulas: inv.custom_formulas,
         field_formulas: invSplit.fieldFormulas,
         cell_notes: inv.cell_notes,
         field_notes: invSplit.fieldNotes,
+        ...lineAllocPatch,
       };
       if (existingRec) {
         keptOrUpdatedInvMeta.push({ rec, tabName, parentRow, split: invSplit });

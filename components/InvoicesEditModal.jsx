@@ -4,7 +4,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel } from "../utils/helpers";
+import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatInvoiceRefForDisplay } from "../utils/helpers";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { useAuth } from "../hooks/useAuth";
@@ -176,6 +176,9 @@ export default function InvoicesEditModal({
   const isFieldLocked = isLocked || isAutoLocked;
   const isPaid = String(slot?.status || status || "").trim().toLowerCase() === "paid";
   const displayDetailInvoiceNo = String(slot?.ref || invoiceNo || "").replace(/^#/, "").trim();
+  const invDisplayRule = invoicesClient?.invoiceNumberFormatting || job?.invoiceNumberFormatting || editSlot?.invoiceNumberFormatting || "Full";
+  const displayInvNo = formatInvoiceRefForDisplay(String(invoiceNo || slot?.ref || "").replace(/^#/, "").trim(), invDisplayRule) || String(invoiceNo || slot?.ref || "").replace(/^#/, "").trim();
+  const displayDetailLabel = formatInvoiceRefForDisplay(displayDetailInvoiceNo, invDisplayRule) || displayDetailInvoiceNo;
   const canViewDetails = Boolean(!isPlaceholder && !editSlot?.isNewPlaceholder && !editSlot?.createNewRow && displayDetailInvoiceNo);
 
   const fieldLockTitle = isAutoLocked
@@ -953,15 +956,15 @@ export default function InvoicesEditModal({
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
               {viewingDetails ? (
-                `Invoice details · #${displayDetailInvoiceNo}`
+                `Invoice details · #${displayDetailLabel}`
               ) : movingInvoice ? (
-                `Move invoice #${invoiceNo || slot.ref}`
+                `Move invoice #${displayInvNo}`
               ) : editSlot.isNewPlaceholder ? (
                 `${jobName ? `${jobName} · ` : ""}New placeholder`
               ) : jobName ? (
-                `${jobName} · ${invoiceNo ? `#${invoiceNo}` : (isPlaceholder ? "Placeholder" : "Invoice")}`
+                `${jobName} · ${invoiceNo ? `#${displayInvNo}` : (isPlaceholder ? "Placeholder" : "Invoice")}`
               ) : (
-                invoiceNo ? `Invoice #${invoiceNo}` : (isPlaceholder ? "Placeholder" : "Edit invoice")
+                invoiceNo ? `Invoice #${displayInvNo}` : (isPlaceholder ? "Placeholder" : "Edit invoice")
               )}
             </h3>
             {jobClient && (
@@ -1237,7 +1240,7 @@ export default function InvoicesEditModal({
         ) : movingInvoice ? (
           <div>
             <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px" }}>
-              Select a new destination job for invoice <strong>#{invoiceNo || slot.ref}</strong> (£{parseFloat(amount || 0).toFixed(2)}):
+              Select a new destination job for invoice <strong>#{displayInvNo}</strong> (£{parseFloat(amount || 0).toFixed(2)}):
             </div>
 
             <div style={{ marginBottom: "12px" }}>

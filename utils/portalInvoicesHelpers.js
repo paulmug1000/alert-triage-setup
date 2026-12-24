@@ -3,6 +3,7 @@ import {
   isPlaceholderExpense,
   canonicalizeInvoiceStatus,
   formatInvoiceNumber,
+  formatInvoiceRefForDisplay,
   getRetainerRowMonthLabel,
   getTodayLocalIsoDate,
   isNoEndDateSentinel,
@@ -1090,14 +1091,27 @@ export function assembleUnifiedPortalInvoices({
 
     const cleanAcctNo = matchedAcct?.invoiceNumber ? String(matchedAcct.invoiceNumber).replace(/^['#]+/, "").trim() : "";
     const cleanSlotNo = String(rawInvoiceNo || "").replace(/^['#]+/, "").trim();
-    const formattedAcctNo = cleanAcctNo
-      ? ((invFormatRule ? formatInvoiceNumber(cleanAcctNo, invFormatRule) : cleanAcctNo) || cleanAcctNo)
+    const canonicalInvoiceNo = isPlaceholder ? "" : (cleanAcctNo || cleanSlotNo);
+    const earlyIsCreditNote = Boolean(
+      !isPlaceholder &&
+      (matchedAcct?.isCreditNote ||
+        String(matchedAcct?.invoiceType || "").toUpperCase() === "ACCRECCREDIT" ||
+        String(matchedAcct?.invoiceType || "").toUpperCase() === "CREDITMEMO" ||
+        Number(matchedAcct?.subTotal ?? 0) < -0.005 ||
+        Number(matchedAcct?.total ?? 0) < -0.005 ||
+        /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(canonicalInvoiceNo))
+    );
+    const formattedDisplay = canonicalInvoiceNo
+      ? ((invFormatRule
+          ? formatInvoiceRefForDisplay(canonicalInvoiceNo, invFormatRule, {
+              invoiceType: matchedAcct?.invoiceType || "",
+              isCreditNote: earlyIsCreditNote,
+            })
+          : canonicalInvoiceNo) || canonicalInvoiceNo)
       : "";
     const invoiceNo = isPlaceholder
       ? ""
-      : (invFormatRule
-          ? (formattedAcctNo || (cleanSlotNo ? (formatInvoiceNumber(cleanSlotNo, invFormatRule) || cleanSlotNo) : ""))
-          : (cleanSlotNo || cleanAcctNo));
+      : (formattedDisplay || canonicalInvoiceNo);
     const displayRef = isPlaceholder
       ? "Placeholder"
       : (invoiceNo || "—");
@@ -1303,7 +1317,8 @@ export function assembleUnifiedPortalInvoices({
     const jobNamesJoined = attachedJobs.map((aj) => aj.displayJobName || aj.jobName).filter(Boolean).join(", ");
     const rowSearchText = [
       invoiceNo,
-      cleanAcctNo && cleanAcctNo !== invoiceNo ? cleanAcctNo : "",
+      canonicalInvoiceNo && canonicalInvoiceNo !== invoiceNo ? canonicalInvoiceNo : "",
+      cleanAcctNo && cleanAcctNo !== invoiceNo && cleanAcctNo !== canonicalInvoiceNo ? cleanAcctNo : "",
       isPlaceholder ? (isAutoPlaceholderFlag ? "placeholder - auto" : "placeholder - manual") : "",
       client,
       descInfo.reference,
@@ -1328,7 +1343,8 @@ export function assembleUnifiedPortalInvoices({
     const rowObj = {
       id,
       invoiceNo,
-      rawAccountingInvoiceNo: cleanAcctNo,
+      canonicalInvoiceNo,
+      rawAccountingInvoiceNo: cleanAcctNo || cleanSlotNo,
       displayRef,
       isPlaceholder,
       isAutoPlaceholder: Boolean(isAutoPlaceholderFlag),
@@ -2578,6 +2594,16 @@ function getPortalJobSearchIndex(job) {
       for (const inv of src.invoices) {
         if (!inv) continue;
         addTo(invoiceParts, inv.ref);
+        if (inv.ref) {
+          const stripped = formatInvoiceRefForDisplay(inv.ref, "StripPre");
+          if (stripped && stripped !== inv.ref) addTo(invoiceParts, stripped);
+          if (/^\d+$/.test(stripped)) {
+            const noZero = stripped.replace(/^0+(?=\d)/, "");
+            if (noZero && noZero !== stripped) addTo(invoiceParts, noZero);
+          }
+          const r4 = formatInvoiceRefForDisplay(inv.ref, "Right4");
+          if (r4 && r4 !== inv.ref && r4 !== stripped) addTo(invoiceParts, r4);
+        }
         addAmountTo(invoiceParts, inv.amount);
         addTo(invoiceParts, inv.status);
         addDateTo(invoiceParts, inv.sendDate ?? inv.sentDate);
@@ -2679,7 +2705,7 @@ export function getPortalJobSearchScore(job, query, { extraNoteText = "" } = {})
 export function getPortalJobNestedMatchSummary(
   job,
   query,
-  { maxItems = 2, formatAmount = null, extraNoteText = "" } = {}
+  { maxItems = 2, formatAmount = null, extraNoteText = "", invoiceNumberFormatting = "Full" } = {}
 ) {
   const empty = {
     items: [],
@@ -2734,8 +2760,12 @@ export function getPortalJobNestedMatchSummary(
       for (const inv of src.invoices) {
         if (!inv) continue;
         if (inv.ref) {
+          const dispRef = formatInvoiceRefForDisplay(inv.ref, invoiceNumberFormatting) || inv.ref;
+          const altRef = inv.ref && inv.ref !== dispRef ? ` ${inv.ref}` : "";
+          const strippedAlt = formatInvoiceRefForDisplay(inv.ref, "StripPre");
+          const strippedSuffix = strippedAlt && strippedAlt !== dispRef && strippedAlt !== inv.ref ? ` ${strippedAlt}` : "";
           const extra = inv.amount ? ` (${fmtAmt(inv.amount)})` : "";
-          addCandidate("Invoice", `${inv.ref}${extra}`, `Matched invoice ${inv.ref}`, "invoices");
+          addCandidate("Invoice", `${dispRef}${extra}${altRef}${strippedSuffix}`, `Matched invoice ${dispRef}`, "invoices");
         } else if (inv.amount) {
           addCandidate("Invoice", fmtAmt(inv.amount), `Matched invoice amount ${fmtAmt(inv.amount)}`, "invoices");
         }

@@ -39,7 +39,7 @@ export default function SetupAutomationFlagsPanel({
             crmDrives: data.settings.crm?.crmDrives || "",
             crmTool: data.settings.crm?.toolInUse || "",
             isJobCosting: data.settings.jobs?.jobCostingStyle === "JobCosting",
-            invoiceMethod: data.settings.customisation?.invoiceMethod || "Lines",
+            invoiceMethod: "Whole",
             directCostsMode: data.settings.customisation?.directCostsMode || "Contractors",
             revenueFocus: data.settings.customisation?.revenueFocus || "Revenue",
             crmFieldMappings: data.settings.crm?.fieldMappings || null,
@@ -143,7 +143,7 @@ export default function SetupAutomationFlagsPanel({
             crmDrives={crmContext.crmDrives || ""}
             crmTool={crmContext.crmTool || ""}
             isJobCosting={Boolean(crmContext.isJobCosting)}
-            invoiceMethod={crmContext.invoiceMethod || "Lines"}
+            invoiceMethod="Whole"
             directCostsMode={crmContext.directCostsMode || "Contractors"}
             revenueFocus={crmContext.revenueFocus || "Revenue"}
             crmFieldMappings={crmContext.crmFieldMappings || null}

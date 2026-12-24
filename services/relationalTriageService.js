@@ -14,7 +14,9 @@
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
-import { getToleranceValues } from "./sharedHelpers.js";
+import { getToleranceValues, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
+import { applyJobInvoiceLineIdsToMemory } from "./invoiceLineAllocationsSchemaStatus.js";
+import { normalizeInvoiceLineItems_ } from "./invoiceMatchingHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { canViewSalariesAndDividends, isReadOnlySession, stripSheetTextEscape } from "./userPermissions.js";
 import {
@@ -2806,6 +2808,8 @@ export async function applyTriageSplitInvoiceDirect({
       retainerRowOffset: raw.retainerRowOffset ?? null,
       retainerPeriodYm: String(raw.retainerPeriodYm || ""),
       retainerPeriodId: raw.retainerPeriodId || null,
+      lineIndices: Array.isArray(raw.lineIndices) ? raw.lineIndices.filter((n) => Number.isInteger(Number(n))).map(Number) : [],
+      lineIds: Array.isArray(raw.lineIds) ? raw.lineIds.map((s) => String(s || "").trim()).filter(Boolean) : [],
     });
   }
 
@@ -2834,6 +2838,8 @@ export async function applyTriageSplitInvoiceDirect({
       unlinkExternalRevenue: Boolean(raw.unlinkExternalRevenue),
       updateJobRecharged: Boolean(raw.updateJobRecharged),
       newJobRecharged: raw.newJobRecharged,
+      lineIndices: Array.isArray(raw.lineIndices) ? raw.lineIndices.filter((n) => Number.isInteger(Number(n))).map(Number) : [],
+      lineIds: Array.isArray(raw.lineIds) ? raw.lineIds.map((s) => String(s || "").trim()).filter(Boolean) : [],
     });
   }
 
@@ -2880,6 +2886,8 @@ export async function applyTriageSplitInvoiceDirect({
       noEndDate: Boolean(raw.noEndDate),
       daysToPay: raw.daysToPay,
       amount: amt,
+      lineIndices: Array.isArray(raw.lineIndices) ? raw.lineIndices.filter((n) => Number.isInteger(Number(n))).map(Number) : [],
+      lineIds: Array.isArray(raw.lineIds) ? raw.lineIds.map((s) => String(s || "").trim()).filter(Boolean) : [],
     });
   }
 
@@ -2906,14 +2914,46 @@ export async function applyTriageSplitInvoiceDirect({
 
   const supabase = getSupabaseAdmin();
   const isPureEntitySplit = resolveStage2WriteMode_(sbCtx) === "pure_entity";
-  const [initialBundle, tolerances, bpRes, splitTki] = await Promise.all([
+  const [initialBundle, tolerances, bpRes, splitTki, acctInvsRes] = await Promise.all([
     preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: parsedPromotions.length > 0 }),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
     isPureEntitySplit ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    (isPureEntitySplit || parsedPromotions.length > 0)
-      ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)
-      : Promise.resolve(null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("accounting_invoices")
+        .select("id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_rate, line_items")
+        .eq("client_id", sbCtx.clientId)
+        .eq("record_kind", "invoice")
+        .order("id", { ascending: true })
+    ),
   ]);
+  const splitDisplayRule = String(splitTki?.automation_config?.invoiceNumberFormatting || "").trim();
+  const splitAcctMatch = resolveCanonicalInvoiceMatch(invoiceNo, acctInvsRes?.data || [], {
+    displayRule: splitDisplayRule,
+    hintClient: authInvClient,
+    hintAmount: invoiceTotal,
+    hintSendDate: sentDate,
+    accountingTool: splitTki?.accounting_tool || "",
+  });
+  const canonicalInvoiceNo = splitAcctMatch?.canonicalRef || invoiceNo;
+  const matchedAcctId = splitAcctMatch?.accountingInvoiceId || null;
+  const acctLineItemsByIdx = new Map();
+  if (splitAcctMatch?.record?.line_items) {
+    for (const li of normalizeInvoiceLineItems_(splitAcctMatch.record.line_items)) {
+      if (li.lineId) acctLineItemsByIdx.set(li.index, li.lineId);
+    }
+  }
+  const resolveAllocLineIds_ = (allocObj) => {
+    const explicit = Array.isArray(allocObj?.lineIds) ? allocObj.lineIds.filter(Boolean) : [];
+    if (explicit.length > 0) return explicit;
+    const fromIdx = [];
+    for (const idx of allocObj?.lineIndices || []) {
+      const lid = acctLineItemsByIdx.get(Number(idx));
+      if (lid && !fromIdx.includes(lid)) fromIdx.push(lid);
+    }
+    return fromIdx;
+  };
 
   const extractBundleTabJobs_ = (bundle, tabKey, fallbackKey) =>
     Array.isArray(bundle?.jobsByTab?.[tabKey])
@@ -3285,11 +3325,14 @@ export async function applyTriageSplitInvoiceDirect({
 
         const fieldWrites = [
           { field: "amount", coord: "0", col: "AP", value: alloc.amount.toFixed(2) },
-          { field: "invoice_ref", coord: "1", col: "AQ", value: invoiceNo },
+          { field: "invoice_ref", coord: "1", col: "AQ", value: canonicalInvoiceNo },
           { field: "send_date", coord: "2", col: "AR", value: sentDate },
           { field: "days_to_pay", coord: "3", col: "AS", value: String(daysToPay) },
           { field: "status", coord: "4", col: "AT", value: invoiceStatus },
         ];
+        if (matchedAcctId) targetInv.accounting_invoice_id = matchedAcctId;
+        const allocLineIds = resolveAllocLineIds_(alloc);
+        if (allocLineIds.length > 0) applyJobInvoiceLineIdsToMemory(targetInv, allocLineIds);
         if (Math.abs(alloc.ofWhichRechgd) > 0.005) {
           fieldWrites.push({ field: "of_which_recharged", coord: "5", col: "AU", value: alloc.ofWhichRechgd.toFixed(2) });
           if (alloc.costMonth) {
@@ -3438,7 +3481,7 @@ export async function applyTriageSplitInvoiceDirect({
           initialInvoices: [
             {
               amount: nj.amount,
-              ref: sanitizeFormulaInput(stripSheetTextEscape(invoiceNo)),
+              ref: sanitizeFormulaInput(stripSheetTextEscape(canonicalInvoiceNo)),
               sentDate: toSheetDateFormat(sentDate),
               daysToPay: retDaysToPay,
               status: canonicalizeInvoiceStatus(invoiceStatus) || "",
@@ -3475,7 +3518,7 @@ export async function applyTriageSplitInvoiceDirect({
           daysToPay: nj.daysToPay !== undefined ? nj.daysToPay : daysToPay,
           rechargedExpenses: nj.ofWhichRechgd,
           invoice: {
-            invoiceNo,
+            invoiceNo: canonicalInvoiceNo,
             amount: nj.amount,
             client: nj.client || authInvClient,
             job: nj.jobName,

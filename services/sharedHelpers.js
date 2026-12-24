@@ -5,6 +5,7 @@ import {
   canonicalizeExpenseStatus,
   DEFAULT_DIRECT_COST_VAT,
   parseDefaultDirectCostVat,
+  formatInvoiceRefForDisplay,
 } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { recomputeCrmComparisonInSupabase } from "./masterSyncEngine.js";
@@ -967,6 +968,136 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
     hasLineBreakdown: lineItems.length > 0,
     lineBreakdownTruncated: lineItems.length >= 25,
   };
+}
+
+/**
+ * Resolves a human-entered or legacy display-formatted invoice reference
+ * (e.g. "1034", "0054", or legacy "1034-1") back to its canonical
+ * `accounting_invoices` record (`invoice_number`, e.g. "INV-01034") and UUID.
+ *
+ * Pass 1: exact case-insensitive match on `invoice_number` (ignoring leading `'` / `#`).
+ * Pass 2: match against `formatInvoiceRefForDisplay(displayRule)`, `StripPre`,
+ *         leading-zero-stripped variants, or base ref before legacy `-\d+` suffix.
+ *         When multiple candidates match in Pass 2, disambiguate using client
+ *         name (+20), net amount within £0.05 (+25), and issue date (+10).
+ */
+export function resolveCanonicalInvoiceMatch(
+  rawInputRef,
+  accountingInvoices = [],
+  {
+    displayRule = "",
+    hintClient = "",
+    hintAmount = null,
+    hintSendDate = "",
+    accountingTool = "",
+  } = {}
+) {
+  const cleanRaw = String(rawInputRef ?? "").replace(/^['#]+/, "").trim();
+  if (!cleanRaw || !Array.isArray(accountingInvoices) || accountingInvoices.length === 0) {
+    return null;
+  }
+  const upper = cleanRaw.toUpperCase();
+  if (upper.includes("PLACE-INV") || upper.includes("MANUAL-INV")) return null;
+
+  const queryLower = cleanRaw.toLowerCase();
+  const queryNoZeros = queryLower.replace(/^0+(?=\d)/, "");
+  const queryBase = queryLower.replace(/-\d+$/, "");
+  const hasLegacySuffix = queryBase !== queryLower && queryBase.length > 0;
+  const queryBaseNoZeros = queryBase.replace(/^0+(?=\d)/, "");
+  const hintClientNorm = String(hintClient || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const hasHintAmt = hintAmount !== null && hintAmount !== undefined && hintAmount !== "" && Number.isFinite(Number(hintAmount));
+  const hintAmtNum = hasHintAmt ? Number(hintAmount) : null;
+  const isQb = /quickbooks/i.test(String(accountingTool || ""));
+
+  const normalizeYmdQuick = (v) => {
+    if (!v) return "";
+    const s = String(v).trim();
+    const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  };
+  const hintYmd = normalizeYmdQuick(hintSendDate);
+
+  const exactMatches = [];
+  const fuzzyMatches = [];
+  for (const r of accountingInvoices) {
+    if (!r) continue;
+    if (String(r.record_kind || "invoice").trim().toLowerCase() !== "invoice") continue;
+    const rawInvNo = String(r.invoice_number ?? "").replace(/^'/, "").trim();
+    if (!rawInvNo) continue;
+    const invLower = rawInvNo.replace(/^#/, "").toLowerCase();
+    if (invLower === queryLower) {
+      exactMatches.push(r);
+      continue;
+    }
+
+    const variants = new Set();
+    const addVariant = (v) => {
+      const s = String(v || "").replace(/^['#]+/, "").trim().toLowerCase();
+      if (!s) return;
+      variants.add(s);
+      const nz = s.replace(/^0+(?=\d)/, "");
+      if (nz) variants.add(nz);
+    };
+    addVariant(invLower);
+    if (displayRule && String(displayRule).trim().toLowerCase() !== "full") {
+      addVariant(formatInvoiceRefForDisplay(rawInvNo, displayRule, { invoiceType: r.invoice_type }));
+    }
+    addVariant(formatInvoiceRefForDisplay(rawInvNo, "StripPre", { invoiceType: r.invoice_type }));
+
+    if (
+      variants.has(queryLower) ||
+      variants.has(queryNoZeros) ||
+      (hasLegacySuffix && (variants.has(queryBase) || variants.has(queryBaseNoZeros)))
+    ) {
+      fuzzyMatches.push(r);
+    }
+  }
+
+  const scoreCandidate = (r) => {
+    let score = 0;
+    const cNorm = String(r.contact_name || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (hintClientNorm && cNorm && (cNorm === hintClientNorm || cNorm.includes(hintClientNorm) || hintClientNorm.includes(cNorm))) {
+      score += 20;
+    }
+    if (hintAmtNum !== null) {
+      const rateRaw = Number(r.currency_rate);
+      const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+      const rawSub = Number(r.sub_total ?? r.total ?? 0);
+      const baseSub = isQb ? rawSub * rate : rawSub / rate;
+      if (Math.abs(baseSub - hintAmtNum) <= 0.05 || Math.abs(rawSub - hintAmtNum) <= 0.05) {
+        score += 25;
+      }
+    }
+    if (hintYmd) {
+      const rYmd = normalizeYmdQuick(r.issue_date);
+      if (rYmd && rYmd === hintYmd) score += 10;
+    }
+    return score;
+  };
+
+  const toResult = (rec) => ({
+    record: rec,
+    canonicalRef: String(rec.invoice_number ?? "").replace(/^'/, "").trim(),
+    accountingInvoiceId: rec.id || null,
+  });
+
+  if (exactMatches.length === 1) return toResult(exactMatches[0]);
+  if (exactMatches.length > 1) {
+    const scored = exactMatches.map((r) => ({ r, score: scoreCandidate(r) })).sort((a, b) => b.score - a.score);
+    return toResult(scored[0].r);
+  }
+
+  if (fuzzyMatches.length === 1) return toResult(fuzzyMatches[0]);
+  if (fuzzyMatches.length > 1) {
+    const scored = fuzzyMatches.map((r) => ({ r, score: scoreCandidate(r) })).sort((a, b) => b.score - a.score);
+    if (scored[0].score >= 20 && scored[0].score > scored[1].score) {
+      return toResult(scored[0].r);
+    }
+  }
+  return null;
 }
 
 /**

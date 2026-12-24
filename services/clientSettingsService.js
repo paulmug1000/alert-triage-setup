@@ -824,7 +824,7 @@ function buildSettingsObjectFromRelational_({
       taxPaymentMethod: String(effectiveTki?.tax_payment_method || "Standard").trim(),
       currencySymbol: String(effectiveTki?.currency_symbol || "£").trim(),
       thousandsSeparator: String(effectiveTki?.thousands_separator || ",").trim(),
-      invoiceMethod: String(effectiveTki?.invoice_method || "Lines").trim(),
+      invoiceMethod: "Whole",
       profitSharePercent: psPctDisplay,
       profitShareAccrual: String(effectiveTki?.profit_share_accrual || "Monthly").trim(),
       profitSharePayment: String(effectiveTki?.profit_share_payment || "YearlyM13").trim(),
@@ -1540,7 +1540,7 @@ export async function getClientSettings({
       taxPaymentMethod: String(keyA1F20[9]?.[1] || "Standard").trim(), // B10
       currencySymbol: String(keyA1F20[3]?.[3] || "£").trim(),      // D4
       thousandsSeparator: String(keyA1F20[4]?.[3] || ",").trim(),  // D5
-      invoiceMethod: String(keyA1F20[7]?.[5] || "Lines").trim(),   // F8
+      invoiceMethod: "Whole",   // F8
       profitSharePercent: String(keyA1F20[10]?.[5] || "0%").trim(), // F11
       profitShareAccrual: String(keyA1F20[11]?.[5] || "Monthly").trim(), // F12
       profitSharePayment: String(keyA1F20[12]?.[5] || "YearlyM13").trim(), // F13
@@ -2137,9 +2137,7 @@ async function saveClientSettingsRelational_({
   const thousandsSeparator = settings.customisation?.thousandsSeparator !== undefined
     ? sTrim(settings.customisation.thousandsSeparator)
     : String(tki.thousands_separator || ",").trim();
-  const invoiceMethod = settings.customisation?.invoiceMethod !== undefined
-    ? sTrim(settings.customisation.invoiceMethod)
-    : String(tki.invoice_method || "Lines").trim();
+  const invoiceMethod = "Whole";
   const profitSharePct = settings.customisation?.profitSharePercent !== undefined
     ? parsePercentOrDecimal(settings.customisation.profitSharePercent, tki.profit_share_pct ?? 0)
     : (tki.profit_share_pct ?? 0);
@@ -2321,7 +2319,7 @@ async function saveClientSettingsRelational_({
         : [[]];
       if (!headerRows[0]) headerRows[0] = [];
       while (headerRows[0].length <= 5) headerRows[0].push("");
-      headerRows[0][5] = invNumFmt;
+      headerRows[0][5] = "Full";
       nextInvMeta = { ...(nextInvMeta || {}), headerRows };
       invMetaChanged = true;
     }
@@ -3498,7 +3496,7 @@ export async function saveClientSettings({
       if (Array.isArray(m.ignore)) addMasterColumnSlice("BA", 128, 180, m.ignore);
     }
     if (settings.accounting.invoiceNumberFormatting !== undefined) {
-      addMasterCell("InvAppList!F1", settings.accounting.invoiceNumberFormatting);
+      addMasterCell("InvAppList!F1", "Full");
     }
     if (settings.accounting.expenseStatusMapping !== undefined) {
       addMasterCell("JnlAppList!F2", settings.accounting.expenseStatusMapping);

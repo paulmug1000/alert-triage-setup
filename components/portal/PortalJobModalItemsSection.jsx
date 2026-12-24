@@ -3,7 +3,7 @@ import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import InvoiceCostMonthControl from "../InvoiceCostMonthControl";
 import { parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderInvoice, isPlaceholderExpense, INVOICE_STATUS_OPTIONS, EXPENSE_STATUS_OPTIONS, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, calculatePaymentDate, groupInvoicesForDisplay, groupExpensesForDisplay, getStatusPill, toSheetDateFormat, buildPipelineRetainerRecurrenceLabel } from "../../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, INVOICE_STATUS_OPTIONS, EXPENSE_STATUS_OPTIONS, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, calculatePaymentDate, groupInvoicesForDisplay, groupExpensesForDisplay, getStatusPill, toSheetDateFormat, buildPipelineRetainerRecurrenceLabel, formatInvoiceRefForDisplay } from "../../utils/helpers";
 import { CrmSyncIcon } from "../CrmSyncBadge";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generatePlaceholderExpenseId } from "../PlaceholderPill";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -38,6 +38,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
     hasNonEmptyInvoiceItem,
     hasRealOrManualExpenses,
     hasRealOrManualInvoices,
+    invoiceNumberFormatting,
     isClientJobCosting,
     isMovingExpense,
     isMovingInvoice,
@@ -731,9 +732,18 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               {/* Header */}
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  <span style={{ fontWeight: 700, fontSize: "13px", color: "#0047AB" }}>
-                                    {String(inv.ref || "").replace(/^#/, "")}
-                                  </span>
+                                  {(() => {
+                                    const rawRef = String(inv.ref || "").replace(/^#/, "");
+                                    const dispRef = formatInvoiceRefForDisplay(rawRef, invoiceNumberFormatting || "Full") || rawRef;
+                                    return (
+                                      <span
+                                        style={{ fontWeight: 700, fontSize: "13px", color: "#0047AB" }}
+                                        title={dispRef !== rawRef ? `Full reference: ${rawRef}` : undefined}
+                                      >
+                                        {dispRef}
+                                      </span>
+                                    );
+                                  })()}
                                   <span
                                     style={{
                                       fontSize: "10px",
@@ -1098,9 +1108,18 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     }}
                                   />
                                 ) : hasRef ? (
-                                  <span style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}>
-                                    {String(inv.ref || "").replace(/^#/, "")}
-                                  </span>
+                                  (() => {
+                                    const rawRef = String(inv.ref || "").replace(/^#/, "");
+                                    const dispRef = formatInvoiceRefForDisplay(rawRef, invoiceNumberFormatting || "Full") || rawRef;
+                                    return (
+                                      <span
+                                        style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}
+                                        title={dispRef !== rawRef ? `Full reference: ${rawRef}` : undefined}
+                                      >
+                                        {dispRef}
+                                      </span>
+                                    );
+                                  })()
                                 ) : (
                                   <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                     <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Ref:</span>
@@ -1707,7 +1726,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                           <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
-                            Move invoice {movingPromptInvoice.inv.ref ? String(movingPromptInvoice.inv.ref).replace(/^#/, "") : `(invoice ${movingPromptInvoice.idx + 1})`} to another job
+                            Move invoice {movingPromptInvoice.inv.ref ? (formatInvoiceRefForDisplay(String(movingPromptInvoice.inv.ref).replace(/^#/, ""), invoiceNumberFormatting || "Full") || String(movingPromptInvoice.inv.ref).replace(/^#/, "")) : `(invoice ${movingPromptInvoice.idx + 1})`} to another job
                           </div>
                           <button
                             type="button"

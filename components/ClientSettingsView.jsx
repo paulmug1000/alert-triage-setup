@@ -58,7 +58,7 @@ const TAX_PAYMENT_METHOD_OPTIONS = [
 
 const CURRENCY_SYMBOL_OPTIONS = ["£", "$", "€"];
 const THOUSANDS_SEPARATOR_OPTIONS = [",", "."];
-const INVOICE_METHOD_OPTIONS = ["Whole", "Lines"];
+const INVOICE_METHOD_OPTIONS = ["Whole"];
 const REVENUE_FOCUS_OPTIONS = ["Revenue", "Income"];
 const DIRECT_COSTS_MODE_OPTIONS = ["Contractors", "Pass-through"];
 const PAYE_CYCLE_OPTIONS = ["Monthly", "Quarterly"];

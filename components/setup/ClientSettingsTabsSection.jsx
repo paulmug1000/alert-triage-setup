@@ -696,23 +696,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderCellRef("KeyInfo!D5")}
                       </div>
 
-                      <div data-setting-id="setting-main-invoiceMethod" style={settingHighlightStyle("setting-main-invoiceMethod")}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                          <span>Invoice method</span>
-                          {renderAdminNote("main.invoiceMethod")}
-                        </label>
-                        <select
-                          value={settings.customisation?.invoiceMethod || "Lines"}
-                          onChange={(e) => updateSettingsField(prev => ({ ...prev, customisation: { ...prev.customisation, invoiceMethod: e.target.value } }))}
-                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
-                        >
-                          {INVOICE_METHOD_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
-                          ))}
-                        </select>
-                        {renderCellRef("KeyInfo!F8")}
-                      </div>
-
                       <div data-setting-id="setting-main-profitSharePercent" style={settingHighlightStyle("setting-main-profitSharePercent")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Profit share %</span>
@@ -2215,7 +2198,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderAdminNote("accounting.invoiceNumberFormatting")}
                       </h4>
                       <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
-                        Configure how invoice reference numbers are formatted for comparison and display in Pulse.
+                        Choose how invoice numbers are displayed across Pulse (for example showing 1034 instead of INV-1034). Pulse always stores and matches the full accounting reference automatically.
                       </p>
                       {renderCellRef("InvAppList!F1")}
                     </div>
@@ -4199,7 +4182,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                   crmDrives={settings.crm?.crmDrives || "Pipeline"}
                   crmTool={settings.crm?.toolInUse || "None"}
                   isJobCosting={settings.jobs?.jobCostingStyle === "JobCosting"}
-                  invoiceMethod={settings.customisation?.invoiceMethod || "Lines"}
+                  invoiceMethod="Whole"
                   directCostsMode={settings.customisation?.directCostsMode || "Contractors"}
                   revenueFocus={settings.customisation?.revenueFocus || "Revenue"}
                   crmFieldMappings={settings.crm?.fieldMappings || []}

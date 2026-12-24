@@ -593,7 +593,7 @@ test("I1. Measurable Marketing INV-0626 matches Fixed Retainer slot with toleran
   assert.ok(res.logs.some((l) => l.includes("0626") && l.includes("Marketing EMEA retainer")), JSON.stringify(res.logs));
 
   const matchedSlot = harness.supabase.__getRows("pulse_job_invoices").find((i) => i.id === slotInvId);
-  assert.equal(matchedSlot.invoice_ref, "0626");
+  assert.equal(matchedSlot.invoice_ref, "INV-0626");
   assert.equal(Number(matchedSlot.amount), 4600);
   assert.equal(matchedSlot.status, "Sent");
   assert.equal(matchedSlot.send_date, "8-Dec-26");

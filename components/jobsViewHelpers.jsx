@@ -4,6 +4,7 @@ import {
   isDraftInvoice,
   isPlaceholderExpense,
   isDraftExpense,
+  formatInvoiceRefForDisplay,
   computeInclusiveRetainerMonths,
   NO_END_DATE_SHEET_VALUE,
   isNoEndDateSentinel,
@@ -380,7 +381,25 @@ const getJobSearchIndex = (job) => {
           if (!inv) return;
           addTo(invoiceParts, inv.ref);
           if (inv.ref && String(inv.ref).trim()) {
-            invoiceRefs.push(String(inv.ref).trim().toLowerCase());
+            const rawRefStr = String(inv.ref).trim();
+            invoiceRefs.push(rawRefStr.toLowerCase());
+            const stripped = formatInvoiceRefForDisplay(rawRefStr, "StripPre");
+            if (stripped && stripped !== rawRefStr) {
+              addTo(invoiceParts, stripped);
+              invoiceRefs.push(stripped.toLowerCase());
+            }
+            if (/^\d+$/.test(stripped)) {
+              const noZero = stripped.replace(/^0+(?=\d)/, "");
+              if (noZero && noZero !== stripped) {
+                addTo(invoiceParts, noZero);
+                invoiceRefs.push(noZero.toLowerCase());
+              }
+            }
+            const r4 = formatInvoiceRefForDisplay(rawRefStr, "Right4");
+            if (r4 && r4 !== rawRefStr && r4 !== stripped) {
+              addTo(invoiceParts, r4);
+              invoiceRefs.push(r4.toLowerCase());
+            }
           }
           addTo(invoiceParts, inv.amount);
           addTo(invoiceParts, inv.status);
@@ -725,8 +744,11 @@ export const getJobNestedMatchSummary = (
         r.invoiceSlots.forEach((inv) => {
           if (!inv) return;
           if (inv.ref) {
+            const rawRefStr = String(inv.ref).trim();
+            const stripped = formatInvoiceRefForDisplay(rawRefStr, "StripPre");
+            const altSuffix = stripped && stripped !== rawRefStr ? ` ${stripped}` : "";
             const extra = inv.amount ? ` (${formatCurrency(inv.amount)})` : "";
-            addCandidate("Invoice", `${inv.ref}${extra}`, `Matched invoice ${inv.ref}`, "invoices");
+            addCandidate("Invoice", `${rawRefStr}${extra}${altSuffix}`, `Matched invoice ${rawRefStr}`, "invoices");
           }
           if (inv.note) {
             addCandidate("Invoice note", inv.note, `Matched invoice note: ${inv.note}`, "invoices");

@@ -97,10 +97,15 @@ export function normalizeInvoiceLineItems_(rawLineItems) {
         : Boolean(obj.r === 1 || obj.r === true || obj.r === "1");
     const accountCode = String(obj.accountCode ?? obj.ac ?? obj.AccountCode ?? "").trim();
     const accountName = String(obj.accountName ?? obj.an ?? "").trim();
+    const lineId = String(obj.lineId ?? obj.id ?? obj.LineItemID ?? "").trim();
+    const taxRaw = obj.taxAmount ?? obj.t ?? obj.TaxAmount;
+    const taxAmount = taxRaw !== undefined && taxRaw !== null && taxRaw !== "" ? round2_(parseMoney_(taxRaw)) : 0;
     return {
       index: idx,
+      lineId,
       description: desc,
       amount: round2_(amt),
+      taxAmount,
       isRecharged: isRech,
       accountCode,
       accountName,
@@ -976,6 +981,7 @@ export function buildTriageSplitInvoiceRecommendation_({
       remainingByJobParent.set(chosenJob.parentRowNum, prevRem - line.amount);
       perLineSuggestions.push({
         index: line.index,
+        lineId: line.lineId || "",
         description: line.description,
         amount: line.amount,
         isRecharged: line.isRecharged,
@@ -996,6 +1002,7 @@ export function buildTriageSplitInvoiceRecommendation_({
       const pipeMatch = findPipelineMatch(line);
       unmatchedLines.push({
         index: line.index,
+        lineId: line.lineId || "",
         description: line.description,
         amount: line.amount,
         isRecharged: line.isRecharged,
@@ -1004,6 +1011,7 @@ export function buildTriageSplitInvoiceRecommendation_({
       });
       perLineSuggestions.push({
         index: line.index,
+        lineId: line.lineId || "",
         description: line.description,
         amount: line.amount,
         isRecharged: line.isRecharged,
@@ -1025,6 +1033,7 @@ export function buildTriageSplitInvoiceRecommendation_({
         amount: 0,
         ofWhichRechgd: 0,
         lineIndices: [],
+        lineIds: [],
         lineDescriptions: [],
         matchedBySet: new Set(),
       });
@@ -1033,6 +1042,7 @@ export function buildTriageSplitInvoiceRecommendation_({
     g.amount = round2_(g.amount + line.amount);
     if (line.isRecharged) g.ofWhichRechgd = round2_(g.ofWhichRechgd + line.amount);
     g.lineIndices.push(line.index);
+    if (line.lineId && !g.lineIds.includes(line.lineId)) g.lineIds.push(line.lineId);
     if (line.description) g.lineDescriptions.push(line.description);
     g.matchedBySet.add(matchedBy);
   }
@@ -1069,6 +1079,7 @@ export function buildTriageSplitInvoiceRecommendation_({
       amount: g.amount,
       ofWhichRechgd: g.ofWhichRechgd,
       lineIndices: g.lineIndices,
+      lineIds: g.lineIds,
       lineDescriptions: g.lineDescriptions,
       matchedBy: matchedByPriority,
       updateClientName: Boolean(

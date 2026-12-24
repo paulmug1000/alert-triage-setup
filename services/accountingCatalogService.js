@@ -33,6 +33,7 @@ import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  formatInvoiceRefForDisplay,
   formatInvoiceRefForSheet,
   formatTextForSheetUserEntered,
   toSheetDateFormat,
@@ -674,11 +675,14 @@ async function loadAccountingInvoices_(sheets, cleanMasterSheetId) {
     const meta = lookupInvFromAppMeta(metaIndex, invoiceNo);
     const key = invoiceNo.toLowerCase();
     const isCreditNote = Boolean(meta?.isCreditNote || amount < -0.005 || grossAmt < -0.005);
+    const displayRef = (invFormatRule ? formatInvoiceRefForDisplay(invoiceNo, invFormatRule, { isCreditNote }) : invoiceNo) || invoiceNo;
 
     const item = {
       key,
       itemType: "invoice",
       invoiceNo,
+      rawInvoiceNo: invoiceNo,
+      displayRef,
       client,
       job,
       reference: job,
@@ -704,6 +708,10 @@ async function loadAccountingInvoices_(sheets, cleanMasterSheetId) {
     if (!byKey.has(key)) {
       byKey.set(key, item);
       items.push(item);
+    }
+    const dispKey = displayRef.toLowerCase();
+    if (dispKey && !byKey.has(dispKey)) {
+      byKey.set(dispKey, item);
     }
   }
 

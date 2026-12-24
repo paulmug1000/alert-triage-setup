@@ -1955,6 +1955,51 @@ export function formatInvoiceNumber(raw, setting) {
 }
 
 /**
+ * Unified display-only invoice reference formatter used across Portal, PMA,
+ * and the Google Sheet Bridge while Supabase stores the canonical full reference.
+ * Preserves placeholders (`PLACE-INV-*` / `MANUAL-INV-*`) verbatim and keeps a
+ * `CN-` prefix on credit notes when stripping prefixes or taking trailing digits.
+ */
+export function formatInvoiceRefForDisplay(
+  rawRef,
+  displayRule = "Full",
+  { invoiceType = "", isCreditNote = false } = {}
+) {
+  if (rawRef === null || rawRef === undefined) return "";
+  const nText = String(rawRef).replace(/^'/, "").trim();
+  if (!nText) return "";
+  const upper = nText.toUpperCase();
+  if (upper.includes("PLACE-INV") || upper.includes("MANUAL-INV")) {
+    return nText;
+  }
+  const rule = String(displayRule || "Full").trim().toLowerCase();
+  if (!rule || rule === "full") return nText;
+
+  const typeU = String(invoiceType ?? "").trim().toUpperCase();
+  const isCn =
+    Boolean(isCreditNote) ||
+    typeU === "ACCRECCREDIT" ||
+    typeU === "CREDITMEMO" ||
+    /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(nText);
+
+  if (rule === "strippre") {
+    const stripped = nText.replace(/^[^-]+-/, "");
+    return isCn && !/^(?:CN|CR)[-_]/i.test(stripped) ? `CN-${stripped}` : stripped;
+  }
+  if (rule === "right5") {
+    const tail = nText.slice(-5);
+    return isCn && !/^(?:CN|CR)/i.test(tail) ? `CN-${tail}` : tail;
+  }
+  if (rule === "right4" || rule === "right3") {
+    const n = rule === "right3" ? 3 : 4;
+    const groups = nText.match(/\d+/g);
+    const digits = groups ? groups[groups.length - 1].slice(-n) : "";
+    return digits ? (isCn ? `CN-${digits}` : digits) : nText;
+  }
+  return nText;
+}
+
+/**
  * Computes UK tiered Corporation Tax for a given taxable profit using editable
  * small-profits / main rates and marginal-relief thresholds.
  */

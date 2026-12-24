@@ -23,8 +23,14 @@ import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
 import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
 import {
+  formatInvoiceRefForDisplay,
   isJobCostingStyle,
   isNoEndDateSentinel,
   isPlaceholderExpense,
@@ -242,16 +248,23 @@ export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs
       ? (async () => {
           let invFormatRule = "";
           try {
-            const cfg = await loadTenantConnectorConfig(clientId, { supabase }).catch(() => null);
+            const [cfg, tkiForFk] = await Promise.all([
+              loadTenantConnectorConfig(clientId, { supabase }).catch(() => null),
+              loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
+            ]);
             const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
-            invFormatRule = String(headerRows?.[0]?.[5] ?? "").trim().toLowerCase();
+            invFormatRule = String(
+              tkiForFk?.automation_config?.invoiceNumberFormatting ||
+                headerRows?.[0]?.[5] ||
+                ""
+            ).trim().toLowerCase();
           } catch {
             invFormatRule = "";
           }
           for (let from = 0; ; from += 1000) {
             const { data, error } = await supabase
               .from("accounting_invoices")
-              .select("id, invoice_number")
+              .select("id, invoice_number, invoice_type")
               .eq("client_id", clientId)
               .eq("record_kind", "invoice")
               .order("id", { ascending: true })
@@ -260,19 +273,23 @@ export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs
             for (const r of data) {
               const rawInvNo = String(r.invoice_number || "").replace(/^'/, "").trim();
               const rawKey = rawInvNo.toLowerCase();
+              const rawNoZero = rawKey.replace(/^0+(?=\d)/, "");
               if (rawKey && cleanRefSet.has(rawKey) && !invFkByRef.has(rawKey)) {
                 invFkByRef.set(rawKey, r.id);
               }
-              if (invFormatRule && rawInvNo) {
-                let fmtKey = rawKey;
-                if (invFormatRule === "strippre") {
-                  fmtKey = rawInvNo.replace(/^[^-]+-/, "").toLowerCase();
-                } else if (invFormatRule === "right3" || invFormatRule === "right4" || invFormatRule === "right5") {
-                  const n = parseInt(invFormatRule.replace("right", ""), 10);
-                  if (n > 0 && rawInvNo.length >= n) fmtKey = rawInvNo.slice(-n).toLowerCase();
-                }
+              if (rawNoZero && cleanRefSet.has(rawNoZero) && !invFkByRef.has(rawNoZero)) {
+                invFkByRef.set(rawNoZero, r.id);
+              }
+              if (invFormatRule && invFormatRule !== "full" && rawInvNo) {
+                const fmtKey = String(
+                  formatInvoiceRefForDisplay(rawInvNo, invFormatRule, { invoiceType: r.invoice_type }) || rawInvNo
+                ).trim().toLowerCase();
+                const fmtNoZero = fmtKey.replace(/^0+(?=\d)/, "");
                 if (fmtKey && cleanRefSet.has(fmtKey) && !invFkByRef.has(fmtKey)) {
                   invFkByRef.set(fmtKey, r.id);
+                }
+                if (fmtNoZero && cleanRefSet.has(fmtNoZero) && !invFkByRef.has(fmtNoZero)) {
+                  invFkByRef.set(fmtNoZero, r.id);
                 }
               }
             }
@@ -1187,10 +1204,14 @@ export async function persistPureJobStateDiffDirect_({
   deferComparisonRecompute = true,
   hasMutatedChildGrid = false,
 }) {
-  const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
-    invoiceRefs: nextInvs.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
-    expenseIds: nextExps.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
-  });
+  const [{ invFkByRef, expFkByExtId }, lineAllocSchema] = await Promise.all([
+    resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
+      invoiceRefs: nextInvs.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
+      expenseIds: nextExps.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
+    }),
+    checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
+  ]);
+  const lineAllocationsReady = Boolean(lineAllocSchema?.lineAllocationsReady);
 
   const maxOffset = Math.max(
     0,
@@ -1363,6 +1384,24 @@ export async function persistPureJobStateDiffDirect_({
           : null
       : null;
 
+    const preservedLineIds =
+      Array.isArray(pInv.accounting_line_ids) && pInv.accounting_line_ids.length > 0
+        ? pInv.accounting_line_ids
+        : matchedPre &&
+            !effectiveInvIsPlaceholder &&
+            String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow
+          ? extractJobInvoiceLineIds(matchedPre)
+          : extractJobInvoiceLineIds(pInv);
+    const lineAllocPatch = !effectiveInvIsPlaceholder
+      ? buildJobInvoiceLineIdsDbPatch(
+          { ...pInv, accounting_line_ids: preservedLineIds, field_notes: invSplit.fieldNotes },
+          { typedReady: lineAllocationsReady, existingFieldNotes: invSplit.fieldNotes }
+        )
+      : buildJobInvoiceLineIdsDbPatch(
+          { ...pInv, accounting_line_ids: [], field_notes: invSplit.fieldNotes },
+          { typedReady: lineAllocationsReady, existingFieldNotes: invSplit.fieldNotes }
+        );
+
     const payload = {
       job_id: targetJobId,
       client_id: sbCtx.clientId,
@@ -1389,6 +1428,7 @@ export async function persistPureJobStateDiffDirect_({
       semantic_formulas: pInv.semantic_formulas || {},
       cell_notes: pInv.cell_notes || {},
       field_notes: invSplit.fieldNotes,
+      ...lineAllocPatch,
     };
 
     if (matchedPre) invsToUpdate.push({ id: matchedPre.id, payload });
@@ -2397,13 +2437,15 @@ export async function persistIsolatedJobPureEntityAdapter_({
   pj.extra_fields = mergedExtra;
   pj.semantic_formulas = existingJob?.semantic_formulas ? safeJsonClone_(existingJob.semantic_formulas) : {};
 
-  const [{ existingInvs, existingExps, existingRetPeriods, tenantKeyInfo }] = await Promise.all([
+  const [{ existingInvs, existingExps, existingRetPeriods, tenantKeyInfo }, lineAllocSchema2] = await Promise.all([
     existingJob?.id
       ? loadPureJobWriteContext_(supabase, sbCtx, { tabName, job: existingJob })
       : loadTenantKeyInfo(sbCtx.clientId, { supabase })
           .catch(() => null)
           .then((tki) => ({ existingInvs: [], existingExps: [], existingRetPeriods: [], tenantKeyInfo: tki || {} })),
+    checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
   ]);
+  const lineAllocationsReady2 = Boolean(lineAllocSchema2?.lineAllocationsReady);
 
   const effectiveParentRow1 =
     Number.isInteger(Number(realParentRowNum)) && Number(realParentRowNum) >= 2 ? Number(realParentRowNum) : 2;
@@ -2635,6 +2677,22 @@ export async function persistIsolatedJobPureEntityAdapter_({
           ? matchedPre.accounting_invoice_id ?? null
           : null
       : null;
+    const preservedLineIds2 =
+      Array.isArray(inv.accounting_line_ids) && inv.accounting_line_ids.length > 0
+        ? inv.accounting_line_ids
+        : matchedPre &&
+            !effectiveInvIsPlaceholder &&
+            String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow
+          ? extractJobInvoiceLineIds(matchedPre)
+          : extractJobInvoiceLineIds(inv);
+    const lineAllocPatch2 = buildJobInvoiceLineIdsDbPatch(
+      {
+        ...inv,
+        accounting_line_ids: effectiveInvIsPlaceholder ? [] : preservedLineIds2,
+        field_notes: splitInv.fieldNotes,
+      },
+      { typedReady: lineAllocationsReady2, existingFieldNotes: splitInv.fieldNotes }
+    );
     const payload = {
       job_id: jobId,
       client_id: sbCtx.clientId,
@@ -2659,6 +2717,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       semantic_formulas: inv.semantic_formulas || {},
       cell_notes: inv.cell_notes || {},
       field_notes: splitInv.fieldNotes,
+      ...lineAllocPatch2,
     };
     if (typeof inv.id === "string" && UUID_REGEX.test(inv.id)) {
       keptInvIds.add(inv.id);

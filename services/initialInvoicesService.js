@@ -1365,8 +1365,11 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
     if (!cleanClientId) {
       throw new Error("Client workspace sheet ID is not configured in settings.");
     }
-    importMode = resolveImportMode(tki?.invoice_method);
-    invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
+    importMode = "Whole";
+    invFormatRule = resolveInvFormatRule(
+      tki?.automation_config?.invoiceNumberFormatting ||
+        syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]
+    );
     tolerance = { ...(tki?.tolerance_rules || {}), ...(tolRes || {}) };
     confirmedMeta = await readConfirmedMetadataRelational_(sbCtx, tki);
   } else {
@@ -1397,7 +1400,7 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
       throw new Error("Client workspace sheet ID is not configured in settings.");
     }
 
-    importMode = resolveImportMode(vr[3]?.values?.[0]?.[0]);
+    importMode = "Whole";
     invFormatRule = resolveInvFormatRule(vr[4]?.values?.[0]?.[0]);
     tolerance = tolRes || {};
     confirmedMeta = await readConfirmedMetadataAndExistingRefs(sheets, cleanClientId);
@@ -1607,9 +1610,8 @@ export async function createInitialRetainerJobs({
       const assignedInvoices = (ret.relevantInvoices || [])
         .map((inv) => {
           if (!inv) return null;
-          const resolvedRef = inv.isFormatted
-            ? String(inv.invoiceNo || "").trim()
-            : applyInvFormat(inv.rawInvoiceNo || inv.invoiceNo, invFormatRule);
+          // Store canonical raw invoice reference; display formatting applies in UI & Sheet Bridge.
+          const resolvedRef = String(inv.rawInvoiceNo || inv.invoiceNo || "").replace(/^'/, "").trim();
           return { ...inv, resolvedRef };
         })
         .filter((inv) => {
@@ -1859,9 +1861,8 @@ export async function createInitialProjectJobs({
     const pending = (invoices || [])
       .map((inv) => {
         if (!inv) return null;
-        const resolvedRef = inv.isFormatted
-          ? String(inv.invoiceNo || "").trim()
-          : applyInvFormat(inv.rawInvoiceNo || inv.invoiceNo, invFormatRule);
+        // Store canonical raw invoice reference; display formatting applies in UI & Sheet Bridge.
+        const resolvedRef = String(inv.rawInvoiceNo || inv.invoiceNo || "").replace(/^'/, "").trim();
         return { ...inv, resolvedRef };
       })
       .filter((inv) => {

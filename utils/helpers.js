@@ -3800,6 +3800,7 @@ export {
   formatCompactDateDdMmmYy,
   formatConnectionToolLabel,
   formatInvoiceNumber,
+  formatInvoiceRefForDisplay,
   formatJobEndDateDisplay,
   formatLikelihood,
   formatRecentCustomSnoozeLabel,

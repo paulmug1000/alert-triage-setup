@@ -173,7 +173,7 @@ describe("Cat67 — Phase 7–10 Forensic Audit Wave B (Jobs, Portal, Catalog & 
     assert.match(catalogSrc, /sent_to_contact/);
     assert.match(catalogSrc, /isQb \? \(parseFloat\(v\) \|\| 0\) \* rate : \(parseFloat\(v\) \|\| 0\) \/ rate/);
     assert.match(catalogSrc, /"LineBreakdown"/);
-    assert.match(catalogSrc, /formatInvoiceNumber\(rawInvNo, invFormatRule\)/);
+    assert.match(catalogSrc, /formatInvoiceRefForDisplay\(rawInvNo, invFormatRule/);
     assert.match(catalogSrc, /resolveCrmSyncLockStateDirect_/);
     assert.match(catalogSrc, /checkCrmGuard/);
 

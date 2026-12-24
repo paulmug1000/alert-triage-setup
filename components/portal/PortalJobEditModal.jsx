@@ -4,7 +4,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import SplitMonthCard from "../SplitMonthCard";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderInvoice, isPlaceholderExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate } from "../../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills } from "../../utils/jobItemsHelpers";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
@@ -57,6 +57,7 @@ export default function PortalJobEditModal({ ctx }) {
     existingVarConvertEligibility,
     extLinkModalTarget,
     externalSheetLinkingEnabled,
+    invoiceNumberFormatting,
     formatGBP,
     formatSummaryNum,
     formulaOverridePrompt,
@@ -2947,11 +2948,15 @@ export default function PortalJobEditModal({ ctx }) {
                         This job contains {realInvoices.length} active invoice{realInvoices.length > 1 ? "s" : ""}:
                       </div>
                       <ul style={{ margin: "0 0 6px 0", paddingLeft: "18px", fontSize: "12px", color: "#78350f" }}>
-                        {realInvoices.map((inv, idx) => (
-                          <li key={idx}>
-                            <strong>{inv.ref}</strong> — {inv.amount ? formatGBP(inv.amount) : `${currencySymbol}0.00`}
-                          </li>
-                        ))}
+                        {realInvoices.map((inv, idx) => {
+                          const rawRef = String(inv.ref || "").replace(/^#/, "");
+                          const dispRef = formatInvoiceRefForDisplay(rawRef, invoiceNumberFormatting || "Full") || rawRef;
+                          return (
+                            <li key={idx}>
+                              <strong title={dispRef !== rawRef ? `Full reference: ${rawRef}` : undefined}>{dispRef}</strong> — {inv.amount ? formatGBP(inv.amount) : `${currencySymbol}0.00`}
+                            </li>
+                          );
+                        })}
                       </ul>
                       <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px dashed #fcd34d" }}>
                         <label style={{ display: "block", fontSize: "11.5px", fontWeight: 700, color: "#92400e", marginBottom: "4px" }}>

@@ -240,16 +240,6 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
-    id: "setting-main-invoiceMethod",
-    section: "main",
-    sectionLabel: "Main",
-    group: "Reporting & customisation",
-    label: "Invoice type",
-    keywords: "invoice type whole lines",
-    cellRef: "KeyInfo!F8",
-    adminOnly: true,
-  },
-  {
     id: "setting-main-profitSharePercent",
     section: "main",
     sectionLabel: "Main",

@@ -306,7 +306,14 @@ export default function PortalInvoicesView({
     }
     if (selectedModalRef.invoiceNo) {
       const targetKey = normalizeInvRefKey(selectedModalRef.invoiceNo);
-      return allInvoices.find((inv) => normalizeInvRefKey(inv.invoiceNo) === targetKey) || null;
+      return (
+        allInvoices.find(
+          (inv) =>
+            normalizeInvRefKey(inv.invoiceNo) === targetKey ||
+            (inv.canonicalInvoiceNo && normalizeInvRefKey(inv.canonicalInvoiceNo) === targetKey) ||
+            (inv.rawAccountingInvoiceNo && normalizeInvRefKey(inv.rawAccountingInvoiceNo) === targetKey)
+        ) || null
+      );
     }
     return null;
   }, [selectedModalRef, allInvoicesById, allInvoices]);
@@ -1933,6 +1940,12 @@ export default function PortalInvoicesView({
                                 fontSize: "13px",
                                 color: "#0047AB",
                               }}
+                              title={
+                                inv.canonicalInvoiceNo &&
+                                inv.canonicalInvoiceNo !== String(inv.displayRef || "").replace(/^#/, "")
+                                  ? `Full reference: ${inv.canonicalInvoiceNo}`
+                                  : undefined
+                              }
                             >
                               {String(inv.displayRef || "").replace(/^#/, "")}
                             </span>
@@ -2490,7 +2503,15 @@ export default function PortalInvoicesView({
                             Placeholder
                           </span>
                         ) : (
-                          <span style={{ fontWeight: 600, color: "#0047AB" }}>
+                          <span
+                            style={{ fontWeight: 600, color: "#0047AB" }}
+                            title={
+                              inv.canonicalInvoiceNo &&
+                              inv.canonicalInvoiceNo !== String(inv.displayRef || "").replace(/^#/, "")
+                                ? `Full reference: ${inv.canonicalInvoiceNo}`
+                                : undefined
+                            }
+                          >
                             {String(inv.displayRef || "").replace(/^#/, "")}
                           </span>
                         )}

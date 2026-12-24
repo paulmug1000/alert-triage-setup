@@ -62,12 +62,18 @@ import {
 import {
   buildConsolidatedClientsMap_,
   buildInvoiceMetaLookupFromMasterBundle_,
+  buildTriageSplitInvoiceRecommendation_,
   collectKnownProjectCodes_,
   evaluateDraftMatchPolicy_,
   evaluateMultiJobLineGuard_,
   formatInvoiceNoByRule_,
+  getNonZeroLineItems_,
   shouldBlockConsolidatedClientAutoMatch_,
 } from "../invoiceMatchingHelpers.js";
+import {
+  applyJobInvoiceLineIdsToMemory,
+  extractJobInvoiceLineIds,
+} from "../invoiceLineAllocationsSchemaStatus.js";
 import {
   calculateDaysBetween_,
   calculateRevenueSplit_,
@@ -2199,8 +2205,8 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
   let updateCount = 0;
   const invMap = buildAccountingInvoicePaymentSummary_(repo);
   const f1Rule = String(
-    repo.masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
-      repo.tenantKeyInfo?.automation_config?.invoiceNumberFormatting ||
+    repo.tenantKeyInfo?.automation_config?.invoiceNumberFormatting ||
+      repo.masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
       "Full"
   ).trim();
 
@@ -2348,6 +2354,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
 
         const baseSlotOrder = Number(baseInv.slot_order) || 0;
         const firstInv = curSorted[0];
+        const inheritedLineIds = extractJobInvoiceLineIds(firstInv);
         for (let idx = 0; idx < targetChunks.length; idx++) {
           const chunk = targetChunks[idx];
           const targetInv =
@@ -2358,9 +2365,14 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               row_offset: null,
               slot_index: null,
               slot_order: baseSlotOrder + idx,
+              accounting_invoice_id: firstInv.accounting_invoice_id || null,
+              accounting_line_ids: inheritedLineIds,
               field_notes: {},
               cell_notes: {},
             };
+          if (inheritedLineIds.length > 0 && extractJobInvoiceLineIds(targetInv).length === 0) {
+            applyJobInvoiceLineIdsToMemory(targetInv, inheritedLineIds);
+          }
           targetInv.amount = chunk.amount;
           clearInvoiceAmountFormulas_(targetInv);
           targetInv.status = chunk.status;
@@ -2720,7 +2732,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
   const allowSplitMatch = String(dca.getCell("H39") || "").trim();
   const rawDefDays = parseInt(dca.getCell("B52"), 10);
   const defaultDays = !Number.isNaN(rawDefDays) && rawDefDays >= 0 ? rawDefDays : 30;
-  const invoiceMethod = String(ki.getCell("F8") || "Whole").trim() || "Whole";
+  // "Lines" ingestion mode is retired: always match whole canonical documents.
+  const invoiceMethod = "Whole";
   const autoMatchDrafts = parseAutoMatchDrafts(
     repo.tenantKeyInfo?.automation_config?.invoices?.autoMatchDrafts,
     DEFAULT_AUTO_MATCH_DRAFTS
@@ -2730,16 +2743,25 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       repo.tenantKeyInfo?.automation_config?.invoiceNumberFormatting ||
       "Full"
   ).trim();
+  const displayFmtRule = String(
+    repo.tenantKeyInfo?.automation_config?.invoiceNumberFormatting || ""
+  ).trim();
   const invoiceMetaLookup = buildInvoiceMetaLookupFromMasterBundle_(repo.masterBundle, f1Rule, invoiceMethod);
 
   // Build normalized invClientByRef map (guard against overwriting client name on consolidated multi-client jobs)
   const invClientByRef = new Map();
+  const acctRecByNormRef = new Map();
   for (const rec of repo.masterBundle?.accountingInvoices || []) {
     if ((rec.record_kind || "invoice") !== "invoice") continue;
-    const refFormatted = formatInvoiceNoByRule_(rec.invoice_number, f1Rule) || rec.invoice_number;
+    const rawNum = String(rec.invoice_number || "").replace(/^'/, "").trim();
+    const refFormatted = formatInvoiceNoByRule_(rawNum, f1Rule, rec.invoice_type || "") || rawNum;
+    const normRaw = normalizeInvoiceRef(rawNum);
     const normRef = normalizeInvoiceRef(refFormatted);
     const contact = String(rec.contact_name || rec.raw_row?.[1] || rec.raw_row?.[0] || "").trim();
     if (normRef && contact && !invClientByRef.has(normRef)) invClientByRef.set(normRef, contact);
+    if (normRaw && contact && !invClientByRef.has(normRaw)) invClientByRef.set(normRaw, contact);
+    if (normRef && !acctRecByNormRef.has(normRef)) acctRecByNormRef.set(normRef, rec);
+    if (normRaw && !acctRecByNormRef.has(normRaw)) acctRecByNormRef.set(normRaw, rec);
   }
 
   const invEval = computeInvCompEvaluation_(repo, {
@@ -2751,20 +2773,104 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     useExistingManualPushTicks,
   });
 
-  // Build Confirmed projection & location index (normalized InvRef -> [{ job, rowOffset, slotIdx, inv }])
-  const buildLocMap = () => {
+  // Build Confirmed projection & location index (normalized InvRef + accounting_invoice_id + display fallback)
+  const buildLocMaps = () => {
     const map = new Map();
+    const byAcctId = new Map();
     for (const job of repo.confirmedJobs) {
       for (const inv of repo.getInvoicesForJob(job.id)) {
         const norm = normalizeInvoiceRef(inv.invoice_ref);
         if (!norm || isPlaceholderInvoice_(norm)) continue;
         if (!map.has(norm)) map.set(norm, []);
         map.get(norm).push({ job, inv });
+        if (inv.accounting_invoice_id) {
+          if (!byAcctId.has(inv.accounting_invoice_id)) byAcctId.set(inv.accounting_invoice_id, []);
+          byAcctId.get(inv.accounting_invoice_id).push({ job, inv });
+        }
       }
     }
-    return map;
+    return { map, byAcctId };
   };
-  let locMap = buildLocMap();
+  let { map: locMap, byAcctId: locByAcctId } = buildLocMaps();
+
+  const buildCandidateJobsForSplit_ = () => {
+    const cands = [];
+    for (const job of repo.confirmedJobs) {
+      const syntheticParentRow = 2 + cands.length * 1000;
+      const invs = repo.getInvoicesForJob(job.id);
+      const isRet = isFixedRetainerJob_(repo, job);
+      const isVarRet = Boolean(getVarRetainerTagFromJob_(job).meta);
+      const feeRev = round2_(parseMoneyLocal_(job.revenue));
+      const rechExp = round2_(parseMoneyLocal_(job.recharged_expenses));
+      const totalBillable = round2_(feeRev + rechExp);
+      let realInvoiced = 0;
+      const nonRealSlots = [];
+      let maxOff = Math.max(0, Number(job.sheet_child_row_count) || 0);
+      const occupiedKeys = new Set();
+
+      for (const inv of invs) {
+        const off = Math.max(0, Number(inv.row_offset) || 0);
+        const sIdx = Math.max(0, Math.min(2, Number(inv.slot_index) || 0));
+        if (off > maxOff) maxOff = off;
+        const ref = String(inv.invoice_ref || "").trim();
+        const amt = round2_(parseMoneyLocal_(inv.amount));
+        const isPh = !ref || isPlaceholderInvoice_(ref);
+        if (isPh) {
+          if (amt > 0 || ref) {
+            nonRealSlots.push({
+              sheetRow: syntheticParentRow + off,
+              rowOffset: off,
+              slotNum: sIdx + 1,
+              amt,
+              amount: amt,
+              ofWhichRechgd: round2_(parseMoneyLocal_(inv.of_which_recharged)),
+              isManualPlaceholder: !ref || /manual-inv/i.test(ref),
+            });
+          }
+          occupiedKeys.add(`${off}:${sIdx}`);
+        } else {
+          realInvoiced = round2_(realInvoiced + amt);
+          occupiedKeys.add(`${off}:${sIdx}`);
+        }
+      }
+
+      // First completely free slot (or overflow next offset slot 0)
+      let firstAvailSlot = null;
+      for (let off = 0; off <= maxOff + 1 && !firstAvailSlot; off++) {
+        for (let sIdx = 0; sIdx < 3; sIdx++) {
+          if (!occupiedKeys.has(`${off}:${sIdx}`)) {
+            firstAvailSlot = {
+              sheetRow: syntheticParentRow + off,
+              rowOffset: off,
+              slotNum: sIdx + 1,
+              amt: 0,
+              amount: 0,
+              ofWhichRechgd: 0,
+              isManualPlaceholder: false,
+            };
+            break;
+          }
+        }
+      }
+
+      cands.push({
+        parentRowNum: syntheticParentRow,
+        jobUuid: job.id,
+        jobRef: job,
+        client: String(job.customer_name || "").trim(),
+        jobName: String(job.job_name || "").trim(),
+        projectCode: String(job.project_code || "").trim(),
+        revenueNum: totalBillable,
+        feeRevenueNum: feeRev,
+        uninvoicedRevenue: Math.max(0, round2_(totalBillable - realInvoiced)),
+        isRetainer: isRet || isVarRet,
+        isVariableRetainer: isVarRet,
+        nonRealSlots,
+        firstAvailSlot,
+      });
+    }
+    return cands;
+  };
 
   const homeCurrency = String(repo.tenantKeyInfo?.primary_currency || ki.getCell("B17") || "GBP")
     .trim()
@@ -2822,18 +2928,39 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       rawStatus: metaEntry?.rawStatus || "",
     };
 
-    const existingLocs = locMap.get(normInvNo) || [];
+    const matchedAcctRec =
+      acctRecByNormRef.get(normInvNo) ||
+      (metaEntry?.externalId
+        ? (repo?.masterBundle?.accountingInvoices || []).find(
+            (r) => r && String(r.external_id || "").trim() === String(metaEntry.externalId).trim()
+          ) || null
+        : null);
+    const canonicalRef = String(matchedAcctRec?.invoice_number || metaEntry?.invoiceNumber || srcInvNo)
+      .replace(/^'/, "")
+      .trim();
+
+    let existingLocs =
+      (matchedAcctRec?.id && locByAcctId.get(matchedAcctRec.id)) ||
+      locMap.get(normInvNo) ||
+      locMap.get(normalizeInvoiceRef(canonicalRef)) ||
+      [];
+    if (existingLocs.length === 0 && displayFmtRule && displayFmtRule.toLowerCase() !== "full") {
+      const altNorm = normalizeInvoiceRef(formatInvoiceNoByRule_(canonicalRef, displayFmtRule, metaEntry?.invoiceType || ""));
+      if (altNorm && locMap.has(altNorm)) {
+        existingLocs = locMap.get(altNorm);
+      }
+    }
     const isCreditNoteItem = Boolean(
       srcNet < -0.005 ||
       metaEntry?.isCreditNote ||
       /^(?:ACCRECCREDIT|CREDITMEMO)$/i.test(String(metaEntry?.invoiceType || "")) ||
-      /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(srcInvNo)
+      /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(canonicalRef)
     );
 
     if (item.isMissing || existingLocs.length === 0) {
       // Credit notes require explicit user choice (reduce job revenue vs credit & re-invoice); never auto-create negative-revenue jobs.
       if (isCreditNoteItem) {
-        logs.push(`[Confirmed] Skipped auto-placing credit note ${srcInvNo} (${srcNet}): requires manual review.`);
+        logs.push(`[Confirmed] Skipped auto-placing credit note ${canonicalRef} (${srcNet}): requires manual review.`);
         continue;
       }
       // Missing invoice handling (Look for slot / Create new job / Look then create)
@@ -2841,6 +2968,67 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       if (existingLocs.length > 0) continue; // Already matched in an earlier pass of this run
 
       let matched = null;
+      let multiJobGuardBlocked = false;
+      const nonZeroLines = getNonZeroLineItems_(invoiceData.lineItems);
+      const sentStrForMatch = srcSentDate ? formatShortDateLocal_(srcSentDate) : "";
+      const matchTodayYmd = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+      const fallbackAcctOv = matchedAcctRec
+        ? extractAccountingInvoiceOverrideMeta(matchedAcctRec, getFallbackAccountingOverridesMap(repo?.tenantKeyInfo))
+        : null;
+      const applyResolvedTimingToSlot_ = (inv, paidDaysVal) => {
+        const prevMeta = extractJobInvoiceTimingMeta(inv);
+        const effOvDate = prevMeta.overridePaymentDate || fallbackAcctOv?.overridePaymentDate || "";
+        const effOvNote = prevMeta.overrideNote || fallbackAcctOv?.overrideNote || "";
+        const effOvStatus = prevMeta.overrideStatus || fallbackAcctOv?.overrideStatus || "";
+        const resolvedMatch = resolveInvoicePaymentDates({
+          status: srcStatus,
+          isCreditNote: false,
+          sendDateYmd: normalizePaymentDateYmd(srcSentDate || matchedAcctRec?.issue_date),
+          termsDueDateYmd: prevMeta.termsDueDate,
+          termsDays: prevMeta.termsDaysToPay,
+          acctDueDateYmd: matchedAcctRec?.due_date || "",
+          acctPaidDateYmd: srcPaidDate ? normalizePaymentDateYmd(srcPaidDate) : "",
+          defaultDaysToPay: defaultDays,
+          expectedPaymentDateMode: resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {}),
+          customerStat: repo?.customerPaymentStats ? lookupCustomerPaymentStat(repo.customerPaymentStats, srcClient || "") : null,
+          overridePaymentDateYmd: effOvDate,
+          overrideNote: effOvNote,
+          overrideStatus: effOvStatus,
+          todayYmd: matchTodayYmd,
+          stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+          rollPastDueToFuture: true,
+          existingDaysToPay: inv.days_to_pay,
+        });
+        if (paidDaysVal !== null) {
+          inv.days_to_pay = paidDaysVal;
+          clearInvoiceDaysToPayFormulas_(inv);
+        } else {
+          inv.days_to_pay = resolvedMatch.effectiveDaysToPay;
+          clearInvoiceDaysToPayFormulas_(inv);
+        }
+        inv.terms_due_date = resolvedMatch.termsDueDateYmd;
+        inv.terms_days_to_pay = resolvedMatch.termsDaysToPay;
+        inv.predicted_payment_date = resolvedMatch.predictedPaymentDateYmd;
+        inv.predicted_days_to_pay = resolvedMatch.predictedDaysToPay;
+        inv.override_payment_date = resolvedMatch.overridePaymentDateYmd;
+        inv.override_note = resolvedMatch.overrideNote;
+        inv.override_status = resolvedMatch.overrideStatus;
+        inv.payment_date_source = paidDaysVal !== null ? "actual" : resolvedMatch.paymentDateSource;
+        if (!inv.field_notes || typeof inv.field_notes !== "object") inv.field_notes = {};
+        inv.field_notes._paymentTiming = {
+          termsDueDate: inv.terms_due_date,
+          termsDaysToPay: inv.terms_days_to_pay,
+          predictedPaymentDate: inv.predicted_payment_date,
+          predictedDaysToPay: inv.predicted_days_to_pay,
+          overridePaymentDate: inv.override_payment_date,
+          overrideNote: inv.override_note,
+          overrideStatus: inv.override_status,
+          overrideSetBy: prevMeta.overrideSetBy || fallbackAcctOv?.overrideSetBy || "",
+          overrideSetAt: prevMeta.overrideSetAt || fallbackAcctOv?.overrideSetAt || null,
+          paymentDateSource: inv.payment_date_source,
+        };
+      };
+
       if (missingHandlingMethod === "Look for slot" || missingHandlingMethod === "Look then create") {
         const proj = buildConfirmedSlotProjection_(repo);
         const knownCodesMap = collectKnownProjectCodes_(proj.data, proj.headerMap);
@@ -2851,6 +3039,19 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           isPlaceholderInvoice_,
           normalizeInvoiceRef
         );
+        if (nonZeroLines.length >= 2) {
+          const mg = evaluateMultiJobLineGuard_({
+            invoiceData,
+            confirmedData: proj.data,
+            headerMap: proj.headerMap,
+            knownCodesMap,
+            invoiceMethod,
+            sourceAmountPence: Math.round(srcNet * 100),
+            scoreClientMatchFn: scoreClientMatch_,
+            normalizeTextFn: normalizeClientMatchText_,
+          });
+          if (mg?.blocked) multiJobGuardBlocked = true;
+        }
         const slotRes = findSlotWithTolerance_(
           invoiceData,
           proj.data,
@@ -2878,6 +3079,102 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
             };
           }
         }
+
+        // Unattended high-confidence multi-job auto-split in Whole mode
+        if (!matched && nonZeroLines.length >= 2) {
+          const candidateJobs = buildCandidateJobsForSplit_();
+          const candById = new Map(candidateJobs.map((c) => [c.jobUuid, c]));
+          const splitRec = buildTriageSplitInvoiceRecommendation_({
+            invoiceRef: canonicalRef,
+            invoiceClient: srcClient,
+            invoiceAmount: srcNet,
+            sentDate: sentStrForMatch,
+            daysToPay: defaultDays,
+            invoiceStatus: srcStatus,
+            lineItems: invoiceData.lineItems,
+            candidateJobs,
+            pipelineJobs: [],
+            invoiceMethod: "Whole",
+            scoreClientMatchFn: scoreClientMatch_,
+            normalizeTextFn: normalizeClientMatchText_,
+          });
+          const isDraftDoc =
+            srcStatus.toLowerCase() === "draft" ||
+            String(invoiceData.rawStatus || "").trim().toUpperCase() === "DRAFT";
+          const draftAllowed = !isDraftDoc || autoMatchDrafts !== "No";
+          const strongDraftMatch =
+            !isDraftDoc ||
+            autoMatchDrafts === "Yes" ||
+            (splitRec?.splitAllocations || []).every(
+              (a) =>
+                scoreClientMatch_(srcClient, a.clientName).score >= 85 &&
+                (a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot")
+            );
+          const strongAllocations = (splitRec?.splitAllocations || []).filter(
+            (a) => a.matchedBy === "project_code" || a.matchedBy === "job_name_and_slot" || a.matchedBy === "job_name"
+          );
+          const slotOnlyCount = (splitRec?.splitAllocations || []).filter((a) => a.matchedBy === "slot_amount").length;
+          const corroborated =
+            Boolean(splitRec) &&
+            (slotOnlyCount === 0 || (slotOnlyCount === 1 && strongAllocations.length >= 1));
+
+          const eligibleForAutoSplit =
+            Boolean(splitRec) &&
+            splitRec.isFullSplit &&
+            splitRec.unmatchedLines.length === 0 &&
+            splitRec.splitAllocations.length >= 2 &&
+            Math.abs(splitRec.allocatedTotal - srcNet) <= 0.05 &&
+            draftAllowed &&
+            strongDraftMatch &&
+            corroborated;
+
+          if (eligibleForAutoSplit) {
+            const paidDays =
+              srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
+                ? Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate))
+                : null;
+            for (const alloc of splitRec.splitAllocations) {
+              const cand = candById.get(alloc.jobUuid);
+              if (!cand?.jobRef) continue;
+              const targetJob = cand.jobRef;
+              const allocOff = Math.max(0, (Number(alloc.targetRowNum) || cand.parentRowNum) - cand.parentRowNum);
+              const allocSlotIdx = Math.max(0, Math.min(2, (Number(alloc.slotNum) || 1) - 1));
+              maybeRenameJobClientOnRepo_(repo, targetJob, srcClient, invClientByRef);
+              upsertSlotInvoiceOnJob_(repo, targetJob, allocOff, allocSlotIdx, (inv) => {
+                const targetAmt = round2_(alloc.amount);
+                if (Math.abs(parseMoneyLocal_(inv.amount) - targetAmt) > 0.005) {
+                  inv.amount = targetAmt;
+                  clearInvoiceAmountFormulas_(inv);
+                }
+                inv.invoice_ref = canonicalRef;
+                inv.send_date = sentStrForMatch;
+                clearInvoiceSendDateFormulas_(inv);
+                if (Math.abs(Number(alloc.ofWhichRechgd) || 0) > 0.005) {
+                  inv.of_which_recharged = round2_(alloc.ofWhichRechgd);
+                }
+                if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
+                applyJobInvoiceLineIdsToMemory(inv, Array.isArray(alloc.lineIds) ? alloc.lineIds : []);
+                applyResolvedTimingToSlot_(inv, paidDays);
+                inv.status = srcStatus;
+              });
+            }
+            ({ map: locMap, byAcctId: locByAcctId } = buildLocMaps());
+            updatedInvoiceCount++;
+            processedNormKeys.add(normInvNo);
+            processedNormKeys.add(normalizeInvoiceRef(canonicalRef));
+            processedInvoices.add(canonicalRef);
+            logs.push(
+              `[Confirmed] Auto-split invoice ${canonicalRef} across ${splitRec.splitAllocations.length} jobs: ${splitRec.splitAllocations.map((a) => `${a.jobName} (£${round2_(a.amount).toFixed(2)})`).join(", ")}`
+            );
+            continue;
+          }
+          if (multiJobGuardBlocked) {
+            logs.push(
+              `[Confirmed] Held multi-job invoice ${canonicalRef} (£${srcNet.toFixed(2)}) in Triage: incomplete or ambiguous line split.`
+            );
+            continue;
+          }
+        }
       }
 
       if (matched) {
@@ -2887,77 +3184,26 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
             ? Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate))
             : null;
-        const matchedAcctRec = (repo?.masterBundle?.accountingInvoices || []).find(
-          (r) => r && normalizeInvoiceRef(formatInvoiceNoByRule_(r.invoice_number, f1Rule, r.invoice_type || "") || r.invoice_number) === normInvNo
-        ) || null;
-        const fallbackAcctOv = matchedAcctRec
-          ? extractAccountingInvoiceOverrideMeta(matchedAcctRec, getFallbackAccountingOverridesMap(repo?.tenantKeyInfo))
-          : null;
-        const matchTodayYmd = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+        const allLineIds = nonZeroLines.map((l) => l.lineId).filter(Boolean);
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
 
         upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
+          const wasPlaceholder = !inv.invoice_ref || isPlaceholderInvoice_(inv.invoice_ref);
           const targetAmt = round2_(srcNet);
           if (Math.abs(parseMoneyLocal_(inv.amount) - targetAmt) > 0.005) {
             inv.amount = targetAmt;
             clearInvoiceAmountFormulas_(inv);
           }
-          inv.invoice_ref = srcInvNo;
+          inv.invoice_ref = canonicalRef;
           inv.send_date = sentStr;
           clearInvoiceSendDateFormulas_(inv);
-          if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
-          const prevMeta = extractJobInvoiceTimingMeta(inv);
-          const effOvDate = prevMeta.overridePaymentDate || fallbackAcctOv?.overridePaymentDate || "";
-          const effOvNote = prevMeta.overrideNote || fallbackAcctOv?.overrideNote || "";
-          const effOvStatus = prevMeta.overrideStatus || fallbackAcctOv?.overrideStatus || "";
-          const resolvedMatch = resolveInvoicePaymentDates({
-            status: srcStatus,
-            isCreditNote: false,
-            sendDateYmd: normalizePaymentDateYmd(srcSentDate || matchedAcctRec?.issue_date),
-            termsDueDateYmd: prevMeta.termsDueDate,
-            termsDays: prevMeta.termsDaysToPay,
-            acctDueDateYmd: matchedAcctRec?.due_date || "",
-            acctPaidDateYmd: srcPaidDate ? normalizePaymentDateYmd(srcPaidDate) : "",
-            defaultDaysToPay: defaultDays,
-            expectedPaymentDateMode: resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {}),
-            customerStat: repo?.customerPaymentStats ? lookupCustomerPaymentStat(repo.customerPaymentStats, srcClient || job.customer_name) : null,
-            overridePaymentDateYmd: effOvDate,
-            overrideNote: effOvNote,
-            overrideStatus: effOvStatus,
-            todayYmd: matchTodayYmd,
-            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
-            rollPastDueToFuture: true,
-            existingDaysToPay: inv.days_to_pay,
-          });
-          if (paidDays !== null) {
-            inv.days_to_pay = paidDays;
-            clearInvoiceDaysToPayFormulas_(inv);
-          } else {
-            inv.days_to_pay = resolvedMatch.effectiveDaysToPay;
-            clearInvoiceDaysToPayFormulas_(inv);
+          if (wasPlaceholder && (Number(invoiceData.rechargedAmount) || 0) > 0.005) {
+            inv.of_which_recharged = round2_(invoiceData.rechargedAmount);
           }
-          inv.terms_due_date = resolvedMatch.termsDueDateYmd;
-          inv.terms_days_to_pay = resolvedMatch.termsDaysToPay;
-          inv.predicted_payment_date = resolvedMatch.predictedPaymentDateYmd;
-          inv.predicted_days_to_pay = resolvedMatch.predictedDaysToPay;
-          inv.override_payment_date = resolvedMatch.overridePaymentDateYmd;
-          inv.override_note = resolvedMatch.overrideNote;
-          inv.override_status = resolvedMatch.overrideStatus;
-          inv.payment_date_source = paidDays !== null ? "actual" : resolvedMatch.paymentDateSource;
-          if (!inv.field_notes || typeof inv.field_notes !== "object") inv.field_notes = {};
-          inv.field_notes._paymentTiming = {
-            termsDueDate: inv.terms_due_date,
-            termsDaysToPay: inv.terms_days_to_pay,
-            predictedPaymentDate: inv.predicted_payment_date,
-            predictedDaysToPay: inv.predicted_days_to_pay,
-            overridePaymentDate: inv.override_payment_date,
-            overrideNote: inv.override_note,
-            overrideStatus: inv.override_status,
-            overrideSetBy: prevMeta.overrideSetBy || fallbackAcctOv?.overrideSetBy || "",
-            overrideSetAt: prevMeta.overrideSetAt || fallbackAcctOv?.overrideSetAt || null,
-            paymentDateSource: inv.payment_date_source,
-          };
+          if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
+          if (allLineIds.length > 0) applyJobInvoiceLineIdsToMemory(inv, allLineIds);
+          applyResolvedTimingToSlot_(inv, paidDays);
           inv.status = srcStatus;
         });
 
@@ -2968,16 +3214,17 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
             repo.syncJobRawScalars(job, { revenue: job.revenue });
             repo.upsertJob("Confirmed", job);
           } else {
-            logs.push(`[Confirmed] Variable Retainer Invoice ${srcInvNo}: Skipped updating Revenue because formula is present.`);
+            logs.push(`[Confirmed] Variable Retainer Invoice ${canonicalRef}: Skipped updating Revenue because formula is present.`);
           }
         }
 
-        locMap = buildLocMap();
+        ({ map: locMap, byAcctId: locByAcctId } = buildLocMaps());
         updatedInvoiceCount++;
         processedNormKeys.add(normInvNo);
-        processedInvoices.add(srcInvNo);
+        processedNormKeys.add(normalizeInvoiceRef(canonicalRef));
+        processedInvoices.add(canonicalRef);
         logs.push(
-          `[Confirmed] Matched Missing Invoice ${srcInvNo} (${matchType}): ${job.customer_name} | ${job.job_name}, RowOffset ${rowOffset}, Slot ${slotIdx + 1}`
+          `[Confirmed] Matched Missing Invoice ${canonicalRef} (${matchType}): ${job.customer_name} | ${job.job_name}, RowOffset ${rowOffset}, Slot ${slotIdx + 1}`
         );
       } else if (missingHandlingMethod === "Create new job" || missingHandlingMethod === "Look then create") {
         // Create new Confirmed job for unmatched accounting invoice
@@ -3040,17 +3287,21 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         }
         upsertSlotInvoiceOnJob_(repo, newJob, 0, 0, (inv) => {
           inv.amount = round2_(srcNet);
-          inv.invoice_ref = srcInvNo;
+          inv.invoice_ref = canonicalRef;
           inv.send_date = sentStr;
           inv.days_to_pay = daysVal;
           inv.status = srcStatus;
+          if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
+          const allLineIds = getNonZeroLineItems_(invoiceData.lineItems).map((l) => l.lineId).filter(Boolean);
+          if (allLineIds.length > 0) applyJobInvoiceLineIdsToMemory(inv, allLineIds);
         });
 
-        locMap = buildLocMap();
+        ({ map: locMap, byAcctId: locByAcctId } = buildLocMaps());
         updatedInvoiceCount++;
         processedNormKeys.add(normInvNo);
-        processedInvoices.add(srcInvNo);
-        logs.push(`[Confirmed] Created New Job for Unmatched Invoice ${srcInvNo}: ${newJob.customer_name} | ${newJob.job_name}`);
+        processedNormKeys.add(normalizeInvoiceRef(canonicalRef));
+        processedInvoices.add(canonicalRef);
+        logs.push(`[Confirmed] Created New Job for Unmatched Invoice ${canonicalRef}: ${newJob.customer_name} | ${newJob.job_name}`);
       }
       continue;
     }
@@ -3072,14 +3323,91 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       }
     }
 
+    // Line-owned deterministic amount sync for disjoint multi-job split invoices
+    const lineOwnedTotalsByInvId = new Map();
+    if (
+      isSplitOrPartPaid &&
+      existingLocs.length > 1 &&
+      item.flags["Inv amt mismatch?"] &&
+      !isInvIgnored("Inv amt mismatch?") &&
+      existingLocs.every((l) => !String(l.inv.status || "").toLowerCase().includes("part-paid"))
+    ) {
+      const nonZeroAcctLines = getNonZeroLineItems_(invoiceData.lineItems);
+      const acctLineById = new Map();
+      for (const li of nonZeroAcctLines) {
+        if (li.lineId) acctLineById.set(li.lineId, li);
+      }
+      const seenOwnedIds = new Set();
+      let allDisjointAndCovered = nonZeroAcctLines.length > 0 && acctLineById.size === nonZeroAcctLines.length;
+      if (allDisjointAndCovered) {
+        for (const l of existingLocs) {
+          const ids = extractJobInvoiceLineIds(l.inv);
+          if (ids.length === 0) {
+            allDisjointAndCovered = false;
+            break;
+          }
+          for (const id of ids) {
+            if (seenOwnedIds.has(id) || !acctLineById.has(id)) {
+              allDisjointAndCovered = false;
+              break;
+            }
+            seenOwnedIds.add(id);
+          }
+          if (!allDisjointAndCovered) break;
+        }
+      }
+      if (allDisjointAndCovered && seenOwnedIds.size === acctLineById.size) {
+        const rawLineSum = nonZeroAcctLines.reduce((s, li) => s + li.amount, 0);
+        const fxScale = Math.abs(rawLineSum) > 0.005 ? srcNet / rawLineSum : 1;
+        for (const l of existingLocs) {
+          const ids = extractJobInvoiceLineIds(l.inv);
+          let slotNet = 0;
+          let slotRech = 0;
+          for (const id of ids) {
+            const li = acctLineById.get(id);
+            slotNet += li.amount * fxScale;
+            if (li.isRecharged) slotRech += li.amount * fxScale;
+          }
+          lineOwnedTotalsByInvId.set(l.inv.id, {
+            amount: round2_(slotNet),
+            ofWhichRechgd: round2_(slotRech),
+          });
+        }
+      }
+    }
+
     const targets = isSplitOrPartPaid ? existingLocs : [primaryLoc];
     for (const loc of targets) {
       const inv = loc.inv;
       let slotDirty = false;
       const isPartPaidSlot = String(inv.status || "").toLowerCase().includes("part-paid");
 
-      // Amount update (skipped on multi-slot / split / part-paid and duplicate invoices unless overridden)
-      if (!isSplitOrPartPaid && !isPartPaidSlot && !item.isDuplicate && item.flags["Inv amt mismatch?"] && !isInvIgnored("Inv amt mismatch?")) {
+      // Backfill canonical ref & accounting_invoice_id when updating matched slots
+      if (canonicalRef && inv.invoice_ref !== canonicalRef) {
+        inv.invoice_ref = canonicalRef;
+        slotDirty = true;
+      }
+      if (matchedAcctRec?.id && inv.accounting_invoice_id !== matchedAcctRec.id) {
+        inv.accounting_invoice_id = matchedAcctRec.id;
+        slotDirty = true;
+      }
+
+      // Deterministic line-owned amount update on disjoint split invoices
+      const ownedTarget = lineOwnedTotalsByInvId.get(inv.id);
+      if (ownedTarget) {
+        const curAmt = parseMoneyLocal_(inv.amount);
+        if (Math.abs(curAmt - ownedTarget.amount) > 0.01) {
+          inv.amount = ownedTarget.amount;
+          clearInvoiceAmountFormulas_(inv);
+          slotDirty = true;
+          changeDetails.push(`Line-owned Amount (${loc.job.job_name}): ${curAmt} -> ${ownedTarget.amount}`);
+        }
+        const curRech = parseMoneyLocal_(inv.of_which_recharged);
+        if (Math.abs(curRech - ownedTarget.ofWhichRechgd) > 0.01 && (curRech > 0 || ownedTarget.ofWhichRechgd > 0)) {
+          inv.of_which_recharged = ownedTarget.ofWhichRechgd;
+          slotDirty = true;
+        }
+      } else if (!isSplitOrPartPaid && !isPartPaidSlot && !item.isDuplicate && item.flags["Inv amt mismatch?"] && !isInvIgnored("Inv amt mismatch?")) {
         const curAmt = parseMoneyLocal_(inv.amount);
         const targetAmt = round2_(srcNet);
         if (Math.abs(curAmt - targetAmt) > 0.01) {

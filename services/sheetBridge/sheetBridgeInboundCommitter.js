@@ -26,7 +26,7 @@ import {
   upsertTenantKeyInfo,
 } from "../tenantKeyInfoService.js";
 import { synthesizeJobCalcsGrid } from "./sheetBridgeCalcsSynthesizer.js";
-import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { syncRelationalJobCustomFormulasDirect_ } from "../relationalJobFormulaSyncService.js";
 import {
   computeAndPersistNativeMasterComparisons,
@@ -797,6 +797,7 @@ export async function commitInboundBridgeMergesDirect({
 
   let recalcRes = null;
   if (inboundAppliedTabs.length > 0) {
+    await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
     recalcRes = await recalculateClientPureRelational({
       clientId: ctx.clientId,
       clientName: ctx.clientName,

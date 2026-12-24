@@ -4,7 +4,7 @@ import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
 import { readAlertMemory, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
 import { getSheetsClient, getPrimaryRawGoogleClients, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
-import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseControlPlaneActive, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 const PRECOMPUTED_KEY = "triage_precomputed";
 import {
@@ -1341,11 +1341,15 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
           q.in("client_id", allClientIds)
         )
         : Promise.resolve([]),
-      sb
-        .from("pulse_discrepancies")
-        .select("client_id, domain, app_snapshot")
-        .eq("side", "meta")
-        .in("domain", ["dir", "inv"]),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_discrepancies")
+          .select("client_id, domain, app_snapshot")
+          .eq("side", "meta")
+          .in("domain", ["dir", "inv"])
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       sb.from("sync_schedules").select("client_name, flags"),
       sb
         .from("pulse_execution_logs")
@@ -1839,7 +1843,9 @@ export async function runParityMonitorWorkerSuite({
       );
       const [{ data: cfgRows }, { data: balRows }] = await Promise.all([
         sb.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200),
-        sb.from("pulse_cash_bank_balances").select("client_id, period_ym, total_balance").range(0, 4999),
+        fetchAllPagedRows((from, to) =>
+          sb.from("pulse_cash_bank_balances").select("client_id, period_ym, total_balance").order("id", { ascending: true }).range(from, to)
+        ),
       ]);
       const balByKey = new Map((balRows || []).map((r) => [`${r.client_id}::${r.period_ym}`, Number(r.total_balance)]));
       const missingByClient = new Map();
@@ -2186,11 +2192,15 @@ async function runFullActiveClientsParityCheck_({
       const targetIds = activeClients.map((c) => c.id);
       if (targetIds.length > 0) {
         const discRes = phase7aReady
-          ? await sb
-            .from("pulse_discrepancies")
-            .select("client_id, computed_at, app_snapshot")
-            .in("client_id", targetIds)
-            .eq("side", "meta")
+          ? await fetchAllPagedRows((from, to) =>
+            sb
+              .from("pulse_discrepancies")
+              .select("client_id, computed_at, app_snapshot")
+              .in("client_id", targetIds)
+              .eq("side", "meta")
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
           : { data: [] };
         const todayUtcPrefix = new Date().toISOString().slice(0, 10);
         const dateRolledClients = selectDateRolledMasterComparisonClients({

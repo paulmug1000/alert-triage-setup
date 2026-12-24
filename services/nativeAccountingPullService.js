@@ -1081,11 +1081,14 @@ async function fetchQuickBooksPaymentDates_({ paymentIds, accessToken, realmId, 
       { headers, fetchImpl, sleepImpl: sleeper },
       { label: "QB Invoices Query", fetchImpl, sleepImpl: sleeper }
     );
-    if (res.ok) {
-      const payments = res.json?.QueryResponse?.Payment || [];
-      for (const p of payments) {
-        if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
-      }
+    if (!res.ok) {
+      throw new Error(
+        `QuickBooks Payment query failed (HTTP ${res.status}): ${String(res.text || "").slice(0, 300)}`
+      );
+    }
+    const payments = res.json?.QueryResponse?.Payment || [];
+    for (const p of payments) {
+      if (p?.Id && p?.TxnDate) dateMap.set(p.Id, p.TxnDate);
     }
     if (i + 30 < uniqueIds.length) await sleeper(100);
   }
@@ -2696,7 +2699,10 @@ async function fetchXeroCostTransactions_({
           allRows.push(rowArr);
         }
       }
-      if (invoices.length < 100 || page >= 200) keepFetching = false;
+      if (invoices.length >= 100 && page >= 200) {
+        throw new Error(`Xero Invoices cost pagination exceeded 200 pages (truncated); aborting pull to prevent partial overwrite.`);
+      }
+      if (invoices.length < 100) keepFetching = false;
       else page++;
     } else {
       keepFetching = false;
@@ -2792,7 +2798,10 @@ async function fetchXeroCostTransactions_({
           allRows.push(rowArr);
         }
       }
-      if (bankTxns.length < 100 || page >= 200) keepFetching = false;
+      if (bankTxns.length >= 100 && page >= 200) {
+        throw new Error(`Xero BankTransactions pagination exceeded 200 pages (truncated); aborting pull to prevent partial overwrite.`);
+      }
+      if (bankTxns.length < 100) keepFetching = false;
       else page++;
     } else {
       keepFetching = false;
@@ -2901,7 +2910,10 @@ async function fetchXeroCostTransactions_({
             }
           }
         }
-        if (journals.length < 100 || page >= 200) keepFetching = false;
+        if (journals.length >= 100 && page >= 200) {
+          throw new Error(`Xero ManualJournals pagination exceeded 200 pages (truncated); aborting pull to prevent partial overwrite.`);
+        }
+        if (journals.length < 100) keepFetching = false;
         else page++;
       } else {
         keepFetching = false;

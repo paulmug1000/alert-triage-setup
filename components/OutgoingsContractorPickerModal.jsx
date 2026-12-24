@@ -432,7 +432,7 @@ export default function OutgoingsContractorPickerModal({
           {loading && (
             <div style={{ padding: "50px", textAlign: "center", color: "#64748b" }}>
               <Spinner color="#059669" />
-              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading Outgoings contractors and months...</div>
+              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading contractors and months...</div>
             </div>
           )}
 

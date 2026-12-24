@@ -62,7 +62,8 @@ async function main() {
     .from("pulse_job_expenses")
     .select("id, job_id, description, amount, received_date, is_placeholder, accounting_direct_cost_id, external_app_id")
     .eq("client_id", ELEVEN_CLIENT_ID)
-    .in("job_id", TARGET_JOB_IDS);
+    .in("job_id", TARGET_JOB_IDS)
+    .limit(500);
   if (expErr) throw new Error(`Failed loading job expenses: ${expErr.message}`);
 
   const expByJobId = new Map();
@@ -136,7 +137,8 @@ async function main() {
     .from("pulse_job_expenses")
     .select("id, job_id, amount, is_placeholder, external_app_id")
     .eq("client_id", ELEVEN_CLIENT_ID)
-    .in("job_id", TARGET_JOB_IDS);
+    .in("job_id", TARGET_JOB_IDS)
+    .limit(500);
   if (postExpsErr) throw new Error(`Post-check expense query failed: ${postExpsErr.message}`);
 
   let cleanedStalePlaceholders = 0;
@@ -172,7 +174,8 @@ async function main() {
     .from("pulse_job_expenses")
     .select("id, job_id")
     .eq("client_id", ELEVEN_CLIENT_ID)
-    .in("job_id", TARGET_JOB_IDS);
+    .in("job_id", TARGET_JOB_IDS)
+    .limit(500);
 
   console.log(`\nPost-apply verification:`);
   for (const j of postJobs || []) {

@@ -1716,6 +1716,7 @@ export async function checkUnallocatedCreditNotes_(
       if (!groupedByParent.has(normKey)) {
         groupedByParent.set(normKey, {
           normKey,
+          accountingInvoiceId: row.id || null,
           creditNoteNumber: parentCnNo || String(row.invoice_number || "").trim() || String(row.external_id || ""),
           externalId: String(row.external_id || "").trim(),
           contactName: String(row.contact_name || "").trim(),
@@ -1750,7 +1751,33 @@ export async function checkUnallocatedCreditNotes_(
 
     const placedRefsMap = collectPlacedInvoiceRefsFromPulse_(sharedData);
 
+    // Exclude permanently ignored credit notes
+    const ignoredCnKeys = new Set();
+    try {
+      const sbCtxIg = sharedData?.sbCtx || (await resolveSupabaseSheetContext({ clientName, clientSheetId, masterSheetId }).catch(() => null));
+      if (sbCtxIg?.clientId) {
+        const { loadIgnoredAccountingItemsForClient } = await import("./ignoredAccountingItemsService.js");
+        const igRows = await loadIgnoredAccountingItemsForClient({
+          clientId: sbCtxIg.clientId,
+          clientName,
+          itemType: "invoice",
+        }).catch(() => []);
+        for (const ig of igRows || []) {
+          if (ig?.itemKey) ignoredCnKeys.add(normalizeCreditNoteRefForMatch_(ig.itemKey));
+          if (ig?.externalId) ignoredCnKeys.add(String(ig.externalId).trim().toLowerCase());
+        }
+      }
+    } catch { }
+
     for (const cn of groupedByParent.values()) {
+      const cnRefNorm = normalizeCreditNoteRefForMatch_(cn.creditNoteNumber);
+      if (
+        (cn.normKey && ignoredCnKeys.has(normalizeCreditNoteRefForMatch_(cn.normKey))) ||
+        (cnRefNorm && ignoredCnKeys.has(cnRefNorm)) ||
+        (cn.externalId && ignoredCnKeys.has(cn.externalId.toLowerCase()))
+      ) {
+        continue;
+      }
       const remainingCredit = cn.metaRemainingCredit !== null ? cn.metaRemainingCredit : cn.summedDue;
       if (!(remainingCredit > 0.01)) continue;
 
@@ -1778,6 +1805,7 @@ export async function checkUnallocatedCreditNotes_(
         heading: `Unallocated credit note — ${cn.creditNoteNumber || "Credit note"}`,
         detail: `${cn.contactName || "Customer"} | Credit note ${cn.creditNoteNumber} issued ${formattedIssueDate} (${ageDays} days old): £${remainingCredit.toFixed(2)} of £${cn.totalAmount.toFixed(2)} remains unallocated in ${acctToolLabel}.${partialNote}${pulseNote}`,
         creditNoteNumber: cn.creditNoteNumber,
+        ...(cn.accountingInvoiceId ? { accountingInvoiceId: cn.accountingInvoiceId } : {}),
         contactName: cn.contactName,
         issueDate: formattedIssueDate,
         ageDays,
@@ -1788,6 +1816,7 @@ export async function checkUnallocatedCreditNotes_(
         matchedJobName,
         metadata: {
           creditNoteNumber: cn.creditNoteNumber,
+          ...(cn.accountingInvoiceId ? { accountingInvoiceId: cn.accountingInvoiceId } : {}),
           contactName: cn.contactName,
           issueDate: formattedIssueDate,
           ageDays,
@@ -1882,10 +1911,14 @@ export async function checkUnlinkedCommissionPayees_(
           )
         : Promise.resolve({ data: [] }),
       sb.from("pulse_employees").select("id, employee_name, end_date, raw_scalars").eq("client_id", resolvedClientId),
-      sb
-        .from("pulse_outgoing_items")
-        .select("id, name, section, row_type, sheet_row_num, delivery_pct")
-        .eq("client_id", resolvedClientId),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_outgoing_items")
+          .select("id, name, section, row_type, sheet_row_num, delivery_pct")
+          .eq("client_id", resolvedClientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       sb
         .from("tenant_key_info")
         .select("key_info_extra")
@@ -2176,10 +2209,14 @@ export async function checkPayableCommissionsOnClientPayment_(
             .eq("client_id", resolvedClientId)
         : Promise.resolve({ data: [] }),
       hasOutgoings
-        ? sb
-            .from("pulse_outgoing_items")
-            .select("id, name, section, row_type, vat_applicable")
-            .eq("client_id", resolvedClientId)
+        ? fetchAllPagedRows((from, to) =>
+            sb
+              .from("pulse_outgoing_items")
+              .select("id, name, section, row_type, vat_applicable")
+              .eq("client_id", resolvedClientId)
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
         : Promise.resolve({ data: [] }),
       sb
         .from("tenant_key_info")
@@ -3641,12 +3678,16 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
 
   let existingBlocks = parseBlocks(String(rawNote || ""));
   if (existingBlocks.length === 0) {
-    const { data: ceRows } = await supabase
-      .from("pulse_contractor_entries")
-      .select("external_app_id, amount, received_date, payment_date, description, status")
-      .eq("client_id", sbCtx.clientId)
-      .eq("outgoing_item_id", item.id)
-      .eq("period_ym", effectiveYm);
+    const { data: ceRows } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_contractor_entries")
+        .select("external_app_id, amount, received_date, payment_date, description, status")
+        .eq("client_id", sbCtx.clientId)
+        .eq("outgoing_item_id", item.id)
+        .eq("period_ym", effectiveYm)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     existingBlocks = (ceRows || []).map((ce) => ({
       appId: String(ce.external_app_id || "").trim(),
       amount: parseMoney_(ce.amount),

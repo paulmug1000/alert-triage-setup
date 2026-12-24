@@ -16,7 +16,7 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
-import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
+import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/clientSheetBridgeSyncAndParityService.js must never run in browser code.");
@@ -649,6 +649,7 @@ export async function checkAndSyncClientSheetBridge(
 
     const supabase = getSupabaseAdmin();
     try {
+      return await runWithBridgeLockHeldContext(clientName, async () => {
       const { rawDrive, rawSheets, serviceAccountEmails } = getPrimaryRawGoogleClients();
       if (!rawDrive || !rawSheets) {
         throw new Error("Primary Google Service Account Drive/Sheets clients unavailable.");
@@ -1895,6 +1896,7 @@ export async function checkAndSyncClientSheetBridge(
         sampleDiffs,
         ...(followUpSync ? { _followUpSync: followUpSync } : {}),
       };
+      });
     } catch (err) {
       await updateClientBridgeState_(
         supabase,
@@ -2237,12 +2239,14 @@ export async function repackIdleBridgedClientSheetsIfDue({
       }
       try {
         const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
-        const repackRes = await repackClientBridgeLayoutMap(
-          { ...targetCtx, _suppressBridgeOutbound: true },
-          {
-            tabNames: ["Confirmed", "Pipeline"],
-            recompute: true,
-          }
+        const repackRes = await runWithBridgeLockHeldContext(targetCtx.clientName, () =>
+          repackClientBridgeLayoutMap(
+            { ...targetCtx, _suppressBridgeOutbound: true },
+            {
+              tabNames: ["Confirmed", "Pipeline"],
+              recompute: true,
+            }
+          )
         );
         if (repackRes && repackRes.success === false) {
           results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
@@ -2316,6 +2320,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
   }
 
   try {
+    return await runWithBridgeLockHeldContext(ctx.clientName, async () => {
     const { rawDrive, rawSheets } = getPrimaryRawGoogleClients();
     if (!rawDrive || !rawSheets) {
       throw new Error("Primary Google Service Account Drive/Sheets clients unavailable.");
@@ -2804,6 +2809,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
       summary: summaryText,
       readableRows,
     };
+    });
   } catch (err) {
     await updateClientBridgeState_(
       supabase,

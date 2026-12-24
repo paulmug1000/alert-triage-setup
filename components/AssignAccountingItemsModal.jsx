@@ -753,7 +753,11 @@ export default function AssignAccountingItemsModal({
     setMovingKey(item.key);
     setActionError("");
     try {
-      const amt = parseMoney(item.amount);
+      const amt = parseMoney(
+        item.amountOnJob !== undefined && item.amountOnJob !== null
+          ? item.amountOnJob
+          : (item.allocatedAmount !== undefined && item.allocatedAmount !== null ? item.allocatedAmount : item.amount)
+      );
       const currentBase = isInvoice ? jobBudgets.baseRealInv : jobBudgets.baseRealDc;
       const currentLimit = isInvoice ? jobBudgets.billable : jobBudgets.dcBudget;
       const projected = round2(currentBase + amt);
@@ -1556,7 +1560,11 @@ export default function AssignAccountingItemsModal({
                         ? `Contractors · ${item.assignedContractor?.name || "Contractor"}${item.assignedContractor?.monthLabel ? ` (${item.assignedContractor.monthLabel})` : ""}`
                         : `${item.assignedJob?.client ? `${item.assignedJob.client} – ` : ""}${item.assignedJob?.jobName || "Other job"}`;
 
-                    const amt = parseMoney(item.amount);
+                    const amt = parseMoney(
+        item.amountOnJob !== undefined && item.amountOnJob !== null
+          ? item.amountOnJob
+          : (item.allocatedAmount !== undefined && item.allocatedAmount !== null ? item.allocatedAmount : item.amount)
+      );
                     const currentBase = isInvoice ? jobBudgets.baseRealInv : jobBudgets.baseRealDc;
                     const currentLimit = isInvoice ? jobBudgets.billable : jobBudgets.dcBudget;
                     const projectedOnMove = round2(currentBase + amt);

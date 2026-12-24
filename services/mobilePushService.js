@@ -142,6 +142,23 @@ export async function registerMobilePushDevice({
     }
   }
 
+  // Evict token from any previous Redis owner to mirror Supabase `onConflict: "push_token"` reassignment
+  const ownerKey = `pma:mobile_push_owner:${crypto.createHash("sha256").update(cleanToken).digest("hex")}`;
+  try {
+    await ensureRedisConnected(400);
+    if (redisClient?.isOpen) {
+      const prevOwner = await redisClient.get(ownerKey);
+      if (prevOwner && prevOwner !== normEmail) {
+        const prevMap = await readRedisUserPushMap(prevOwner);
+        if (Object.prototype.hasOwnProperty.call(prevMap, cleanToken)) {
+          delete prevMap[cleanToken];
+          await writeRedisUserPushMap(prevOwner, prevMap);
+        }
+      }
+      await redisClient.set(ownerKey, normEmail, { EX: PUSH_REDIS_TTL_SECS });
+    }
+  } catch { }
+
   const map = await readRedisUserPushMap(normEmail);
   map[cleanToken] = {
     user_email: normEmail,

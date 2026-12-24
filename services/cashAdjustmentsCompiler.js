@@ -782,13 +782,43 @@ export function parseLegacyCashAdjustmentRowToVirtualItem(adjRow, { pipelineScop
 
   if (hasFormula) {
     const expr = rawSemFormula.startsWith("=") ? rawSemFormula : rawFormula;
-    // Detect pin pattern: `=-@{cash.primary.vat}`, `=-5000-@{cash.primary.vat}`, `=1000-B21`, `=-B21`
-    const negPin = /^=\s*-\s*(?:@\{cash\.[^}]+\}|[A-Z]{1,3}\d+)$/i.exec(expr);
-    const valPin = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(?:@\{cash\.[^}]+\}|[A-Z]{1,3}\d+)$/i.exec(expr);
-    if (negPin && meta.primaryBaseRow) {
+    // Detect pin pattern ONLY when referencing THIS category's own base row in the SAME periodYm
+    // (e.g. `=-@{cash.primary.vat:2026-10}` or `=1000-M21`). Cross-row/cross-month formulas like `=-M7`
+    // or `=-U9` MUST remain `effect_mode: "formula"`.
+    const matchesOwnBaseRef_ = (refToken) => {
+      const tok = String(refToken || "").trim();
+      const semMatch = /^@\{(cash\.[^:}]+)(?::([^}]+))?\}$/i.exec(tok);
+      if (semMatch) {
+        const refKey = semMatch[1].toLowerCase();
+        const refPeriod = semMatch[2] ? String(semMatch[2]).trim() : "";
+        if (refPeriod && refPeriod !== periodYm) return false;
+        const allowedKeys = [meta.primaryBaseSemanticKey, meta.secondaryBaseSemanticKey]
+          .filter(Boolean)
+          .map((k) => `cash.${String(k).toLowerCase()}`);
+        return allowedKeys.includes(refKey);
+      }
+      const cellMatch = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(tok);
+      if (cellMatch) {
+        const refRow = Number(cellMatch[2]);
+        const allowedRows = [meta.primaryBaseRow, meta.secondaryBaseRow].filter(Boolean).map(Number);
+        if (!allowedRows.includes(refRow)) return false;
+        const colRef = String(cellMatch[1] || "").toUpperCase();
+        const expectedCol =
+          adjRow.sheet_col_letter ||
+          (Number.isInteger(Number(adjRow.sheet_col_idx)) && Number(adjRow.sheet_col_idx) >= 1
+            ? colIndexToLetter(Number(adjRow.sheet_col_idx) - 1)
+            : "");
+        if (expectedCol && colRef !== String(expectedCol).toUpperCase()) return false;
+        return true;
+      }
+      return false;
+    };
+    const negPin = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(expr);
+    const valPin = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(expr);
+    if (negPin && meta.primaryBaseRow && matchesOwnBaseRef_(negPin[1])) {
       effectMode = "pin_total";
       amount = 0;
-    } else if (valPin && meta.primaryBaseRow) {
+    } else if (valPin && meta.primaryBaseRow && matchesOwnBaseRef_(valPin[2])) {
       effectMode = "pin_total";
       amount = round2(parseFloat(valPin[1]));
     } else {

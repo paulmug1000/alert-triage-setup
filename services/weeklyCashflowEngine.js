@@ -40,6 +40,12 @@ import {
   resolveInvoicePaymentDates,
 } from "../utils/invoicePaymentDateEngine.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import {
+  isEmployeeCommissionOutgoingRow,
+  isCommissionPhasingOutgoingRow,
+  extractOutgoingFyVisibility,
+} from "../utils/outgoingFyVisibilityHelpers.js";
+import { isRestrictedPayrollOrDividendCategory } from "./userPermissions.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -514,7 +520,7 @@ export function extractUpcomingUnpaidInvoices({
     const isPipe = String(j.tab_type || "").toLowerCase() === "pipeline";
     if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
     const amt = Number(inv.amount) || 0;
-    if (amt <= 0.01) continue;
+    if (Math.abs(amt) <= 0.01) continue;
     const sendMs = parseYmdUtcMs(inv.send_date);
     if (!Number.isFinite(sendMs)) continue;
     const baseSendYmd = msToYmd(sendMs);
@@ -542,7 +548,7 @@ export function extractUpcomingUnpaidInvoices({
     );
     const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
     const unweightedGross = round2(amt * vatMult);
-    if (unweightedGross <= 0.01) continue;
+    if (Math.abs(unweightedGross) <= 0.01) continue;
     const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
     const isHighProb = !isPipe || frac >= 0.75 - 1e-6;
 
@@ -758,7 +764,7 @@ export function compileWeeklyCashflowModel({
     const isPipe = String(j.tab_type || "").toLowerCase() === "pipeline";
     if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
     const amt = Number(inv.amount) || 0;
-    if (amt <= 0.01) continue;
+    if (Math.abs(amt) <= 0.01) continue;
     const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
     const weight = isPipe ? resolvePipelineJobWeight(j, cleanBasis) : 1;
     if (weight <= 0) continue;
@@ -789,7 +795,7 @@ export function compileWeeklyCashflowModel({
     );
     const vatMult = String(j.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
     const gross = round2(amt * vatMult * weight);
-    if (gross <= 0.01) continue;
+    if (Math.abs(gross) <= 0.01) continue;
     const pipeTag = isPipe
       ? isHighProbBasis
         ? ` (${Math.round(frac * 100)}% pipeline · 100% incl.)`
@@ -884,7 +890,7 @@ export function compileWeeklyCashflowModel({
     if (!exp || !exp.job_id) continue;
     if (isSettledOrInactiveSlotStatus(exp.status)) continue;
     const amt = Number(exp.amount) || 0;
-    if (amt <= 0.01) continue;
+    if (Math.abs(amt) <= 0.01) continue;
     const j = jobsById.get(exp.job_id);
     const isPipe = j ? String(j.tab_type || "").toLowerCase() === "pipeline" : false;
     if (isPipe && String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
@@ -957,7 +963,7 @@ export function compileWeeklyCashflowModel({
     if (!ce) continue;
     if (isSettledOrInactiveSlotStatus(ce.status)) continue;
     const amt = Number(ce.amount) || 0;
-    if (amt <= 0.01) continue;
+    if (Math.abs(amt) <= 0.01) continue;
     const payMs = parseYmdUtcMs(ce.payment_date || ce.received_date);
     if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
     const parent = outgById.get(ce.outgoing_item_id);
@@ -1016,9 +1022,14 @@ export function compileWeeklyCashflowModel({
   for (const item of outgoingItems || []) {
     if (!item || String(item.section || "").toLowerCase() !== "expense") continue;
     if (item.is_hidden) continue;
+    if (isEmployeeCommissionOutgoingRow(item) || isCommissionPhasingOutgoingRow(item)) continue;
     const name = String(item.name || "").trim();
     if (!name || /depreciation/i.test(name)) continue;
+    if (Number(item.sheet_row_num) === 226 || /^recharged expenses recovery$/i.test(name)) continue;
+    if (/^(?:none|n\/a|-)$/i.test(String(item.payment_timing || "").trim())) continue;
+    if (isSeniorUser && isRestrictedPayrollOrDividendCategory(name)) continue;
     const sched = extractOutgoingCashSchedule(item);
+    const fyVis = extractOutgoingFyVisibility(item);
     const manualDom = normalizeOutgoingPaymentDayOfMonth(sched.cashScheduleConfig?.paymentDayOfMonth);
     const ymMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
     const vals = evalMonths.map((fm) => Number(ymMap[fm.ym]) || 0);
@@ -1039,6 +1050,11 @@ export function compileWeeklyCashflowModel({
     if (manualDom !== null || profile) learnedOverheadDayCount++;
 
     for (const ym of windowYms) {
+      if (fyVis && typeof fyVis === "object" && fyVis.byFy && typeof fyVis.byFy === "object") {
+        const calM = evalMonths.find((fm) => fm?.ym === ym);
+        const fyKey = calM?.fyStartYm || "";
+        if (fyKey && fyVis.byFy[fyKey] === "hidden") continue;
+      }
       const mIdx = evalIdxByYm.get(ym);
       const grossAmt = mIdx !== undefined ? Number(vec.grossCashOut[mIdx]) : 0;
       if (!Number.isFinite(grossAmt) || grossAmt <= 0.01) continue;
@@ -1153,13 +1169,73 @@ export function compileWeeklyCashflowModel({
     rec[String(row.metric_key || "")] = Number(row.numeric_value) || 0;
   }
 
+  // Pre-scan Step 5 composable cash adjustments so Step 4 never double-counts R9/R11/R20/R22
+  const canonWeeklyAdjKey_ = (rawKey) => {
+    const k = String(rawKey || "").trim().toLowerCase();
+    if (k === "cashsalaries" || k === "salaries_outgoing" || k === "salaries_adjustment") return "salaries_adjustment";
+    if (k === "cashdividends" || k === "dividends" || k === "dividends_outgoing" || k === "dividends_adjustment") return "dividends_adjustment";
+    if (k === "vat" || k === "vat_adjustment" || k === "vat_outgoing") return "vat_adjustment";
+    if (k === "corp_tax" || k === "corptax" || k === "corporation_tax_adjustment" || k === "corporation_tax") return "corporation_tax_adjustment";
+    return k;
+  };
+  const isWeeklyAdjInScope_ = (adj) => {
+    const metaObj =
+      adj?.metadata && typeof adj.metadata === "object" && !Array.isArray(adj.metadata)
+        ? adj.metadata
+        : {};
+    const rawMetaScope = String(metaObj.scenarioScope || "").trim().toLowerCase();
+    const scope =
+      rawMetaScope === "nb_only" || String(adj?.pipeline_scope || "").trim().toLowerCase() === "nb_only"
+        ? "nb_only"
+        : String(adj?.pipeline_scope || "both").trim().toLowerCase();
+    if (scope === "nb_only" && !includeNb) return false;
+    if (cleanBasis === "confirmed" && scope === "incl_only") return false;
+    if (cleanBasis !== "confirmed" && scope === "excl_only") return false;
+    return true;
+  };
+  const activePinPairKeys = new Set();
+  const emittedStep5DeltaByCatYm = new Map();
+  for (const adj of cashAdjustmentItems || []) {
+    if (!adj || adj.is_active === false) continue;
+    const ym = String(adj.period_ym || "").trim();
+    if (!windowYms.has(ym)) continue;
+    if (!isWeeklyAdjInScope_(adj)) continue;
+    const canonKey = canonWeeklyAdjKey_(adj.target_row_key || adj.category_key);
+    if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") {
+      activePinPairKeys.add(`${canonKey}::${ym}`);
+    }
+  }
+  for (const adj of cashAdjustmentItems || []) {
+    if (!adj || adj.is_active === false) continue;
+    const ym = String(adj.period_ym || "").trim();
+    if (!windowYms.has(ym)) continue;
+    if (!isWeeklyAdjInScope_(adj)) continue;
+    if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") continue;
+    if (String(adj.source_kind || "").trim().toLowerCase() === "commission_auto") continue;
+    const canonKey = canonWeeklyAdjKey_(adj.target_row_key || adj.category_key);
+    if (activePinPairKeys.has(`${canonKey}::${ym}`)) continue;
+    const amt = Number(adj.amount) || 0;
+    if (Math.abs(amt) <= 0.01) continue;
+    const k = `${canonKey}::${ym}`;
+    emittedStep5DeltaByCatYm.set(k, round2((emittedStep5DeltaByCatYm.get(k) || 0) + amt));
+  }
+
   for (const ym of windowYms) {
     const m = seriesByYm.get(ym);
     if (!m) continue;
-    const salTotal = round2((m.R8 || 0) + (m.R9 || 0));
-    const divTotal = round2((m.R10 || 0) + (m.R11 || 0));
+    const step5Sal = emittedStep5DeltaByCatYm.get(`salaries_adjustment::${ym}`) || 0;
+    const step5Div = emittedStep5DeltaByCatYm.get(`dividends_adjustment::${ym}`) || 0;
+    const step5Vat = emittedStep5DeltaByCatYm.get(`vat_adjustment::${ym}`) || 0;
+    const step5Ct = emittedStep5DeltaByCatYm.get(`corporation_tax_adjustment::${ym}`) || 0;
+    const salAdjResid = round2((m.R9 || 0) - step5Sal);
+    const divAdjResid = round2((m.R11 || 0) - step5Div);
+    const vatAdjResid = round2((m.R22 || 0) - step5Vat);
+    const ctAdjResid = round2((m.R20 || 0) - step5Ct);
+    const salTotal = round2((m.R8 || 0) + salAdjResid);
+    const divTotal = round2((m.R10 || 0) + divAdjResid);
     if (isSeniorUser) {
-      const combined = round2(salTotal + divTotal);
+      // Senior hides Step 5 sal/div deltas, so keep full m.R9 + m.R11 here for Admin === Senior balance parity
+      const combined = round2((m.R8 || 0) + (m.R9 || 0) + (m.R10 || 0) + (m.R11 || 0));
       if (Math.abs(combined) > 0.01) {
         pushEvent(clampDayInMonth(ym, profile.netPayDay), "payroll_tax", {
           id: `sal_combined_${ym}`,
@@ -1185,7 +1261,7 @@ export function compileWeeklyCashflowModel({
           category: "salaries",
           periodYm: ym,
           baseAmount: round2(m.R8 || 0),
-          adjustmentAmount: round2(m.R9 || 0),
+          adjustmentAmount: salAdjResid,
           timingDay: profile.netPayDay,
         });
       }
@@ -1199,13 +1275,13 @@ export function compileWeeklyCashflowModel({
           category: "dividends",
           periodYm: ym,
           baseAmount: round2(m.R10 || 0),
-          adjustmentAmount: round2(m.R11 || 0),
+          adjustmentAmount: divAdjResid,
           timingDay: profile.dividendsDay,
         });
       }
     }
 
-    const vatTotal = round2((m.R21 || 0) + (m.R22 || 0));
+    const vatTotal = round2((m.R21 || 0) + vatAdjResid);
     if (Math.abs(vatTotal) > 0.01) {
       pushEvent(clampDayInMonth(ym, profile.vatDdDay), "payroll_tax", {
         id: `vat_${ym}`,
@@ -1217,13 +1293,13 @@ export function compileWeeklyCashflowModel({
         category: "vat",
         periodYm: ym,
         baseAmount: round2(m.R21 || 0),
-        adjustmentAmount: round2(m.R22 || 0),
+        adjustmentAmount: vatAdjResid,
         timingDay: profile.vatDdDay,
         isTaxTransfer: effectiveTransfersMode,
       });
     }
 
-    const ctTotal = round2((m.R19 || 0) + (m.R20 || 0));
+    const ctTotal = round2((m.R19 || 0) + ctAdjResid);
     if (Math.abs(ctTotal) > 0.01) {
       pushEvent(clampDayInMonth(ym, profile.corpTaxDay), "payroll_tax", {
         id: `ct_${ym}`,
@@ -1235,7 +1311,7 @@ export function compileWeeklyCashflowModel({
         category: "corp_tax",
         periodYm: ym,
         baseAmount: round2(m.R19 || 0),
-        adjustmentAmount: round2(m.R20 || 0),
+        adjustmentAmount: ctAdjResid,
         timingDay: profile.corpTaxDay,
         isTaxTransfer: effectiveTransfersMode,
       });
@@ -1247,6 +1323,7 @@ export function compileWeeklyCashflowModel({
     if (!adj || adj.is_active === false) continue;
     const ym = String(adj.period_ym || "").trim();
     if (!windowYms.has(ym)) continue;
+    if (!isWeeklyAdjInScope_(adj)) continue;
     const metaObj =
       adj.metadata && typeof adj.metadata === "object" && !Array.isArray(adj.metadata)
         ? adj.metadata
@@ -1256,22 +1333,19 @@ export function compileWeeklyCashflowModel({
       rawMetaScope === "nb_only" || String(adj.pipeline_scope || "").trim().toLowerCase() === "nb_only"
         ? "nb_only"
         : String(adj.pipeline_scope || "both").trim().toLowerCase();
-    if (scope === "nb_only" && !includeNb) continue;
-    if (cleanBasis === "confirmed" && scope === "incl_only") continue;
-    if (cleanBasis !== "confirmed" && scope === "excl_only") continue;
     const targetKey = String(adj.target_row_key || adj.category_key || "").trim();
+    const canonKey = canonWeeklyAdjKey_(targetKey);
     if (
       isSeniorUser &&
-      (targetKey === "cashSalaries" ||
-        targetKey === "cashDividends" ||
-        targetKey === "salaries_outgoing" ||
-        targetKey === "salaries_adjustment" ||
-        targetKey === "dividends_outgoing" ||
-        targetKey === "dividends_adjustment")
+      (canonKey === "salaries_adjustment" ||
+        canonKey === "dividends_adjustment" ||
+        isRestrictedPayrollOrDividendCategory(String(adj.title || "")))
     ) {
       continue;
     }
+    if (String(adj.source_kind || "").trim().toLowerCase() === "commission_auto") continue;
     if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") continue;
+    if (activePinPairKeys.has(`${canonKey}::${ym}`)) continue;
     const amt = Number(adj.amount) || 0;
     if (Math.abs(amt) <= 0.01) continue;
     let eventDateYmd = "";
@@ -1560,19 +1634,19 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(async (from, to) => {
       const withSched = await supabase
         .from("pulse_outgoing_items")
-        .select("id, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars, cash_schedule_mode, cash_schedule_config, effective_vat_rate")
+        .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars, fy_visibility, cash_schedule_mode, cash_schedule_config, effective_vat_rate")
         .eq("client_id", cid)
         .order("id", { ascending: true })
         .range(from, to);
       if (
         withSched?.error &&
-        /cash_schedule|effective_vat_rate|42703|PGRST204|does not exist/i.test(
+        /cash_schedule|effective_vat_rate|fy_visibility|42703|PGRST204|does not exist/i.test(
           String(withSched.error.message || withSched.error.code || "")
         )
       ) {
         return await supabase
           .from("pulse_outgoing_items")
-          .select("id, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars")
+          .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars")
           .eq("client_id", cid)
           .order("id", { ascending: true })
           .range(from, to);

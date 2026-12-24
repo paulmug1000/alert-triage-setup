@@ -1466,7 +1466,19 @@ export function evaluateRelationalInvDomain({
     const strippedFKey = fKey.replace(/^#/, "");
     let matchedPairs = [];
     if (lObj.accountingId && rightAllByAcctId.has(lObj.accountingId)) {
-      matchedPairs = rightAllByAcctId.get(lObj.accountingId);
+      const byId = rightAllByAcctId.get(lObj.accountingId);
+      const byRef =
+        (fKey && rightAllObjsByInvNo.get(fKey)) ||
+        (strippedFKey && rightAllObjsByInvNo.get(strippedFKey)) ||
+        [];
+      // Union null-FK legacy slots sharing the exact same fKey
+      const nullFkRefMatches = byRef.filter((p) => !p.rObj?.accountingId);
+      if (nullFkRefMatches.length > 0) {
+        const seenR = new Set(byId.map((p) => p.rObj));
+        matchedPairs = [...byId, ...nullFkRefMatches.filter((p) => !seenR.has(p.rObj))];
+      } else {
+        matchedPairs = byId;
+      }
     } else if (fKey && rightAllObjsByInvNo.has(fKey)) {
       matchedPairs = rightAllObjsByInvNo.get(fKey);
     } else if (strippedFKey && rightAllObjsByInvNo.has(strippedFKey)) {
@@ -1589,7 +1601,22 @@ export function evaluateRelationalInvDomain({
     }
 
     const rPartPaid = String(R ?? "").toLowerCase().includes("part-paid");
-    const Y = S === 1 ? "" : !gsEq(J, R) && !(gsEq(J, "Sent") && rPartPaid) ? 1 : "";
+    const nonBalRights = matchedRightObjs.filter(
+      (ro) => !String(ro?.mapped?.[8] ?? "").toLowerCase().includes("balance")
+    );
+    const anySlotStatusMatch =
+      isMultiMatched && nonBalRights.length > 0
+        ? nonBalRights.some((ro) => {
+            const st = String(ro?.mapped?.[8] ?? "");
+            return gsEq(J, st) || (gsEq(J, "Sent") && st.toLowerCase().includes("part-paid"));
+          })
+        : false;
+    const Y =
+      S === 1
+        ? ""
+        : !gsEq(J, R) && !(gsEq(J, "Sent") && rPartPaid) && !anySlotStatusMatch
+          ? 1
+          : "";
 
     const flagSum = toNumOrZero(S) + toNumOrZero(T) + toNumOrZero(U) + toNumOrZero(V) + toNumOrZero(W) + toNumOrZero(X) + toNumOrZero(Y);
     const AD = flagSum === 0 ? "" : A;
@@ -1752,7 +1779,16 @@ export function evaluateRelationalInvDomain({
     const BN = matchedLeft ? matchedLeft[9] : "";
 
     const BO = !isBlankCell(AT) && isBlankCell(BH) ? 1 : "";
-    const BP = BO === 1 ? "" : Math.abs(toNumOrZero(AV) - toNumOrZero(BI)) > 0.02 ? 1 : "";
+    const rightSiblingSum = (() => {
+      const grp =
+        (rObj?.accountingInvoiceId && rightAllByAcctId.get(rObj.accountingInvoiceId)) ||
+        (ayKey && rightAllObjsByInvNo.get(ayKey)) ||
+        (strippedAyKey && rightAllObjsByInvNo.get(strippedAyKey)) ||
+        [];
+      if (grp.length <= 1) return toNumOrZero(AV);
+      return grp.reduce((acc, p) => acc + toNumOrZero(p?.rObj?.mapped?.[2]), 0);
+    })();
+    const BP = BO === 1 ? "" : Math.abs(rightSiblingSum - toNumOrZero(BI)) > 0.02 ? 1 : "";
     const BQ = BO === 1 ? "" : Math.floor(gsN(toSerialOrNull(AZ) ?? AZ)) !== Math.floor(gsN(toSerialOrNull(BL) ?? BL)) ? 1 : "";
     const BR =
       BO === 1 || !gsEq(BN, "Paid") || gsEq(BN, "Draft")

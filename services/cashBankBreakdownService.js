@@ -7,7 +7,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { invalidateBankReconStatusCache } from "./bankReconciliationStatusService.js";
 
 if (typeof window !== "undefined") {
@@ -167,10 +167,14 @@ export async function getClientCashBankBreakdowns(clientName, options = {}) {
     }
 
     if (useRelational && clRow?.id) {
-      const { data: relRows, error: relErr } = await sb
-        .from("pulse_cash_bank_balances")
-        .select("period_ym, source, basis, total_balance, accounts, updated_at, updated_by")
-        .eq("client_id", clRow.id);
+      const { data: relRows, error: relErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_cash_bank_balances")
+          .select("period_ym, source, basis, total_balance, accounts, updated_at, updated_by")
+          .eq("client_id", clRow.id)
+          .order("period_ym", { ascending: true })
+          .range(from, to)
+      );
 
       if (relErr && throwOnError) {
         throw new Error(`pulse_cash_bank_balances read failed: ${relErr.message}`);

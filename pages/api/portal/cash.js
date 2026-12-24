@@ -13,6 +13,7 @@ import {
   buildPortalCashPayloadFromSeries,
 } from "../../../services/metricSeriesService.js";
 import { buildPortalTaxBillMetaByMonth, loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "../../../services/taxBillsService.js";
+import { loadClientTaxPotTransfers } from "../../../services/taxTransfersService.js";
 import { buildPortalAdjustmentItemsByMonth } from "../../../services/cashAdjustmentsService.js";
 import { sanitizeClientPortalCashCellNote } from "../../../services/cashAdjustmentsCompiler.js";
 import { loadUnscheduledCashJobsSummary } from "../../../services/customerPaymentStatsService.js";
@@ -144,10 +145,29 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
     for (const [ym, byCat] of Object.entries(payload.adjustmentItemsByMonth)) {
       if (!byCat || typeof byCat !== "object") continue;
       const nextByCat = Object.create(null);
+      const RESTRICTED_TITLE_RE = /dividend|director|salar|payroll|paye|\bnic\b|pension|remuneration|net\s*pay/i;
       for (const [catKey, list] of Object.entries(byCat)) {
-        if (catKey === "cashSalaries" || catKey === "dividends") continue;
+        if (
+          catKey === "cashSalaries" ||
+          catKey === "dividends" ||
+          catKey === "dividends_adjustment" ||
+          catKey === "salaries_adjustment" ||
+          catKey === "cashDividends"
+        ) {
+          continue;
+        }
         if (Array.isArray(list)) {
-          nextByCat[catKey] = list.map((it) => (it && typeof it === "object" ? { ...it } : it));
+          const isExpOrOutCat = catKey === "expenses" || catKey === "cashOutgoings" || catKey === "otherExpenses";
+          const filtered = list
+            .filter((it) => {
+              if (!it || typeof it !== "object") return true;
+              const tk = String(it.targetRowKey || it.target_row_key || it.category || "").toLowerCase();
+              if (tk.includes("dividend") || tk.includes("salar")) return false;
+              if (isExpOrOutCat && RESTRICTED_TITLE_RE.test(String(it.title || it.label || ""))) return false;
+              return true;
+            })
+            .map((it) => (it && typeof it === "object" ? { ...it } : it));
+          if (filtered.length > 0) nextByCat[catKey] = filtered;
         }
       }
       if (Object.keys(nextByCat).length > 0) {
@@ -265,11 +285,21 @@ export async function buildPortalCashPayload({
         clientSheetId: cleanSheetId,
       }).catch(() => null);
       if (taxSchedule) {
+        const potTransfers = await loadClientTaxPotTransfers({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName || "",
+          masterSheetId: sbCtx.masterSheetId || "",
+          asOfYm: latestBdYm,
+          configuredTaxReserveAccounts: trackedTaxReserveAccounts,
+          isTransfersMode: true,
+        }).catch(() => null);
         taxPotAdequacy = computeTaxPotAdequacySummary({
           taxSchedule,
           asOfYm: latestBdYm,
           taxReserveCash: potStats.taxReserveCash,
           hasTaxReserveAccount,
+          postAsOfTransfersTotal: potTransfers?.total || 0,
+          pendingTransferTotal: potTransfers?.pendingTotal || 0,
         });
       }
     }

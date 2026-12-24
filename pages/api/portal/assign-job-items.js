@@ -186,6 +186,7 @@ export default async function handler(req, res) {
         itemType,
         itemKey,
         sourceType,
+        sourceJob,
         targetJob,
         updateJobRevenue: Boolean(updateJobRevenue),
         newJobRevenue,

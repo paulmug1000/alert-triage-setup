@@ -467,9 +467,6 @@ export async function refreshMobileDeviceSession({
     }
   } catch { }
 
-  // Rotate immediately before issuing a new session so replay fails closed.
-  await markDeviceHashRevoked(oldHash, storage).catch(() => { });
-
   const storedProvider =
     record.auth_provider === "Google" || record.auth_provider === "Microsoft"
       ? record.auth_provider
@@ -477,6 +474,9 @@ export async function refreshMobileDeviceSession({
 
   const authResult = await sessionCreator(normEmail, res, storedProvider, undefined, clientIp);
   if (!authResult?.success) {
+    if (authResult?.unauthorized) {
+      await markDeviceHashRevoked(oldHash, storage).catch(() => { });
+    }
     return {
       success: false,
       unauthorized: Boolean(authResult?.unauthorized),
@@ -490,6 +490,9 @@ export async function refreshMobileDeviceSession({
     platform: record.platform,
     deviceName: record.device_name,
   });
+
+  // Revoke previous refresh token AFTER session creation & replacement enrollment succeed
+  await markDeviceHashRevoked(oldHash, storage).catch(() => { });
 
   return {
     success: true,

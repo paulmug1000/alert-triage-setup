@@ -908,7 +908,11 @@ export function splitEntityFormulasAndNotes({
     if (existingItemFN) {
       for (const [fName, nVal] of Object.entries(existingItemFN)) {
         if (PROTOTYPE_KEYS.has(fName) || !nVal || Object.prototype.hasOwnProperty.call(fieldNotes, fName)) continue;
-        fieldNotes[fName] = String(nVal);
+        if (fName.startsWith("_") && typeof nVal === "object") {
+          fieldNotes[fName] = typeof structuredClone === "function" ? structuredClone(nVal) : JSON.parse(JSON.stringify(nVal));
+        } else {
+          fieldNotes[fName] = String(nVal);
+        }
       }
     }
     return { fieldFormulas, fieldNotes, sheetCellFormulas, sheetCellNotes };

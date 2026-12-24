@@ -172,7 +172,7 @@ export function NBSetForYearModal({
             style={{
               width: "100%",
               padding: "10px 12px",
-              fontSize: "16px",
+              fontSize: "14px",
               fontWeight: 600,
               border: "1px solid #cbd5e1",
               borderRadius: "6px",

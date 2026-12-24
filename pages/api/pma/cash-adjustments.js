@@ -10,6 +10,7 @@ import {
 } from "../../../services/cashAdjustmentsService.js";
 import { fetchCashData, saveCashBankBreakdown } from "../../../services/cashEditService.js";
 import { loadClientTaxBillsSchedule, computeTaxPotAdequacySummary } from "../../../services/taxBillsService.js";
+import { loadClientTaxPotTransfers } from "../../../services/taxTransfersService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
@@ -275,6 +276,17 @@ export default async function handler(req, res) {
         trackedTaxReserveAccounts.length > 0 ||
         Math.abs(potStats.taxReserveCash || 0) > 0.005 ||
         configuredBankAccounts.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
+      let taxPotTransfers = null;
+      if (isTransfersMode && hasTaxReserveAccount && taxSchedule) {
+        taxPotTransfers = await loadClientTaxPotTransfers({
+          clientId: adjRes.clientId || resolvedClientId,
+          clientName: adjRes.clientName || resolvedClientName,
+          masterSheetId: tkiInfo?.master_sheet_id || "",
+          asOfYm: latestBdYm,
+          configuredTaxReserveAccounts: trackedTaxReserveAccounts,
+          isTransfersMode: true,
+        }).catch(() => null);
+      }
       const taxPotAdequacy =
         isTransfersMode && hasTaxReserveAccount && taxSchedule
           ? computeTaxPotAdequacySummary({
@@ -282,6 +294,8 @@ export default async function handler(req, res) {
               asOfYm: latestBdYm,
               taxReserveCash: potStats.taxReserveCash,
               hasTaxReserveAccount,
+              postAsOfTransfersTotal: taxPotTransfers?.total || 0,
+              pendingTransferTotal: taxPotTransfers?.pendingTotal || 0,
             })
           : null;
       const actualClosingByMonth = buildActualClosingByMonth(cashData, bankBreakdownsByMonth);

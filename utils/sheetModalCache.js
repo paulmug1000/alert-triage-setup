@@ -59,16 +59,26 @@ function normalizeVirtualGridPayload(data) {
   };
 }
 
+let _comparisonCacheEpoch = 0;
+let _virtualCacheEpoch = 0;
+
 export function invalidateComparisonModalCache(clientName = "") {
+  _comparisonCacheEpoch++;
   const clean = String(clientName || "").trim().toLowerCase();
   if (!clean) {
     COMPARISON_TAB_CACHE.clear();
+    COMPARISON_INFLIGHT.clear();
     return;
   }
   const prefix = `${clean}::`;
   for (const key of COMPARISON_TAB_CACHE.keys()) {
     if (key.startsWith(prefix)) {
       COMPARISON_TAB_CACHE.delete(key);
+    }
+  }
+  for (const key of COMPARISON_INFLIGHT.keys()) {
+    if (key.startsWith(prefix)) {
+      COMPARISON_INFLIGHT.delete(key);
     }
   }
 }
@@ -79,6 +89,7 @@ export async function fetchComparisonTabPayload(clientName, tabName) {
   if (COMPARISON_INFLIGHT.has(key)) {
     return COMPARISON_INFLIGHT.get(key);
   }
+  const startEpoch = _comparisonCacheEpoch;
   const promise = (async () => {
     const res = await fetch("/api/pma/master-engine", {
       method: "POST",
@@ -101,10 +112,14 @@ export async function fetchComparisonTabPayload(clientName, tabName) {
       throw new Error(data.error || `Failed to load ${tabName}.`);
     }
     const payload = normalizeComparisonGridPayload(data);
-    COMPARISON_TAB_CACHE.set(key, { payload, cachedAt: Date.now() });
+    if (startEpoch === _comparisonCacheEpoch) {
+      COMPARISON_TAB_CACHE.set(key, { payload, cachedAt: Date.now() });
+    }
     return payload;
   })().finally(() => {
-    COMPARISON_INFLIGHT.delete(key);
+    if (COMPARISON_INFLIGHT.get(key) === promise) {
+      COMPARISON_INFLIGHT.delete(key);
+    }
   });
   COMPARISON_INFLIGHT.set(key, promise);
   return promise;
@@ -129,9 +144,11 @@ export function makeVirtualCacheKey(sheetRole, clientName, tabName) {
 }
 
 export function invalidateVirtualModalCache(sheetRole = "", clientName = "") {
+  _virtualCacheEpoch++;
   const cleanClient = String(clientName || "").trim().toLowerCase();
   if (!sheetRole && !cleanClient) {
     VIRTUAL_TAB_CACHE.clear();
+    VIRTUAL_INFLIGHT.clear();
     return;
   }
   const prefix = sheetRole
@@ -144,6 +161,13 @@ export function invalidateVirtualModalCache(sheetRole = "", clientName = "") {
       if (key.startsWith(prefix)) VIRTUAL_TAB_CACHE.delete(key);
     } else if (cleanClient && key.includes(`::${cleanClient}::`)) {
       VIRTUAL_TAB_CACHE.delete(key);
+    }
+  }
+  for (const key of VIRTUAL_INFLIGHT.keys()) {
+    if (prefix) {
+      if (key.startsWith(prefix)) VIRTUAL_INFLIGHT.delete(key);
+    } else if (cleanClient && key.includes(`::${cleanClient}::`)) {
+      VIRTUAL_INFLIGHT.delete(key);
     }
   }
 }
@@ -159,6 +183,7 @@ export async function fetchVirtualTabPayload({
   if (VIRTUAL_INFLIGHT.has(key)) {
     return VIRTUAL_INFLIGHT.get(key);
   }
+  const startEpoch = _virtualCacheEpoch;
   const promise = (async () => {
     const res = await fetch("/api/pma/master-engine", {
       method: "POST",
@@ -181,10 +206,14 @@ export async function fetchVirtualTabPayload({
       throw new Error(data.error || `Failed to load ${tabName}.`);
     }
     const payload = normalizeVirtualGridPayload(data);
-    VIRTUAL_TAB_CACHE.set(key, { payload, cachedAt: Date.now() });
+    if (startEpoch === _virtualCacheEpoch) {
+      VIRTUAL_TAB_CACHE.set(key, { payload, cachedAt: Date.now() });
+    }
     return payload;
   })().finally(() => {
-    VIRTUAL_INFLIGHT.delete(key);
+    if (VIRTUAL_INFLIGHT.get(key) === promise) {
+      VIRTUAL_INFLIGHT.delete(key);
+    }
   });
   VIRTUAL_INFLIGHT.set(key, promise);
   return promise;

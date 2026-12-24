@@ -23,6 +23,7 @@ import {
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
 import { saveConnectorConfigPatch } from "./nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
+import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import {
   queryAlertMemoryTargeted,
   updateAlertMemoryRowsBatch,
@@ -271,8 +272,7 @@ export async function loadIgnoredAccountingItemsForClient(
       if (isMissingIgnoredAccountingItemsSchemaError(error)) {
         return mergeAndSortIgnoredItems_([], fallbackRows, targetType);
       }
-      console.warn("[loadIgnoredAccountingItemsForClient] query warning:", error.message || error);
-      break;
+      throw new Error(`Failed loading ignored accounting items for client ${clientId}: ${error.message || error}`);
     }
     if (Array.isArray(data) && data.length > 0) dbRows.push(...data);
     if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
@@ -314,10 +314,10 @@ export async function loadIgnoredAccountingItemsBatchForClients(
 
           const { data, error } = await q;
           if (error) {
-            if (!isMissingIgnoredAccountingItemsSchemaError(error)) {
-              console.warn("[loadIgnoredAccountingItemsBatchForClients] query warning:", error.message || error);
+            if (isMissingIgnoredAccountingItemsSchemaError(error)) {
+              break;
             }
-            break;
+            throw new Error(`Failed batch-loading ignored accounting items: ${error.message || error}`);
           }
           for (const row of data || []) {
             if (!row?.client_id) continue;
@@ -435,23 +435,22 @@ export async function ignoreAccountingItemsForClient({
 
   const hasInv = dbPayloads.some((r) => r.item_type === "invoice");
   const hasDc = dbPayloads.some((r) => r.item_type === "direct_cost");
+  const invKeys = new Set(dbPayloads.filter((r) => r.item_type === "invoice").map((r) => r.item_key));
+  const invExts = new Set(
+    dbPayloads
+      .filter((r) => r.item_type === "invoice" && r.external_id)
+      .map((r) => normalizeIgnoredExternalId(r.external_id))
+  );
+  const dcKeys = new Set(dbPayloads.filter((r) => r.item_type === "direct_cost").map((r) => r.item_key));
+  const dcExts = new Set(
+    dbPayloads
+      .filter((r) => r.item_type === "direct_cost" && r.external_id)
+      .map((r) => normalizeIgnoredExternalId(r.external_id))
+  );
 
   // Sync matching active missing-item alerts in alert_memory + precomputed triage cache
   if (!skipAlertSync && acSheetId && clientName) {
     try {
-      const invKeys = new Set(dbPayloads.filter((r) => r.item_type === "invoice").map((r) => r.item_key));
-      const invExts = new Set(
-        dbPayloads
-          .filter((r) => r.item_type === "invoice" && r.external_id)
-          .map((r) => normalizeIgnoredExternalId(r.external_id))
-      );
-      const dcKeys = new Set(dbPayloads.filter((r) => r.item_type === "direct_cost").map((r) => r.item_key));
-      const dcExts = new Set(
-        dbPayloads
-          .filter((r) => r.item_type === "direct_cost" && r.external_id)
-          .map((r) => normalizeIgnoredExternalId(r.external_id))
-      );
-
       const alertTypes = [
         ...(hasInv ? INVOICE_ALERT_TYPES : []),
         ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
@@ -515,17 +514,67 @@ export async function ignoreAccountingItemsForClient({
     }
   }
 
+  // Keep relational `pulse_alerts` (Migration 0061) synchronized with ignored inbox items
+  if (!skipAlertSync && clientId && (invKeys.size > 0 || invExts.size > 0 || dcKeys.size > 0 || dcExts.size > 0)) {
+    try {
+      const sb = getSupabaseAdmin();
+      const paStatus = sb ? await checkPulseAlertsSchemaStatus({ supabase: sb }).catch(() => ({ schemaReady: false })) : { schemaReady: false };
+      if (sb && paStatus.schemaReady) {
+        const alertTypes = [
+          ...(hasInv ? INVOICE_ALERT_TYPES : []),
+          ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
+        ];
+        const { data: paRows, error: paErr } = await sb
+          .from("pulse_alerts")
+          .select("id, alert_type, legacy_fingerprint_hash, alert_summary, payload, ignore_reason")
+          .eq("client_id", clientId)
+          .in("alert_type", alertTypes)
+          .in("status", ["active", "pending_automation", "snoozed"])
+          .limit(1000);
+        if (!paErr && Array.isArray(paRows) && paRows.length > 0) {
+          for (const pr of paRows) {
+            const fakeMem = {
+              alertType: pr.alert_type,
+              alertSummary: pr.alert_summary || "",
+              dataSnapshot: JSON.stringify(pr.payload || {}),
+            };
+            let matchInfo = { matched: false, snap: {} };
+            if (hasInv) matchInfo = doesAlertMatchTarget_(fakeMem, "invoice", invKeys, invExts);
+            if (!matchInfo.matched && hasDc) matchInfo = doesAlertMatchTarget_(fakeMem, "direct_cost", dcKeys, dcExts);
+            if (!matchInfo.matched) continue;
+            const nextPayload = {
+              ...(pr.payload && typeof pr.payload === "object" ? pr.payload : {}),
+              ignoredAt: ignoredAtIso,
+              ignoredByEmail: ignoredBy,
+              ignoredByName,
+              permanentlyIgnoredInInbox: true,
+            };
+            await sb
+              .from("pulse_alerts")
+              .update({
+                status: "ignored",
+                permanently_ignored_in_inbox: true,
+                ignore_reason: cleanReason || pr.ignore_reason || "Permanently ignored from inbox",
+                payload: nextPayload,
+                updated_at: ignoredAtIso,
+              })
+              .eq("client_id", clientId)
+              .eq("id", pr.id);
+          }
+        }
+      }
+    } catch (paSyncErr) {
+      console.warn("[ignoreAccountingItemsForClient] pulse_alerts sync warning:", paSyncErr?.message || paSyncErr);
+    }
+  }
+
   const scopes =
     hasInv && hasDc
       ? ["invoices", "expenses", "outgoings", "views"]
       : hasInv
         ? ["invoices", "views"]
         : ["expenses", "outgoings", "views"];
-  await invalidatePmaClientCache({
-    clientSheetId: clientSheetId || clientId,
-    masterSheetId,
-    scopes,
-  }).catch(() => {});
+  await invalidatePmaClientCache(clientSheetId || clientId, masterSheetId || null, scopes).catch(() => {});
 
   if (!skipActivityLog) {
     const labelList = dbPayloads
@@ -734,17 +783,66 @@ export async function unignoreAccountingItemsForClient({
     }
   }
 
+  // Keep relational `pulse_alerts` (Migration 0061) synchronized when restoring ignored inbox items
+  if (clientId && (effectiveKeys.size > 0 || effectiveExts.size > 0)) {
+    try {
+      const sb = getSupabaseAdmin();
+      const paStatus = sb ? await checkPulseAlertsSchemaStatus({ supabase: sb }).catch(() => ({ schemaReady: false })) : { schemaReady: false };
+      if (sb && paStatus.schemaReady) {
+        const alertTypes = [
+          ...(hasInv ? INVOICE_ALERT_TYPES : []),
+          ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
+        ];
+        const { data: paRows, error: paErr } = await sb
+          .from("pulse_alerts")
+          .select("id, alert_type, alert_summary, payload")
+          .eq("client_id", clientId)
+          .in("alert_type", alertTypes)
+          .eq("status", "ignored")
+          .limit(1000);
+        if (!paErr && Array.isArray(paRows) && paRows.length > 0) {
+          const nowIso = new Date().toISOString();
+          for (const pr of paRows) {
+            const fakeMem = {
+              alertType: pr.alert_type,
+              alertSummary: pr.alert_summary || "",
+              dataSnapshot: JSON.stringify(pr.payload || {}),
+            };
+            let matched = false;
+            if (hasInv && doesAlertMatchTarget_(fakeMem, "invoice", effectiveKeys, effectiveExts).matched) matched = true;
+            if (!matched && hasDc && doesAlertMatchTarget_(fakeMem, "direct_cost", effectiveKeys, effectiveExts).matched) matched = true;
+            if (!matched) continue;
+            const nextPayload = pr.payload && typeof pr.payload === "object" ? { ...pr.payload } : {};
+            delete nextPayload.permanentlyIgnoredInInbox;
+            delete nextPayload.ignoredAt;
+            delete nextPayload.ignoredByEmail;
+            delete nextPayload.ignoredByName;
+            await sb
+              .from("pulse_alerts")
+              .update({
+                status: "auto_resolved",
+                permanently_ignored_in_inbox: false,
+                ignore_reason: "",
+                payload: nextPayload,
+                updated_at: nowIso,
+              })
+              .eq("client_id", clientId)
+              .eq("id", pr.id);
+          }
+        }
+      }
+    } catch (paReopenErr) {
+      console.warn("[unignoreAccountingItemsForClient] pulse_alerts reopen warning:", paReopenErr?.message || paReopenErr);
+    }
+  }
+
   const scopes =
     hasInv && hasDc
       ? ["invoices", "expenses", "outgoings", "views"]
       : hasInv
         ? ["invoices", "views"]
         : ["expenses", "outgoings", "views"];
-  await invalidatePmaClientCache({
-    clientSheetId: clientSheetId || clientId,
-    masterSheetId,
-    scopes,
-  }).catch(() => {});
+  await invalidatePmaClientCache(clientSheetId || clientId, masterSheetId || null, scopes).catch(() => {});
 
   const restoredCount = restoredItems.length || cleanKeys.length || cleanIds.length;
   await logPmaActivity(sheets, {

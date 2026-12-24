@@ -814,7 +814,7 @@ export function buildClientTaxObligationPeriods({
     const periodKey = `${periodStartYm}..${periodEndYm}`;
     const fyShort = deriveCalendarFyLabelFromEndYm(periodEndYm, isYear0 ? "Prior FY" : `FY${fyIdx + 1}`);
     const periodLabel = `${fyShort} (${formatYmLabel(periodStartYm)} – ${formatYmLabel(periodEndYm)})`;
-    const dueMonthIdx = (fyIdx + 1) * 12 + 8; // Month 9 of the following FY
+    const dueMonthIdx = (fyIdx + 1) * 12 + 8; // Month 9 of the following FY (Cash Row 19)
     const defaultDueYm = months[dueMonthIdx]?.ym || addMonthsToYm(periodEndYm, 9);
 
     let modelledAmount = null;

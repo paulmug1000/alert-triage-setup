@@ -1028,6 +1028,8 @@ export function buildPortalJobsDirectFromBundle(
               ...inv,
               isChild: true,
               childRowNum: cr.rowNum,
+              rowOffset: childOffset,
+              slotNum: s,
               ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
             });
             childInvSum += parseMoneyLocal_(inv.amount);
@@ -1063,6 +1065,8 @@ export function buildPortalJobsDirectFromBundle(
               ...inv,
               isChild: true,
               childRowNum: cr.rowNum,
+              rowOffset: childOffset,
+              slotNum: s,
               ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
             });
           }

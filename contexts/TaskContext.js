@@ -113,16 +113,25 @@ export function TaskProvider({ children, managedClient }) {
     }
   }, []);
 
+  const lastFetchedClientRef = useRef("");
+  const reqSeqRef = useRef(0);
+
   const refreshTaskCount = useCallback(async (bypassCache = false) => {
-    if (!bypassCache && inFlightLoadRef.current) {
+    const clientKey = `${managedClient?.clientId || ""}::${managedClient?.clientName || ""}`;
+    if (!bypassCache && inFlightLoadRef.current && inFlightLoadRef.current._reqKey === `snoozed:${managedClient?.clientId || managedClient?.clientName || ""}`) {
       return inFlightLoadRef.current;
     }
-    if (!bypassCache && Date.now() - lastFetchedAtRef.current < 5000) {
+    if (
+      !bypassCache &&
+      lastFetchedClientRef.current === clientKey &&
+      Date.now() - lastFetchedAtRef.current < 5000
+    ) {
       return;
     }
-    if (inFlightCountRef.current && !bypassCache) {
+    if (inFlightCountRef.current && inFlightCountRef.current._clientKey === clientKey && !bypassCache) {
       return inFlightCountRef.current;
     }
+    const seq = ++reqSeqRef.current;
     const p = (async () => {
       try {
         const res = await fetch("/api/triage", {
@@ -136,9 +145,11 @@ export function TaskProvider({ children, managedClient }) {
           }),
         });
         const data = await res.json();
+        if (seq !== reqSeqRef.current) return;
         if (data.success) {
           applyCountsFromResponse_(data);
           lastFetchedAtRef.current = Date.now();
+          lastFetchedClientRef.current = clientKey;
         }
       } catch (e) {
         console.error("Failed to load snoozed alert count:", e);
@@ -146,6 +157,7 @@ export function TaskProvider({ children, managedClient }) {
         if (inFlightCountRef.current === p) inFlightCountRef.current = null;
       }
     })();
+    p._clientKey = clientKey;
     inFlightCountRef.current = p;
     return p;
   }, [managedClient?.clientId, managedClient?.clientName, applyCountsFromResponse_]);
@@ -157,10 +169,12 @@ export function TaskProvider({ children, managedClient }) {
   } = taskState;
 
   const loadTasks = useCallback(async (_filter = "snoozed", bypassCache = false) => {
+    const clientKey = `${managedClient?.clientId || ""}::${managedClient?.clientName || ""}`;
     const reqKey = `snoozed:${managedClient?.clientId || managedClient?.clientName || ""}`;
     if (!bypassCache && inFlightLoadRef.current && inFlightLoadRef.current._reqKey === reqKey) {
       return inFlightLoadRef.current;
     }
+    const seq = ++reqSeqRef.current;
     const p = (async () => {
       try {
         setTasksLoading(true);
@@ -175,18 +189,20 @@ export function TaskProvider({ children, managedClient }) {
           }),
         });
         const data = await res.json();
+        if (seq !== reqSeqRef.current) return;
         if (data.success) {
           setTasks(data.snoozedAlerts || []);
           applyCountsFromResponse_(data);
           lastFetchedAtRef.current = Date.now();
+          lastFetchedClientRef.current = clientKey;
         } else {
           setTaskActionError(data.error || "Failed to load snoozed alerts");
         }
         setTasksLoadedAt(Date.now());
       } catch (e) {
-        setTaskActionError(e.message);
+        if (seq === reqSeqRef.current) setTaskActionError(e.message);
       } finally {
-        setTasksLoading(false);
+        if (seq === reqSeqRef.current) setTasksLoading(false);
         if (inFlightLoadRef.current === p) inFlightLoadRef.current = null;
       }
     })();

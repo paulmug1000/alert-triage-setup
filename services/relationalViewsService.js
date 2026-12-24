@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
@@ -679,9 +679,11 @@ export async function updateViewCellDirect({
       existing = data;
     }
     if (!existing && lineKey) {
-      let q = supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId);
-      if (section) q = q.eq("section", String(section).trim());
-      const { data: candidates } = await q;
+      const { data: candidates } = await fetchAllPagedRows((from, to) => {
+        let q = supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId);
+        if (section) q = q.eq("section", String(section).trim());
+        return q.order("id", { ascending: true }).range(from, to);
+      });
       const lk = String(lineKey).trim().toLowerCase();
       existing = (candidates || []).find((c) => {
         const n = String(c.name || "").trim().toLowerCase();
@@ -906,9 +908,11 @@ export async function updateViewCellDirect({
       existing = data;
     }
     if (!existing && lineKey) {
-      let q = supabase.from("pulse_budget_items").select("*").eq("client_id", sbCtx.clientId);
-      if (section) q = q.eq("section", String(section).trim());
-      const { data: candidates } = await q;
+      const { data: candidates } = await fetchAllPagedRows((from, to) => {
+        let q = supabase.from("pulse_budget_items").select("*").eq("client_id", sbCtx.clientId);
+        if (section) q = q.eq("section", String(section).trim());
+        return q.order("id", { ascending: true }).range(from, to);
+      });
       const lk = String(lineKey).trim().toLowerCase();
       existing = (candidates || []).find((c) => {
         const n = String(c.name || "").trim().toLowerCase();
@@ -1245,9 +1249,11 @@ export async function spreadViewRowDirect({
     existing = data;
   }
   if (!existing && lineKey) {
-    let q = supabase.from("pulse_budget_items").select("*").eq("client_id", sbCtx.clientId);
-    if (section) q = q.eq("section", String(section).trim());
-    const { data: candidates } = await q;
+    const { data: candidates } = await fetchAllPagedRows((from, to) => {
+      let q = supabase.from("pulse_budget_items").select("*").eq("client_id", sbCtx.clientId);
+      if (section) q = q.eq("section", String(section).trim());
+      return q.order("id", { ascending: true }).range(from, to);
+    });
     const lk = String(lineKey).trim().toLowerCase();
     existing = (candidates || []).find((c) => {
       const n = String(c.name || "").trim().toLowerCase();
@@ -1430,10 +1436,14 @@ export async function updateCellNoteDirect({
       existing = data;
     }
     if (!existing && lineKey) {
-      const { data: candidates } = await supabase
-        .from("pulse_outgoing_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId);
+      const { data: candidates } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       const lk = String(lineKey).trim().toLowerCase();
       existing = (candidates || []).find((c) => {
         const n = String(c.name || "").trim().toLowerCase();
@@ -1554,10 +1564,14 @@ export async function updateCellNoteDirect({
       existing = data;
     }
     if (!existing && lineKey) {
-      const { data: candidates } = await supabase
-        .from("pulse_budget_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId);
+      const { data: candidates } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_budget_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       const lk = String(lineKey).trim().toLowerCase();
       existing = (candidates || []).find((c) => {
         const n = String(c.name || "").trim().toLowerCase();
@@ -2150,12 +2164,16 @@ export async function addZeroBudgetCategoriesDirect({
   const supabase = getSupabaseAdmin();
   const [ymLookups, { data: rows150, error: qErr }, { data: nbRow }] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
-    supabase
-      .from("pulse_budget_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .or("and(sheet_row_num.gte.150,sheet_row_num.lte.250),and(section.eq.expense,sheet_row_num.is.null)")
-      .order("sheet_row_num", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_budget_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .or("and(sheet_row_num.gte.150,sheet_row_num.lte.250),and(section.eq.expense,sheet_row_num.is.null)")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     supabase
       .from("pulse_nb_to_find")
       .select("budget_rollups")

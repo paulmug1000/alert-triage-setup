@@ -5,7 +5,7 @@ import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
@@ -843,13 +843,16 @@ export async function fetchOverheadTransactionContext_(sheets, {
               .maybeSingle()
           : Promise.resolve({ data: null }),
         supabase && targetIsoMonth
-          ? supabase
-              .from("pulse_outgoing_period_transactions")
-              .select("txn_index, period_ym, txn_date, supplier_desc, category, net_amount, gross_amount, is_unreconciled")
-              .eq("client_id", sbCtx.clientId)
-              .eq("period_ym", targetIsoMonth)
-              .order("txn_index", { ascending: true })
-              .limit(2000)
+          ? fetchAllPagedRows((from, to) =>
+              supabase
+                .from("pulse_outgoing_period_transactions")
+                .select("txn_index, period_ym, txn_date, supplier_desc, category, net_amount, gross_amount, is_unreconciled")
+                .eq("client_id", sbCtx.clientId)
+                .eq("period_ym", targetIsoMonth)
+                .order("txn_index", { ascending: true })
+                .order("id", { ascending: true })
+                .range(from, to)
+            )
           : Promise.resolve({ data: [] }),
       ]);
 

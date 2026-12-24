@@ -27,7 +27,7 @@ import { loadTenantKeyInfo, upsertTenantKeyInfo } from "./tenantKeyInfoService.j
 import { loadClientCustomerPaymentStats } from "./customerPaymentStatsService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
@@ -185,19 +185,47 @@ async function fetchJobInvoiceRowsForTarget(
     for (const r of rows) found.set(r.id, r);
   }
 
-  if (found.size === 0 && invoiceNo) {
-    const normTarget = normalizeRefKey(invoiceNo);
-    if (normTarget) {
-      const rows = await fetchAllPagedRows(() =>
-        supabase
-          .from("pulse_job_invoices")
-          .select(selectCols)
-          .eq("client_id", clientId)
-          .neq("invoice_ref", "")
-          .order("id", { ascending: true })
-      );
-      for (const r of rows?.data || []) {
-        if (normalizeRefKey(r.invoice_ref) === normTarget) {
+  // Expand to sibling unpaid/balance rows sharing resolved accounting_invoice_id or canonical invoice_ref
+  const seedAcctIds = new Set();
+  if (accountingInvoiceId) seedAcctIds.add(accountingInvoiceId);
+  const seedRefs = new Set();
+  if (invoiceNo) {
+    const nt = normalizeRefKey(invoiceNo);
+    if (nt) seedRefs.add(nt);
+  }
+  for (const r of found.values()) {
+    if (r?.accounting_invoice_id) seedAcctIds.add(r.accounting_invoice_id);
+    const nr = normalizeRefKey(r?.invoice_ref);
+    if (nr) seedRefs.add(nr);
+  }
+  if (seedAcctIds.size > 0 && !accountingInvoiceId) {
+    const sibRows = await runQuery((cols) =>
+      supabase
+        .from("pulse_job_invoices")
+        .select(cols)
+        .eq("client_id", clientId)
+        .in("accounting_invoice_id", Array.from(seedAcctIds))
+        .limit(500)
+    );
+    for (const r of sibRows) {
+      if (r?.id) found.set(r.id, r);
+    }
+  }
+
+  if ((found.size === 0 || seedRefs.size > 0) && seedRefs.size > 0) {
+    const { data: pagedRows } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_invoices")
+        .select(selectCols)
+        .eq("client_id", clientId)
+        .neq("invoice_ref", "")
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    for (const r of pagedRows || []) {
+      const nr = normalizeRefKey(r.invoice_ref);
+      if (nr && seedRefs.has(nr)) {
+        if (found.size === 0 || seedAcctIds.size === 0 || !r.accounting_invoice_id || seedAcctIds.has(r.accounting_invoice_id)) {
           found.set(r.id, r);
         }
       }
@@ -515,17 +543,22 @@ export async function updateInvoicePaymentTiming({
       clientName: resolvedName || undefined,
     }).catch(() => null);
     if (sbCtx?.clientId) {
-      await recalculateClientPureRelational(sbCtx, {
-        triggerSource: "invoice_payment_date_override",
-        skipOutboundSheetBridge: true,
+      const bridgeName = resolvedName || sbCtx.clientName || "";
+      await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: bridgeName,
+        persist: true,
+        dirtyDomains: ["confirmed", "pipeline"],
       }).catch((err) => {
         console.warn("Warning recalculating pure relational model after payment date edit:", err?.message || err);
       });
-      if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live") {
-        scheduleOutboundSheetBridgeSync(sbCtx, {
-          reason: "invoice_payment_date_override",
-          tabs: ["Confirmed", "Pipeline"],
-        }).catch(() => {});
+      if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && bridgeName) {
+        try {
+          scheduleOutboundSheetBridgeSync(bridgeName, ["Confirmed", "Pipeline"]);
+        } catch {
+          // Non-fatal best-effort outbound bridge scheduling
+        }
       }
     }
   }
@@ -732,15 +765,20 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
       clientName: resolvedName || undefined,
     }).catch(() => null);
     if (sbCtx?.clientId) {
-      await recalculateClientPureRelational(sbCtx, {
-        triggerSource: "reconcile_invoice_payment_dates",
-        skipOutboundSheetBridge: true,
+      const bridgeName = resolvedName || sbCtx.clientName || "";
+      await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: bridgeName,
+        persist: true,
+        dirtyDomains: ["confirmed", "pipeline"],
       }).catch(() => {});
-      if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live") {
-        scheduleOutboundSheetBridgeSync(sbCtx, {
-          reason: "reconcile_invoice_payment_dates",
-          tabs: ["Confirmed", "Pipeline"],
-        }).catch(() => {});
+      if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && bridgeName) {
+        try {
+          scheduleOutboundSheetBridgeSync(bridgeName, ["Confirmed", "Pipeline"]);
+        } catch {
+          // Non-fatal best-effort outbound bridge scheduling
+        }
       }
     }
     invalidateClientRelationalMasterCache(resolvedName);

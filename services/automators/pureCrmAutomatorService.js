@@ -3317,7 +3317,7 @@ export async function runPureCrmSequenceDirect(
       }
 
       const postPullScriptProps = masterBundle?.config?.script_properties || cfg.script_properties || {};
-      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, { tki: tki || repo.tenantKeyInfo || null, keyInfoGrid }).catch(() => null);
+      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, { tki: tki || repo.tenantKeyInfo || null, keyInfoGrid });
       const crmSanitizerContext = {
         ...extractCrmSanitizerTenantConfig({
           tki: tki || repo.tenantKeyInfo || null,
@@ -3341,7 +3341,7 @@ export async function runPureCrmSequenceDirect(
         repoOverride?.crmOverridesByCode instanceof Map
           ? repoOverride.crmOverridesByCode
           : repo.clientId
-            ? await loadClientCrmOverrides(repo.clientId).catch(() => new Map())
+            ? await loadClientCrmOverrides(repo.clientId)
             : new Map();
       let activeCrmOverridesByCode = storedOverridesMap;
       let reconciledOverrides = { effectiveOverridesByCode: storedOverridesMap, rowsToUpsert: [], rowsToDelete: [], logs: [] };

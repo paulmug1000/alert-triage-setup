@@ -226,12 +226,19 @@ async function main() {
 
     let existingItems = [];
     if (schema.itemsTableReady) {
-      const { data } = await supabase
-        .from("pulse_cash_adjustment_items")
-        .select("id, target_row_key, period_ym")
-        .eq("client_id", client.id)
-        .limit(5000);
-      existingItems = Array.isArray(data) ? data : [];
+      const data = [];
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error: pErr } = await supabase
+          .from("pulse_cash_adjustment_items")
+          .select("id, target_row_key, period_ym")
+          .eq("client_id", client.id)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (pErr) throw pErr;
+        if (Array.isArray(page) && page.length > 0) data.push(...page);
+        if (!Array.isArray(page) || page.length < 1000) break;
+      }
+      existingItems = data;
     }
 
     const inserts = buildBackfillItemsForClient({

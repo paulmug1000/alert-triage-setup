@@ -152,14 +152,19 @@ export default async function handler(req, res) {
       clientId: rawClientId || undefined,
       clientName: rawClientName || undefined,
     }).catch(() => null);
+    if (!isFullAdmin) {
+      if (rawClientName && !isUserAuthorizedForClient(sessionUser, rawClientName)) {
+        return { ok: false, status: 403, error: "Not authorized for this client." };
+      }
+      if (ctx?.clientName && !isUserAuthorizedForClient(sessionUser, ctx.clientName)) {
+        return { ok: false, status: 403, error: "Not authorized for this client." };
+      }
+    }
     if (!ctx?.clientId) {
       return { ok: false, status: 404, error: "Client not found." };
     }
     if (rawClientId && rawClientName && !matchesClientName(ctx.clientName, rawClientName)) {
       return { ok: false, status: 403, error: "Client identity mismatch." };
-    }
-    if (!isFullAdmin && !isUserAuthorizedForClient(sessionUser, ctx.clientName)) {
-      return { ok: false, status: 403, error: "Not authorized for this client." };
     }
     return { ok: true, ctx };
   };

@@ -18,7 +18,7 @@
 
 import fs from "fs";
 import path from "path";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { isCashCellEditable, isPlaceholderExpense, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
 import { BUDGET_FY_META_COLS, getBudgetFyMetaCols, isBudgetPerFyEnabled, isPerFyBudgetSection, isBudgetSalaryTemplateFormula, isBudgetMakingUpCosTemplateFormula, resolveMakingUpCosPctForFy } from "../utils/budgetCalcHelper.js";
@@ -905,18 +905,45 @@ async function syncNormalizedOutgoingsPeriodActualsFromGrid_(supabase, clientId,
   }
 
   if (ymsToReplace.length > 0) {
+    const { data: prevRows, error: prevErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_period_transactions")
+        .select("*")
+        .eq("client_id", clientId)
+        .in("period_ym", ymsToReplace)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    if (prevErr) throw new Error(`Failed snapshotting pulse_outgoing_period_transactions: ${prevErr.message}`);
     const { error } = await supabase
       .from("pulse_outgoing_period_transactions")
       .delete()
       .eq("client_id", clientId)
       .in("period_ym", ymsToReplace);
     if (error) throw new Error(`Failed clearing pulse_outgoing_period_transactions: ${error.message}`);
-  }
-  for (let i = 0; i < txnInserts.length; i += 200) {
-    const { error } = await supabase
-      .from("pulse_outgoing_period_transactions")
-      .insert(txnInserts.slice(i, i + 200));
-    if (error) throw new Error(`Failed inserting pulse_outgoing_period_transactions: ${error.message}`);
+    try {
+      for (let i = 0; i < txnInserts.length; i += 200) {
+        const { error: insErr } = await supabase
+          .from("pulse_outgoing_period_transactions")
+          .insert(txnInserts.slice(i, i + 200));
+        if (insErr) throw new Error(`Failed inserting pulse_outgoing_period_transactions: ${insErr.message}`);
+      }
+    } catch (replaceErr) {
+      if (Array.isArray(prevRows) && prevRows.length > 0) {
+        await supabase.from("pulse_outgoing_period_transactions").delete().eq("client_id", clientId).in("period_ym", ymsToReplace);
+        for (let i = 0; i < prevRows.length; i += 200) {
+          await supabase.from("pulse_outgoing_period_transactions").insert(prevRows.slice(i, i + 200));
+        }
+      }
+      throw replaceErr;
+    }
+  } else {
+    for (let i = 0; i < txnInserts.length; i += 200) {
+      const { error } = await supabase
+        .from("pulse_outgoing_period_transactions")
+        .insert(txnInserts.slice(i, i + 200));
+      if (error) throw new Error(`Failed inserting pulse_outgoing_period_transactions: ${error.message}`);
+    }
   }
 }
 

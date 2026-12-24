@@ -3995,7 +3995,7 @@ export async function updateInvoiceSlotDirect({
         if (!matchingInv) matchingInv = sameJobMatches[0];
       }
     }
-    if (!matchingInv && hasParsedRow) {
+    if (!matchingInv && !job?.id && hasParsedRow) {
       matchingInv = refMatches.find((r) => rowOfInv(r) === parsedRow) || null;
       if (!matchingInv) {
         let bestDist = Infinity;
@@ -4010,9 +4010,12 @@ export async function updateInvoiceSlotDirect({
         }
       }
     }
-    if (!matchingInv) matchingInv = refMatches[0] || null;
+    if (!matchingInv && !job?.id) matchingInv = refMatches[0] || null;
+    if (matchingInv && job?.id && matchingInv.job_id !== job.id) {
+      matchingInv = null;
+    }
     if (matchingInv) {
-      if (!job?.id || matchingInv.job_id !== job.id) {
+      if (!job?.id) {
         const { data: matchedJob } = await supabase
           .from("pulse_jobs")
           .select("*")
@@ -4250,7 +4253,7 @@ export async function updateInvoiceSlotDirect({
             const stStr = String(rArr[bCol + 4] ?? "").trim().toLowerCase();
             const rechAmt = parseFloat(String(rArr[bCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
             if (amt !== 0 && !isPlaceholderInvoice(refStr, stStr) && stStr !== "draft") {
-              realFeeTotal += Math.max(0, amt - rechAmt);
+              realFeeTotal += amt < 0 ? amt - rechAmt : Math.max(0, amt - rechAmt);
             }
           }
         }
@@ -4401,9 +4404,11 @@ export async function updateExpenseSlotDirect({
       const matchingExps = (allExpRows || []).filter(
         (r) => String(r.external_app_id || "").trim().toLowerCase() === cleanTargetRef
       );
-      const preferredExp = (job?.id && matchingExps.find((r) => r.job_id === job.id)) || matchingExps[0] || null;
+      const preferredExp = job?.id
+        ? (matchingExps.find((r) => r.job_id === job.id) || null)
+        : (matchingExps[0] || null);
       if (preferredExp) {
-        if (!job?.id || preferredExp.job_id !== job.id) {
+        if (!job?.id) {
           const { data: matchedJob } = await supabase
             .from("pulse_jobs")
             .select("*")

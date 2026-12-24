@@ -474,29 +474,59 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
       if (step.name === "insert" || step.name === "update" || step.name === "upsert" || step.name === "delete") {
         isWriteOp = true;
       }
-      if (step.name === "limit" || step.name === "single" || step.name === "maybeSingle") {
+      if (step.name === "limit") {
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        const litVal = Number(String(args[0] || "").trim());
+        if (Number.isFinite(litVal) && litVal > 1000) {
+          violations.push({
+            rule: "POSTGREST_TRUNCATION_LIMIT",
+            file: relPath,
+            line: step.line,
+            message: `.from("${tableLiteral}").limit(${litVal}) exceeds PostgREST max_rows=1000; use fetchAllPagedRows().`,
+          });
+        } else {
+          isBounded = true;
+        }
+      }
+      if (step.name === "single" || step.name === "maybeSingle") {
         isBounded = true;
       }
       if (step.name === "range") {
+        const args = splitTopLevelJsArgs(step.rawArgs);
+        const a = Number(String(args[0] || "").trim());
+        const b = Number(String(args[1] || "").trim());
+        if (Number.isFinite(a) && Number.isFinite(b) && b - a + 1 > 1000) {
+          violations.push({
+            rule: "POSTGREST_TRUNCATION_RANGE",
+            file: relPath,
+            line: step.line,
+            message: `.from("${tableLiteral}").range(${a}, ${b}) spans ${b - a + 1} rows (> PostgREST max_rows=1000); paginate in <=1000 chunks.`,
+          });
+        }
         hasRangeCall = true;
         isBounded = true;
       }
       if (step.name === "eq" || step.name === "in") {
         const args = splitTopLevelJsArgs(step.rawArgs);
         const colLit = extractStringLiteral(args[0])?.toLowerCase() || "";
+        const isInOnChildFk =
+          step.name === "in" &&
+          (colLit === "job_id" || colLit === "parent_entity_id") &&
+          HIGH_VOLUME_TABLES.has(tableName);
         if (
-          colLit === "id" ||
-          colLit === "job_id" ||
-          colLit === "parent_entity_id" ||
-          colLit === "entity_id" ||
-          colLit === "external_id" ||
-          colLit === "external_app_id" ||
-          colLit === "invoice_number" ||
-          colLit === "alert_fingerprint" ||
-          colLit === "fingerprint_hash" ||
-          colLit === "sheet_row_index" ||
-          colLit === "sheet_row_num" ||
-          colLit === "retainer_series_id"
+          !isInOnChildFk &&
+          (colLit === "id" ||
+            colLit === "job_id" ||
+            colLit === "parent_entity_id" ||
+            colLit === "entity_id" ||
+            colLit === "external_id" ||
+            colLit === "external_app_id" ||
+            colLit === "invoice_number" ||
+            colLit === "alert_fingerprint" ||
+            colLit === "fingerprint_hash" ||
+            colLit === "sheet_row_index" ||
+            colLit === "sheet_row_num" ||
+            colLit === "retainer_series_id")
         ) {
           isBounded = true;
         }
@@ -624,7 +654,7 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
 
     // Check 4: Unpaginated high-volume .select() and wide JSONB .select("*")
     const lineWindow = src.slice(Math.max(0, m.index - 420), Math.min(src.length, cursor + 160));
-    const hasInlineOk = /bounded-select-ok:|fetchAll.*Paged|fetchAllPages_|fetchAllRowsForClient_|fetchAllSupabaseRows_|fetchAllPagedRows|fetchPaginated|for\s*\(\s*let\s+from\s*=\s*0/i.test(lineWindow);
+    const hasInlineOk = /bounded-select-ok:|fetchAll.*Paged|fetchAllPages_|fetchPagedList_|fetchPagedWatchdogRows_|fetchPagedByClient_|fetchPaginatedByClientId_|fetchAllRowsForClient_|fetchAllSupabaseRows_|fetchAllPagedRows|fetchPaginated|for\s*\(\s*let\s+from\s*=\s*0/i.test(lineWindow);
 
     if (isSelectOp && !isWriteOp && HIGH_VOLUME_TABLES.has(tableName) && !isBounded && !hasRangeCall && !hasInlineOk) {
       violations.push({

@@ -830,10 +830,12 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
   const existingBdBlock = parsedBdFees.blocks.find((b) => b.monthYm === targetMonthYm) || null;
 
   const jobById = new Map((pulseJobs || []).map((j) => [j.id, j]));
-  const invByRef = new Map();
+  const invsByRef = new Map();
   for (const ji of pulseJobInvs || []) {
     const cleanRef = String(ji.invoice_ref || "").replace(/^INV-/i, "").trim().toLowerCase();
-    if (cleanRef && !invByRef.has(cleanRef)) invByRef.set(cleanRef, ji);
+    if (!cleanRef) continue;
+    if (!invsByRef.has(cleanRef)) invsByRef.set(cleanRef, []);
+    invsByRef.get(cleanRef).push(ji);
   }
   const commsByJobId = new Map();
   for (const c of pulseJobComms || []) {
@@ -845,10 +847,13 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
   for (const xInv of (xeroSalesInvs || []).sort((a, b) => a.dateYmd.localeCompare(b.dateYmd))) {
     if (xInv.status === "DRAFT") continue;
     const cleanNum = xInv.invoiceNumber.replace(/^INV-/i, "").trim().toLowerCase();
-    const matchedJi = invByRef.get(cleanNum) || null;
+    const matchedSlices = invsByRef.get(cleanNum) || [];
+    const sliceEntries = matchedSlices.length > 0 ? matchedSlices : [null];
+    for (const matchedJi of sliceEntries) {
     const matchedJob = matchedJi ? jobById.get(matchedJi.job_id) || null : null;
     const recharged = round2(Number(matchedJi?.of_which_recharged) || 0);
-    const netFee = round2(Math.max(0, xInv.subTotal - recharged));
+    const sliceAmt = matchedSlices.length > 1 && matchedJi ? round2(Number(matchedJi.amount) || 0) : xInv.subTotal;
+    const netFee = round2(Math.max(0, sliceAmt - recharged));
 
     // Identify partner commissions from CRM-sourced or non-backfilled manual commissions
     const rawComms = matchedJob ? commsByJobId.get(matchedJob.id) || [] : [];
@@ -900,6 +905,7 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
       included: true,
       alreadyInBdFees: alreadyInBdBlock,
     });
+    }
   }
 
   // Build Xero Contact map and existing 403 bills for Step 3b (Xero draft accrual bills)

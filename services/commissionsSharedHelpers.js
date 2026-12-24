@@ -1,6 +1,6 @@
 // Split module from services/commissionsService.js — verbatim extraction (no logic changes).
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
@@ -296,10 +296,14 @@ async function ensureCommissionExpenseRow_({
 }) {
   let allItems = Array.isArray(existingItems) ? existingItems : null;
   if (!allItems) {
-    const { data, error } = await supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", clientId);
+    const { data, error } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (error) throw new Error(`Failed loading expense categories: ${error.message}`);
     allItems = data || [];
   }

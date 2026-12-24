@@ -94,6 +94,12 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     try {
       const scanLive = req.query.scanLive === "true" || req.query.scanLive === true;
+      if (scanLive) {
+        if (!assertTrustedOrigin(req, res)) return;
+        if (isReadOnlySession(sessionUser)) {
+          return res.status(403).json({ success: false, error: "Read-only session cannot trigger live journal scans." });
+        }
+      }
       const data = await getClientYeJournalsOverview(sbCtx, { scanLive });
       if (!isAdmin && data?.warning) {
         data.warning = sanitizeSpreadsheetTerms(data.warning);

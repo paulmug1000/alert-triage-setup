@@ -1832,8 +1832,91 @@ export async function savePortalJobDirect({
         }
       });
     }
-    if (validInvoices.length === 1) parentInvoices[1] = validInvoices[0];
-    else if (validInvoices.length > 1) validInvoices.forEach((inv, i) => { childInvoices[i] = { 1: inv }; });
+    const preserveChildInvoices =
+      (isTargetConfirmed && existingChildCount > 0) ||
+      validInvoices.length > 1 ||
+      validInvoices.some((inv) => Number(inv?.rowOffset) >= 1);
+    if (!preserveChildInvoices) {
+      if (validInvoices.length === 1) parentInvoices[1] = validInvoices[0];
+    } else {
+      const inv1SendCol = cols.inv?.[0]?.sendDate ?? 43;
+      const baseInvChildCount = Math.max(existingChildCount, validInvoices.length > 0 ? 1 : 0);
+      const invChildMonthYms = [];
+      const invChildUsedSlots = [];
+      for (let k = 0; k < baseInvChildCount; k++) {
+        const rawInvDate = existingChildMixed[k]?.[inv1SendCol] || "";
+        const parsedInvDate = rawInvDate ? parseSheetDate(rawInvDate) : null;
+        invChildMonthYms.push(parsedInvDate ? parsedInvDate.getFullYear() * 12 + parsedInvDate.getMonth() : null);
+        invChildUsedSlots.push(new Set());
+        childInvoices[k] = {};
+      }
+      const pendingInvoices = [];
+      for (const inv of validInvoices) {
+        const explicitOff = Number(inv?.rowOffset);
+        if (Number.isInteger(explicitOff) && explicitOff >= 1) {
+          const targetIdx = explicitOff - 1;
+          while (childInvoices.length <= targetIdx) {
+            childInvoices.push({});
+            invChildMonthYms.push(null);
+            invChildUsedSlots.push(new Set());
+          }
+          const reqSlot = Number(inv?.slotNum || inv?.slotNumber);
+          let assignedSlot = -1;
+          if (Number.isInteger(reqSlot) && reqSlot >= 1 && reqSlot <= 3 && !invChildUsedSlots[targetIdx].has(reqSlot)) {
+            assignedSlot = reqSlot;
+          } else {
+            for (let s = 1; s <= 3; s++) {
+              if (!invChildUsedSlots[targetIdx].has(s)) {
+                assignedSlot = s;
+                break;
+              }
+            }
+          }
+          if (assignedSlot >= 1 && assignedSlot <= 3) {
+            childInvoices[targetIdx][assignedSlot] = inv;
+            invChildUsedSlots[targetIdx].add(assignedSlot);
+            if (invChildMonthYms[targetIdx] === null && inv?.sendDate) {
+              const pd = parseSheetDate(inv.sendDate);
+              if (pd) invChildMonthYms[targetIdx] = pd.getFullYear() * 12 + pd.getMonth();
+            }
+            continue;
+          }
+        }
+        pendingInvoices.push(inv);
+      }
+      for (const inv of pendingInvoices) {
+        const pd = inv?.sendDate ? parseSheetDate(inv.sendDate) : null;
+        const invYm = pd ? pd.getFullYear() * 12 + pd.getMonth() : null;
+        let targetIdx = -1;
+        if (invYm !== null) {
+          targetIdx = invChildMonthYms.findIndex((ym, idx) => ym === invYm && invChildUsedSlots[idx].size < 3);
+        }
+        if (targetIdx === -1) {
+          targetIdx = invChildUsedSlots.findIndex((set) => set.size === 0);
+        }
+        if (targetIdx === -1) {
+          targetIdx = invChildUsedSlots.findIndex((set) => set.size < 3);
+        }
+        if (targetIdx === -1) {
+          targetIdx = childInvoices.length;
+          childInvoices.push({});
+          invChildMonthYms.push(invYm);
+          invChildUsedSlots.push(new Set());
+        }
+        let assignedSlot = 1;
+        for (let s = 1; s <= 3; s++) {
+          if (!invChildUsedSlots[targetIdx].has(s)) {
+            assignedSlot = s;
+            break;
+          }
+        }
+        childInvoices[targetIdx][assignedSlot] = inv;
+        invChildUsedSlots[targetIdx].add(assignedSlot);
+        if (invChildMonthYms[targetIdx] === null && invYm !== null) {
+          invChildMonthYms[targetIdx] = invYm;
+        }
+      }
+    }
   } else {
     validInvoices.forEach((inv, i) => {
       if (i < 3) parentInvoices[i + 1] = inv;

@@ -19,7 +19,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -1553,11 +1553,14 @@ export async function evaluateClientAccountingCrossCheck(
         .eq("tab_type", "confirmed")
         .order("id", { ascending: true })
     ).catch(() => []),
-    sb
-      .from("pulse_outgoing_items")
-      .select("id, sheet_row_num, section, name, delivery_pct, is_system_row, monthly_amounts, monthly_ym_amounts")
-      .eq("client_id", ctx.clientId)
-      .limit(2000),
+    fetchAllPagedRows((from, to) =>
+      sb
+        .from("pulse_outgoing_items")
+        .select("id, sheet_row_num, section, name, delivery_pct, is_system_row, monthly_amounts, monthly_ym_amounts")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     fetchAllPages_(() =>
       sb
         .from("pulse_pl_adjustments")

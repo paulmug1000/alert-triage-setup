@@ -85,18 +85,30 @@ export function redactPortalTaxesPayloadForUser(data, sessionUser) {
     delete out.masterSheetId;
   }
 
-  if (!canViewDividends && out.corpTax?.unifiedByFy && typeof out.corpTax.unifiedByFy === "object") {
-    const nextUnified = {};
-    for (const [k, entry] of Object.entries(out.corpTax.unifiedByFy)) {
-      nextUnified[k] = entry && typeof entry === "object"
-        ? redactBelowOperatingProfitForRestrictedUser(entry)
-        : entry;
+  if (!canViewDividends && out.corpTax && typeof out.corpTax === "object") {
+    const DIVIDEND_ROW_RE = /dividend|retained\s*\/\s*net\s*profit\s*incl/i;
+    const nextUnified = out.corpTax.unifiedByFy && typeof out.corpTax.unifiedByFy === "object" ? {} : null;
+    if (nextUnified) {
+      for (const [k, entry] of Object.entries(out.corpTax.unifiedByFy)) {
+        nextUnified[k] = entry && typeof entry === "object"
+          ? redactBelowOperatingProfitForRestrictedUser(entry)
+          : entry;
+      }
     }
+    const nextSections = Array.isArray(out.corpTax.sections)
+      ? out.corpTax.sections.map((sec) => ({
+          ...sec,
+          rows: Array.isArray(sec?.rows)
+            ? sec.rows.filter((r) => !DIVIDEND_ROW_RE.test(String(r?.label || "")))
+            : sec?.rows,
+        }))
+      : out.corpTax.sections;
     out = {
       ...out,
       corpTax: {
         ...out.corpTax,
-        unifiedByFy: nextUnified,
+        ...(nextUnified ? { unifiedByFy: nextUnified } : {}),
+        ...(Array.isArray(nextSections) ? { sections: nextSections } : {}),
       },
     };
   }

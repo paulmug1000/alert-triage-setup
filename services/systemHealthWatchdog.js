@@ -18,7 +18,7 @@
  * cached status to PMA Admins (`getSystemHealthSummary`).
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
@@ -2032,7 +2032,9 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         client.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200)
       ),
       safeWatchdogQuery_(() =>
-        client.from("pulse_cash_bank_balances").select("client_id, period_ym").range(0, 4999)
+        fetchAllPagedRows((from, to) =>
+          client.from("pulse_cash_bank_balances").select("client_id, period_ym").order("id", { ascending: true }).range(from, to)
+        )
       ),
     ]);
     const existingBalKeys = new Set(

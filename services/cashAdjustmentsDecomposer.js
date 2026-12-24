@@ -490,18 +490,39 @@ export function decomposeMultiTermArithmeticItem({
   }));
 }
 
-function parsePinBaseExpression_(expr) {
+function parsePinBaseExpression_(expr, meta = null, periodYm = "") {
   const s = String(expr || "").trim();
   if (!s.startsWith("=")) return null;
+  const matchesOwnBase_ = (refToken) => {
+    if (!meta) return true;
+    const tok = String(refToken || "").trim();
+    const semMatch = /^@\{(cash\.[^:}]+)(?::([^}]+))?\}$/i.exec(tok);
+    if (semMatch) {
+      const refKey = semMatch[1].toLowerCase();
+      const refPeriod = semMatch[2] ? String(semMatch[2]).trim() : "";
+      if (periodYm && refPeriod && refPeriod !== periodYm) return false;
+      const allowedKeys = [meta.primaryBaseSemanticKey, meta.secondaryBaseSemanticKey]
+        .filter(Boolean)
+        .map((k) => `cash.${String(k).toLowerCase()}`);
+      return allowedKeys.includes(refKey);
+    }
+    const cellMatch = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(tok);
+    if (cellMatch) {
+      const refRow = Number(cellMatch[2]);
+      const allowedRows = [meta.primaryBaseRow, meta.secondaryBaseRow].filter(Boolean).map(Number);
+      return allowedRows.includes(refRow);
+    }
+    return false;
+  };
   // Pattern 1: =TARGET - REF   (e.g. =-5906.86-T16 or =-5906.86-@{cash.primary.other_expenses_outgoing:2026-10})
-  const m1 = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(?:@\{cash\.[^}]+\}|[A-Z]{1,3}\d+)$/i.exec(s);
-  if (m1) return round2(parseFloat(m1[1]));
+  const m1 = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  if (m1) return matchesOwnBase_(m1[2]) ? round2(parseFloat(m1[1])) : null;
   // Pattern 2: =-REF +/- TARGET (e.g. =-P16-3175.46 or =-@{cash.primary.other_expenses_outgoing:2026-06}-3175.46)
-  const m2 = /^=\s*-\s*(?:@\{cash\.[^}]+\}|[A-Z]{1,3}\d+)\s*([+-]\s*\d+(?:\.\d+)?)$/i.exec(s);
-  if (m2) return round2(parseFloat(m2[1].replace(/\s+/g, "")));
+  const m2 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)\s*([+-]\s*\d+(?:\.\d+)?)$/i.exec(s);
+  if (m2) return matchesOwnBase_(m2[1]) ? round2(parseFloat(m2[2].replace(/\s+/g, ""))) : null;
   // Pattern 3: =-REF (target = 0)
-  const m3 = /^=\s*-\s*(?:@\{cash\.[^}]+\}|[A-Z]{1,3}\d+)$/i.exec(s);
-  if (m3) return 0;
+  const m3 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  if (m3) return matchesOwnBase_(m3[1]) ? 0 : null;
   return null;
 }
 
@@ -647,7 +668,7 @@ export function decomposeAutoCommissionItem({
     const tailSigned = round2((tailMatch[1] === "-" ? -1 : 1) * Number(tailMatch[2]));
     if (Math.abs(tailSigned - commAmt) > 0.01) return null;
     const baseExpr = candidateExpr.slice(0, tailMatch.index).trim();
-    const pinTarget = parsePinBaseExpression_(baseExpr);
+    const pinTarget = parsePinBaseExpression_(baseExpr, meta, periodYm);
     if (pinTarget === null) return null;
 
     const pinTitle = strippedNote

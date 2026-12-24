@@ -147,12 +147,16 @@ export async function createOutgoingExpenseCategoryDirect({
   const cleanFyStartYm = String(fyStartYm || "").trim();
   if (ISO_FY_YM_RE.test(cleanFyStartYm) && !PROTOTYPE_KEYS.has(cleanFyStartYm)) {
     const normTarget = normalizeOutgoingMatchName(cleanCategory);
-    const { data: existingExps, error: exErr } = await supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("section", "expense")
-      .order("sheet_row_num", { ascending: true });
+    const { data: existingExps, error: exErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("section", "expense")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (exErr) throw new Error(`Failed checking existing expense categories: ${exErr.message}`);
     const existingMatch = (existingExps || []).find((r) => {
       const rn = String(r?.name || "").trim();
@@ -223,13 +227,17 @@ export async function createOutgoingExpenseCategoryDirect({
   let targetRow = null;
   let reusingDirtySlot = false;
   if (!bridgeOff) {
-    const { data: rows126, error: qErr } = await supabase
-      .from("pulse_outgoing_items")
-      .select("id, sheet_row_num, name, is_system_row, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes, custom_formulas, field_formulas")
-      .eq("client_id", sbCtx.clientId)
-      .gte("sheet_row_num", 126)
-      .lte("sheet_row_num", 224)
-      .order("sheet_row_num", { ascending: true });
+    const { data: rows126, error: qErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, sheet_row_num, name, is_system_row, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes, custom_formulas, field_formulas")
+        .eq("client_id", sbCtx.clientId)
+        .gte("sheet_row_num", 126)
+        .lte("sheet_row_num", 224)
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (qErr) throw new Error(`Failed scanning Outgoings expense rows: ${qErr.message}`);
 
     const slots = findAvailableOutgoingExpenseSlots_(rows126 || []);
@@ -906,12 +914,16 @@ export async function saveExpenseBatchDirect({
     ? await checkOutgoingFyVisibilitySchemaStatus(supabase)
     : { schemaReady: false };
   if (normalizedNewCategories.length > 0) {
-    const { data: existingAllExp, error: scanErr } = await supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .or("section.eq.expense,and(sheet_row_num.gte.126,sheet_row_num.lte.224)")
-      .order("sheet_row_num", { ascending: true });
+    const { data: existingAllExp, error: scanErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .or("section.eq.expense,and(sheet_row_num.gte.126,sheet_row_num.lte.224)")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
     if (scanErr) throw new Error(`Failed scanning Outgoings expense rows: ${scanErr.message}`);
     const existingRows126 = (existingAllExp || []).filter(
       (r) => r.sheet_row_num != null && Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 224
@@ -1354,7 +1366,9 @@ export async function createOutgoingsVendorDirect({
   let [{ schemaReady: catSchemaReady }, { schemaReady: fyVisSchemaReady }, { data: contractorsRaw, error: fetchErr }] = await Promise.all([
     checkContractorCategoriesSchemaStatus(supabase),
     checkOutgoingFyVisibilitySchemaStatus(supabase),
-    supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).order("id", { ascending: true }).range(from, to)
+    ),
   ]);
   if (fetchErr) throw new Error(`Failed loading Outgoings contractors: ${fetchErr.message}`);
   const contractors = (contractorsRaw || []).filter(
@@ -1636,12 +1650,16 @@ export async function updateOutgoingsVendorDirect({
   if (catSchemaReady && categoryName !== undefined && existing?.id) {
     const requestedCat = String(categoryName || "").trim();
     if (requestedCat.toLowerCase() !== finalCategoryName.toLowerCase()) {
-      const { data: allContractorRows, error: allErr } = await supabase
-        .from("pulse_outgoing_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("section", "contractor")
-        .order("sort_order", { ascending: true });
+      const { data: allContractorRows, error: allErr } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("section", "contractor")
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (allErr) throw new Error(`Failed loading contractor rows for category move: ${allErr.message}`);
 
       const plan = planOutgoingsContractorCategoryLayout_({
@@ -2727,12 +2745,16 @@ export async function checkOutgoingsCellDirect({
   }
   const colLetter = colIdxToLetter_(colIdx);
 
-  const { data: rows13All, error } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
-    .order("sheet_row_num", { ascending: true });
+  const { data: rows13All, error } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
+      .order("sheet_row_num", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (error) throw new Error(`Failed scanning Outgoings contractors: ${error.message}`);
 
   const categoryLower = String(categoryName || "").toLowerCase().trim();
@@ -3459,12 +3481,16 @@ export async function writeOutgoingsExpenseDirect({
   const isPureEntityCreate = resolveStage2WriteMode_(sbCtx) === "pure_entity";
   const [ymLookups, { data: rows13, error: fErr }, bpRes] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
-      .order("sheet_row_num", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     isPureEntityCreate ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Outgoings"),
   ]);
   const bp = bpRes?.data || null;
@@ -4214,12 +4240,16 @@ export async function provisionPlCategoryInOutgoingsDirect({
   const isPureEntityCat = resolveStage2WriteMode_(sbCtx) === "pure_entity";
   const [ymLookups, { data: rows124, error: qErr }, bpRes] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .or(`section.eq.expense,and(sheet_row_num.gte.124,sheet_row_num.lte.${MAX_CATEGORY_ROW + 2})`)
-      .order("sheet_row_num", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .or(`section.eq.expense,and(sheet_row_num.gte.124,sheet_row_num.lte.${MAX_CATEGORY_ROW + 2})`)
+        .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     isPureEntityCat ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true }),
   ]);
   const bp = bpRes?.data || null;
@@ -4673,12 +4703,16 @@ export async function verifyExpenseInPulseDirect({
   }
 
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
-  const { data: ogItems } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .or("section.in.(contractor,expense,making_up_cos),and(sheet_row_num.gte.13,sheet_row_num.lte.229)")
-    .order("sheet_row_num", { ascending: true });
+  const { data: ogItems } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .or("section.in.(contractor,expense,making_up_cos),and(sheet_row_num.gte.13,sheet_row_num.lte.229)")
+      .order("sheet_row_num", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
 
   for (const item of ogItems || []) {
     const sheetRow =

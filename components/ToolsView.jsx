@@ -376,10 +376,11 @@ export default function ToolsView({
   }, []);
 
   // --- EOM DATA LOADING & EFFECTS ---
+  const userEmailKey = String(auth?.user?.email || "anon").toLowerCase();
 
   useEffect(() => {
     let cancelled = false;
-    const bootstrapKey = `default::${eomMonthKey || ""}`;
+    const bootstrapKey = `${userEmailKey}::default::${eomMonthKey || ""}`;
     const cached = _eomBootstrapCacheByMonth.get(bootstrapKey);
 
     if (cached) {
@@ -443,6 +444,7 @@ export default function ToolsView({
       cancelled = true;
     };
   }, [
+    userEmailKey,
     eomMonthKey,
     setEomAllTasks,
     setEomClientSettings,
@@ -456,7 +458,7 @@ export default function ToolsView({
   useEffect(() => {
     if (eomStatusLoading) return;
     if (eomClientSettings === null || eomTemplates === null || eomDefaultTasks === null) return;
-    const bootstrapKey = `default::${eomMonthKey || ""}`;
+    const bootstrapKey = `${userEmailKey}::default::${eomMonthKey || ""}`;
     const prevBoot = _eomBootstrapCacheByMonth.get(bootstrapKey);
     _eomBootstrapCacheByMonth.set(bootstrapKey, {
       ...(prevBoot && typeof prevBoot === "object" ? prevBoot : {}),
@@ -468,6 +470,7 @@ export default function ToolsView({
       cachedAt: Date.now(),
     });
   }, [
+    userEmailKey,
     eomAllTasks,
     eomClientSettings,
     eomDefaultTasks,

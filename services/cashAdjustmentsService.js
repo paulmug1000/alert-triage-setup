@@ -1183,11 +1183,20 @@ export async function saveTimingShiftCashAdjustment({
     if (uErr) throw new Error(`Failed updating timing shift: ${uErr.message}`);
     scheduleRow = updSched;
 
-    await supabase
+    const { data: prevLegs, error: prevLegsErr } = await supabase
+      .from("pulse_cash_adjustment_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", existingScheduleId)
+      .limit(1000);
+    if (prevLegsErr) throw new Error(`Failed reading prior timing shift legs: ${prevLegsErr.message}`);
+    const { error: delLegsErr } = await supabase
       .from("pulse_cash_adjustment_items")
       .delete()
       .eq("client_id", sbCtx.clientId)
       .eq("schedule_id", existingScheduleId);
+    if (delLegsErr) throw new Error(`Failed deleting prior timing shift legs: ${delLegsErr.message}`);
+    scheduleRow._prevLegsBackup = prevLegs || [];
   } else {
     const { data: insSched, error: sErr } = await supabase
       .from("pulse_cash_adjustment_schedules")
@@ -1272,8 +1281,15 @@ export async function saveTimingShiftCashAdjustment({
     },
   ];
 
+  const prevLegsBackup = scheduleRow._prevLegsBackup;
+  delete scheduleRow._prevLegsBackup;
   const { error: legsErr } = await supabase.from("pulse_cash_adjustment_items").insert(legRows);
-  if (legsErr) throw new Error(`Failed inserting timing shift legs: ${legsErr.message}`);
+  if (legsErr) {
+    if (Array.isArray(prevLegsBackup) && prevLegsBackup.length > 0) {
+      await supabase.from("pulse_cash_adjustment_items").insert(prevLegsBackup);
+    }
+    throw new Error(`Failed inserting timing shift legs: ${legsErr.message}`);
+  }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
   logCashAdjActivity_(
@@ -1375,11 +1391,23 @@ export async function saveRecurringCashAdjustment({
     if (uErr) throw new Error(`Failed updating recurring adjustment: ${uErr.message}`);
     scheduleRow = updSched;
 
-    await supabase
+    const { data: prevRecItems, error: prevRecErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_cash_adjustment_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    if (prevRecErr) throw new Error(`Failed reading prior recurring occurrences: ${prevRecErr.message}`);
+    const { error: delRecErr } = await supabase
       .from("pulse_cash_adjustment_items")
       .delete()
       .eq("client_id", sbCtx.clientId)
       .eq("schedule_id", existingScheduleId);
+    if (delRecErr) throw new Error(`Failed deleting prior recurring occurrences: ${delRecErr.message}`);
+    scheduleRow._prevItemsBackup = prevRecItems || [];
   } else {
     const { data: insSched, error: sErr } = await supabase
       .from("pulse_cash_adjustment_schedules")
@@ -1439,8 +1467,17 @@ export async function saveRecurringCashAdjustment({
       : {}),
   }));
 
+  const prevItemsBackup = scheduleRow._prevItemsBackup;
+  delete scheduleRow._prevItemsBackup;
   const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
-  if (insErr) throw new Error(`Failed creating recurring occurrences: ${insErr.message}`);
+  if (insErr) {
+    if (Array.isArray(prevItemsBackup) && prevItemsBackup.length > 0) {
+      for (let i = 0; i < prevItemsBackup.length; i += 200) {
+        await supabase.from("pulse_cash_adjustment_items").insert(prevItemsBackup.slice(i, i + 200));
+      }
+    }
+    throw new Error(`Failed creating recurring occurrences: ${insErr.message}`);
+  }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
   logCashAdjActivity_(

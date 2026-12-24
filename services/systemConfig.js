@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { waitUntil } from "@vercel/functions";
 import { redisClient } from "./redisClient.js";
-import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, fetchAllPagedRows } from "./supabaseClient.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
@@ -1315,11 +1315,14 @@ export async function handleResolveCrmOverride(req, res, sheets) {
       );
       const isForcedConfirmed = row?.stage_override?.forcedStage === "confirmed" && wantsStageRevert;
 
-      const { data: clientJobs, error: jobsErr } = await sb
-        .from("pulse_jobs")
-        .select("id, tab_type, project_code, customer_name, job_name, is_job_costing, likelihood_pct, sheet_row_num")
-        .eq("client_id", supaCtx.clientId)
-        .range(0, 4999);
+      const { data: clientJobs, error: jobsErr } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_jobs")
+          .select("id, tab_type, project_code, customer_name, job_name, is_job_costing, likelihood_pct, sheet_row_num")
+          .eq("client_id", supaCtx.clientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (jobsErr) throw new Error(`Failed loading client jobs: ${jobsErr.message}`);
 
       const matchingConfJob = (clientJobs || []).find(

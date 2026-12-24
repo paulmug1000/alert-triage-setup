@@ -2332,12 +2332,13 @@ export async function handleTidyJobLayout(req, res, sheets) {
       }
 
       const repackRes = await repackClientBridgeLayoutMap(
-        tidySbCtx.sheetBridgeMode === "live" ? { ...tidySbCtx, _suppressBridgeOutbound: true } : tidySbCtx,
+        tidySbCtx,
         {
           tabNames: [targetTab],
           targetJobId: matchedJob.id,
           recompute: true,
           deferComparisonRecompute: true,
+          autoRecordInsertOps: tidySbCtx.sheetBridgeMode === "live",
         }
       );
       const changed = Number(repackRes?.repackedJobs || 0) > 0 || didSlotNormChange;

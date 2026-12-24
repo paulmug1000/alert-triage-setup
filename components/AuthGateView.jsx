@@ -594,7 +594,7 @@ export default function AuthGateView({
                       gap: "6px"
                     }}
                   >
-                    <span>Note: Pulse will be read-only if you use a one-time password to log in..</span>
+                    <span>Note: Pulse will be read-only if you use a one-time password to log in.</span>
                   </div>
                 </div>
 

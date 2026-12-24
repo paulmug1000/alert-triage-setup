@@ -265,17 +265,23 @@ export async function requestAndRegisterNativePush({ onToken, onError } = {}) {
   }
 
   if (typeof PushNotifications.addListener === "function") {
-    if (typeof PushNotifications.removeAllListeners === "function") {
-      await PushNotifications.removeAllListeners().catch(() => { });
-    }
-    await PushNotifications.addListener("registration", (token) => {
+    const regHandle = await PushNotifications.addListener("registration", (token) => {
       if (token?.value && typeof onToken === "function") {
         onToken(String(token.value));
       }
-    }).catch(() => { });
-    await PushNotifications.addListener("registrationError", (err) => {
+    }).catch(() => null);
+    const errHandle = await PushNotifications.addListener("registrationError", (err) => {
       if (typeof onError === "function") onError(err);
-    }).catch(() => { });
+    }).catch(() => null);
+    await PushNotifications.register();
+    return {
+      supported: true,
+      granted: true,
+      cleanup: () => {
+        if (regHandle && typeof regHandle.remove === "function") regHandle.remove().catch(() => { });
+        if (errHandle && typeof errHandle.remove === "function") errHandle.remove().catch(() => { });
+      },
+    };
   }
 
   await PushNotifications.register();

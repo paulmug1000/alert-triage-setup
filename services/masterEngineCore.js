@@ -1,5 +1,5 @@
 // Split module from masterEngineService.js (masterEngineCore.js)
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient } from "./redisClient.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { formatCellForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
@@ -1799,15 +1799,44 @@ export async function syncReconPeriodAndItemsFromGrid_(ctx, monthKey, grid) {
     });
   }
 
-  await supabase
+  const { data: prevReconItems, error: prevReconErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("bank_recon_items")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .eq("month_key", monthKey)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (prevReconErr) {
+    throw new Error(`Failed snapshotting bank_recon_items for ${monthKey}: ${prevReconErr.message}`);
+  }
+
+  const { error: delReconErr } = await supabase
     .from("bank_recon_items")
     .delete()
     .eq("client_name", ctx.clientName)
     .eq("month_key", monthKey);
+  if (delReconErr) {
+    throw new Error(`Failed deleting bank_recon_items for ${monthKey}: ${delReconErr.message}`);
+  }
 
   if (itemsToInsert.length > 0) {
-    for (let i = 0; i < itemsToInsert.length; i += 200) {
-      await supabase.from("bank_recon_items").insert(itemsToInsert.slice(i, i + 200));
+    try {
+      for (let i = 0; i < itemsToInsert.length; i += 200) {
+        const { error: insReconErr } = await supabase.from("bank_recon_items").insert(itemsToInsert.slice(i, i + 200));
+        if (insReconErr) {
+          throw new Error(`Failed inserting bank_recon_items for ${monthKey}: ${insReconErr.message}`);
+        }
+      }
+    } catch (reconReplaceErr) {
+      if (Array.isArray(prevReconItems) && prevReconItems.length > 0) {
+        await supabase.from("bank_recon_items").delete().eq("client_name", ctx.clientName).eq("month_key", monthKey);
+        for (let i = 0; i < prevReconItems.length; i += 200) {
+          await supabase.from("bank_recon_items").insert(prevReconItems.slice(i, i + 200));
+        }
+      }
+      throw reconReplaceErr;
     }
   }
 }

@@ -66,10 +66,14 @@ const RECALC_DIRTY_SEQ_PREFIX = "pulse:recalc_dirty_seq:";
 const RECALC_CLEAN_SEQ_PREFIX = "pulse:recalc_clean_seq:";
 const RECALC_DIRTY_TS_PREFIX = "pulse:recalc_dirty_ts:";
 const RECALC_LOCK_PREFIX = "pulse:recalc_lock:";
+const RECALC_DAG_STALE_PREFIX = "pulse:recalc_dag_stale:";
+const RECALC_PENDING_DOMAINS_PREFIX = "pulse:recalc_pending_domains:";
 
 const _localDirtySeqByClient = new Map();
 const _localCleanSeqByClient = new Map();
 const _localDirtyTsByClient = new Map();
+const _localDagStaleByClient = new Set();
+const _localPendingDomainsByClient = new Map();
 const _inFlightPersistRecalcByClient = new Map();
 const _pendingPersistRecalcByClient = new Map();
 
@@ -91,6 +95,114 @@ export function _resetLocalRecalcSeqsForTest(clientId = null) {
   _localDirtySeqByClient.clear();
   _localCleanSeqByClient.clear();
   _localDirtyTsByClient.clear();
+  _localDagStaleByClient.clear();
+  _localPendingDomainsByClient.clear();
+}
+
+async function markDagStateStale_(cid) {
+  const cleanCid = String(cid || "").trim();
+  if (!cleanCid) return;
+  _localDagStaleByClient.add(cleanCid);
+  try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
+    if (redisClient?.isOpen) {
+      await redisClient.set(`${RECALC_DAG_STALE_PREFIX}${cleanCid}`, "1", { EX: 86400 });
+    }
+  } catch { }
+}
+
+async function clearDagStateStale_(cid) {
+  const cleanCid = String(cid || "").trim();
+  if (!cleanCid) return;
+  _localDagStaleByClient.delete(cleanCid);
+  try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
+    if (redisClient?.isOpen) {
+      await redisClient.del(`${RECALC_DAG_STALE_PREFIX}${cleanCid}`);
+    }
+  } catch { }
+}
+
+async function isDagStateStale_(cid) {
+  const cleanCid = String(cid || "").trim();
+  if (!cleanCid) return false;
+  if (_localDagStaleByClient.has(cleanCid)) return true;
+  try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
+    if (redisClient?.isOpen) {
+      const val = await redisClient.get(`${RECALC_DAG_STALE_PREFIX}${cleanCid}`);
+      if (val) return true;
+    }
+  } catch { }
+  return false;
+}
+
+async function recordSupersededDirtyDomains_(cid, domains) {
+  const cleanCid = String(cid || "").trim();
+  if (!cleanCid) return;
+  const isFull = !Array.isArray(domains) || domains.length === 0;
+  const cur = _localPendingDomainsByClient.get(cleanCid);
+  _localPendingDomainsByClient.set(
+    cleanCid,
+    cur === "FULL" || isFull ? "FULL" : mergeDirtyDomains_(Array.isArray(cur) ? cur : [], domains) || "FULL"
+  );
+  try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
+    if (redisClient?.isOpen) {
+      const key = `${RECALC_PENDING_DOMAINS_PREFIX}${cleanCid}`;
+      const existingRaw = await redisClient.get(key);
+      let nextVal;
+      if (existingRaw === "FULL" || isFull) {
+        nextVal = "FULL";
+      } else {
+        let prevArr = [];
+        try {
+          const parsed = existingRaw ? JSON.parse(existingRaw) : [];
+          if (Array.isArray(parsed)) prevArr = parsed;
+        } catch {
+          prevArr = [];
+        }
+        const merged = mergeDirtyDomains_(prevArr, domains);
+        nextVal = merged && merged.length > 0 ? JSON.stringify(merged) : "FULL";
+      }
+      await redisClient.set(key, nextVal, { EX: 86400 });
+    }
+  } catch { }
+}
+
+async function consumePendingDirtyDomains_(cid) {
+  const cleanCid = String(cid || "").trim();
+  if (!cleanCid) return { hasPending: false, domains: null };
+  const localVal = _localPendingDomainsByClient.get(cleanCid);
+  _localPendingDomainsByClient.delete(cleanCid);
+  let redisRaw = null;
+  try {
+    if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
+    if (redisClient?.isOpen) {
+      const key = `${RECALC_PENDING_DOMAINS_PREFIX}${cleanCid}`;
+      redisRaw = await redisClient.get(key);
+      if (redisRaw !== null) await redisClient.del(key);
+    }
+  } catch { }
+  if (localVal === undefined && redisRaw === null) {
+    return { hasPending: false, domains: null };
+  }
+  if (localVal === "FULL" || redisRaw === "FULL") {
+    return { hasPending: true, domains: null };
+  }
+  let merged = [];
+  if (Array.isArray(localVal)) merged.push(...localVal);
+  if (redisRaw) {
+    try {
+      const parsed = JSON.parse(redisRaw);
+      if (Array.isArray(parsed)) merged.push(...parsed);
+      else return { hasPending: true, domains: null };
+    } catch {
+      return { hasPending: true, domains: null };
+    }
+  }
+  const uniq = [...new Set(merged.filter(Boolean))];
+  return { hasPending: true, domains: uniq.length > 0 ? uniq : null };
 }
 
 export async function markClientRelationalInputsDirty(clientId) {
@@ -1334,7 +1446,71 @@ async function loadReconGridsForAdjustments_(supabase, cashAdjustments, { client
  * When `dirtyDomains` is narrow and a valid `pulse_calc_dag_states` snapshot exists,
  * skips loading untouched upstream tables (e.g. `pulse_jobs` / `pulse_employees`).
  */
-export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomains = null } = {}) {
+function computeCalcHorizonConfig_(tenantKeyInfo, options = {}, existingRollups = []) {
+  const refDateIso =
+    options.asOfDate ??
+    (Array.isArray(existingRollups) && options.useStoredRollupDate && existingRollups[0]?.updated_at
+      ? String(existingRollups[0].updated_at).slice(0, 10)
+      : null);
+
+  const dual = computeDualFyCalendars(tenantKeyInfo, {
+    now: refDateIso ? new Date(`${String(refDateIso).slice(0, 10)}T12:00:00Z`) : new Date(),
+    ...(options.forwardYearsAfterCurrent != null ? { forwardYearsAfterCurrent: options.forwardYearsAfterCurrent } : {}),
+    ...(options.fyCount != null ? { minFyCount: options.fyCount } : {}),
+  });
+  const bridgeOffsetYears = dual.bridgeOffsetYears || 0;
+  const windowOffsetMonths = bridgeOffsetYears * 12;
+
+  let targetFyCount = 3;
+  if (options.rollingHorizon === true) {
+    targetFyCount = Math.max(dual.fyCount, bridgeOffsetYears + 3);
+  } else if (options.fyCount != null) {
+    targetFyCount = Math.max(3, Number(options.fyCount) || 3, bridgeOffsetYears + 3);
+  } else if ((Number(tenantKeyInfo?.fy_count) || 3) > 3 || bridgeOffsetYears > 0) {
+    targetFyCount = Math.max(3, Number(tenantKeyInfo?.fy_count) || 3, bridgeOffsetYears + 3);
+  }
+
+  const fyCalendar =
+    targetFyCount === dual.fyCount
+      ? dual.pulseFyCalendar
+      : computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: targetFyCount });
+  const totalMonths = fyCalendar?.months?.length || targetFyCount * 12;
+  const fyCount = fyCalendar?.fyCount || targetFyCount;
+  const allowRunRateContinuation =
+    options.allowRunRateContinuation !== undefined
+      ? Boolean(options.allowRunRateContinuation)
+      : Boolean(options.rollingHorizon) || fyCount > 3;
+
+  return {
+    refDateIso,
+    dual,
+    bridgeOffsetYears,
+    windowOffsetMonths,
+    targetFyCount,
+    fyCalendar,
+    bridgeFyCalendar: dual.bridgeFyCalendar,
+    totalMonths,
+    fyCount,
+    allowRunRateContinuation,
+  };
+}
+
+export async function loadPureRelationalInputs(
+  supabase,
+  clientId,
+  {
+    dirtyDomains = null,
+    rollingHorizon = undefined,
+    fyCount = null,
+    forwardYearsAfterCurrent = 4,
+    asOfDate = null,
+    useStoredRollupDate = false,
+    allowRunRateContinuation = undefined,
+    allowPipelineOverflow = true,
+    useLegacyGpByPlRow49 = false,
+    useLegacyRetainerSlot1Only = false,
+  } = {}
+) {
   if (!supabase || !clientId) {
     throw new Error("loadPureRelationalInputs requires valid supabase client and clientId.");
   }
@@ -1343,16 +1519,22 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
     Array.isArray(dirtyDomains) &&
     dirtyDomains.length > 0 &&
     !dirtyDomains.includes("keyinfo") &&
-    !dirtyDomains.includes("full");
+    !dirtyDomains.includes("full") &&
+    Boolean(allowPipelineOverflow) &&
+    !useLegacyGpByPlRow49 &&
+    !useLegacyRetainerSlot1Only;
 
   if (wantsNarrow) {
-    const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
-      metricSeriesReady: false,
-      jobRecognitionsReady: false,
-      dagStatesReady: false,
-      stage5Ready: false,
-    }));
-    if (stage5Status.stage5Ready) {
+    const [stage5Status, dagStale] = await Promise.all([
+      checkStage5SchemaStatus({ supabase }).catch(() => ({
+        metricSeriesReady: false,
+        jobRecognitionsReady: false,
+        dagStatesReady: false,
+        stage5Ready: false,
+      })),
+      isDagStateStale_(clientId).catch(() => false),
+    ]);
+    if (stage5Status.stage5Ready && !dagStale) {
       const [clientRow, tenantKeyInfoRes, dagStateRow, nbToFindRows] = await Promise.all([
         supabase.from("clients").select("id, client_name, normalized_key, status, metadata").eq("id", clientId).maybeSingle().then((r) => r.data),
         loadTenantKeyInfo(clientId, { bypassCache: true, supabase }).catch(() => null),
@@ -1380,19 +1562,36 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
       const closure = expandDirtyDagClosure_(dirtyDomains, { nbToFindRow });
       const dv = unpackDomainVectorsFromStorage_(dagStateRow?.domain_vectors);
       const calBucket = computeClientCalendarBucket({ tenantKeyInfo, jobs: [] });
-      let fyStartIso = "";
+      let expectedCfg = null;
       try {
-        fyStartIso = computeFyCalendar(tenantKeyInfo?.fy_start_date, { fyCount: 3 })?.fyStartIso || "";
+        expectedCfg = computeCalcHorizonConfig_(
+          tenantKeyInfo,
+          {
+            rollingHorizon,
+            fyCount,
+            forwardYearsAfterCurrent,
+            asOfDate,
+            useStoredRollupDate,
+            allowRunRateContinuation,
+          },
+          []
+        );
       } catch {
-        fyStartIso = "";
+        expectedCfg = null;
       }
+      const fyStartIso = expectedCfg?.fyCalendar?.fyStartIso || "";
+      const clientBridgeMode = String(clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase();
       const canUseDagFastPath = Boolean(
         !closure.isFull &&
           dv &&
           dv.v === DAG_VECTORS_VERSION &&
+          expectedCfg &&
           fyStartIso &&
-          String(dv.fyStartIso || "") === fyStartIso &&
-          Number(dv.totalMonths) >= 36 &&
+          String(dv.fyStartIso || "") === String(fyStartIso) &&
+          Number(dv.totalMonths) === Number(expectedCfg.totalMonths) &&
+          Number(dv.windowOffsetMonths || 0) === Number(expectedCfg.windowOffsetMonths || 0) &&
+          Boolean(dv.allowRunRateContinuation) === Boolean(expectedCfg.allowRunRateContinuation) &&
+          clientBridgeMode === String(dv.sheetBridgeMode || "") &&
           Number(dagStateRow.horizon_fy_idx || 0) === Number(calBucket.horizonFyIdx || 0) &&
           (closure.runPipeline ||
             calBucket.pipelineDateBucket === "STATIC" ||
@@ -1668,43 +1867,20 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     outgoingPeriodTransactions = [],
   } = inputs || {};
 
-  const refDateIso =
-    options.asOfDate ??
-    (options.useStoredRollupDate && existingRollups[0]?.updated_at
-      ? String(existingRollups[0].updated_at).slice(0, 10)
-      : null);
-
-  const dual = computeDualFyCalendars(tenantKeyInfo, {
-    now: refDateIso ? new Date(`${String(refDateIso).slice(0, 10)}T12:00:00Z`) : new Date(),
-    ...(options.forwardYearsAfterCurrent != null ? { forwardYearsAfterCurrent: options.forwardYearsAfterCurrent } : {}),
-    ...(options.fyCount != null ? { minFyCount: options.fyCount } : {}),
-  });
-  const bridgeOffsetYears = dual.bridgeOffsetYears || 0;
-  const windowOffsetMonths = bridgeOffsetYears * 12;
-
-  let targetFyCount = 3;
-  if (options.rollingHorizon === true) {
-    targetFyCount = Math.max(dual.fyCount, bridgeOffsetYears + 3);
-  } else if (options.fyCount != null) {
-    targetFyCount = Math.max(3, Number(options.fyCount) || 3, bridgeOffsetYears + 3);
-  } else if ((Number(tenantKeyInfo?.fy_count) || 3) > 3 || bridgeOffsetYears > 0) {
-    targetFyCount = Math.max(3, Number(tenantKeyInfo?.fy_count) || 3, bridgeOffsetYears + 3);
-  }
-
-  const fyCalendar =
-    targetFyCount === dual.fyCount
-      ? dual.pulseFyCalendar
-      : computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: targetFyCount });
-  if (!fyCalendar || fyCalendar.months.length !== targetFyCount * 12) {
+  const {
+    refDateIso,
+    dual,
+    bridgeOffsetYears,
+    windowOffsetMonths,
+    fyCalendar,
+    bridgeFyCalendar,
+    totalMonths,
+    fyCount,
+    allowRunRateContinuation,
+  } = computeCalcHorizonConfig_(tenantKeyInfo, options, existingRollups);
+  if (!fyCalendar || fyCalendar.months.length !== fyCount * 12) {
     throw new Error(`Invalid FY calendar start date: ${tenantKeyInfo.fy_start_date}`);
   }
-  const bridgeFyCalendar = dual.bridgeFyCalendar;
-  const totalMonths = fyCalendar.months.length;
-  const fyCount = fyCalendar.fyCount;
-  const allowRunRateContinuation =
-    options.allowRunRateContinuation !== undefined
-      ? Boolean(options.allowRunRateContinuation)
-      : Boolean(options.rollingHorizon) || fyCount > 3;
 
   const statementInputs = options.statementInputs || inputs?._dagState?.statement_inputs || null;
   const requestedClosure = options.dirtyDomains
@@ -2010,18 +2186,27 @@ export function runPureRelationalCalculation(inputs, options = {}) {
               Object.entries(dv.outgoingsResult.rowValuesByItemIdObj || {}).filter(([k]) => !PROTOTYPE_KEYS.has(k))
             ),
     };
-    if (closure.runVat && Array.isArray(vatPeriodActuals) && fyCalendar?.monthByYm) {
+    if (closure.runVat && fyCalendar?.monthByYm) {
+      const rollupMeta = extractOutgoingsExtraMeta_(nbToFindRow, totalMonths, windowOffsetMonths, {
+        outgoingItems,
+        vatPeriodActuals,
+        outgoingPeriodTransactions,
+        fyCalendar,
+      });
+      const prevR304 = Array.isArray(dv.outgoingsResult.R304) ? dv.outgoingsResult.R304 : [];
+      const prevR305 = Array.isArray(dv.outgoingsResult.R305) ? dv.outgoingsResult.R305 : [];
       const nextR304 = blanksN(totalMonths);
       const nextR305 = blanksN(totalMonths);
-      for (const vr of vatPeriodActuals) {
-        const ym = String(vr?.period_ym || "").trim();
-        const mIdx = ym ? fyCalendar.monthByYm.get(ym)?.index : undefined;
-        if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= totalMonths) continue;
-        if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
-          nextR304[mIdx] = toNumOrZero(vr.cash_vat_actual);
+      for (let m = 0; m < totalMonths; m++) {
+        if (!isBlankMetricCell_(rollupMeta.actualVatCashByMonth[m])) {
+          nextR304[m] = rollupMeta.actualVatCashByMonth[m];
+        } else if (!Array.isArray(vatPeriodActuals) && !isBlankMetricCell_(prevR304[m])) {
+          nextR304[m] = prevR304[m];
         }
-        if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
-          nextR305[mIdx] = toNumOrZero(vr.accrual_vat_actual);
+        if (!isBlankMetricCell_(rollupMeta.actualVatAccrualByMonth[m])) {
+          nextR305[m] = rollupMeta.actualVatAccrualByMonth[m];
+        } else if (!Array.isArray(vatPeriodActuals) && !isBlankMetricCell_(prevR305[m])) {
+          nextR305[m] = prevR305[m];
         }
       }
       outgoingsResult.R304 = nextR304;
@@ -2712,7 +2897,7 @@ function buildStatementInputsForDag_({ prevStatementInputs = null, result }) {
   return { statementInputs: next, reconciledThroughYm };
 }
 
-export { CASH_ROW_LABELS, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, fetchPaginatedByClientId_, isBlankMetricCell_, markClientRelationalInputsClean_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_ };
+export { CASH_ROW_LABELS, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, consumePendingDirtyDomains_, fetchPaginatedByClientId_, isBlankMetricCell_, markClientRelationalInputsClean_, markDagStateStale_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_ };
 
 export {
   comparePureRelationalWithStored,

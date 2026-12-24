@@ -900,14 +900,31 @@ function isInvoiceIssued(inv, accInv) {
 }
 
 function getInvoicePaymentBreakdown(inv, accInv, invFee, defaultPayDate) {
+  // Evaluate slot-level split statuses BEFORE checking whole-invoice accInv paidRatio
+  const slotSt = String(inv?.status || "").trim().toLowerCase();
+  if (slotSt.includes("part-paid") && slotSt.includes("received")) {
+    return {
+      mode: "paid",
+      paidRatio: 1,
+      paidDate: toIsoYmdFromAny(accInv?.fully_paid_date || accInv?.paid_date, defaultPayDate),
+    };
+  }
+  if (slotSt.includes("part-paid") && slotSt.includes("balance")) {
+    return {
+      mode: "unpaid",
+      paidRatio: 0,
+      dueDate: toIsoYmdFromAny(accInv?.due_date, defaultPayDate),
+    };
+  }
+
   if (accInv) {
-    const st = String(accInv.status || "").trim().toUpperCase();
+    const accSt = String(accInv.status || "").trim().toUpperCase();
     const total = Math.max(0, toNum(accInv.total, 0));
     const amtDue = Math.max(0, toNum(accInv.amount_due, 0));
     const amtPaid = Math.max(0, toNum(accInv.amount_paid, total > 0 ? total - amtDue : 0));
-    const paidRatio = total > 0 ? Math.max(0, Math.min(1, amtPaid / total)) : st === "PAID" ? 1 : 0;
+    const paidRatio = total > 0 ? Math.max(0, Math.min(1, amtPaid / total)) : accSt === "PAID" ? 1 : 0;
 
-    if (st === "PAID" || (total > 0 && amtDue <= 0.01 && amtPaid > 0)) {
+    if (accSt === "PAID" || (total > 0 && amtDue <= 0.01 && amtPaid > 0)) {
       return {
         mode: "paid",
         paidRatio: 1,
@@ -929,15 +946,14 @@ function getInvoicePaymentBreakdown(inv, accInv, invFee, defaultPayDate) {
     };
   }
 
-  const st = String(inv?.status || "").trim().toLowerCase();
-  if (st === "paid" || st === "complete") {
+  if (slotSt === "paid" || slotSt === "complete") {
     return {
       mode: "paid",
       paidRatio: 1,
       paidDate: defaultPayDate,
     };
   }
-  if (st.includes("part")) {
+  if (slotSt.includes("part")) {
     return {
       mode: "part_paid",
       paidRatio: 0.5,

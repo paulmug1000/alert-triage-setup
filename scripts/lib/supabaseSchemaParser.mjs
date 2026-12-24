@@ -49,6 +49,23 @@ export const HIGH_VOLUME_TABLES = new Set([
   "pulse_job_commissions",
   "pulse_cash_adjustment_items",
   "pulse_alerts",
+  "pulse_pl_adjustments",
+  "pulse_cash_adjustments",
+  "pulse_discrepancies",
+  "pulse_contractor_entries",
+  "crm_deals_raw",
+  "pulse_budget_items",
+  "pulse_outgoing_items",
+  "accounting_pl_lines",
+  "bank_recon_learning_map",
+  "time_entries_raw",
+  "pulse_cash_bank_balances",
+  "pulse_automation_logs",
+  "pulse_execution_logs",
+  "activity_logs",
+  "pulse_notes",
+  "pulse_note_replies",
+  "pulse_cross_check_signoffs",
 ]);
 
 export const WIDE_JSONB_TABLES = new Set([

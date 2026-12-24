@@ -514,13 +514,13 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
   for (const ji of jobInvsRes?.data || []) {
     if (ji.id) empty.liveIds.job_invoice_id.add(ji.id);
     const r = normRef_(ji.invoice_ref);
-    if (r && !empty.jobInvByRef.has(r)) empty.jobInvByRef.set(r, ji.id);
+    if (r) setUnambiguous_(empty.jobInvByRef, r, ji.id);
   }
   for (const ji of jobInvsRes?.data || []) {
     const r = normRef_(ji.invoice_ref);
     const stripped = stripRefPrefix_(r);
-    if (stripped && stripped !== r && /\d/.test(stripped) && !empty.jobInvByRef.has(stripped)) {
-      empty.jobInvByRef.set(stripped, ji.id);
+    if (stripped && stripped !== r && /\d/.test(stripped)) {
+      setUnambiguous_(empty.jobInvByRef, stripped, ji.id);
     }
   }
   for (const je of jobExpsRes?.data || []) {

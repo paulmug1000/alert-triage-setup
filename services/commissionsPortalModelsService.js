@@ -220,13 +220,16 @@ export async function buildPortalScenarioCommissionsModel({
           .then((r) => r.data || []),
     preloadedOutgoingItems
       ? Promise.resolve(preloadedOutgoingItems)
-      : sb
-          .from("pulse_outgoing_items")
-          .select(
-            "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
-          )
-          .eq("client_id", clientId)
-          .then((r) => r.data || []),
+      : fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_outgoing_items")
+            .select(
+              "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
+            )
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).then((r) => r.data || []),
     series?.inputs?.vatPeriodActuals || relInputsBundle?.vatPeriodActuals
       ? Promise.resolve(series?.inputs?.vatPeriodActuals || relInputsBundle?.vatPeriodActuals)
       : sb
@@ -980,13 +983,16 @@ export async function buildPortalCommissionExpenseBreakdown({
         ).then((r) => r.data || []),
     preloadedOut
       ? Promise.resolve(preloadedOut)
-      : sb
-          .from("pulse_outgoing_items")
-          .select(
-            "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
-          )
-          .eq("client_id", clientId)
-          .then((r) => r.data || []),
+      : fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_outgoing_items")
+            .select(
+              "id, sheet_row_num, section, row_type, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, raw_scalars"
+            )
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).then((r) => r.data || []),
     preloadedEmp
       ? Promise.resolve(preloadedEmp)
       : sb

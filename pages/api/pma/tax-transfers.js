@@ -1,6 +1,7 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { recordClientTaxTransfer, deleteClientTaxTransfer } from "../../../services/taxTransfersService.js";
 import { fetchVatData } from "../../../services/vatService.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -94,6 +95,14 @@ export default async function handler(req, res) {
         notes: body.notes || "",
         userEmail: sessionUser.email || "",
       });
+      await invalidatePmaClientCache(verifiedClientSheetId || verifiedClientId, null, [
+        "vat",
+        "taxes",
+        "cash",
+        "views",
+        "dashboard",
+        "payload",
+      ]).catch(() => {});
       const freshData = verifiedClientSheetId
         ? await fetchVatData(verifiedClientName, verifiedClientSheetId, true, { minBypassAgeMs: 0 })
         : null;
@@ -112,6 +121,14 @@ export default async function handler(req, res) {
       transferId,
       userEmail: sessionUser.email || "",
     });
+    await invalidatePmaClientCache(verifiedClientSheetId || verifiedClientId, null, [
+      "vat",
+      "taxes",
+      "cash",
+      "views",
+      "dashboard",
+      "payload",
+    ]).catch(() => {});
     const freshData = verifiedClientSheetId
       ? await fetchVatData(verifiedClientName, verifiedClientSheetId, true, { minBypassAgeMs: 0 })
       : null;

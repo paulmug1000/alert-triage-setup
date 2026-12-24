@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "../supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "../supabaseClient.js";
 import { resolveBrokerTokenInProcess } from "../brokerTokenService.js";
 import { pullNativeCrmDeals } from "../nativeCrmPullService.js";
 import { computeAndPersistNativeMasterComparisons } from "../nativeMasterComparisonService.js";
@@ -207,10 +207,14 @@ export async function syncApptestDemoCrmSheet({
     // Align generated APPTEST pipeline jobs' project_code with pulled CRM deal external IDs so Master Comparison matches 1:1
     const supabase = getSupabaseAdmin();
     if (supabase && ctx?.clientId) {
-      const { data: pulledDeals, error: dealsErr } = await supabase
-        .from("crm_deals_raw")
-        .select("id, external_id, project_code, company_name, deal_name, raw_payload, raw_row")
-        .eq("client_id", ctx.clientId);
+      const { data: pulledDeals, error: dealsErr } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("crm_deals_raw")
+          .select("id, external_id, project_code, company_name, deal_name, raw_payload, raw_row")
+          .eq("client_id", ctx.clientId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (dealsErr) {
         throw new Error(`Failed reading pulled crm_deals_raw for project_code alignment: ${dealsErr.message}`);
       }

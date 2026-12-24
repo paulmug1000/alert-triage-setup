@@ -203,3 +203,41 @@ export function buildJobInvoiceLineIdsDbPatch(
   }
   return {};
 }
+
+/**
+ * Copies accounting_invoice_id and accounting_line_ids onto newly moved invoice
+ * slot rows after a cross-job move reconciles the destination job.
+ */
+export async function applyMovedInvoiceSlotMetadataDirect(supabase, clientId, jobId, movedSlotMeta = []) {
+  if (!supabase || !clientId || !jobId || !Array.isArray(movedSlotMeta) || movedSlotMeta.length === 0) return;
+  try {
+    const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase });
+    for (const meta of movedSlotMeta) {
+      const { data: placedRow } = await supabase
+        .from("pulse_job_invoices")
+        .select("id, field_notes, accounting_invoice_id")
+        .eq("client_id", clientId)
+        .eq("job_id", jobId)
+        .eq("row_offset", meta.rowOffset)
+        .eq("slot_index", meta.slotIndex)
+        .maybeSingle();
+      if (!placedRow?.id) continue;
+      const metaPatch = {};
+      if (meta.accountingInvoiceId && !placedRow.accounting_invoice_id) {
+        metaPatch.accounting_invoice_id = meta.accountingInvoiceId;
+      }
+      if (Array.isArray(meta.accountingLineIds) && meta.accountingLineIds.length > 0) {
+        Object.assign(
+          metaPatch,
+          buildJobInvoiceLineIdsDbPatch(
+            { accounting_line_ids: meta.accountingLineIds, field_notes: placedRow.field_notes },
+            { typedReady: allocStatus.lineAllocationsReady, existingFieldNotes: placedRow.field_notes }
+          )
+        );
+      }
+      if (Object.keys(metaPatch).length > 0) {
+        await supabase.from("pulse_job_invoices").update(metaPatch).eq("client_id", clientId).eq("id", placedRow.id);
+      }
+    }
+  } catch { /* non-blocking metadata copy */ }
+}

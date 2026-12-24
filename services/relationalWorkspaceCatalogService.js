@@ -1,6 +1,7 @@
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
+import { applyMovedInvoiceSlotMetadataDirect, extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
 import {
   isJobCostingStyle,
   toSheetDateFormat,
@@ -297,8 +298,10 @@ export async function assignInvoiceToJobDirect({
             if (liveResolved.createdNewRow && firstNewVRow === null) firstNewVRow = tVRow;
           } else {
             // Check if any slot across group is completely free or placeholder; otherwise spill to new virtual child row
+            const skipParentRow = group.allRowNums.length > 1 && isFixedScheduleRetainer(valuesGrid[1]);
             let foundFree = null;
             for (const rn of group.allRowNums) {
+              if (skipParentRow && rn === group.parentRowNum) continue;
               const rArr = valuesGrid[rn - 1] || [];
               for (let s = 1; s <= 3; s++) {
                 const bc = s === 1 ? 41 : s === 2 ? 48 : 55;
@@ -697,7 +700,7 @@ export async function assignExpenseToJobDirect({
             const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
             const stStr = String(rArr[bCol + 5] ?? "").trim().toLowerCase();
             const idStr = String(rArr[bCol + 6] ?? "").trim();
-            if (aNum > 0 && !isAutoExpensePlaceholderId_(idStr) && !isPlaceholderExpense(idStr, dStr, stStr)) {
+            if (aNum !== 0 && stStr !== "draft" && !isAutoExpensePlaceholderId_(idStr) && !isPlaceholderExpense(idStr, dStr, stStr)) {
               realBillsTotal += aNum;
             }
           }
@@ -2850,6 +2853,7 @@ export async function moveAccountingItemToJobDirect({
   itemType = "invoice",
   itemKey = "",
   sourceType = "auto",
+  sourceJob = null,
   targetJob,
   updateJobRevenue = false,
   newJobRevenue,
@@ -2957,9 +2961,17 @@ export async function moveAccountingItemToJobDirect({
     ogLookup = ogScan.ogLookup;
   }
 
-  // Case 1: Move from another Confirmed job
+  // Case 1: Move from another Confirmed job (honoring explicit sourceJob for multi-job canonical splits)
   if (otherJobPlacements.length > 0 && sourceType !== "outgoings") {
-    const partialSourceJobRow = otherJobPlacements[0].job;
+    const reqSrcJobUuid = sourceJob?.jobUuid && UUID_REGEX.test(String(sourceJob.jobUuid)) ? String(sourceJob.jobUuid) : "";
+    const reqSrcInvUuid = sourceJob?.invoiceUuid && UUID_REGEX.test(String(sourceJob.invoiceUuid)) ? String(sourceJob.invoiceUuid) : "";
+    const reqSrcRowNum = Number(sourceJob?.rowNum || sourceJob?.rowNumber || 0) || 0;
+    const matchedSourcePlacement =
+      (reqSrcInvUuid ? otherJobPlacements.find((p) => p.slotRow?.id === reqSrcInvUuid) : null) ||
+      (reqSrcJobUuid ? otherJobPlacements.find((p) => p.job?.id === reqSrcJobUuid) : null) ||
+      (reqSrcRowNum > 0 ? otherJobPlacements.find((p) => Number(p.job?.sheet_row_num) === reqSrcRowNum) : null) ||
+      otherJobPlacements[0];
+    const partialSourceJobRow = matchedSourcePlacement.job;
     const { data: primarySourceJobRow, error: srcJobLoadErr } = await supabase
       .from("pulse_jobs")
       .select("*")
@@ -3003,6 +3015,7 @@ export async function moveAccountingItemToJobDirect({
         targetMonthKey,
         isCreditNote,
         accountingInvoiceId: itemType === "invoice" ? (s.accounting_invoice_id || null) : null,
+        accountingLineIds: itemType === "invoice" ? extractJobInvoiceLineIds(s) : [],
         invoiceRef: itemType === "invoice" ? String(s.invoice_ref || "").trim() : "",
         allocatedInvoiceNumbers: [],
       };
@@ -3055,6 +3068,7 @@ export async function moveAccountingItemToJobDirect({
       repackSlots: true,
       skipCommit: true,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow }) => {
+        const movedSlotMeta = [];
         for (const entry of preparedPlacements) {
           const slotMatch = findAvailableSlotInGroup_(group, itemType, entry.targetMonthKey, {
             isCreditNote: entry.isCreditNote,
@@ -3064,6 +3078,14 @@ export async function moveAccountingItemToJobDirect({
           const vSlot = slotMatch ? slotMatch.slotNum : 1;
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);
           if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
+          if (itemType === "invoice" && (entry.accountingInvoiceId || (Array.isArray(entry.accountingLineIds) && entry.accountingLineIds.length > 0))) {
+            movedSlotMeta.push({
+              rowOffset: Math.max(0, vRow - 2),
+              slotIndex: Math.max(0, vSlot - 1),
+              accountingInvoiceId: entry.accountingInvoiceId || null,
+              accountingLineIds: Array.isArray(entry.accountingLineIds) ? entry.accountingLineIds : [],
+            });
+          }
         }
         if (itemType === "invoice") { const rechSync = syncPostMoveInvoiceRechargedInGroup_(group); if (rechSync.write) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [rechSync.write], "Confirmed"); }
         const formulaRowCase1 = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
@@ -3072,6 +3094,7 @@ export async function moveAccountingItemToJobDirect({
         return {
           updatedRevenue,
           updatedDirectCosts,
+          movedSlotMeta,
           effectiveBudgetOrRevenue: {
             [itemType === "invoice" ? "invoice" : "expense"]: itemType === "invoice" ? updatedRevenue : updatedDirectCosts,
           },
@@ -3081,6 +3104,10 @@ export async function moveAccountingItemToJobDirect({
     });
 
     if (!tgtReconcRes?.handled) return { handled: false };
+
+    if (itemType === "invoice" && Array.isArray(tgtReconcRes.mutRes?.movedSlotMeta) && tgtReconcRes.mutRes.movedSlotMeta.length > 0) {
+      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, tgtReconcRes.job.id, tgtReconcRes.mutRes.movedSlotMeta);
+    }
 
     const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
@@ -3879,8 +3906,8 @@ export async function deleteVariableRetainerSeriesDirect({
   }
 
   const [{ data: seriesInvs, error: invErr }, { data: seriesExps, error: expErr }] = await Promise.all([
-    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", seriesJobIds),
-    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", seriesJobIds),
+    fetchAllPagedRows((f, t) => supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", seriesJobIds).order("id", { ascending: true }).range(f, t)),
+    fetchAllPagedRows((f, t) => supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", seriesJobIds).order("id", { ascending: true }).range(f, t)),
   ]);
   if (invErr) throw new Error(`Failed checking variable retainer invoices: ${invErr.message}`);
   if (expErr) throw new Error(`Failed checking variable retainer expenses: ${expErr.message}`);
@@ -4513,10 +4540,7 @@ export async function saveTableDataDirect({
   }
 
   if (outWrites.length > 0) {
-    const { data: existingOut } = await supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId);
+    const { data: existingOut } = await fetchAllPagedRows((f, t) => supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).order("id", { ascending: true }).range(f, t));
     const outByRow = new Map((existingOut || []).map((o) => [Number(o.sheet_row_num), o]));
     const modifiedRows = new Set();
     const newRowsSet = new Set();

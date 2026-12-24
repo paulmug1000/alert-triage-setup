@@ -788,7 +788,7 @@ export default function PortalDirectCostDetailModal({
               }
               return exp;
             })
-          : rawExistingExps;
+          : [...rawExistingExps];
         if (!replacedPlaceholder) {
           targetExps.push(newSlot);
         }
@@ -872,7 +872,11 @@ export default function PortalDirectCostDetailModal({
     { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
   ) => {
     const targetJobObj = candidate.job;
-    const costNet = Number(item?.netAmount) || 0;
+    const srcSlotsTotal =
+      pickerMode === "move" && pickerSourceJob && Array.isArray(pickerSourceJob.slots) && pickerSourceJob.slots.length > 0
+        ? ROUND2(pickerSourceJob.slots.reduce((s, sl) => s + (parseMoney(sl?.amount, thousandsSeparator) || 0), 0))
+        : null;
+    const costNet = srcSlotsTotal !== null && srcSlotsTotal > 0 ? srcSlotsTotal : (Number(item?.netAmount) || 0);
     if (costNet > 0) {
       const retainerDcEval = evaluateRetainerDirectCostPlacementPrompt({
         job: targetJobObj,

@@ -45,7 +45,7 @@ import {
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "../nativeMasterComparisonService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
-import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 import { parseOutgoingPeriodTransactionsJson, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
@@ -987,7 +987,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const existingYeTreatments = Array.isArray(yeTreatmentsOverride)
     ? yeTreatmentsOverride
     : (ctx?.clientId && !repoOverride
-        ? await loadClientYeJournalTreatments(ctx, { connectorConfig: connState?.config || null }).catch(() => [])
+        ? await loadClientYeJournalTreatments(ctx, { connectorConfig: connState?.config || null })
         : []);
   const reconciledYe = await reconcileBoundaryJournalsDuringOutgoingsSync({
     ctx,
@@ -1413,6 +1413,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
           dryRun: false,
         });
         if ((commRes.dirtyDomains?.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0)) {
+          await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
           await recalculateClientPureRelational({
             clientId: ctx.clientId,
             clientName: ctx.clientName || "",

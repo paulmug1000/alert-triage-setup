@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { computeFyCalendar, loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { checkPipelineSnapshotsSchemaStatus } from "./pipelineSnapshotsSchemaStatus.js";
 import { memoryCache } from "./cacheService.js";
@@ -653,6 +653,18 @@ export async function captureClientWeeklyPipelineSnapshot({
     throw new Error(`Missing snapshot id after upsert for ${clientName || clientId}.`);
   }
 
+  const { data: prevSnapItems, error: prevSnapErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_pipeline_snapshot_items")
+      .select("*")
+      .eq("snapshot_id", snapshotId)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (prevSnapErr) {
+    throw new Error(`Failed snapshotting prior snapshot items for ${clientName || clientId}: ${prevSnapErr.message}`);
+  }
+
   const { error: delErr } = await supabase
     .from("pulse_pipeline_snapshot_items")
     .delete()
@@ -691,14 +703,24 @@ export async function captureClientWeeklyPipelineSnapshot({
     }));
 
     const CHUNK = 200;
-    for (let i = 0; i < itemRows.length; i += CHUNK) {
-      const slice = itemRows.slice(i, i + CHUNK);
-      const { error: insErr } = await supabase
-        .from("pulse_pipeline_snapshot_items")
-        .insert(slice);
-      if (insErr) {
-        throw new Error(`Failed inserting pipeline snapshot items for ${clientName || clientId}: ${insErr.message}`);
+    try {
+      for (let i = 0; i < itemRows.length; i += CHUNK) {
+        const slice = itemRows.slice(i, i + CHUNK);
+        const { error: insErr } = await supabase
+          .from("pulse_pipeline_snapshot_items")
+          .insert(slice);
+        if (insErr) {
+          throw new Error(`Failed inserting pipeline snapshot items for ${clientName || clientId}: ${insErr.message}`);
+        }
       }
+    } catch (snapInsErr) {
+      if (Array.isArray(prevSnapItems) && prevSnapItems.length > 0) {
+        await supabase.from("pulse_pipeline_snapshot_items").delete().eq("snapshot_id", snapshotId);
+        for (let i = 0; i < prevSnapItems.length; i += CHUNK) {
+          await supabase.from("pulse_pipeline_snapshot_items").insert(prevSnapItems.slice(i, i + CHUNK));
+        }
+      }
+      throw snapInsErr;
     }
   }
 

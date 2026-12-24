@@ -106,7 +106,14 @@ async function main() {
   for (const c of targets) {
     const [{ data: emps }, { data: outs }, { data: nbMeta }] = await Promise.all([
       supabase.from("pulse_employees").select("*").eq("client_id", c.id),
-      supabase.from("pulse_outgoing_items").select("id, name, sheet_row_num, section, delivery_pct, monthly_ym_amounts, raw_scalars").eq("client_id", c.id),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .select("id, name, sheet_row_num, section, delivery_pct, monthly_ym_amounts, raw_scalars")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       supabase.from("pulse_nb_to_find").select("salaries_rollups").eq("client_id", c.id).maybeSingle(),
     ]);
     const tki = await loadTenantKeyInfo(c.id, { supabase }).catch(() => ({}));

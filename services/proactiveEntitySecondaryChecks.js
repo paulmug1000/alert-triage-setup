@@ -79,6 +79,8 @@ export async function checkDeletedInvoicesFromEntities_(
       for (const inv of job.allInvoices) {
         if (!inv.invoiceRef || invIndex.has(inv.invoiceRef)) continue;
         invIndex.set(inv.invoiceRef, {
+          jobUuid: job.id || null,
+          jobInvoiceId: inv.id || null,
           rowNum: inv.effectiveRowNum || job.baseRow || "",
           foundClientName: job.customerName,
           jobName: job.jobName,
@@ -120,6 +122,8 @@ export async function checkDeletedInvoicesFromEntities_(
       alerts.push({
         alertType: "deleted_invoice",
         alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
+        ...(found.jobUuid ? { jobUuid: found.jobUuid } : {}),
+        ...(found.jobInvoiceId ? { jobInvoiceId: found.jobInvoiceId } : {}),
         heading: isCreditNote
           ? "Credit note reference no longer found in accounting system"
           : "Invoice reference no longer found in accounting system",
@@ -1179,7 +1183,7 @@ export function checkPartPaidBalancesFromEntities_(clientName, clientSheetId, ma
         alerts.push({
           alertType: "part_paid_balance",
           alertKey: `part_paid_balance|${clientName}|invoice|${confRowNum}|${inv.slotNum}|${refVal || "noref"}`,
-          legacyAlertKey: `part_paid_balance|${clientName}|${refVal || confRowNum}`,
+          legacyAlertKey: `part_paid_balance|${clientName}|${job.id || confRowNum}|${refVal || confRowNum}`,
           heading: "Part-paid invoice balance",
           detail: `${endClient} | ${job.jobName}: invoice ${displayRef}${totalAmountStr ? ` (total £${totalAmountStr})` : ""} has an unpaid balance of £${balanceAmt.toFixed(2)}. Projected payment date: ${projectedDateStr}.`,
           itemType: "invoice",

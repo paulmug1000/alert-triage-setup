@@ -1,5 +1,5 @@
 import { getSharedMailTransporter } from "./mailTransport.js";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   getAllUsers,
   isUserAuthorizedForClient,
@@ -655,6 +655,7 @@ export async function listClientNotes({
     const cleanKey = String(parentEntityKey || "").trim();
     const cleanEntityKey = String(entityKey || "").trim();
     const runParallel = (selectCols) => {
+      // bounded-select-ok: explicit .limit(150) per FK filter
       const queries = [];
       for (const [col, val] of fkFilters) {
         let q = applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq(col, val).limit(150);
@@ -666,9 +667,11 @@ export async function listClientNotes({
         queries.push(q);
       }
       if (includeChildren && cleanKey) {
+        // bounded-select-ok: explicit .limit(100) / .limit(150)
         queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("entity_key", cleanKey).limit(100));
         queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("parent_entity_key", cleanKey).limit(150));
       } else {
+        // bounded-select-ok: explicit .limit(100) / .limit(150)
         if (cleanEntityKey) {
           queries.push(applyBaseFilters(sb.from("pulse_notes").select(selectCols)).eq("entity_key", cleanEntityKey).limit(100));
         }
@@ -710,6 +713,7 @@ export async function listClientNotes({
   }
 
   const buildStandardQuery = (selectCols) => {
+    // bounded-select-ok: explicit .limit(min(limit, 300))
     let q = applyBaseFilters(sb.from("pulse_notes").select(selectCols)).limit(
       Math.min(Math.max(Number(limit) || 100, 1), 300)
     );
@@ -1625,12 +1629,16 @@ export async function relinkNotesForJobChange({
         .eq("entity_key", oldJobKey)
         .is("deleted_at", null);
 
-      const { data: oldChildren } = await sb
-        .from("pulse_notes")
-        .select("id, entity_type, entity_key, context_meta")
-        .ilike("client_name", escapeIlikeExact(clientName))
-        .eq("parent_entity_key", oldJobKey)
-        .is("deleted_at", null);
+      const { data: oldChildren } = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_notes")
+          .select("id, entity_type, entity_key, context_meta")
+          .ilike("client_name", escapeIlikeExact(clientName))
+          .eq("parent_entity_key", oldJobKey)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
 
       for (const ch of oldChildren || []) {
         let nextKey = ch.entity_key;
@@ -1660,13 +1668,17 @@ export async function relinkNotesForJobChange({
     }
 
     // 2. Re-sync slot & fingerprint metadata for child invoice / expense notes under activeJobKey
-    const { data: children } = await sb
-      .from("pulse_notes")
-      .select("id, entity_type, entity_key, context_meta")
-      .ilike("client_name", escapeIlikeExact(clientName))
-      .eq("parent_entity_key", activeJobKey)
-      .in("entity_type", ["invoice", "job_expense"])
-      .is("deleted_at", null);
+    const { data: children } = await fetchAllPagedRows((from, to) =>
+      sb
+        .from("pulse_notes")
+        .select("id, entity_type, entity_key, context_meta")
+        .ilike("client_name", escapeIlikeExact(clientName))
+        .eq("parent_entity_key", activeJobKey)
+        .in("entity_type", ["invoice", "job_expense"])
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
 
     if (!Array.isArray(children) || children.length === 0) return;
 

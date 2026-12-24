@@ -109,8 +109,12 @@ export async function renameRetainerJobDirect({
     const sibIds = siblingJobs.map((s) => s.id).filter(Boolean);
     const [sibInvsRes, sibExpsRes] = sibIds.length > 0
       ? await Promise.all([
-          supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", sibIds),
-          supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", sibIds),
+          fetchAllPagedRows((from, to) =>
+            supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", sibIds).order("id", { ascending: true }).range(from, to)
+          ),
+          fetchAllPagedRows((from, to) =>
+            supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", sibIds).order("id", { ascending: true }).range(from, to)
+          ),
         ])
       : [{ data: [] }, { data: [] }];
     const sibInvsByJob = new Map();

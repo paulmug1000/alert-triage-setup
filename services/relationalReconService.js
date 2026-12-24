@@ -2786,6 +2786,7 @@ async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {
 async function recomputeCashIfReconReferenced_(supabase, ctx, cleanTabs = null) {
   if (!supabase || !ctx?.clientId) return;
   try {
+    // bounded-select-ok: existence probe ending in .limit(1)
     let q = supabase
       .from("pulse_cash_adjustments")
       .select("id, formula, semantic_formula")

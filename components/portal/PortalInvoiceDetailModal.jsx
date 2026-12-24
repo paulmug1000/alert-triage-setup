@@ -790,7 +790,7 @@ export default function PortalInvoiceDetailModal({
               }
               return inv;
             })
-          : rawExistingInvoices;
+          : [...rawExistingInvoices];
         if (!replacedPlaceholder) {
           targetInvoices.push(newSlot);
         }
@@ -925,7 +925,11 @@ export default function PortalInvoiceDetailModal({
     { replacePlaceholderSlot = null, keepManualPlaceholders = false } = {}
   ) => {
     const targetJobObj = candidate.job;
-    const invNet = Number(invoice?.netAmount) || 0;
+    const srcSlotsTotal =
+      pickerMode === "move" && pickerSourceJob && Array.isArray(pickerSourceJob.slots) && pickerSourceJob.slots.length > 0
+        ? ROUND2(pickerSourceJob.slots.reduce((s, sl) => s + (parseMoney(sl?.amount, thousandsSeparator) || 0), 0))
+        : null;
+    const invNet = srcSlotsTotal !== null && srcSlotsTotal > 0 ? srcSlotsTotal : (Number(invoice?.netAmount) || 0);
     const replacedDeduction = computeReplacedBlankForecastDeduction(replacePlaceholderSlot);
     const effectiveInvoicedSoFar = Math.max(0, ROUND2(candidate.invoicedSoFar - replacedDeduction));
     if (invNet > 0.005) {

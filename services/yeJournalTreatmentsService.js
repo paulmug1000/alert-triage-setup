@@ -35,7 +35,7 @@ import { fetchTargetedBoundaryManualJournals } from "./nativeAccountingPullServi
 import { invalidateClientActivityCache } from "./activityService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
-import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import {
   buildDepreciationFyList,
@@ -397,7 +397,7 @@ export async function upsertClientYeJournalTreatments(
   }
 
   // Fallback pre-0059: merge into connector_state.ye_journal_treatments
-  const cfg = (await loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({}))) || {};
+  const cfg = (await loadTenantConnectorConfig(ctx, { supabase: sb })) || {};
   const existing = Array.isArray(cfg.ye_journal_treatments) ? cfg.ye_journal_treatments : [];
   const merged = new Map();
   for (const ex of existing) {
@@ -1225,6 +1225,7 @@ export async function getClientYeJournalsOverview(
       try {
         const { syncExpenseTransactionBreakdownDirect } = await import("./nativeOutgoingsSyncService.js");
         await syncExpenseTransactionBreakdownDirect(ctx, { skipBankAutoRecon: true, suppressOutgoingsUpdateAutoLog: true }).catch(() => {});
+        await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
         await recalculateClientPureRelational({
           clientId: ctx.clientId,
           clientName: ctx.clientName || "",
@@ -1602,6 +1603,7 @@ export async function saveAndApplyClientDepreciationTreatment(
     }).catch((e) => {
       console.warn(`[yeJournalTreatments] Post-depreciation breakdown sync warning (${ctx.clientName}):`, e?.message || e);
     });
+    await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
     await recalculateClientPureRelational({
       clientId: ctx.clientId,
       clientName: ctx.clientName || "",
@@ -1874,6 +1876,7 @@ export async function applyYeJournalDecisionsAndResyncClient(
     suppressOutgoingsUpdateAutoLog: true,
   });
 
+  await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
   await recalculateClientPureRelational({
     clientId: ctx.clientId,
     clientName: ctx.clientName || "",

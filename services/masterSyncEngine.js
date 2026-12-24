@@ -9,7 +9,7 @@
  * zero dependency on compiledMasterGas.js or gasEnvironment.js.
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import {
@@ -228,11 +228,15 @@ export async function ensureFreshMasterComparisons(
             getFreshnessTablesForDomains(["inv", "dir", "crm", "pl", "time"])
           );
         const [discMetaRes, tkiRes, reconPeriodMaxRes, relMaxRes] = await Promise.all([
-          supabase
-            .from("pulse_discrepancies")
-            .select("domain, computed_at")
-            .eq("client_id", ctx.clientId)
-            .eq("side", "meta"),
+          fetchAllPagedRows((from, to) =>
+            supabase
+              .from("pulse_discrepancies")
+              .select("domain, computed_at")
+              .eq("client_id", ctx.clientId)
+              .eq("side", "meta")
+              .order("id", { ascending: true })
+              .range(from, to)
+          ),
           supabase
             .from("tenant_key_info")
             .select("updated_at")

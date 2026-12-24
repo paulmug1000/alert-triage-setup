@@ -26,7 +26,7 @@
  */
 
 import crypto from "node:crypto";
-import { getSupabaseAdmin } from "../supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "../supabaseClient.js";
 import {
   computeDualFyCalendars,
   computeFyCalendar,
@@ -1894,6 +1894,16 @@ export async function loadPureAutomatorRepo(
           }
 
           if (changedTxYms.length > 0) {
+            const { data: prevTxRows, error: prevTxErr } = await fetchAllPagedRows((from, to) =>
+              supabase
+                .from("pulse_outgoing_period_transactions")
+                .select("*")
+                .eq("client_id", clientId)
+                .in("period_ym", changedTxYms)
+                .order("id", { ascending: true })
+                .range(from, to)
+            );
+            if (prevTxErr) throw new Error(`pulse_outgoing_period_transactions snapshot failed: ${prevTxErr.message}`);
             const { error: delTxErr } = await supabase
               .from("pulse_outgoing_period_transactions")
               .delete()
@@ -1921,11 +1931,21 @@ export async function loadPureAutomatorRepo(
                 });
               });
             }
-            for (let i = 0; i < txInserts.length; i += COMMIT_CHUNK_SIZE) {
-              const { error } = await supabase
-                .from("pulse_outgoing_period_transactions")
-                .insert(txInserts.slice(i, i + COMMIT_CHUNK_SIZE));
-              if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
+            try {
+              for (let i = 0; i < txInserts.length; i += COMMIT_CHUNK_SIZE) {
+                const { error } = await supabase
+                  .from("pulse_outgoing_period_transactions")
+                  .insert(txInserts.slice(i, i + COMMIT_CHUNK_SIZE));
+                if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
+              }
+            } catch (txReplaceErr) {
+              if (Array.isArray(prevTxRows) && prevTxRows.length > 0) {
+                await supabase.from("pulse_outgoing_period_transactions").delete().eq("client_id", clientId).in("period_ym", changedTxYms);
+                for (let i = 0; i < prevTxRows.length; i += COMMIT_CHUNK_SIZE) {
+                  await supabase.from("pulse_outgoing_period_transactions").insert(prevTxRows.slice(i, i + COMMIT_CHUNK_SIZE));
+                }
+              }
+              throw txReplaceErr;
             }
           }
         }

@@ -167,7 +167,7 @@ export async function verifyClientCashflowInvariants({
     loadedInputs,
     loadedResult
   );
-  const cashRowsMap = loadedResult?.cash?.rows || {};
+  const cashRowsMap = loadedResult?.cashResult?.rows || loadedResult?.cash?.rows || {};
   const months = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
   const totalMonths = Math.max(
     Array.isArray(cashRowsMap.R4) ? cashRowsMap.R4.length : 0,
@@ -350,11 +350,20 @@ export async function verifyClientCashflowInvariants({
         replaceAdjRow(compiled.meta.secondaryAdjRow, periodYm, compiled.secondary);
       }
 
-      const recompiledResult = runPureRelationalCalculation({
-        ...loadedInputs,
-        cashAdjustments: recompiledAdjs,
-      });
-      const recompiledRows = recompiledResult?.cash?.rows || {};
+      const recompiledResult = runPureRelationalCalculation(
+        {
+          ...loadedInputs,
+          cashAdjustments: recompiledAdjs,
+        },
+        {
+          useStoredRollupDate: true,
+          fyCount: fyCalendar?.fyCount || Math.max(3, Math.ceil(totalMonths / 12)),
+          allowRunRateContinuation: Boolean(
+            fyCalendar?.fyCount > 3 || Number(loadedInputs?.tenantKeyInfo?.fy_count) > 3
+          ),
+        }
+      );
+      const recompiledRows = recompiledResult?.cashResult?.rows || recompiledResult?.cash?.rows || {};
       let compilerDiffCount = 0;
       let firstDiffDesc = "";
       for (let r = 4; r <= 76; r++) {

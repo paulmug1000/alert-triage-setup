@@ -179,10 +179,14 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     checkCommissionsSchemaStatus(supabase),
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
     supabase.from("pulse_employees").select("id, employee_name, role_title, delivery_pct, raw_scalars").eq("client_id", clientId),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("id, name, section, row_type, category_name, vat_applicable, delivery_pct, sheet_row_num")
-      .eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, name, section, row_type, category_name, vat_applicable, delivery_pct, sheet_row_num")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     loadTenantConnectorConfig({ clientId, clientName }, { supabase }).catch(() => null),
   ]);
 
@@ -837,7 +841,9 @@ async function createInlineCommissionContractor_({
 
   const [{ schemaReady: catSchemaReady }, { data: contractorsRaw, error: fetchErr }] = await Promise.all([
     checkContractorCategoriesSchemaStatus(supabase),
-    supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)
+    ),
   ]);
   if (fetchErr) throw new Error(`Failed loading contractors: ${fetchErr.message}`);
 
@@ -2158,7 +2164,9 @@ export async function reconcileClientInvoiceCommissionTriggers({
         .order("instalment_index", { ascending: true })
     ),
     supabase.from("pulse_employees").select("id, employee_name").eq("client_id", clientId),
-    supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)
+    ),
   ]);
 
   if (jobsRes.error) throw new Error(`Failed loading jobs for invoice commission triggers: ${jobsRes.error.message}`);

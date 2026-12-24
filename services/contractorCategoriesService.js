@@ -14,7 +14,7 @@ if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/contractorCategoriesService.js must never run in browser code.");
 }
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
@@ -921,12 +921,16 @@ async function resolveCategoryContext_({ clientId = "", clientSheetId = "", clie
 }
 
 async function fetchContractorItemsForClient_(supabase, clientId) {
-  const { data, error } = await supabase
-    .from("pulse_outgoing_items")
-    .select("*")
-    .eq("client_id", clientId)
-    .eq("section", "contractor")
-    .order("sort_order", { ascending: true });
+  const { data, error } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", clientId)
+      .eq("section", "contractor")
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   if (error) throw new Error(`Failed loading contractor rows: ${error.message}`);
   return data || [];
 }

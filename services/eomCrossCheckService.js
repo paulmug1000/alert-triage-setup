@@ -886,12 +886,13 @@ export async function evaluateEomSingleMonthCrossCheck(
         .eq("client_id", ctx.clientId)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
-    safeQuery_(
+    fetchAllPagedRows((from, to) =>
       sb
         .from("pulse_outgoing_items")
         .select("id, sheet_row_num, section, name, delivery_pct, is_system_row, monthly_amounts, monthly_ym_amounts")
         .eq("client_id", ctx.clientId)
-        .limit(2000)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     safeQuery_(
       sb

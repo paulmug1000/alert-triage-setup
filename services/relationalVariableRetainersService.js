@@ -1,6 +1,6 @@
 // Split module from services/relationalRetainersService.js — verbatim extraction (no logic changes).
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
@@ -192,20 +192,28 @@ async function loadVariableRetainerSeriesDirect_(
 
   const jobIds = seriesJobs.map((j) => j.id);
   const [invRes, expRes] = await Promise.all([
-    supabase
-      .from("pulse_job_invoices")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .in("job_id", jobIds)
-      .order("row_offset", { ascending: true })
-      .order("slot_index", { ascending: true }),
-    supabase
-      .from("pulse_job_expenses")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .in("job_id", jobIds)
-      .order("row_offset", { ascending: true })
-      .order("slot_index", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_invoices")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .in("job_id", jobIds)
+        .order("row_offset", { ascending: true })
+        .order("slot_index", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_expenses")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .in("job_id", jobIds)
+        .order("row_offset", { ascending: true })
+        .order("slot_index", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
   if (invRes.error) throw new Error(`Failed loading variable retainer invoices: ${invRes.error.message}`);
   if (expRes.error) throw new Error(`Failed loading variable retainer expenses: ${expRes.error.message}`);

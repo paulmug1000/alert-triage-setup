@@ -735,9 +735,15 @@ async function syncPureRetainerJobSemanticFormulasDirect_(
   const tki = tenantKeyInfo || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
   const [jobsRes, invRes, expRes, perRes] = await Promise.all([
     supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).in("id", cleanIds),
-    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
-    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
-    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds).order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds).order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds).order("id", { ascending: true }).range(from, to)
+    ),
   ]);
   if (jobsRes.error) throw new Error(`Failed loading retainer jobs for semantic sync: ${jobsRes.error.message}`);
 

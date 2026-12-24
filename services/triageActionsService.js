@@ -3008,9 +3008,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
                   for (const base of [41, 48, 55]) {
                     const amt = parseFloat(String(rArr[base] || "0").replace(/[£$€,\s]/g, "")) || 0;
                     const ref = String(rArr[base + 1] || "").trim();
+                    const st = String(rArr[base + 4] || "").trim();
                     const rech = parseFloat(String(rArr[base + 5] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                    if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref)) {
-                      realFee += Math.max(0, amt - rech);
+                    if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st) && st.toLowerCase() !== "draft") {
+                      realFee += amt < 0 ? amt - rech : Math.max(0, amt - rech);
                       hasReal = true;
                     }
                   }

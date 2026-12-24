@@ -935,7 +935,8 @@ async function run() {
     .from("pulse_outgoing_items")
     .select("id, sheet_row_num, name, monthly_ym_amounts, fy_totals")
     .eq("client_id", BTB_CLIENT_ID)
-    .ilike("name", "%Commission phasing%");
+    .ilike("name", "%Commission phasing%")
+    .limit(100);
   console.log(`\n[7] Beyond the Blueprint Commission phasing rows:`, JSON.stringify(phRowsAfter, null, 2));
 
   console.log(`\nALL CLIENTS SWITCHED TO JOB-DURATION & BTB BACKFILL COMPLETE!\n`);

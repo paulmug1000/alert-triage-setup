@@ -2499,6 +2499,7 @@ export async function moveAccountingItemToJob({
   itemType = "invoice",
   itemKey = "",
   sourceType = "auto",
+  sourceJob = null,
   targetJob,
   updateJobRevenue = false,
   newJobRevenue,
@@ -2555,6 +2556,7 @@ export async function moveAccountingItemToJob({
     itemType,
     itemKey: cleanKey,
     sourceType,
+    sourceJob,
     targetJob,
     updateJobRevenue,
     newJobRevenue,
@@ -2731,9 +2733,20 @@ export async function moveAccountingItemToJob({
     outgoingsMatches = ogScan.outgoingsByAppId.get(cleanKey) || [];
   }
 
-  // Case 1: Move from another Confirmed job (moving ALL sibling tranches together)
+  // Case 1: Move from another Confirmed job (moving ONLY the matching source job's sibling tranches when sourceJob is supplied)
   if (otherJobPlacements.length > 0 && sourceType !== "outgoings") {
-    const primarySourceJob = otherJobPlacements[0].job;
+    const srcJobUuid = sourceJob?.jobUuid ? String(sourceJob.jobUuid).trim() : "";
+    const srcRowNum = Number(sourceJob?.rowNum || sourceJob?.rowNumber || 0) || 0;
+    const matchedSrcPlacement =
+      (srcRowNum > 0
+        ? otherJobPlacements.find((p) => p.job.parentRowNum === srcRowNum || p.rowNum === srcRowNum)
+        : null) ||
+      (srcJobUuid ? otherJobPlacements.find((p) => p.job.jobUuid === srcJobUuid) : null) ||
+      otherJobPlacements[0];
+    const primarySourceJob = matchedSrcPlacement.job;
+    const scopedSourcePlacements = otherJobPlacements.filter(
+      (p) => p.job.parentRowNum === primarySourceJob.parentRowNum
+    );
     const sourceGroup = await resolveFullJobRowGroup_(
       sheets,
       cleanClientSheetId,
@@ -2751,7 +2764,7 @@ export async function moveAccountingItemToJob({
     const movedTranches = [];
 
     // Prepare placement payloads from initial allRows BEFORE any child row insertion can shift indices
-    const preparedPlacements = otherJobPlacements.map((origP) => {
+    const preparedPlacements = scopedSourcePlacements.map((origP) => {
       const p = { ...origP };
       const rIdx0 = p.rowNum - 1;
       const baseCol = (itemType === "invoice" ? INV_SLOT_COLS : EXP_SLOT_COLS)[p.slotNum].base;

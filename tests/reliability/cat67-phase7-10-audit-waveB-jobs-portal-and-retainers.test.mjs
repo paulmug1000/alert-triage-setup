@@ -240,6 +240,6 @@ describe("Cat67 — Phase 7–10 Forensic Audit Wave B (Jobs, Portal, Catalog & 
     const layoutSvcSrc = readRel("services/phase8BridgeLayoutService.js");
     assert.match(layoutSvcSrc, /seenLinkedPeriodIds/);
     assert.match(layoutSvcSrc, /forceForOffBridge/);
-    assert.match(layoutSvcSrc, /insertCount <= 500/);
+    assert.match(layoutSvcSrc, /insertCount <= (?:500|MAX_BRIDGE_STRUCT_INSERT_ROWS)/);
   });
 });

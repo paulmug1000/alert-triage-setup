@@ -1898,7 +1898,11 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
       }
 
       const startDate = parseConfirmedDate_(startVal);
-      if (startDate && startDate > today) { r++; continue; }
+      if (startDate && startDate > today) {
+        const skipRows = collectJobRows_(data, r);
+        r += Math.max(1, skipRows.length);
+        continue;
+      }
 
       const revenueAmt = parseFloat(String(revenue).replace(/[£$€,\s]/g, "")) || 0;
       const jobClient = String(row[0] || "").trim();
@@ -1941,7 +1945,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
             const childExp = sumExpSlotAmounts_(cr.row);
             if (childExp === 0) continue;
             const mult = detectPeriodMultiplier_(cr.row, revenueAmt);
-            const childSheetRow = cr.sheetRow + startRow - 1;
+            const childSheetRow = cr.sheetRow;
             const ovAmt = sharedData?.periodDirectCostOverridesByRow?.[childSheetRow];
             const expectedForRow =
               typeof ovAmt === "number" && Number.isFinite(ovAmt) && ovAmt >= 0

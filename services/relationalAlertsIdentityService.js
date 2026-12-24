@@ -295,6 +295,8 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
     employee_id: asUuidOrNull_(em.employeeId || meta.employeeId || meta.employeeUuid || src.employeeId || src.employeeUuid),
     accounting_invoice_id: asUuidOrNull_(
       em.accountingInvoiceId ||
+      meta.accountingInvoiceId ||
+      src.accountingInvoiceId ||
       (em.entityType === "accounting_invoice" || em.domain === "inv" ? em.accountingId : null)
     ),
     accounting_direct_cost_id: asUuidOrNull_(
@@ -313,7 +315,9 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   const invNo = normRef_(
     src.summary?.invoiceNo ||
     src.invoiceNo ||
+    src.creditNoteNumber ||
     meta.invoiceNo ||
+    meta.creditNoteNumber ||
     (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "")
   );
   if (!fks.accounting_invoice_id && invNo && entityLookups.accInvByNumber instanceof Map) {

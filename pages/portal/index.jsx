@@ -526,20 +526,23 @@ export default function PortalPage({
 
   // Bounded LRU per-client snapshot cache so switching companies returns cached views in 0ms
   const portalClientSnapshotsRef = useRef(new Map());
-  const snapshotRolePrefix = `${activeViewAsClientUser ? "asClient" : "self"}::${portalUser?.role || ""}`;
+  const snapshotEmailScope = String(portalUser?.email || user?.email || "anon").trim().toLowerCase();
+  const snapshotRolePrefix = `${snapshotEmailScope}::${activeViewAsClientUser ? "asClient" : "self"}::${portalUser?.role || ""}`;
   const getSnapshotKey = useCallback(
     (cid) => (cid ? `${snapshotRolePrefix}::${cid}` : ""),
     [snapshotRolePrefix]
   );
 
-  // Always clear portal snapshot cache when switching View As Client User mode
+  // Always clear portal snapshot cache when switching authenticated user or View As Client User mode
   const prevViewAsRef = useRef(activeViewAsClientUser);
+  const prevSnapshotEmailRef = useRef(snapshotEmailScope);
   useEffect(() => {
-    if (prevViewAsRef.current !== activeViewAsClientUser) {
+    if (prevViewAsRef.current !== activeViewAsClientUser || prevSnapshotEmailRef.current !== snapshotEmailScope) {
       prevViewAsRef.current = activeViewAsClientUser;
+      prevSnapshotEmailRef.current = snapshotEmailScope;
       portalClientSnapshotsRef.current.clear();
     }
-  }, [activeViewAsClientUser]);
+  }, [activeViewAsClientUser, snapshotEmailScope]);
 
   const inFlightPayloadRef = useRef(false);
   const payloadReqSeqRef = useRef(0);
@@ -705,9 +708,13 @@ export default function PortalPage({
       if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== payloadReqSeqRef.current) return;
       if (data.success && data.payload) {
-        setPayload(data.payload);
+        const taggedPayload =
+          data.payload && typeof data.payload === "object"
+            ? { ...data.payload, _clientId: client.clientId }
+            : data.payload;
+        setPayload(taggedPayload);
         if (!activeViewAsClientUser && typeof setCachedClientData === "function") {
-          setCachedClientData(client.clientId, "portal_payload", data.payload);
+          setCachedClientData(client.clientId, "portal_payload", taggedPayload);
         }
         if (data.performanceData) {
           setPerfError(null);
@@ -771,10 +778,17 @@ export default function PortalPage({
     loadingNbDetail,
   };
 
+  const lastFetchedPayloadClientIdRef = useRef(
+    initialHydratedPayload && ssrActiveClient?.clientId ? ssrActiveClient.clientId : null
+  );
+  const ssrSilentRevalidatedRef = useRef(false);
+
   // Persist current client's loaded datasets into the bounded LRU snapshot cache
   useEffect(() => {
     const cid = selectedClient?.clientId;
     if (!cid || !payload) return;
+    if (lastFetchedPayloadClientIdRef.current !== cid) return;
+    if (payload?._clientId && payload._clientId !== cid) return;
     const sKey = getSnapshotKey(cid);
     if (!sKey) return;
     if (portalClientSnapshotsRef.current.has(sKey)) {
@@ -813,10 +827,6 @@ export default function PortalPage({
     nbDetailData,
   ]);
 
-  const lastFetchedPayloadClientIdRef = useRef(
-    initialHydratedPayload && ssrActiveClient?.clientId ? ssrActiveClient.clientId : null
-  );
-  const ssrSilentRevalidatedRef = useRef(false);
   useEffect(() => {
     const activeCid = selectedClient?.clientId || null;
     if (!activeCid) {

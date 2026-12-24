@@ -765,6 +765,13 @@ export default function PortalJobsView({
             action: "move",
             itemType: "invoice",
             itemKey: inv.ref,
+            sourceJob: {
+              jobUuid: editingJob.jobUuid || null,
+              rowNum: editingJob.rowNumber || null,
+              client: editingJob.client || "",
+              jobName: editingJob.jobName || "",
+              invoiceUuid: inv.invoiceUuid || null,
+            },
             targetJob: {
               jobUuid: targetJob.jobUuid || null,
               rowNum: targetJob.rowNumber,

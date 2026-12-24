@@ -52,7 +52,7 @@ import { sanitizeSheetCell_ } from "../nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { reconcileClientInvoiceCommissionTriggers } from "../commissionsService.js";
-import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import { resolveCanonicalInvoiceMatch } from "../sharedHelpers.js";
@@ -2273,14 +2273,48 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         jobShareById.set(distinctJobIds[0], 1);
       }
 
-      for (const [jId, jobLocs] of locsByJob.entries()) {
+      for (const [jId, jobLocsAll] of locsByJob.entries()) {
+        // Group distinct non-empty accounting_line_ids signatures separately so multi-slice jobs never overwrite each other
+        const sigGroups = new Map();
+        for (const l of jobLocsAll) {
+          const stLow = String(l.inv.status || "").toLowerCase();
+          if (stLow.includes("balance")) continue;
+          const sig = extractJobInvoiceLineIds(l.inv).slice().sort().join(",");
+          if (!sigGroups.has(sig)) sigGroups.set(sig, []);
+          sigGroups.get(sig).push(l);
+        }
+        const distinctNonEmptySigs = [...sigGroups.keys()].filter(Boolean);
+        const groupsToProcess =
+          distinctNonEmptySigs.length > 1
+            ? distinctNonEmptySigs.map((sig) => [
+                ...sigGroups.get(sig),
+                ...jobLocsAll.filter((l) => String(l.inv.status || "").toLowerCase().includes("balance") && extractJobInvoiceLineIds(l.inv).slice().sort().join(",") === sig),
+              ])
+            : [jobLocsAll];
+
+        for (const jobLocs of groupsToProcess) {
         const targetJob = jobLocs[0].job;
         const jobShare = jobShareById.get(jId) ?? 1;
         const targetNetTotal = isMultipleJobs ? round2_(summary.netTotal * jobShare) : summary.netTotal;
         const baseInv = jobLocs.find((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))?.inv || jobLocs[0].inv;
+        // Preserve distinct line-allocated slots on the same job when computing part-paid tranches
+        const ownedLineIds = extractJobInvoiceLineIds(baseInv);
+        const allocatedNetTotal =
+          ownedLineIds.length > 0 && Array.isArray(summary.lineItems) && summary.lineItems.length > 0
+            ? round2_(
+                summary.lineItems
+                  .filter((li) => ownedLineIds.includes(String(li?.LineItemID || li?.lineItemId || li?.id || "")))
+                  .reduce((acc, li) => acc + (parseMoneyLocal_(li?.LineAmount ?? li?.netAmount ?? li?.amount) || 0), 0)
+              )
+            : targetNetTotal;
+        const effectiveTargetNetTotal = allocatedNetTotal > 0.01 ? allocatedNetTotal : targetNetTotal;
+        const effectiveShare =
+          summary.netTotal > 0.01 && allocatedNetTotal > 0.01
+            ? Math.min(1, effectiveTargetNetTotal / summary.netTotal)
+            : jobShare;
         const sendDate = parseDateAny_(baseInv.send_date) || nowDate;
         const origRech = parseMoneyLocal_(baseInv.of_which_recharged);
-        const origRechRatio = targetNetTotal > 0.01 && origRech > 0 ? Math.min(1, origRech / targetNetTotal) : 0;
+        const origRechRatio = effectiveTargetNetTotal > 0.01 && origRech > 0 ? Math.min(1, origRech / effectiveTargetNetTotal) : 0;
 
         const rawBaseDays = parseInt(baseInv.days_to_pay, 10);
         const fallbackBaseDays = !Number.isNaN(rawBaseDays) && rawBaseDays >= 0 ? rawBaseDays : 30;
@@ -2290,7 +2324,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         let allocatedRech = 0;
         for (let pi = 0; pi < sortedPaysAll.length; pi++) {
           const pay = sortedPaysAll[pi];
-          const netChunk = round2_(pay.amount * vatRatio * jobShare);
+          const netChunk = round2_(pay.amount * vatRatio * effectiveShare);
           allocatedNet += netChunk;
           const rechChunk = origRech > 0 ? round2_(netChunk * origRechRatio) : 0;
           allocatedRech += rechChunk;
@@ -2302,7 +2336,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             days_to_pay: dDays,
           });
         }
-        const remNet = Math.max(0, round2_(targetNetTotal - allocatedNet));
+        const remNet = Math.max(0, round2_(effectiveTargetNetTotal - allocatedNet));
         if (remNet > 0.01) {
           const existingBalInv = jobLocs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv;
           const prevBalMeta = extractJobInvoiceTimingMeta(existingBalInv || baseInv);
@@ -2451,6 +2485,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         repo.markJobTabDirty("Confirmed");
         updateCount++;
         logs.push(`[Confirmed] Split Part-Paid Invoice ${summary.formattedRef} on ${targetJob.customer_name} | ${targetJob.job_name} into ${targetChunks.length} tranche(s).`);
+        }
       }
     } else if (summary.isPaid) {
       const balanceLocs = locs.filter((l) => String(l.inv.status || "").toLowerCase().includes("balance"));
@@ -2907,8 +2942,10 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       }
 
       // First completely free slot (or overflow next offset slot 0)
+      // Fixed schedule retainers store billing periods on child rows (`row_offset >= 1`)
+      const startOff = isRet && !isVarRet && maxOff >= 1 ? 1 : 0;
       let firstAvailSlot = null;
-      for (let off = 0; off <= maxOff + 1 && !firstAvailSlot; off++) {
+      for (let off = startOff; off <= maxOff + 1 && !firstAvailSlot; off++) {
         for (let sIdx = 0; sIdx < 3; sIdx++) {
           if (!occupiedKeys.has(`${off}:${sIdx}`)) {
             firstAvailSlot = {
@@ -3608,6 +3645,7 @@ async function reconcileCommissionsAfterInvoiceRun_(
       dryRun,
     });
     if (!dryRun && (commRes.dirtyDomains?.length > 0 || (forceRecalcIfNoRepoDiff && commRes.transitionedCount > 0))) {
+      await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
       await recalculateClientPureRelational({
         clientId: ctx.clientId,
         clientName: ctx.clientName || "",

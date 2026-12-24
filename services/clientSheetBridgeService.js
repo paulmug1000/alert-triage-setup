@@ -12,6 +12,7 @@
  * ============================================================================
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { withRetry, sanitizeFormulaInput, getPrimaryRawGoogleClients } from "./sheetsClient.js";
@@ -3343,25 +3344,57 @@ export async function saveBaselineRecord_(
   if (ctx.clientId && (await isSheetBridgeBaselinesTableReady_(supabase, retryOpts))) {
     let finalPendingOps = pendingStructuralOps;
     let finalExecutedIds = executedStructOpIds;
-    if (finalPendingOps === undefined || finalExecutedIds === undefined) {
-      let existingRow = null;
-      try {
-        const res = await supabase
-          .from("pulse_sheet_bridge_baselines")
-          .select("tabs")
-          .eq("client_id", ctx.clientId)
-          .maybeSingle();
-        existingRow = res?.data || null;
-      } catch {
-        existingRow = null;
+    let existingRow = null;
+    try {
+      const res = await supabase
+        .from("pulse_sheet_bridge_baselines")
+        .select("tabs")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle();
+      existingRow = res?.data || null;
+    } catch {
+      existingRow = null;
+    }
+    const existingTabs = existingRow?.tabs && typeof existingRow.tabs === "object" ? existingRow.tabs : {};
+    const existingPendingOps = Array.isArray(existingTabs[STRUCT_OPS_BASELINE_KEY])
+      ? existingTabs[STRUCT_OPS_BASELINE_KEY]
+      : [];
+    const existingExecutedIds = Array.isArray(existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])
+      ? existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY]
+      : [];
+
+    if (finalExecutedIds === undefined) {
+      finalExecutedIds = existingExecutedIds;
+    } else if (existingExecutedIds.length > 0) {
+      const mergedExec = [];
+      const seenExec = new Set();
+      for (const id of [...existingExecutedIds, ...finalExecutedIds]) {
+        const s = String(id || "").trim();
+        if (!s || seenExec.has(s)) continue;
+        seenExec.add(s);
+        mergedExec.push(s);
       }
-      const existingTabs = existingRow?.tabs && typeof existingRow.tabs === "object" ? existingRow.tabs : {};
-      if (finalPendingOps === undefined && Array.isArray(existingTabs[STRUCT_OPS_BASELINE_KEY])) {
-        finalPendingOps = existingTabs[STRUCT_OPS_BASELINE_KEY];
+      finalExecutedIds = mergedExec;
+    }
+    const executedSet = new Set(
+      Array.isArray(finalExecutedIds) ? finalExecutedIds.map((id) => String(id || "").trim()).filter(Boolean) : []
+    );
+
+    if (finalPendingOps === undefined) {
+      finalPendingOps = existingPendingOps;
+    } else if (existingPendingOps.length > 0) {
+      const seenOpIds = new Set(
+        finalPendingOps.map((op) => String(op?.id || "").trim()).filter(Boolean)
+      );
+      const mergedPending = [...finalPendingOps];
+      for (const op of existingPendingOps) {
+        const opId = String(op?.id || "").trim();
+        if (!opId) continue;
+        if (seenOpIds.has(opId) || executedSet.has(opId)) continue;
+        seenOpIds.add(opId);
+        mergedPending.push(op);
       }
-      if (finalExecutedIds === undefined && Array.isArray(existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])) {
-        finalExecutedIds = existingTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
-      }
+      finalPendingOps = mergedPending;
     }
     if (Array.isArray(finalPendingOps) && finalPendingOps.length > 0) {
       compactedTabs[STRUCT_OPS_BASELINE_KEY] = finalPendingOps.slice(-STRUCT_OPS_MAX_QUEUE);
@@ -3822,72 +3855,78 @@ async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn, { th
     return null;
   }
   try {
-    const ctx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch((err) => {
-      if (throwOnError) throw err;
-      return null;
-    });
-    if (!ctx?.clientId) {
-      if (throwOnError) throw new Error(`Client context unavailable while persisting bridge structural ops for ${cleanName}`);
-      return null;
-    }
-    if (!(await isSheetBridgeBaselinesTableReady_(supabase))) return null;
+    return await withClientSheetBridgeLock(
+      cleanName,
+      async () => {
+        const ctx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch((err) => {
+          if (throwOnError) throw err;
+          return null;
+        });
+        if (!ctx?.clientId) {
+          if (throwOnError) throw new Error(`Client context unavailable while persisting bridge structural ops for ${cleanName}`);
+          return null;
+        }
+        if (!(await isSheetBridgeBaselinesTableReady_(supabase))) return null;
 
-    const { data: curRow, error: readErr } = await withSupabaseBaselineRetry_(() =>
-      supabase
-        .from("pulse_sheet_bridge_baselines")
-        .select("drive_version, note_bounds_version, tabs")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle()
+        const { data: curRow, error: readErr } = await withSupabaseBaselineRetry_(() =>
+          supabase
+            .from("pulse_sheet_bridge_baselines")
+            .select("drive_version, note_bounds_version, tabs")
+            .eq("client_id", ctx.clientId)
+            .maybeSingle()
+        );
+        if (readErr && !isMissingRelationErr_(readErr)) {
+          console.warn(`[clientSheetBridge] Durable struct ops read warning (${cleanName}):`, readErr.message);
+          if (throwOnError) throw new Error(`Durable struct ops read failed (${cleanName}): ${readErr.message}`);
+          return null;
+        }
+
+        const curTabs = curRow?.tabs && typeof curRow.tabs === "object" ? { ...curRow.tabs } : {};
+        const curPending = Array.isArray(curTabs[STRUCT_OPS_BASELINE_KEY]) ? curTabs[STRUCT_OPS_BASELINE_KEY] : [];
+        const curExecuted = Array.isArray(curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])
+          ? curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY]
+          : [];
+
+        const mutated = await mutatorFn({ pendingOps: curPending, executedIds: curExecuted });
+        if (!mutated) return null;
+
+        const nextPending = Array.isArray(mutated.pendingOps)
+          ? mutated.pendingOps.slice(-STRUCT_OPS_MAX_QUEUE)
+          : curPending;
+        const nextExecuted = Array.isArray(mutated.executedIds)
+          ? mutated.executedIds.slice(-EXECUTED_STRUCT_IDS_LIMIT)
+          : curExecuted;
+
+        if (nextPending.length > 0) curTabs[STRUCT_OPS_BASELINE_KEY] = nextPending;
+        else delete curTabs[STRUCT_OPS_BASELINE_KEY];
+
+        if (nextExecuted.length > 0) curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY] = nextExecuted;
+        else delete curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
+
+        const { error: upErr } = await withSupabaseBaselineRetry_(() =>
+          supabase
+            .from("pulse_sheet_bridge_baselines")
+            .upsert(
+              {
+                client_id: ctx.clientId,
+                client_name: ctx.clientName,
+                drive_version: String(curRow?.drive_version || ""),
+                note_bounds_version: Number(curRow?.note_bounds_version || CURRENT_NOTE_BOUNDS_VERSION),
+                tabs: curTabs,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "client_id" }
+            )
+        );
+        if (upErr) {
+          console.warn(`[clientSheetBridge] Durable struct ops write warning (${cleanName}):`, upErr.message);
+          if (throwOnError) throw new Error(`Durable struct ops write failed (${cleanName}): ${upErr.message}`);
+          return null;
+        }
+        return { pendingOps: nextPending, executedIds: nextExecuted };
+      },
+      { ttlSecs: 60, maxWaitMs: 30000 }
     );
-    if (readErr && !isMissingRelationErr_(readErr)) {
-      console.warn(`[clientSheetBridge] Durable struct ops read warning (${cleanName}):`, readErr.message);
-      if (throwOnError) throw new Error(`Durable struct ops read failed (${cleanName}): ${readErr.message}`);
-      return null;
-    }
-
-    const curTabs = curRow?.tabs && typeof curRow.tabs === "object" ? { ...curRow.tabs } : {};
-    const curPending = Array.isArray(curTabs[STRUCT_OPS_BASELINE_KEY]) ? curTabs[STRUCT_OPS_BASELINE_KEY] : [];
-    const curExecuted = Array.isArray(curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY])
-      ? curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY]
-      : [];
-
-    const mutated = await mutatorFn({ pendingOps: curPending, executedIds: curExecuted });
-    if (!mutated) return null;
-
-    const nextPending = Array.isArray(mutated.pendingOps)
-      ? mutated.pendingOps.slice(-STRUCT_OPS_MAX_QUEUE)
-      : curPending;
-    const nextExecuted = Array.isArray(mutated.executedIds)
-      ? mutated.executedIds.slice(-EXECUTED_STRUCT_IDS_LIMIT)
-      : curExecuted;
-
-    if (nextPending.length > 0) curTabs[STRUCT_OPS_BASELINE_KEY] = nextPending;
-    else delete curTabs[STRUCT_OPS_BASELINE_KEY];
-
-    if (nextExecuted.length > 0) curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY] = nextExecuted;
-    else delete curTabs[EXECUTED_STRUCT_IDS_BASELINE_KEY];
-
-    const { error: upErr } = await withSupabaseBaselineRetry_(() =>
-      supabase
-        .from("pulse_sheet_bridge_baselines")
-        .upsert(
-          {
-            client_id: ctx.clientId,
-            client_name: ctx.clientName,
-            drive_version: String(curRow?.drive_version || ""),
-            note_bounds_version: Number(curRow?.note_bounds_version || CURRENT_NOTE_BOUNDS_VERSION),
-            tabs: curTabs,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "client_id" }
-        )
-    );
-    if (upErr) {
-      console.warn(`[clientSheetBridge] Durable struct ops write warning (${cleanName}):`, upErr.message);
-      if (throwOnError) throw new Error(`Durable struct ops write failed (${cleanName}): ${upErr.message}`);
-      return null;
-    }
-    return { pendingOps: nextPending, executedIds: nextExecuted };
   } catch (err) {
     console.warn(`[clientSheetBridge] Durable struct ops sync warning (${cleanName}):`, err?.message || err);
     if (throwOnError) throw err;
@@ -4306,25 +4345,58 @@ async function releaseRedisBridgeLock_(normKey, token) {
   } catch { }
 }
 
+const _bridgeLockAls = new AsyncLocalStorage();
+
+/**
+ * Marks `clientName`'s bridge lock as already held by the current async execution
+ * context so callers that acquire `acquireRedisBridgeLock_` directly can safely
+ * call re-entrant helpers (`withClientSheetBridgeLock`, `repackClientBridgeLayoutMap`,
+ * `mutateDurableStructuralOpsInBaseline_`) without deadlocking.
+ */
+export function runWithBridgeLockHeldContext(clientName, fn) {
+  const key = normalizeKey_(clientName);
+  if (!key) return fn();
+  const held = _bridgeLockAls.getStore();
+  if (held?.has(key)) return fn();
+  const nextHeld = new Set(held ? [...held, key] : [key]);
+  return _bridgeLockAls.run(nextHeld, () => fn());
+}
+
 /**
  * Acquires the per-tenant Redis bridge lock (`pulse:sheet_bridge_lock:<key>`)
  * around atomic relational + structural-op persistence so a concurrent
  * `checkAndSyncClientSheetBridge` Lambda cannot observe shifted `pulse_jobs`
  * before `__pending_structural_ops` has been persisted to `pulse_sheet_bridge_baselines`.
+ * Re-entrant within the same async execution context via `AsyncLocalStorage`.
  */
-export async function withClientSheetBridgeLock(clientName, fn, { ttlSecs = 45, maxWaitMs = 5000 } = {}) {
+export async function withClientSheetBridgeLock(
+  clientName,
+  fn,
+  { ttlSecs = 60, maxWaitMs = 30000, failClosed = false } = {}
+) {
   const key = normalizeKey_(clientName);
   if (!key) return await fn();
+  const held = _bridgeLockAls.getStore();
+  if (held?.has(key)) {
+    return await fn();
+  }
   const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 0);
   let token = null;
   while (true) {
-    token = await acquireRedisBridgeLock_(key, ttlSecs, { failClosed: false });
+    token = await acquireRedisBridgeLock_(key, ttlSecs, { failClosed });
     if (token) break;
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 150));
   }
+  if (!token && failClosed && redisClient?.isOpen) {
+    const busyErr = new Error(`Bridge lock busy for ${clientName}; please retry in a moment.`);
+    busyErr.statusCode = 409;
+    busyErr.code = "BRIDGE_LOCK_BUSY";
+    throw busyErr;
+  }
+  const nextHeld = new Set(held ? [...held, key] : [key]);
   try {
-    return await fn();
+    return await _bridgeLockAls.run(nextHeld, () => fn());
   } finally {
     await releaseRedisBridgeLock_(key, token);
   }

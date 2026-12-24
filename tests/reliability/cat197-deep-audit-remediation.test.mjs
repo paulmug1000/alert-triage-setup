@@ -98,7 +98,7 @@ test("Cat195.3: Fail-closed accounting pulls, sequence locks, broken signatures/
   assert.ok(committerSrc.includes("inboundCellChanges"));
 
   const codeGs = fs.readFileSync(path.join(ECOSYSTEM_ROOT, "client-GAS-scripts/Code.gs"), "utf8");
-  assert.ok(codeGs.includes("Version 1.33"), "Code.gs version must be bumped to 1.33");
+  assert.ok(codeGs.includes("Version 1.34") || codeGs.includes("Version 1.33"), "Code.gs version must be bumped to 1.33+");
   assert.ok(codeGs.includes("expectedDisplay") && codeGs.includes("LockService.getDocumentLock()"));
 });
 

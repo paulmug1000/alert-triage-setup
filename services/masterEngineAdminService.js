@@ -1,7 +1,7 @@
 // Split module from masterEngineService.js (masterEngineAdminService.js)
 import fs from "fs";
 import path from "path";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 
 function escapeIlikeExact_(val) {
   return String(val ?? "")
@@ -285,9 +285,30 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
         }
       }
       const rows = [...dedupByPattern.values()];
-      await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
-      for (let i = 0; i < rows.length; i += 200) {
-        await supabase.from("bank_recon_learning_map").insert(rows.slice(i, i + 200));
+      const { data: prevLearning, error: prevLearningErr } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("bank_recon_learning_map")
+          .select("*")
+          .eq("client_name", ctx.clientName)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (prevLearningErr) throw new Error(`Failed snapshotting bank_recon_learning_map: ${prevLearningErr.message}`);
+      const { error: delLearningErr } = await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
+      if (delLearningErr) throw new Error(`Failed clearing bank_recon_learning_map: ${delLearningErr.message}`);
+      try {
+        for (let i = 0; i < rows.length; i += 200) {
+          const { error: insLearningErr } = await supabase.from("bank_recon_learning_map").insert(rows.slice(i, i + 200));
+          if (insLearningErr) throw new Error(`Failed inserting bank_recon_learning_map: ${insLearningErr.message}`);
+        }
+      } catch (learningErr) {
+        if (Array.isArray(prevLearning) && prevLearning.length > 0) {
+          await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
+          for (let i = 0; i < prevLearning.length; i += 200) {
+            await supabase.from("bank_recon_learning_map").insert(prevLearning.slice(i, i + 200));
+          }
+        }
+        throw learningErr;
       }
       summary.learningPatternsCount = rows.length;
     }
@@ -358,11 +379,91 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
     return legacy;
   });
 
-  await supabase.from("accounting_invoices").delete().eq("client_name", ctx.clientName);
-  for (let i = 0; i < preparedRows.length; i += 200) {
-    await supabase.from("accounting_invoices").insert(preparedRows.slice(i, i + 200));
+  // Safe diff-sync preserving UUID FKs, revenue_line rows, and Migration 0068 overrides across pre/post-migration schemas
+  const { data: existingAllInvRows, error: exInvErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("accounting_invoices")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (exInvErr) throw new Error(`Failed loading existing accounting_invoices: ${exInvErr.message}`);
+  const existingInvRows = (existingAllInvRows || []).filter(
+    (er) => !er?.record_kind || er.record_kind === "invoice"
+  );
+  const existingInvBySrk = new Map();
+  const existingInvQueueByExt = new Map();
+  for (const er of existingInvRows) {
+    if (er?.source_record_key) {
+      if (!existingInvBySrk.has(er.source_record_key)) existingInvBySrk.set(er.source_record_key, er);
+    }
+    const extKey = String(er?.external_id || "");
+    if (extKey) {
+      if (!existingInvQueueByExt.has(extKey)) existingInvQueueByExt.set(extKey, []);
+      existingInvQueueByExt.get(extKey).push(er);
+    }
   }
-  return preparedRows.length;
+  const invToUpdate = [];
+  const invToInsert = [];
+  const keepInvIds = new Set();
+  for (const row of preparedRows) {
+    let prev = null;
+    if (row.source_record_key) {
+      const cand = existingInvBySrk.get(row.source_record_key);
+      if (cand?.id && !keepInvIds.has(cand.id)) prev = cand;
+    }
+    if (!prev && row.external_id) {
+      const q = existingInvQueueByExt.get(String(row.external_id));
+      while (q && q.length > 0) {
+        const cand = q.shift();
+        if (cand?.id && !keepInvIds.has(cand.id)) {
+          prev = cand;
+          break;
+        }
+      }
+    }
+    if (prev?.id) {
+      keepInvIds.add(prev.id);
+      invToUpdate.push({
+        id: prev.id,
+        ...row,
+        ...(prev.override_payment_date ? {
+          override_payment_date: prev.override_payment_date,
+          ...(prev.override_note !== undefined ? { override_note: prev.override_note } : {}),
+          ...(prev.override_status !== undefined ? { override_status: prev.override_status } : {}),
+          ...(prev.override_set_by !== undefined ? { override_set_by: prev.override_set_by } : {}),
+          ...(prev.override_set_at !== undefined ? { override_set_at: prev.override_set_at } : {}),
+        } : {}),
+      });
+    } else {
+      invToInsert.push(row);
+    }
+  }
+  for (let i = 0; i < invToUpdate.length; i += 200) {
+    const { error: upInvErr } = await supabase
+      .from("accounting_invoices")
+      .upsert(invToUpdate.slice(i, i + 200), { onConflict: "id" });
+    if (upInvErr) throw new Error(`Failed updating accounting_invoices: ${upInvErr.message}`);
+  }
+  for (let i = 0; i < invToInsert.length; i += 200) {
+    const { error: insInvErr } = await supabase
+      .from("accounting_invoices")
+      .insert(invToInsert.slice(i, i + 200));
+    if (insInvErr) throw new Error(`Failed inserting accounting_invoices: ${insInvErr.message}`);
+  }
+  const staleInvIds = existingInvRows
+    .filter((er) => er?.id && !keepInvIds.has(er.id))
+    .map((er) => er.id);
+  for (let i = 0; i < staleInvIds.length; i += 200) {
+    const { error: delInvErr } = await supabase
+      .from("accounting_invoices")
+      .delete()
+      .eq("client_name", ctx.clientName)
+      .in("id", staleInvIds.slice(i, i + 200));
+    if (delInvErr) throw new Error(`Failed pruning stale accounting_invoices: ${delInvErr.message}`);
+  }
+  return invToUpdate.length + invToInsert.length;
 }
 
 async function syncDirectCostsTableFromGrid_(ctx, grid) {
@@ -424,11 +525,84 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
     return legacy;
   });
 
-  await supabase.from("accounting_direct_costs").delete().eq("client_name", ctx.clientName);
-  for (let i = 0; i < preparedRows.length; i += 200) {
-    await supabase.from("accounting_direct_costs").insert(preparedRows.slice(i, i + 200));
+  // Safe diff-sync preserving UUID FKs and Migration 0031 bill_details across pre/post-migration schemas
+  const { data: existingDcRows, error: exDcErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("accounting_direct_costs")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (exDcErr) throw new Error(`Failed loading existing accounting_direct_costs: ${exDcErr.message}`);
+  const existingDcBySrk = new Map();
+  const existingDcQueueByExt = new Map();
+  for (const er of existingDcRows || []) {
+    if (er?.source_record_key) {
+      if (!existingDcBySrk.has(er.source_record_key)) existingDcBySrk.set(er.source_record_key, er);
+    }
+    const extKey = String(er?.external_id || "");
+    if (extKey) {
+      if (!existingDcQueueByExt.has(extKey)) existingDcQueueByExt.set(extKey, []);
+      existingDcQueueByExt.get(extKey).push(er);
+    }
   }
-  return preparedRows.length;
+  const dcToUpdate = [];
+  const dcToInsert = [];
+  const keepDcIds = new Set();
+  for (const row of preparedRows) {
+    let prev = null;
+    if (row.source_record_key) {
+      const cand = existingDcBySrk.get(row.source_record_key);
+      if (cand?.id && !keepDcIds.has(cand.id)) prev = cand;
+    }
+    if (!prev && row.external_id) {
+      const q = existingDcQueueByExt.get(String(row.external_id));
+      while (q && q.length > 0) {
+        const cand = q.shift();
+        if (cand?.id && !keepDcIds.has(cand.id)) {
+          prev = cand;
+          break;
+        }
+      }
+    }
+    if (prev?.id) {
+      keepDcIds.add(prev.id);
+      const hasBillDetails =
+        prev.bill_details && typeof prev.bill_details === "object" && Object.keys(prev.bill_details).length > 0;
+      dcToUpdate.push({
+        id: prev.id,
+        ...row,
+        ...(hasBillDetails ? { bill_details: prev.bill_details } : {}),
+      });
+    } else {
+      dcToInsert.push(row);
+    }
+  }
+  for (let i = 0; i < dcToUpdate.length; i += 200) {
+    const { error: upDcErr } = await supabase
+      .from("accounting_direct_costs")
+      .upsert(dcToUpdate.slice(i, i + 200), { onConflict: "id" });
+    if (upDcErr) throw new Error(`Failed updating accounting_direct_costs: ${upDcErr.message}`);
+  }
+  for (let i = 0; i < dcToInsert.length; i += 200) {
+    const { error: insDcErr } = await supabase
+      .from("accounting_direct_costs")
+      .insert(dcToInsert.slice(i, i + 200));
+    if (insDcErr) throw new Error(`Failed inserting accounting_direct_costs: ${insDcErr.message}`);
+  }
+  const staleDcIds = (existingDcRows || [])
+    .filter((er) => er?.id && !keepDcIds.has(er.id))
+    .map((er) => er.id);
+  for (let i = 0; i < staleDcIds.length; i += 200) {
+    const { error: delDcErr } = await supabase
+      .from("accounting_direct_costs")
+      .delete()
+      .eq("client_name", ctx.clientName)
+      .in("id", staleDcIds.slice(i, i + 200));
+    if (delDcErr) throw new Error(`Failed pruning stale accounting_direct_costs: ${delDcErr.message}`);
+  }
+  return dcToUpdate.length + dcToInsert.length;
 }
 
 async function syncPLLinesTableFromGrid_(ctx, grid) {
@@ -473,7 +647,17 @@ async function syncPLLinesTableFromGrid_(ctx, grid) {
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
   const schema8ef = await checkPhase8efSchemaStatus();
-  await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
+  const { data: prevPlRows, error: prevPlErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("accounting_pl_lines")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (prevPlErr) throw new Error(`Failed snapshotting accounting_pl_lines: ${prevPlErr.message}`);
+  const { error: delPlErr } = await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
+  if (delPlErr) throw new Error(`Failed clearing accounting_pl_lines: ${delPlErr.message}`);
   const dedup = new Map();
   for (const item of rows) {
     dedup.set(`${item.month_date}:::${item.account_name}:::${item.basis}`, item);
@@ -484,8 +668,19 @@ async function syncPLLinesTableFromGrid_(ctx, grid) {
     const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
     return legacy;
   });
-  for (let i = 0; i < uniqueRows.length; i += 200) {
-    await supabase.from("accounting_pl_lines").insert(uniqueRows.slice(i, i + 200));
+  try {
+    for (let i = 0; i < uniqueRows.length; i += 200) {
+      const { error: insPlErr } = await supabase.from("accounting_pl_lines").insert(uniqueRows.slice(i, i + 200));
+      if (insPlErr) throw new Error(`Failed inserting accounting_pl_lines: ${insPlErr.message}`);
+    }
+  } catch (plReplaceErr) {
+    if (Array.isArray(prevPlRows) && prevPlRows.length > 0) {
+      await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
+      for (let i = 0; i < prevPlRows.length; i += 200) {
+        await supabase.from("accounting_pl_lines").insert(prevPlRows.slice(i, i + 200));
+      }
+    }
+    throw plReplaceErr;
   }
   return uniqueRows.length;
 }
@@ -520,7 +715,17 @@ async function syncCrmDealsTableFromGrid_(ctx, grid) {
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
   const schema8ef = await checkPhase8efSchemaStatus();
-  await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
+  const { data: prevCrmRows, error: prevCrmErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("crm_deals_raw")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (prevCrmErr) throw new Error(`Failed snapshotting crm_deals_raw: ${prevCrmErr.message}`);
+  const { error: delCrmErr } = await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
+  if (delCrmErr) throw new Error(`Failed clearing crm_deals_raw: ${delCrmErr.message}`);
   const dedup = new Map();
   for (const item of rows) dedup.set(item.external_id, item);
   const keyFns = buildMasterRowSourceKeyFns("crm_deals_raw");
@@ -529,8 +734,19 @@ async function syncCrmDealsTableFromGrid_(ctx, grid) {
     const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
     return legacy;
   });
-  for (let i = 0; i < uniqueRows.length; i += 200) {
-    await supabase.from("crm_deals_raw").insert(uniqueRows.slice(i, i + 200));
+  try {
+    for (let i = 0; i < uniqueRows.length; i += 200) {
+      const { error: insCrmErr } = await supabase.from("crm_deals_raw").insert(uniqueRows.slice(i, i + 200));
+      if (insCrmErr) throw new Error(`Failed inserting crm_deals_raw: ${insCrmErr.message}`);
+    }
+  } catch (crmReplaceErr) {
+    if (Array.isArray(prevCrmRows) && prevCrmRows.length > 0) {
+      await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
+      for (let i = 0; i < prevCrmRows.length; i += 200) {
+        await supabase.from("crm_deals_raw").insert(prevCrmRows.slice(i, i + 200));
+      }
+    }
+    throw crmReplaceErr;
   }
   return uniqueRows.length;
 }
@@ -566,7 +782,17 @@ async function syncTimeEntriesTableFromGrid_(ctx, grid) {
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const { assignSourceRecordKeys_, buildMasterRowSourceKeyFns } = await import("./relationalMasterService.js");
   const schema8ef = await checkPhase8efSchemaStatus();
-  await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
+  const { data: prevTimeRows, error: prevTimeErr } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("time_entries_raw")
+      .select("*")
+      .eq("client_name", ctx.clientName)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (prevTimeErr) throw new Error(`Failed snapshotting time_entries_raw: ${prevTimeErr.message}`);
+  const { error: delTimeErr } = await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
+  if (delTimeErr) throw new Error(`Failed clearing time_entries_raw: ${delTimeErr.message}`);
   const dedup = new Map();
   for (const item of rows) dedup.set(`${item.month_date}:::${item.staff_name}:::${item.job_label}`, item);
   const keyFns = buildMasterRowSourceKeyFns("time_entries_raw");
@@ -575,8 +801,19 @@ async function syncTimeEntriesTableFromGrid_(ctx, grid) {
     const { source_record_key: _srk, sort_order: _so, ...legacy } = row;
     return legacy;
   });
-  for (let i = 0; i < uniqueRows.length; i += 200) {
-    await supabase.from("time_entries_raw").insert(uniqueRows.slice(i, i + 200));
+  try {
+    for (let i = 0; i < uniqueRows.length; i += 200) {
+      const { error: insTimeErr } = await supabase.from("time_entries_raw").insert(uniqueRows.slice(i, i + 200));
+      if (insTimeErr) throw new Error(`Failed inserting time_entries_raw: ${insTimeErr.message}`);
+    }
+  } catch (timeReplaceErr) {
+    if (Array.isArray(prevTimeRows) && prevTimeRows.length > 0) {
+      await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
+      for (let i = 0; i < prevTimeRows.length; i += 200) {
+        await supabase.from("time_entries_raw").insert(prevTimeRows.slice(i, i + 200));
+      }
+    }
+    throw timeReplaceErr;
   }
   return uniqueRows.length;
 }
@@ -3131,10 +3368,14 @@ export async function seedNewClientTemplatesToSupabase(
       },
       { supabase, clientName }
     ),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("sheet_row_num")
-      .eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("sheet_row_num")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     supabase
       .from("pulse_nb_to_find")
       .select("id")

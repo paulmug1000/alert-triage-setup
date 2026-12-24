@@ -106,14 +106,20 @@ export default function MobileNativeRuntime() {
       if (!sessionJson?.authenticated) {
         const stored = await readKeychainDeviceToken();
         if (stored?.deviceToken) {
-          const refreshRes = await fetch("/api/auth/mobile-session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "refresh_session",
-              deviceToken: stored.deviceToken,
-            }),
-          });
+          let refreshRes = null;
+          try {
+            refreshRes = await fetch("/api/auth/mobile-session", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "refresh_session",
+                deviceToken: stored.deviceToken,
+              }),
+            });
+          } catch {
+            toast.error("Unable to verify session right now. Please check your connection and try again.");
+            return;
+          }
           const refreshData = await refreshRes.json().catch(() => null);
           if (refreshRes.ok && refreshData?.success && refreshData?.deviceToken) {
             await saveKeychainDeviceToken(refreshData.user?.email || stored.email, refreshData.deviceToken);
@@ -124,11 +130,15 @@ export default function MobileNativeRuntime() {
             window.location.reload();
             return;
           }
-          await clearKeychainDeviceToken();
-          setBiometricLockEnabled(false);
-          setIsLocked(false);
-          toast.error("Your device session expired. Please sign in again.");
-          window.location.href = "/pma";
+          if (refreshRes.status === 401) {
+            await clearKeychainDeviceToken();
+            setBiometricLockEnabled(false);
+            setIsLocked(false);
+            toast.error("Your device session expired. Please sign in again.");
+            window.location.href = "/pma";
+            return;
+          }
+          toast.error(refreshData?.error || "Could not refresh your session right now. Please try again.");
           return;
         }
       }

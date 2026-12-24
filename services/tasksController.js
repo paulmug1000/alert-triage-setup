@@ -923,6 +923,9 @@ export async function handleSnoozeTask(req, res, sheets) {
       if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
         continue;
       }
+      if (!isTaskOwnedByUser_(taskMeta, sessionUser)) {
+        continue;
+      }
       if (unsnooze) {
         taskMeta.snoozedUntil = "";
       } else {
@@ -1007,6 +1010,9 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
     try { taskMeta = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (e) { }
     if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
       return res.status(403).json({ success: false, error: "Access denied: alert belongs to a restricted alert" });
+    }
+    if (!isTaskOwnedByUser_(taskMeta, sessionUser)) {
+      return res.status(403).json({ success: false, error: "Access denied: you can only revert your own tasks" });
     }
 
     let originalAlert = null;
@@ -1147,6 +1153,9 @@ export async function handleResolveTask(req, res, sheets) {
       let taskMeta = {};
       try { taskMeta = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (e) { }
       if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
+        continue;
+      }
+      if (!isTaskOwnedByUser_(taskMeta, sessionUser)) {
         continue;
       }
       if (!sessionUser.isAdmin && !isTaskOwnedByUser_(taskMeta, sessionUser)) {
@@ -1521,6 +1530,9 @@ export async function handleUnsnoozeAlerts(req, res, sheets) {
       let taskMeta = {};
       try { taskMeta = JSON.parse(memoryRow.dataSnapshot || "{}"); } catch (_) { }
       if (isTaskRestrictedForUser_(memoryRow.alertType, taskMeta, sessionUser)) {
+        continue;
+      }
+      if (!isTaskOwnedByUser_(taskMeta, sessionUser)) {
         continue;
       }
 

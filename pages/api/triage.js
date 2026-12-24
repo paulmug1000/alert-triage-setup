@@ -2257,13 +2257,23 @@ export default async function handler(req, res) {
             supabaseClockActive: false,
           });
         }
+        const { fetchAllPagedRows } = await import("../../services/supabaseClient");
         const [{ data: allClients, error: clientsErr }, { data: setupStates, error: setupErr }, clockStatus, execControls] =
           await Promise.all([
-            sb
-              .from("clients")
-              .select("client_name, normalized_key, metadata, client_sheet_id, master_sheet_id")
-              .range(0, 4999),
-            sb.from("client_setup_state").select("client_name, setup_status").range(0, 4999),
+            fetchAllPagedRows((from, to) =>
+              sb
+                .from("clients")
+                .select("client_name, normalized_key, metadata, client_sheet_id, master_sheet_id")
+                .order("client_name", { ascending: true })
+                .range(from, to)
+            ),
+            fetchAllPagedRows((from, to) =>
+              sb
+                .from("client_setup_state")
+                .select("client_name, setup_status")
+                .order("client_name", { ascending: true })
+                .range(from, to)
+            ),
             getSupabaseClockStatusAndSyncConfig().catch(() => null),
             getGlobalExecutionControls({ bypassCache: true }).catch(() => ({
               automationsEnabled: true,

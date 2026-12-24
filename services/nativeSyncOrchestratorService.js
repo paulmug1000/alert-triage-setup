@@ -339,6 +339,7 @@ export async function loadBatchClientAutomationLogGrids(canonicalClientNames = [
       const batch = names.slice(i, i + 10);
       const batchRes = await Promise.all(
         batch.map((cName) => {
+          // bounded-select-ok: explicit .limit(perClientCap) per client
           let q = supabase
             .from("pulse_automation_logs")
             .select("client_name, sort_seq, raw_timestamp_cell, timestamp_display, category, summary, details")

@@ -506,13 +506,23 @@ async function allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count = 1, m
   }
 
   let error = null;
-  const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
+  const fyStartYmArg = normTab === "budget" ? (options?.fyStartYm || ctx?.fyStartYm || null) : null;
+  let rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
     p_client_id: ctx.clientId,
     p_tab_type: normTab,
     p_count: count,
     p_min_row: minRow,
     p_max_row: maxRow,
+    ...(fyStartYmArg ? { p_fy_start_ym: String(fyStartYmArg).trim() } : {}),
   });
+  // Clean pre-0070 fallback when p_fy_start_ym overload is not yet deployed
+  if (
+    fyStartYmArg &&
+    rpcRes?.error &&
+    (String(rpcRes.error.code || "") === "PGRST202" || /p_fy_start_ym|could not find the function/i.test(String(rpcRes.error.message || "")))
+  ) {
+    rpcRes = { error: rpcRes.error, data: null };
+  }
   error = rpcRes.error;
   if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
     const candidateRows = rpcRes.data.map(Number);

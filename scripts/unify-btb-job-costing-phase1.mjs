@@ -891,13 +891,19 @@ async function main() {
   }
 
   // 4b. Inspect & patch pulse_sheet_bridge_layout_map + run in-memory bridge projection verification
-  const { data: rawLayoutRows, error: layoutErr } = await supabase
-    .from("pulse_sheet_bridge_layout_map")
-    .select("id, client_id, tab_name, entity_type, entity_id, parent_entity_id, sheet_row_num, child_row_count, row_offset, slot_index, sheet_cell_formulas, sheet_cell_notes")
-    .eq("client_id", BTB_CLIENT_ID)
-    .in("tab_name", ["Confirmed", "Pipeline"])
-    .limit(5000);
-  if (layoutErr) throw layoutErr;
+  const rawLayoutRows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error: layoutErr } = await supabase
+      .from("pulse_sheet_bridge_layout_map")
+      .select("id, client_id, tab_name, entity_type, entity_id, parent_entity_id, sheet_row_num, child_row_count, row_offset, slot_index, sheet_cell_formulas, sheet_cell_notes")
+      .eq("client_id", BTB_CLIENT_ID)
+      .in("tab_name", ["Confirmed", "Pipeline"])
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (layoutErr) throw layoutErr;
+    if (Array.isArray(page) && page.length > 0) rawLayoutRows.push(...page);
+    if (!Array.isArray(page) || page.length < 1000) break;
+  }
 
   const evalPostJobById = new Map(evalPostJobs.map((j) => [j.id, j]));
   const bridgeLayoutPatches = [];

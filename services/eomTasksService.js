@@ -4,6 +4,7 @@ import {
   getSupabaseAdmin,
   isSupabaseConfigured,
   isSupabaseControlPlaneActive,
+  fetchAllPagedRows,
 } from "./supabaseClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import {
@@ -1504,10 +1505,14 @@ export async function handleEomGetCashBalanceProgress(req, res, sheets) {
     const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (sb && /^\d{4}-\d{2}$/.test(cleanTargetYm)) {
       const [balRes, adjRes] = await Promise.all([
-        sb
-          .from("pulse_cash_bank_balances")
-          .select("client_name, period_ym, total_balance, accounts, source, updated_at")
-          .eq("period_ym", cleanTargetYm),
+        fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_cash_bank_balances")
+            .select("client_name, period_ym, total_balance, accounts, source, updated_at")
+            .eq("period_ym", cleanTargetYm)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ),
         sb
           .from("pulse_cash_adjustments")
           .select("client_name, period_ym, numeric_value, raw_value, updated_at")

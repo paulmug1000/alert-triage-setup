@@ -640,10 +640,17 @@ async function main() {
     .eq("client_id", ELEVEN_CLIENT_ID)
     .eq("id", referralItemId)
     .single();
-  const { data: allOutItemsAfter } = await targetSb
-    .from("pulse_outgoing_items")
-    .select("id, section, name")
-    .eq("client_id", ELEVEN_CLIENT_ID);
+  const allOutItemsAfter = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page } = await targetSb
+      .from("pulse_outgoing_items")
+      .select("id, section, name")
+      .eq("client_id", ELEVEN_CLIENT_ID)
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (Array.isArray(page) && page.length > 0) allOutItemsAfter.push(...page);
+    if (!Array.isArray(page) || page.length < 1000) break;
+  }
 
   console.log(`\n------------------------------------------------------------------------`);
   console.log(`SEEDED AGREEMENTS (${finalPayload.agreements.length})`);

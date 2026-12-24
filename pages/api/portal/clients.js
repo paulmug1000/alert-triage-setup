@@ -35,7 +35,9 @@ export default async function handler(req, res) {
 
   try {
     const acId = getCanonicalAcSheetId();
-    const bypassCache = req.query.bypassCache === "true" || req.body?.bypassCache === true;
+    const bypassCache =
+      !sessionUser.isReadOnly &&
+      (req.query.bypassCache === "true" || req.body?.bypassCache === true);
     const cacheKey = `pulse:portal:allClients:${acId}`;
 
     const loadFreshAllClients = async () => {

@@ -28,7 +28,7 @@ import {
   resolveClientSheetIdFromMaster,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { checkPhase12Stage2SchemaStatus, extractYear0BreakdownFromRow } from "./phase12SchemaStatus.js";
 import {
   DEFAULT_KPI_COLOUR_RULES,
@@ -1440,12 +1440,16 @@ export async function saveYear0Adjustments({
         .select("row_index, line_label, fy0_months, fy0_total, raw_row")
         .eq("client_id", sbCtx.clientId)
         .order("row_index", { ascending: true }),
-      supabase
-        .from("accounting_pl_lines")
-        .select("client_id, source_tab, sheet_row_num, raw_row")
-        .eq("client_id", sbCtx.clientId)
-        .eq("source_tab", "Year0PLFromApp")
-        .order("sheet_row_num", { ascending: true }),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("accounting_pl_lines")
+          .select("client_id, source_tab, sheet_row_num, raw_row")
+          .eq("client_id", sbCtx.clientId)
+          .eq("source_tab", "Year0PLFromApp")
+          .order("sheet_row_num", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];

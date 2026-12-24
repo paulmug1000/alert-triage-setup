@@ -17,7 +17,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
 import {
@@ -945,11 +945,15 @@ export async function computeAndPersistNativeMasterComparisons(
     if (effectiveDomains) {
       const discMetaRes =
         compExecMode === "relational"
-          ? await supabase
-            .from("pulse_discrepancies")
-            .select("domain, crm_mode, app_snapshot")
-            .eq("client_id", ctx.clientId)
-            .eq("side", "meta")
+          ? await fetchAllPagedRows((from, to) =>
+            supabase
+              .from("pulse_discrepancies")
+              .select("domain, crm_mode, app_snapshot")
+              .eq("client_id", ctx.clientId)
+              .eq("side", "meta")
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
           : { data: [], error: null };
       if (!discMetaRes?.error && Array.isArray(discMetaRes?.data)) {
         metaByDomain = new Map();

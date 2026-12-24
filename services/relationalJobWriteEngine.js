@@ -1312,8 +1312,17 @@ export async function persistPureJobStateDiffDirect_({
     if (!matchedPre && !pInv.is_placeholder && refLow) {
       matchedPre =
         existingInvs.find(
+          (e) =>
+            !usedInvIds.has(e.id) &&
+            !e.is_placeholder &&
+            String(e.invoice_ref || "").trim().toLowerCase() === refLow &&
+            Number(e.row_offset) === Number(pInv.row_offset) &&
+            Number(e.slot_index) === Number(pInv.slot_index)
+        ) ||
+        existingInvs.find(
           (e) => !usedInvIds.has(e.id) && !e.is_placeholder && String(e.invoice_ref || "").trim().toLowerCase() === refLow
-        ) || null;
+        ) ||
+        null;
     }
     if (!matchedPre && invRelocMap.has(coordKey)) {
       const cand = existingInvByCoord.get(invRelocMap.get(coordKey));
@@ -2071,8 +2080,17 @@ export async function reconcileJobPureEntityAdapter_({
       if (!pItem.is_placeholder && kLow) {
         match =
           existingList.find(
+            (e) =>
+              !used.has(e.id) &&
+              !e.is_placeholder &&
+              String(e[keyField] || "").trim().toLowerCase() === kLow &&
+              Number(e.row_offset) === Number(pItem.row_offset) &&
+              Number(e.slot_index) === Number(pItem.slot_index)
+          ) ||
+          existingList.find(
             (e) => !used.has(e.id) && !e.is_placeholder && String(e[keyField] || "").trim().toLowerCase() === kLow
-          ) || null;
+          ) ||
+          null;
       }
       if (!match && relocMap.has(cKey)) {
         const cand = byCoord.get(relocMap.get(cKey));

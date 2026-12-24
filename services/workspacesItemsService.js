@@ -384,8 +384,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           const base = s === 1 ? 75 : s === 2 ? 82 : 89;
           const desc = String(rArr[base] || "").trim();
           const amt = parseFloat(String(rArr[base + 1] || "0").replace(/[£$€,\s]/g, "")) || 0;
+          const st = String(rArr[base + 5] || "").trim();
           const id = String(rArr[base + 6] || "").trim();
-          if (amt > 0 && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc)) {
+          if (amt !== 0 && st.toLowerCase() !== "draft" && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
             realBillsTotal += amt;
           }
         }

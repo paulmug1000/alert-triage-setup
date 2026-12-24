@@ -1516,13 +1516,16 @@ export async function applyTriageCellUpdatesDirect({
   // ── OUTGOINGS BRANCH ──────────────────────────────────────────────────────
   if (writeTab === "Outgoings") {
     const [{ data: ogItems, error: ogErr }, ymLookups] = await Promise.all([
-      supabase
-        .from("pulse_outgoing_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .order("sheet_row_num", { ascending: true })
-        .order("sort_order", { ascending: true })
-        .order("id", { ascending: true }),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_outgoing_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .order("sheet_row_num", { ascending: true })
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       loadClientYmLookups_(sbCtx, supabase),
     ]);
     if (ogErr) throw new Error(`Failed loading Outgoings items: ${ogErr.message}`);
@@ -2651,8 +2654,10 @@ export async function applyTriageCellUpdatesDirect({
             for (const inv of invoices) {
               const ref = String(inv.invoice_ref || "").trim();
               const st = String(inv.status || "").trim();
-              if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st)) {
-                realFee += Math.max(0, parseNumericOrDefault_(inv.amount, 0) - parseNumericOrDefault_(inv.of_which_recharged, 0));
+              if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st) && st.toLowerCase() !== "draft") {
+                const invAmt = parseNumericOrDefault_(inv.amount, 0);
+                const invRech = parseNumericOrDefault_(inv.of_which_recharged, 0);
+                realFee += invAmt < 0 ? invAmt - invRech : Math.max(0, invAmt - invRech);
                 hasReal = true;
               }
             }
@@ -2672,8 +2677,9 @@ export async function applyTriageCellUpdatesDirect({
             for (const exp of expenses) {
               const desc = String(exp.description || "").trim();
               const amt = parseNumericOrDefault_(exp.amount, 0);
+              const st = String(exp.status || "").trim();
               const id = String(exp.external_app_id || "").trim();
-              if (amt > 0 && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc)) {
+              if (amt !== 0 && st.toLowerCase() !== "draft" && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
                 realExp += amt;
               }
             }
@@ -3420,8 +3426,11 @@ export async function applyTriageSplitInvoiceDirect({
           let hasReal = false;
           for (const inv of invoices) {
             const ref = String(inv.invoice_ref || "").trim();
-            if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref)) {
-              realFee += Math.max(0, parseNumericOrDefault_(inv.amount, 0) - parseNumericOrDefault_(inv.of_which_recharged, 0));
+            const st = String(inv.status || "").trim();
+            if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st) && st.toLowerCase() !== "draft") {
+              const invAmt = parseNumericOrDefault_(inv.amount, 0);
+              const invRech = parseNumericOrDefault_(inv.of_which_recharged, 0);
+              realFee += invAmt < 0 ? invAmt - invRech : Math.max(0, invAmt - invRech);
               hasReal = true;
             }
           }

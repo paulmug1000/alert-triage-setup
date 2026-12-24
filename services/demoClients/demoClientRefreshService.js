@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "../supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "../supabaseClient.js";
 import { computeDualFyCalendars, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, invalidateMasterEngineCache } from "../masterEngineService.js";
 import {
@@ -732,11 +732,15 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
           .select("row_index, monthly_values, fy_months_by_index")
           .eq("client_id", clientId)
           .in("row_index", [34, 76]),
-        sb
-          .from("pulse_outgoing_items")
-          .select("id, section, sheet_row_num, monthly_ym_amounts")
-          .eq("client_id", clientId)
-          .in("section", ["making_up_cos", "expense"]),
+        fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_outgoing_items")
+            .select("id, section, sheet_row_num, monthly_ym_amounts")
+            .eq("client_id", clientId)
+            .in("section", ["making_up_cos", "expense"])
+            .order("id", { ascending: true })
+            .range(from, to)
+        ),
         sb
           .from("pulse_nb_to_find")
           .select("id, use_targets, use_budget_for_targets")

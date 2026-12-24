@@ -1660,10 +1660,11 @@ export async function getCashflowReconData({
     : []
   )
     .filter((item) => {
-      const name = String(item?.item_name || "").trim();
+      const name = String(item?.name || item?.item_name || "").trim();
       if (!name) return false;
       const rowNum = Number(item?.sheet_row_num);
       return (
+        item?.section === "expense" ||
         item?.section_key === "overheads" ||
         (Number.isFinite(rowNum) && rowNum >= 126 && rowNum <= 224)
       );
@@ -1673,7 +1674,7 @@ export async function getCashflowReconData({
       return {
         outgoingItemUuid: item.id || null,
         sheetRow: item.sheet_row_num ?? null,
-        category: String(item.item_name || "").trim(),
+        category: String(item.name || item.item_name || "").trim(),
         vat: String(item.vat_applicable || "No").trim() || "No",
         deliveryPct:
           item.delivery_pct !== null && item.delivery_pct !== undefined && item.delivery_pct !== ""

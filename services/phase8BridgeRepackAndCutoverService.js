@@ -13,6 +13,21 @@ if (typeof window !== "undefined") {
 
 const INV_SLOT_STARTS_0 = [41, 48, 55];
 const EXP_SLOT_STARTS_0 = [75, 82, 89];
+const MAX_BRIDGE_STRUCT_INSERT_ROWS = 2500;
+
+function isMissingOptionalBridgeTableErr_(err) {
+  if (!err) return false;
+  const code = String(err.code || "").trim().toUpperCase();
+  const msg = String(err.message || err || "");
+  return code === "42P01" || code === "PGRST205" || /does not exist|schema cache/i.test(msg);
+}
+
+async function runUnderBridgeLockIfLive_(ctx, fn) {
+  const isLive = String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "live" && Boolean(ctx?.clientName);
+  if (!isLive) return await fn();
+  const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
+  return await withClientSheetBridgeLock(ctx.clientName, fn, { ttlSecs: 60, maxWaitMs: 30000 });
+}
 
 function rewriteFormulaMapForShift_(
   formulaMap,
@@ -82,58 +97,69 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     return { synced: false, skipped: true, reason: "bridge_off" };
   }
 
+  return await runUnderBridgeLockIfLive_(ctx, async () => {
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
+
+  const optionalSelect_ = async (promise, label) => {
+    const r = await promise;
+    if (r?.error) {
+      if (isMissingOptionalBridgeTableErr_(r.error)) return { data: [] };
+      throw new Error(`Failed loading ${label} for bridge layout sync: ${r.error.message}`);
+    }
+    return r;
+  };
 
   const [{ data: job, error: jErr }, { data: invs }, { data: exps }, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }, { data: maxLayoutRows }, { data: maxJobRows }] =
     await Promise.all([
       supabase.from("pulse_jobs").select("*").eq("client_id", ctx.clientId).eq("id", jobId).maybeSingle(),
       supabase.from("pulse_job_invoices").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
       supabase.from("pulse_job_expenses").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
-      supabase
-        .from("pulse_retainer_periods")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .eq("job_id", jobId)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
+      optionalSelect_(
+        supabase.from("pulse_retainer_periods").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
+        "pulse_retainer_periods"
+      ),
       supabase.from("pulse_retainer_series").select("id, series_type").eq("client_id", ctx.clientId).eq("tab_type", tabType),
-      supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_name", effectiveTab)
-        .eq("parent_entity_id", jobId)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
-      supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_name", effectiveTab)
-        .eq("entity_id", jobId)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
-      supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .select("sheet_row_num, child_row_count")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_name", effectiveTab)
-        .order("sheet_row_num", { ascending: false })
-        .limit(1)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
-      supabase
-        .from("pulse_jobs")
-        .select("sheet_row_num, sheet_child_row_count")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_type", tabType)
-        .neq("id", jobId)
-        .not("sheet_row_num", "is", null)
-        .order("sheet_row_num", { ascending: false })
-        .limit(1)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
+      optionalSelect_(
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_name", effectiveTab)
+          .eq("parent_entity_id", jobId),
+        "pulse_sheet_bridge_layout_map (parent)"
+      ),
+      optionalSelect_(
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_name", effectiveTab)
+          .eq("entity_id", jobId),
+        "pulse_sheet_bridge_layout_map (entity)"
+      ),
+      optionalSelect_(
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("sheet_row_num, child_row_count")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_name", effectiveTab)
+          .order("sheet_row_num", { ascending: false })
+          .limit(1),
+        "pulse_sheet_bridge_layout_map (max)"
+      ),
+      optionalSelect_(
+        supabase
+          .from("pulse_jobs")
+          .select("sheet_row_num, sheet_child_row_count")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_type", tabType)
+          .neq("id", jobId)
+          .not("sheet_row_num", "is", null)
+          .order("sheet_row_num", { ascending: false })
+          .limit(1),
+        "pulse_jobs (max)"
+      ),
     ]);
 
   if (jErr || !job?.id) return { synced: false };
@@ -356,17 +382,22 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       nextJobRow1 !== null && newChildCount > (prevPinnedChild ?? oldChildCount ?? 0)
         ? Math.max(0, oldRowNum + newChildCount + 1 - nextJobRow1)
         : 0;
+    if (insertCount > MAX_BRIDGE_STRUCT_INSERT_ROWS) {
+      console.warn(
+        `[phase8BridgeRepack] Skipping auto insertDimension for ${ctx.clientName}/${effectiveTab}: insertCount=${insertCount} exceeds cap ${MAX_BRIDGE_STRUCT_INSERT_ROWS}`
+      );
+    }
     await repackClientBridgeLayoutMap(ctx, {
       tabNames: [effectiveTab],
       recompute: false,
       forceForOffBridge,
-      ...(insertCount > 0 && insertCount <= 500
+      ...(insertCount > 0 && insertCount <= MAX_BRIDGE_STRUCT_INSERT_ROWS
         ? { uniformShiftAfterRow: { startRow1: nextJobRow1, delta: insertCount } }
         : {}),
     });
     if (
       insertCount > 0 &&
-      insertCount <= 500 &&
+      insertCount <= MAX_BRIDGE_STRUCT_INSERT_ROWS &&
       String(ctx?.sheetBridgeMode || "").trim().toLowerCase() !== "off" &&
       !ctx?._suppressBridgeOutbound
     ) {
@@ -623,6 +654,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     layoutChanged
   );
   return { synced: true, fullTabRepacked: false, childRowCount: newChildCount, changed };
+  });
 }
 
 /**
@@ -656,6 +688,7 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
     return { synced: false, skipped: true, reason: "bridge_off" };
   }
 
+  return await runUnderBridgeLockIfLive_(ctx, async () => {
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
   const uniqueIdSet = new Set(uniqueIds);
@@ -670,6 +703,15 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
     return out;
   };
 
+  const fetchPagedOptionalChunk_ = async (label, queryFactory) => {
+    const { data, error } = await fetchAllPagedRows(queryFactory);
+    if (error) {
+      if (isMissingOptionalBridgeTableErr_(error)) return [];
+      throw new Error(`Failed loading ${label} for batch bridge layout sync: ${error.message}`);
+    }
+    return data || [];
+  };
+
   const [
     targetJobs,
     allInvs,
@@ -682,72 +724,81 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
     allTabLayoutSpans,
   ] = await Promise.all([
     fetchByIdChunks_(async (chunk) => {
-      const { data, error } = await supabase
-        .from("pulse_jobs")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .in("id", chunk)
-        .limit(1000);
+      const { data, error } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (error) throw new Error(`Failed loading pulse_jobs for batch bridge layout sync: ${error.message}`);
       return data || [];
     }),
     fetchByIdChunks_(async (chunk) => {
-      const { data, error } = await supabase
-        .from("pulse_job_invoices")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .in("job_id", chunk)
-        .limit(5000);
+      const { data, error } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_job_invoices")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .in("job_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (error) throw new Error(`Failed loading pulse_job_invoices for batch bridge layout sync: ${error.message}`);
       return data || [];
     }),
     fetchByIdChunks_(async (chunk) => {
-      const { data, error } = await supabase
-        .from("pulse_job_expenses")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .in("job_id", chunk)
-        .limit(5000);
+      const { data, error } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_job_expenses")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .in("job_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
       if (error) throw new Error(`Failed loading pulse_job_expenses for batch bridge layout sync: ${error.message}`);
       return data || [];
     }),
-    fetchByIdChunks_(async (chunk) => {
-      const res = await supabase
-        .from("pulse_retainer_periods")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .in("job_id", chunk)
-        .limit(5000)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] }));
-      return res?.data || [];
-    }),
+    fetchByIdChunks_((chunk) =>
+      fetchPagedOptionalChunk_("pulse_retainer_periods", (from, to) =>
+        supabase
+          .from("pulse_retainer_periods")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .in("job_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
+    ),
     supabase.from("pulse_retainer_series").select("id, series_type").eq("client_id", ctx.clientId).eq("tab_type", tabType),
-    fetchByIdChunks_(async (chunk) => {
-      const res = await supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_name", effectiveTab)
-        .in("parent_entity_id", chunk)
-        .limit(5000)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] }));
-      return res?.data || [];
-    }),
-    fetchByIdChunks_(async (chunk) => {
-      const res = await supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-        .eq("tab_name", effectiveTab)
-        .in("entity_id", chunk)
-        .limit(1000)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] }));
-      return res?.data || [];
-    }),
-    fetchAllPagedRows(() =>
+    fetchByIdChunks_((chunk) =>
+      fetchPagedOptionalChunk_("pulse_sheet_bridge_layout_map (parent)", (from, to) =>
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_name", effectiveTab)
+          .in("parent_entity_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
+    ),
+    fetchByIdChunks_((chunk) =>
+      fetchPagedOptionalChunk_("pulse_sheet_bridge_layout_map (entity)", (from, to) =>
+        supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("tab_name", effectiveTab)
+          .in("entity_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
+    ),
+    fetchPagedOptionalChunk_("pulse_jobs (spans)", (from, to) =>
       supabase
         .from("pulse_jobs")
         .select("id, sheet_row_num, sheet_child_row_count")
@@ -755,10 +806,9 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
         .eq("tab_type", tabType)
         .not("sheet_row_num", "is", null)
         .order("id", { ascending: true })
-    )
-      .then((r) => r?.data || [])
-      .catch(() => []),
-    fetchAllPagedRows(() =>
+        .range(from, to)
+    ),
+    fetchPagedOptionalChunk_("pulse_sheet_bridge_layout_map (spans)", (from, to) =>
       supabase
         .from("pulse_sheet_bridge_layout_map")
         .select("entity_id, sheet_row_num, child_row_count")
@@ -766,9 +816,8 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
         .eq("tab_name", effectiveTab)
         .eq("entity_type", "job")
         .order("id", { ascending: true })
-    )
-      .then((r) => r?.data || [])
-      .catch(() => []),
+        .range(from, to)
+    ),
   ]);
 
   if (!targetJobs || targetJobs.length === 0) return { synced: false };
@@ -1285,6 +1334,7 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
   }
 
   return { synced: true, fullTabRepacked: false, changed: anyChanged, jobCount: sortedTargetJobs.length };
+  });
 }
 
 /**
@@ -1305,6 +1355,7 @@ export async function repackClientBridgeLayoutMap(
   const supabase = getSupabaseAdmin();
   if (!supabase) return { success: false, repackedJobs: 0, changedTabs: [] };
 
+  return await runUnderBridgeLockIfLive_(ctx, async () => {
   const targetTabs = [...new Set((Array.isArray(tabNames) ? tabNames : [tabNames]).map((t) => (t === "Pipeline" ? "Pipeline" : "Confirmed")))];
 
   if (targetJobId && targetTabs.length === 1) {
@@ -1767,7 +1818,11 @@ export async function repackClientBridgeLayoutMap(
 
     if (shouldAutoRecordInserts && autoInsertOps.length > 0) {
       const totalInsertCount = autoInsertOps.reduce((sum, op) => sum + op.count, 0);
-      if (totalInsertCount > 0 && totalInsertCount <= 500) {
+      if (totalInsertCount > MAX_BRIDGE_STRUCT_INSERT_ROWS) {
+        console.warn(
+          `[phase8BridgeRepack] Skipping auto insertDimension for ${ctx.clientName}/${tabName}: totalInsertCount=${totalInsertCount} exceeds cap ${MAX_BRIDGE_STRUCT_INSERT_ROWS}`
+        );
+      } else if (totalInsertCount > 0) {
         const virtualGid = tabName === "Pipeline" ? 2 : 1;
         const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
         await recordBridgeStructuralRequests(
@@ -1807,6 +1862,7 @@ export async function repackClientBridgeLayoutMap(
   }
 
   return { success: true, repackedJobs, changedTabs };
+  });
 }
 
 // ============================================================================
@@ -3002,10 +3058,14 @@ export async function verifyPhase8fFinalCutoverReadiness({ clientName = null, on
       .from("clients")
       .select("id, client_name, status, metadata")
       .order("client_name", { ascending: true }),
-    supabase
-      .from("pulse_discrepancies")
-      .select("client_id, domain")
-      .eq("side", "meta"),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_discrepancies")
+        .select("client_id, domain")
+        .eq("side", "meta")
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     Promise.resolve({ data: [], error: null }),
   ]);
 

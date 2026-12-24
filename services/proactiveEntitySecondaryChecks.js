@@ -1169,7 +1169,7 @@ export function checkPartPaidBalancesFromEntities_(clientName, clientSheetId, ma
         const isoTargetDate = toInputDateFormat(projectedDateObj);
         const endClient = job.customerName || clientName;
         const displayRef = refVal
-          ? refVal.toUpperCase().startsWith("INV")
+          ? /[A-Za-z]/.test(refVal)
             ? refVal
             : `INV-${refVal}`
           : "Unreferenced";

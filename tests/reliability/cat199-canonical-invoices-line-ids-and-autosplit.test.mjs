@@ -68,6 +68,8 @@ const {
   assembleUnifiedPortalInvoices,
   matchesPortalJobSearch,
 } = await import("../../utils/portalInvoicesHelpers.js");
+const { checkPartPaidBalancesFromEntities_ } = await import("../../services/proactiveEntitySecondaryChecks.js");
+const { checkPartPaidBalances_ } = await import("../../services/proactiveOutgoingsAndPartPaidChecks.js");
 
 function makeMasterSeeds({
   invoiceMethod = "Whole",
@@ -1229,4 +1231,97 @@ test("Cat199.8: user-entered -1/-2 suffixes resolve to canonical ref + line ID, 
   assert.deepEqual(extractJobInvoiceLineIds(bRow), ["10165-L0002"]);
   assert.equal(cRow.invoice_ref, "PLACE-INV-Jan-27-1");
   assert.equal(cRow.is_placeholder, true);
+});
+
+test("Cat199.9: part_paid_balance preserves custom alphabetic invoice prefixes without double-prefixing INV- while formatting bare numeric refs as INV-<n>", async () => {
+  const testCases = [
+    { raw: "RV-1161", expected: "RV-1161", amt: 12187.5 },
+    { raw: "3LTJ4PNH-0003", expected: "3LTJ4PNH-0003", amt: 300 },
+    { raw: "INV-1611", expected: "INV-1611", amt: 3000 },
+    { raw: "2250", expected: "INV-2250", amt: 9.16 },
+  ];
+
+  // 9a. Entity-native checkPartPaidBalancesFromEntities_
+  const jobId = makeSyntheticUuid(199901);
+  const invoicesByJobId = new Map([
+    [
+      jobId,
+      testCases.map((tc, idx) => ({
+        id: makeSyntheticUuid(199910 + idx),
+        job_id: jobId,
+        row_offset: Math.floor(idx / 3),
+        slot_index: idx % 3,
+        amount: tc.amt,
+        invoice_ref: tc.raw,
+        send_date: "1-Dec-26",
+        days_to_pay: 30,
+        status: "Part-paid (balance)",
+        is_placeholder: false,
+      })),
+    ],
+  ]);
+  const entityAlerts = checkPartPaidBalancesFromEntities_(
+    "PrefixTestClient",
+    "cs-prefix-1",
+    "ms-prefix-1",
+    {
+      relationalBundle: {
+        confirmedJobs: [
+          {
+            id: jobId,
+            sheet_row_num: 10,
+            customer_name: "Acme Ltd",
+            job_name: "Website Build",
+            job_type: "Project",
+          },
+        ],
+        pipelineJobs: [],
+        outgoingItems: [],
+        invoicesByJobId,
+        expensesByJobId: new Map(),
+        retainerPeriodsByJobId: new Map(),
+        seriesById: new Map(),
+      },
+    }
+  );
+  assert.equal(entityAlerts.length, testCases.length);
+  for (const tc of testCases) {
+    const found = entityAlerts.find((a) => a.rawRef === tc.raw);
+    assert.ok(found, `Expected entity alert for ${tc.raw}`);
+    assert.equal(found.ref, tc.expected);
+    assert.ok(found.detail.includes(`invoice ${tc.expected}`), `Expected detail to include "invoice ${tc.expected}", got: ${found.detail}`);
+    assert.equal(found.detail.includes("INV-RV-"), false);
+  }
+
+  // 9b. Legacy Confirmed-grid checkPartPaidBalances_
+  const header = new Array(60).fill("");
+  header[0] = "Client";
+  header[1] = "Job Name";
+  const makeRow = (tc, idx) => {
+    const row = new Array(60).fill("");
+    row[0] = "Acme Ltd";
+    row[1] = `Job ${idx + 1}`;
+    row[41] = tc.amt;
+    row[42] = tc.raw;
+    row[43] = "1-Dec-26";
+    row[44] = 30;
+    row[45] = "Part-paid (balance)";
+    return row;
+  };
+  const confirmedData = [header, ...testCases.map(makeRow)];
+  const legacyAlerts = await checkPartPaidBalances_(
+    "PrefixTestClient",
+    "cs-prefix-1",
+    "ms-prefix-1",
+    { confirmedData },
+    null
+  );
+  assert.equal(legacyAlerts.length, testCases.length);
+  for (const tc of testCases) {
+    const found = legacyAlerts.find((a) => a.rawRef === tc.raw);
+    assert.ok(found, `Expected legacy alert for ${tc.raw}`);
+    assert.equal(found.ref, tc.expected);
+    assert.ok(found.detail.includes(`invoice ${tc.expected}`), `Expected detail to include "invoice ${tc.expected}", got: ${found.detail}`);
+    assert.equal(found.detail.includes("INV-RV-"), false);
+  }
 });

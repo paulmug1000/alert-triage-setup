@@ -162,7 +162,7 @@ function makeBaseWeeklyArgs(overrides = {}) {
         payment_timing: "Curr",
         invoice_timing: "Curr",
         monthly_ym_amounts: { "2026-12": 1000 },
-        raw_scalars: { _cashSchedule: { cashScheduleMode: "follow_pnl", cashScheduleConfig: { paymentDayOfMonth: 5 } } },
+        raw_scalars: { _cashSchedule: { mode: "follow_pnl", config: { paymentDayOfMonth: 5 } } },
       },
     ],
     contractorEntries: [

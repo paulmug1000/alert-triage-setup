@@ -2537,7 +2537,7 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
           const isoTargetDate = toInputDateFormat(projectedDateObj);
 
           const endClient = rowClient || clientName;
-          const displayRef = refVal ? (refVal.toUpperCase().startsWith("INV") ? refVal : `INV-${refVal}`) : "Unreferenced";
+          const displayRef = refVal ? (/[A-Za-z]/.test(refVal) ? refVal : `INV-${refVal}`) : "Unreferenced";
 
           const explanation = `Pulse has projected the remaining balance of £${balanceAmt.toFixed(2)} to be collected on ${projectedDateStr} based on the overdue mid-month collection rule (${daysToPay} days from send date). You can adjust this expected collection date below if agreed otherwise.`;
 

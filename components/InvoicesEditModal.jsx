@@ -15,7 +15,7 @@ import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
 import { addDaysYmd, diffDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine";
-import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import { toAssignmentMonthKey, pickFirstAvailableMoveTargetSlot } from "../utils/jobItemsHelpers";
 import {
   isConfirmedFixedRetainerJob,
   isConfirmedVariableRetainerMonthJob,
@@ -584,21 +584,8 @@ export default function InvoicesEditModal({
       const targetParentRow = targetRows[0];
       const targetJobLastRow = targetRows[targetRows.length - 1]?.rowNum || targetParentRow?.rowNum;
 
-      // Find first available slot on target job
-      let foundTargetRowNum = null;
-      let foundTargetSlotNum = null;
-      for (const r of targetRows) {
-        for (const sl of (r.invoiceSlots || [])) {
-          if (!sl.ref || isPlaceholderInvoice(sl.ref, sl.status) || !sl.amount) {
-            foundTargetRowNum = r.rowNum;
-            foundTargetSlotNum = sl.slotNum;
-            break;
-          }
-        }
-        if (foundTargetRowNum) break;
-      }
-
-      const createNewRow = !foundTargetRowNum;
+      // Find first available slot on target job (never target row_offset=0 or createNewRow on multi-row Fixed Retainers)
+      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "invoice");
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

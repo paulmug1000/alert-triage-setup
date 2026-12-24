@@ -33,6 +33,7 @@ import {
   groupAssignmentJobsForDisplay,
   getVisibleVarSeriesMonths,
   toAssignmentMonthKey,
+  computeReplacedBlankForecastDeduction,
 } from "../../utils/jobItemsHelpers";
 import { toast } from "../../utils/toastManager";
 
@@ -250,16 +251,26 @@ function getManualPlaceholdersForJob(itemType, job, thousandsSeparator = ",") {
       });
   }
   const slots = Array.isArray(job.directExpenses) ? job.directExpenses : [];
-  return slots.filter((s) => {
-    if (!s) return false;
-    const appId = String(s.appId || "").trim();
-    const desc = String(s.desc ?? s.description ?? "").trim();
-    const st = String(s.status || "").trim();
-    const amt = parseMoney(s.amount, thousandsSeparator) || 0;
-    const isAuto = isAutoPlaceholder(appId) || (!appId && /^placeholder/i.test(desc));
-    if (isAuto) return false;
-    return isPlaceholderExpense(appId, desc, st) || (!appId && Math.abs(amt) >= 0.005);
-  });
+  return slots
+    .filter((s) => {
+      if (!s) return false;
+      const appId = String(s.appId || "").trim();
+      const desc = String(s.desc ?? s.description ?? "").trim();
+      const st = String(s.status || "").trim();
+      const amt = parseMoney(s.amount, thousandsSeparator) || 0;
+      const isAuto = isAutoPlaceholder(appId) || (!appId && /^placeholder/i.test(desc));
+      if (isAuto) return false;
+      const isBlankStatusForecast = Boolean(appId && !st);
+      return isPlaceholderExpense(appId, desc, st) || (!appId && Math.abs(amt) >= 0.005) || isBlankStatusForecast;
+    })
+    .map((s) => {
+      const appId = String(s.appId || "").trim();
+      const st = String(s.status || "").trim();
+      return {
+        ...s,
+        _isBlankStatusRef: Boolean(appId && !isAutoPlaceholder(appId) && !st),
+      };
+    });
 }
 
 function resolveJobInvoicedExclDrafts(job, thousandsSep = ",") {
@@ -1204,7 +1215,8 @@ export function JobAssignmentWorkspace({
         );
         if (!isRetainerJob) {
           const budget = parseMoney(job.directCosts, thousandsSeparator) || 0;
-          const committedSoFar = resolveJobCommittedDirectCosts(job, thousandsSeparator);
+          const replacedDeduction = computeReplacedBlankForecastDeduction(replacePlaceholderSlot);
+          const committedSoFar = Math.max(0, ROUND2(resolveJobCommittedDirectCosts(job, thousandsSeparator) - replacedDeduction));
           const projected = ROUND2(committedSoFar + itemsNetTotal);
           if (budget >= 0 && projected > budget + 0.01) {
             setOverrunPrompt({

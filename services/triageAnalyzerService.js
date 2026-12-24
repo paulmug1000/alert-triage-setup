@@ -315,9 +315,12 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         let otherRealInvoicesCount = 0;
         let otherSlotsRechargedNum = 0;
         let otherNonAutoInvoiceTotal = 0;
+        let otherRealFeeTotal = 0;
+        let otherRealInvoiceGrossTotal = 0;
         for (const other of jobInvs) {
           if (other === inv || (other?.id && inv?.id && other.id === inv.id)) continue;
           const oRef = String(other?.invoice_ref || "").trim();
+          const oSt = String(other?.status || "").trim();
           const oAmt = parseAmt(other?.amount);
           const oRech = parseAmt(other?.of_which_recharged);
           if (!isAutoInvoicePlaceholderRef_(oRef) && oRech > 0) {
@@ -326,8 +329,10 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
           if (!isAutoInvoicePlaceholderRef_(oRef) && (Math.abs(oAmt) >= 0.005 || isRealRef(oRef))) {
             otherNonAutoInvoiceTotal = round2(otherNonAutoInvoiceTotal + oAmt);
           }
-          if (isRealRef(oRef) && oRef.replace(/^#/, "").toLowerCase() !== normTarget) {
+          if (isRealRef(oRef) && !isDraftInvoice(oRef, oSt) && oRef.replace(/^#/, "").toLowerCase() !== normTarget) {
             otherRealInvoicesCount++;
+            otherRealInvoiceGrossTotal = round2(otherRealInvoiceGrossTotal + oAmt);
+            otherRealFeeTotal = round2(otherRealFeeTotal + (oAmt < 0 ? oAmt - oRech : Math.max(0, oAmt - oRech)));
           }
         }
 
@@ -408,6 +413,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
           isOnlyInvoiceOnJob: otherRealInvoicesCount === 0,
           otherNonAutoInvoiceTotal,
           otherSlotsRechargedNum,
+          otherRealFeeTotal,
+          otherRealInvoiceGrossTotal,
           slotCols:
             slotNum === 1
               ? { ref: `AQ${rowNum}`, amt: `AP${rowNum}`, sent: `AR${rowNum}`, days: `AS${rowNum}`, status: `AT${rowNum}`, rech: `AU${rowNum}`, cm: `AV${rowNum}` }
@@ -486,6 +493,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
       let otherRealInvoicesCount = 0;
       let otherSlotsRechargedNum = 0;
       let otherNonAutoInvoiceTotal = 0;
+      let otherRealFeeTotal = 0;
+      let otherRealInvoiceGrossTotal = 0;
 
       for (let pi = parentRi; pi < invConfirmedRows.length; pi++) {
         const cr = invConfirmedRows[pi] || [];
@@ -500,9 +509,9 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         }
 
         const crRefs = [
-          { ref: String(cr[42] || "").trim(), amt: parseAmt(cr[41]), rech: parseAmt(cr[46]), rNum: pi + 1, sNum: 1 },
-          { ref: String(cr[49] || "").trim(), amt: parseAmt(cr[48]), rech: parseAmt(cr[53]), rNum: pi + 1, sNum: 2 },
-          { ref: String(cr[56] || "").trim(), amt: parseAmt(cr[55]), rech: parseAmt(cr[60]), rNum: pi + 1, sNum: 3 },
+          { ref: String(cr[42] || "").trim(), amt: parseAmt(cr[41]), rech: parseAmt(cr[46]), st: String(cr[45] || "").trim(), rNum: pi + 1, sNum: 1 },
+          { ref: String(cr[49] || "").trim(), amt: parseAmt(cr[48]), rech: parseAmt(cr[53]), st: String(cr[52] || "").trim(), rNum: pi + 1, sNum: 2 },
+          { ref: String(cr[56] || "").trim(), amt: parseAmt(cr[55]), rech: parseAmt(cr[60]), st: String(cr[59] || "").trim(), rNum: pi + 1, sNum: 3 },
         ];
         for (const item of crRefs) {
           if (item.rNum === rowNum && item.sNum === sd.slotNum) continue;
@@ -512,8 +521,10 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
           if (!isAutoInvoicePlaceholderRef_(item.ref) && (Math.abs(item.amt) >= 0.005 || isRealRef(item.ref))) {
             otherNonAutoInvoiceTotal = round2(otherNonAutoInvoiceTotal + item.amt);
           }
-          if (isRealRef(item.ref) && item.ref.replace(/^#/, "").toLowerCase() !== normTarget) {
+          if (isRealRef(item.ref) && !isDraftInvoice(item.ref, item.st) && item.ref.replace(/^#/, "").toLowerCase() !== normTarget) {
             otherRealInvoicesCount++;
+            otherRealInvoiceGrossTotal = round2(otherRealInvoiceGrossTotal + item.amt);
+            otherRealFeeTotal = round2(otherRealFeeTotal + (item.amt < 0 ? item.amt - item.rech : Math.max(0, item.amt - item.rech)));
           }
         }
       }
@@ -559,6 +570,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         isOnlyInvoiceOnJob: otherRealInvoicesCount === 0,
         otherNonAutoInvoiceTotal,
         otherSlotsRechargedNum,
+        otherRealFeeTotal,
+        otherRealInvoiceGrossTotal,
         slotCols:
           sd.slotNum === 1
             ? { ref: `AQ${rowNum}`, amt: `AP${rowNum}`, sent: `AR${rowNum}`, days: `AS${rowNum}`, status: `AT${rowNum}`, rech: `AU${rowNum}`, cm: `AV${rowNum}` }
@@ -1286,6 +1299,8 @@ export function buildInvoiceRevenueMatchPrompt_({
   isVariableRetainer = false,
   isOnlyInvoiceOnJob = false,
   otherNonAutoInvoiceTotal = 0,
+  otherRealFeeTotal = 0,
+  otherRealInvoiceGrossTotal = 0,
   invoiceNo = "",
   jobName = "",
   clientName = "",
@@ -1297,8 +1312,7 @@ export function buildInvoiceRevenueMatchPrompt_({
   isJobCosting = false,
 } = {}) {
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  if (!updatesInvoiceAmount || isFixedRetainer || !isOnlyInvoiceOnJob) return null;
-  if (round2(otherNonAutoInvoiceTotal) > 0.01) return null;
+  if (!updatesInvoiceAmount || isFixedRetainer) return null;
 
   const jobRev = round2(currentJobRevenue);
   const curAmt = round2(currentInvoiceAmount);
@@ -1307,10 +1321,42 @@ export function buildInvoiceRevenueMatchPrompt_({
   if (!(jobRev > 0) || !(curAmt > 0)) return null;
 
   const curFee = Math.max(0, round2(curAmt - rech));
-  if (Math.abs(curFee - jobRev) > 0.01) return null;
-
   const nextFee = Math.max(0, round2(nextAmt - rech));
-  if (Math.abs(nextFee - jobRev) <= 0.01) return null;
+
+  if (isOnlyInvoiceOnJob) {
+    if (round2(otherNonAutoInvoiceTotal) > 0.01) return null;
+    if (Math.abs(curFee - jobRev) > 0.01) return null;
+    if (Math.abs(nextFee - jobRev) <= 0.01) return null;
+    return {
+      invoiceNo: String(invoiceNo || "").trim(),
+      jobName: String(jobName || "").trim(),
+      clientName: String(clientName || "").trim(),
+      parentRowNum: parentRowNum || null,
+      currentInvoiceAmount: curAmt,
+      newInvoiceAmount: nextAmt,
+      currentOfWhichRechgd: rech,
+      currentJobRevenue: jobRev,
+      newJobRevenue: nextFee,
+      isMultiInvoiceJob: false,
+      isJobCosting: Boolean(isJobCosting),
+      isVariableRetainer: Boolean(isVariableRetainer),
+    };
+  }
+
+  // Multi-invoice job: only prompt when other real fees are known, no manual placeholder ambiguity exists,
+  // and either revenue previously matched total invoiced or the upward change causes an overrun.
+  const otherFee = Math.max(0, round2(otherRealFeeTotal));
+  const otherGross = Math.max(0, round2(otherRealInvoiceGrossTotal));
+  if (!(otherFee > 0.01)) return null;
+  const manualPhTotal = round2(Math.max(0, round2(otherNonAutoInvoiceTotal) - otherGross));
+  if (manualPhTotal > 0.01) return null;
+
+  const prevTotalFee = round2(otherFee + curFee);
+  const nextTotalFee = round2(otherFee + nextFee);
+  if (Math.abs(nextTotalFee - jobRev) <= 0.01) return null;
+  const matchedPreviously = Math.abs(prevTotalFee - jobRev) <= 0.01;
+  const upwardOverrun = nextFee > curFee + 0.01 && nextTotalFee > jobRev + 0.01;
+  if (!matchedPreviously && !upwardOverrun) return null;
 
   return {
     invoiceNo: String(invoiceNo || "").trim(),
@@ -1321,7 +1367,9 @@ export function buildInvoiceRevenueMatchPrompt_({
     newInvoiceAmount: nextAmt,
     currentOfWhichRechgd: rech,
     currentJobRevenue: jobRev,
-    newJobRevenue: nextFee,
+    newJobRevenue: nextTotalFee,
+    otherRealFeeTotal: otherFee,
+    isMultiInvoiceJob: true,
     isJobCosting: Boolean(isJobCosting),
     isVariableRetainer: Boolean(isVariableRetainer),
   };
@@ -2514,6 +2562,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               isVariableRetainer: chosenMatchedMeta.isVariableRetainer,
               isOnlyInvoiceOnJob: chosenMatchedMeta.isOnlyInvoiceOnJob,
               otherNonAutoInvoiceTotal: chosenMatchedMeta.otherNonAutoInvoiceTotal,
+              otherRealFeeTotal: chosenMatchedMeta.otherRealFeeTotal || 0,
+              otherRealInvoiceGrossTotal: chosenMatchedMeta.otherRealInvoiceGrossTotal || 0,
               invoiceNo,
               jobName: chosenMatchedMeta.jobName || jobName,
               clientName: chosenMatchedMeta.clientName || jobClient || invClient,
@@ -2534,22 +2584,28 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const fbSlotRech = Math.max(0, parseAmt(matchedJob?.[fbRechIdx]));
           let fbOtherRealCount = 0;
           let fbOtherNonAutoTotal = 0;
+          let fbOtherRealFeeTotal = 0;
+          let fbOtherRealGrossTotal = 0;
           const normInvTarget = String(invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
           for (const gRow of fbGroup?.groupRows || [{ rowNum: matchedRowNum, row: matchedJob }]) {
             const gr = gRow.row || [];
             for (const sDef of [
-              { sNum: 1, amtIdx: 41, refIdx: 42 },
-              { sNum: 2, amtIdx: 48, refIdx: 49 },
-              { sNum: 3, amtIdx: 55, refIdx: 56 },
+              { sNum: 1, amtIdx: 41, refIdx: 42, stIdx: 45, rechIdx: 46 },
+              { sNum: 2, amtIdx: 48, refIdx: 49, stIdx: 52, rechIdx: 53 },
+              { sNum: 3, amtIdx: 55, refIdx: 56, stIdx: 59, rechIdx: 60 },
             ]) {
               if (gRow.rowNum === matchedRowNum && sDef.sNum === matchedSlot) continue;
               const sRef = String(gr[sDef.refIdx] || "").trim();
+              const sSt = String(gr[sDef.stIdx] || "").trim();
               const sAmt = parseAmt(gr[sDef.amtIdx]);
+              const sRech = Math.max(0, parseAmt(gr[sDef.rechIdx]));
               if (!isAutoInvoicePlaceholderRef_(sRef) && (Math.abs(sAmt) >= 0.005 || (sRef && !isPlaceholderInvoice(sRef)))) {
                 fbOtherNonAutoTotal += sAmt;
               }
-              if (sRef && !isPlaceholderInvoice(sRef) && sRef.replace(/^#/, "").toLowerCase() !== normInvTarget) {
+              if (sRef && !isPlaceholderInvoice(sRef, sSt) && !isDraftInvoice(sRef, sSt) && sRef.replace(/^#/, "").toLowerCase() !== normInvTarget) {
                 fbOtherRealCount++;
+                fbOtherRealGrossTotal += sAmt;
+                fbOtherRealFeeTotal += sAmt < 0 ? sAmt - sRech : Math.max(0, sAmt - sRech);
               }
             }
           }
@@ -2559,6 +2615,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             isVariableRetainer: isVariableRetainerRow(pArr),
             isOnlyInvoiceOnJob: fbOtherRealCount === 0,
             otherNonAutoInvoiceTotal: fbOtherNonAutoTotal,
+            otherRealFeeTotal: fbOtherRealFeeTotal,
+            otherRealInvoiceGrossTotal: fbOtherRealGrossTotal,
             invoiceNo,
             jobName: String(pArr?.[1] || jobName || "").trim(),
             clientName: String(pArr?.[0] || jobClient || invClient || "").trim(),

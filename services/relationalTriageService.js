@@ -2606,10 +2606,22 @@ export async function applyTriageCellUpdatesDirect({
             const isReal = Boolean(ref && !isPlaceholderInvoice(ref, stStr) && !isDraftInvoice(ref, stStr));
             return isReal || (!isAuto && Math.abs(amt) > 0.01);
           });
-          if (!hasOtherInvoices) {
+          const hasOtherManualPlaceholder = invoices.some((inv) => {
+            if (inv === activeInvTarget || (inv.id && activeInvTarget.id && inv.id === activeInvTarget.id)) return false;
+            const amt = parseNumericOrDefault_(inv.amount, 0);
+            const ref = String(inv.invoice_ref || "").trim();
+            const stStr = String(inv.status || "").trim().toLowerCase();
+            const isAuto = isAutoInvoicePlaceholderRef_(ref);
+            const isReal = Boolean(ref && !isPlaceholderInvoice(ref, stStr) && !isDraftInvoice(ref, stStr));
+            return !isReal && !isAuto && Math.abs(amt) > 0.01;
+          });
+          const allowMultiInvoiceUpdate = Boolean(option?.revenueMatchPrompt?.isMultiInvoiceJob) && !hasOtherManualPlaceholder;
+          if (!hasOtherInvoices || allowMultiInvoiceUpdate) {
             const newInvAmt = parseNumericOrDefault_(activeInvTarget.amount, 0);
             const newInvRech = Math.max(0, parseNumericOrDefault_(activeInvTarget.of_which_recharged, 0));
-            const targetFeeRevenue = Math.max(0, round2(newInvAmt - newInvRech));
+            const targetFeeRevenue = hasOtherInvoices
+              ? Math.max(0, round2(sumRealInvoicesFromEntities(invoices).realFeeInvoiced))
+              : Math.max(0, round2(newInvAmt - newInvRech));
             applyTypedJobFieldWrite_(draftJob, "revenue", targetFeeRevenue, {
               colIdx0: 32, tabName: writeTab, isJobCosting, parentRow1: realParent,
             });
@@ -2638,7 +2650,8 @@ export async function applyTriageCellUpdatesDirect({
             let hasReal = false;
             for (const inv of invoices) {
               const ref = String(inv.invoice_ref || "").trim();
-              if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref)) {
+              const st = String(inv.status || "").trim();
+              if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st)) {
                 realFee += Math.max(0, parseNumericOrDefault_(inv.amount, 0) - parseNumericOrDefault_(inv.of_which_recharged, 0));
                 hasReal = true;
               }

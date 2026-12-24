@@ -109,6 +109,7 @@ export default function AssignAccountingItemsModal({
   const [movingKey, setMovingKey] = useState(null);
 
   // Batch save + overrun prompt state
+  const [movedSessionAdj, setMovedSessionAdj] = useState({ invAdded: 0, dcAdded: 0, nextBillable: null, nextDcBudget: null });
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
   const [overrunPrompt, setOverrunPrompt] = useState(null);
@@ -499,12 +500,16 @@ export default function AssignAccountingItemsModal({
     };
   }, [catalog, pendingAssignKeys, pendingUnassignKeys]);
 
+  useEffect(() => {
+    setMovedSessionAdj({ invAdded: 0, dcAdded: 0, nextBillable: null, nextDcBudget: null });
+  }, [isOpen, targetJob?.jobUuid, targetJob?.rowNum]);
+
   // Compute current job totals for overrun prompt checks
   const jobBudgets = useMemo(() => {
     const rev = parseMoney(targetJob?.revenue);
     const rech = parseMoney(targetJob?.rechargedExpenses);
-    const billable = round2(rev + rech);
-    const dcBudget = round2(parseMoney(targetJob?.directCosts));
+    const billable = movedSessionAdj.nextBillable !== null ? movedSessionAdj.nextBillable : round2(rev + rech);
+    const dcBudget = movedSessionAdj.nextDcBudget !== null ? movedSessionAdj.nextDcBudget : round2(parseMoney(targetJob?.directCosts));
     const currentRealFromCatalog = round2(
       (catalog?.assignedToCurrentJob || []).reduce(
         (s, it) => s + parseMoney(it.amountOnJob ?? it.amount),
@@ -513,11 +518,11 @@ export default function AssignAccountingItemsModal({
     );
     const baseRealInv =
       targetJob?.currentRealInvoiced !== undefined
-        ? round2(parseMoney(targetJob.currentRealInvoiced))
+        ? round2(parseMoney(targetJob.currentRealInvoiced) + movedSessionAdj.invAdded)
         : currentRealFromCatalog;
     const baseRealDc =
       targetJob?.currentRealDirectCosts !== undefined
-        ? round2(parseMoney(targetJob.currentRealDirectCosts))
+        ? round2(parseMoney(targetJob.currentRealDirectCosts) + movedSessionAdj.dcAdded)
         : currentRealFromCatalog;
     return {
       billable,
@@ -529,7 +534,7 @@ export default function AssignAccountingItemsModal({
       isFixedRetainer: Boolean(targetJob?.isRetainer && !targetJob?.isVariableRetainer),
       isJobCosting: Boolean(targetJob?.isJobCosting),
     };
-  }, [targetJob, catalog]);
+  }, [targetJob, catalog, movedSessionAdj]);
 
   const executeBatchSave = async ({
     increaseBudget = false,
@@ -770,6 +775,12 @@ export default function AssignAccountingItemsModal({
       });
       if (!mountedRef.current) return;
       setConfirmMoveKey(null);
+      setMovedSessionAdj((prev) => ({
+        invAdded: isInvoice ? round2(prev.invAdded + amt) : prev.invAdded,
+        dcAdded: !isInvoice ? round2(prev.dcAdded + amt) : prev.dcAdded,
+        nextBillable: isInvoice && shouldIncrease ? projected : prev.nextBillable,
+        nextDcBudget: !isInvoice && shouldIncrease ? projected : prev.nextDcBudget,
+      }));
       if (clientId && invalidateCachedClientData) {
         const inboxKey = isInvoice ? "invoices_inbox" : "outgoings_inbox";
         invalidateCachedClientData(clientId, [inboxKey, "retainers", "cross_check"]);

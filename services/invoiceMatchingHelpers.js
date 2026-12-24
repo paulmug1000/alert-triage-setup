@@ -1051,13 +1051,27 @@ export function buildTriageSplitInvoiceRecommendation_({
   for (const g of grouped.values()) {
     if (g.amount <= 0.005) continue;
     const job = g.job;
+    const isFixedRet = Boolean(job.isRetainer && !job.isVariableRetainer);
     const tol = Math.max(5, g.amount * 0.01);
     const matchingSlot =
       (job.nonRealSlots || []).find((s) => s.isManualPlaceholder && Math.abs(s.amt - g.amount) <= tol) ||
       (job.nonRealSlots || []).find((s) => s.amt > 0 && Math.abs(s.amt - g.amount) <= tol) ||
       job.firstAvailSlot ||
       (job.nonRealSlots || [])[0];
-    if (!matchingSlot) continue;
+    let useOverflowNewRow = false;
+    let resolvedTargetRowNum = matchingSlot?.sheetRow || job.parentRowNum;
+    let resolvedSlotNum = matchingSlot?.slotNum || 1;
+    let resolvedSlotLabel = `Invoice ${resolvedSlotNum}`;
+    if (!matchingSlot) {
+      if (g.matchedBySet.has("project_code") && !isFixedRet) {
+        useOverflowNewRow = true;
+        resolvedTargetRowNum = job.parentRowNum;
+        resolvedSlotNum = 1;
+        resolvedSlotLabel = "New invoice entry";
+      } else {
+        continue;
+      }
+    }
 
     const matchedByPriority = g.matchedBySet.has("project_code")
       ? "project_code"
@@ -1073,9 +1087,10 @@ export function buildTriageSplitInvoiceRecommendation_({
       clientName: job.client || invoiceClient,
       jobName: job.jobName,
       projectCode: job.projectCode || "",
-      targetRowNum: matchingSlot.sheetRow,
-      slotNum: matchingSlot.slotNum,
-      slotLabel: `Invoice ${matchingSlot.slotNum}`,
+      targetRowNum: resolvedTargetRowNum,
+      slotNum: resolvedSlotNum,
+      slotLabel: resolvedSlotLabel,
+      createNewRow: Boolean(useOverflowNewRow),
       amount: g.amount,
       ofWhichRechgd: g.ofWhichRechgd,
       lineIndices: g.lineIndices,
@@ -1088,9 +1103,12 @@ export function buildTriageSplitInvoiceRecommendation_({
       ),
       jobRevenue: job.revenueNum || 0,
       uninvoicedRevenue: job.uninvoicedRevenue || 0,
-      isFixedRetainer: Boolean(job.isRetainer && !job.isVariableRetainer),
+      totalRealInvoiced: Number(job.totalRealInvoiced) || 0,
+      jobRechargedExpenses: Number(job.rechargedExpensesNum) || 0,
+      isVariableRetainer: Boolean(job.isVariableRetainer),
+      isFixedRetainer: isFixedRet,
       expectedSlotFee: round2_(
-        Math.max(0, (Number(matchingSlot.amt ?? matchingSlot.amount) || Number(job.feeRevenueNum) || Number(job.revenueNum) || 0) - (Number(matchingSlot.ofWhichRechgd) || 0))
+        Math.max(0, (Number(matchingSlot?.amt ?? matchingSlot?.amount) || Number(job.feeRevenueNum) || Number(job.revenueNum) || 0) - (Number(matchingSlot?.ofWhichRechgd) || 0))
       ),
     });
   }

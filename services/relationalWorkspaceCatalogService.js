@@ -23,7 +23,7 @@ import {
   formatInvoiceRefForDisplay,
   isJobCostingColJLikelihoodFormula,
 } from "../utils/helpers.js";
-import { sumRealInvoicesFromGridRows, reconcileIncreasedJobBillableTarget } from "../utils/jobItemsHelpers.js";
+import { sumRealInvoicesFromGridRows, reconcileIncreasedJobBillableTarget, sumRealExpensesFromGridRows, sumNonAutoSlotRechargedFromGridRows, reconcileIncreasedJobDirectCostsTarget } from "../utils/jobItemsHelpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -398,21 +398,8 @@ export async function assignInvoiceToJobDirect({
 
       let varRetUpdatedRev = undefined;
       if (isConfTab && !updateJobRevenue && !keepJobRevenue && !hasExtRevLink && isVariableRetainerRow(valuesGrid[1])) {
-        let realFeeTotal = 0;
-        let realInvCount = 0;
-        for (const rn of group.allRowNums) {
-          const rArr = valuesGrid[rn - 1] || [];
-          for (const bCol of [41, 48, 55]) {
-            const amt = parseFloat(String(rArr[bCol] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            const refStr = String(rArr[bCol + 1] ?? "").trim();
-            const rAmt = parseFloat(String(rArr[bCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            if (refStr && !isAutoInvoicePlaceholderRef_(refStr) && !isPlaceholderInvoice(refStr)) {
-              realFeeTotal += amt - rAmt;
-              realInvCount++;
-            }
-          }
-        }
-        realFeeTotal = Math.round(realFeeTotal * 100) / 100;
+        const { realFeeInvoiced, realInvCount } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums, { includeDrafts: true });
+        const realFeeTotal = Math.max(0, realFeeInvoiced);
         if (realInvCount > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });
           const existingF = String(formulasGrid[1]?.[32] ?? "").trim();
@@ -850,7 +837,10 @@ export async function moveInvoiceToJobDirect({
     clientName: sbCtx.clientName,
     clientId: sbCtx.clientId,
   }).catch(() => null);
-  const { buildRetainerChildPlaceholderSlot } = await import("./retainers.js");
+  const [{ buildRetainerChildPlaceholderSlot }, { resolveLiveInvoiceSlot_ }] = await Promise.all([
+    import("./retainers.js"),
+    import("./workspaces.js"),
+  ]);
 
   const srcParentRow = parseValidSheetRow_(srcResolved.job.sheet_row_num);
   const srcOffset = srcResolved.existingSlot ? Number(srcResolved.existingSlot.row_offset || 0) : (srcParentRow !== null && srcResolved.parsedRow >= srcParentRow ? srcResolved.parsedRow - srcParentRow : 0);
@@ -927,9 +917,9 @@ export async function moveInvoiceToJobDirect({
         if (updateTargetRevenue && newTargetRevenue !== undefined) {
           const reqBill = parseFloat(newTargetRevenue) || 0;
           const rechExp = isConfTab ? (parseFloat(String(valuesGrid[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
-          const pureFee = Math.max(0, Math.round((reqBill - rechExp) * 100) / 100);
-          writeCell(1, 32, pureFee);
-          effectiveTargetRevenue = pureFee;
+          const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums);
+          const recBill = reconcileIncreasedJobBillableTarget({ requestedBillable: reqBill, postPlacementRealInvoiced: realInvoiced, postPlacementRealFeeInvoiced: realFeeInvoiced, rechargedExpenses: rechExp, isVariableRetainer: isConfTab && isVariableRetainerRow(valuesGrid[1]), isFixedRetainer: isConfTab && isFixedScheduleRetainer(valuesGrid[1]), isCreditNotePlacement: invAmt < -0.005 });
+          writeCell(1, 32, (effectiveTargetRevenue = Math.max(0, Math.round((recBill - rechExp) * 100) / 100)));
         }
 
         let restoredSourceSlot = null;
@@ -1025,11 +1015,17 @@ export async function moveInvoiceToJobDirect({
     tolerances: tolerRes,
     repackSlots: true,
     skipCommit: true,
-    mutateProjectedGridFn: async ({ group, valuesGrid, notesGrid, headerRow, writeCell }) => {
-      const vTgtRow = createNewRow
-        ? group.lastRowNum
-        : Math.max(2, Math.min(group.lastRowNum, 2 + Math.max(0, tgtOffset)));
-      const vTgtSlot = createNewRow ? 1 : (tgtResolved.parsedSlot >= 1 && tgtResolved.parsedSlot <= 3 ? tgtResolved.parsedSlot : 1);
+    mutateProjectedGridFn: async ({ group, valuesGrid, notesGrid, headerRow, writeCell, appendVirtualChildRow }) => {
+      let vTgtRow = createNewRow ? group.lastRowNum : Math.max(2, Math.min(group.lastRowNum, 2 + Math.max(0, tgtOffset)));
+      let vTgtSlot = createNewRow ? 1 : (tgtResolved.parsedSlot >= 1 && tgtResolved.parsedSlot <= 3 ? tgtResolved.parsedSlot : 1);
+      if (!createNewRow) {
+        const liveResolved = await resolveLiveInvoiceSlot_(null, sbCtx.clientSheetId || "", effectiveTab, group.allRowNums, vTgtRow, vTgtSlot, { invoiceNo: invRef, amount: invAmt, sentDate: formattedSentDate, status: invStatus }, { preferRequestedIfValid: true, cachedAllRows: valuesGrid, inMemoryOnly: true }).catch(() => null);
+        if (liveResolved?.rowNum && liveResolved?.slotNum) {
+          while (liveResolved.rowNum >= 2 && !group.allRowNums.includes(liveResolved.rowNum)) { const prevLen = group.allRowNums.length; appendVirtualChildRow(); if (group.allRowNums.length === prevLen) break; }
+          vTgtRow = liveResolved.rowNum;
+          vTgtSlot = liveResolved.slotNum;
+        }
+      }
       const tBaseCol = vTgtSlot === 1 ? 41 : vTgtSlot === 2 ? 48 : 55;
       const tgtWriteVals = isConfTab || vTgtSlot !== 3
         ? [invAmt, invRef, formattedSentDate, daysToPay, invStatus, movedRechVal, movedCostMonth]
@@ -1043,14 +1039,18 @@ export async function moveInvoiceToJobDirect({
           notesChanged = true;
         }
       }
-
+      if (isConfTab && movedRechNum > 0) {
+        const postMoveRech = sumNonAutoSlotRechargedFromGridRows(valuesGrid, group.allRowNums);
+        const curRech = parseFloat(String(valuesGrid[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0;
+        if (postMoveRech > curRech + 0.01) writeCell(1, 17, postMoveRech);
+      }
       let effectiveTargetRevenue = undefined;
       if (updateTargetRevenue && newTargetRevenue !== undefined) {
         const reqBill = parseFloat(newTargetRevenue) || 0;
         const rechExp = isConfTab ? (parseFloat(String(valuesGrid[1]?.[17] || "0").replace(/[£$€,\s]/g, "")) || 0) : 0;
-        const pureFee = Math.max(0, Math.round((reqBill - rechExp) * 100) / 100);
-        writeCell(1, 32, pureFee);
-        effectiveTargetRevenue = pureFee;
+        const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums);
+        const recBill = reconcileIncreasedJobBillableTarget({ requestedBillable: reqBill, postPlacementRealInvoiced: realInvoiced, postPlacementRealFeeInvoiced: realFeeInvoiced, rechargedExpenses: rechExp, isVariableRetainer: isConfTab && isVariableRetainerRow(valuesGrid[1]), isFixedRetainer: isConfTab && isFixedScheduleRetainer(valuesGrid[1]), isCreditNotePlacement: invAmt < -0.005 });
+        writeCell(1, 32, (effectiveTargetRevenue = Math.max(0, Math.round((recBill - rechExp) * 100) / 100)));
       }
 
       return {
@@ -1261,14 +1261,13 @@ export async function moveExpenseToJobDirect({
     }
   };
 
-  const applyBudgetUpdateIfSafe = (valuesGrid, formulasGrid, headerRow, writeCell) => {
+  const applyBudgetUpdateIfSafe = (valuesGrid, formulasGrid, headerRow, writeCell, allRowNums = []) => {
     if (!updateTargetBudget || newTargetBudget === undefined) return undefined;
     const isJC = isJobCostingStyle({ headers: headerRow });
     if (isJC) return undefined;
-    const budget = Math.max(0, Math.round((parseFloat(String(newTargetBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
-    if (isVariableRetainerRow(valuesGrid[1]) && String(formulasGrid[1]?.[33] || "").trim().startsWith("=")) {
-      return undefined;
-    }
+    const rawBudget = Math.max(0, Math.round((parseFloat(String(newTargetBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+    const budget = reconcileIncreasedJobDirectCostsTarget({ requestedBudget: rawBudget, postPlacementRealDirectCosts: sumRealExpensesFromGridRows(valuesGrid, allRowNums), isFixedRetainer: isFixedScheduleRetainer(valuesGrid[1]), isJobCosting: isJC });
+    if (isVariableRetainerRow(valuesGrid[1]) && String(formulasGrid[1]?.[33] || "").trim().startsWith("=")) return undefined;
     writeCell(1, 33, budget);
     return budget;
   };
@@ -1312,7 +1311,7 @@ export async function moveExpenseToJobDirect({
           }
         }
 
-        const effectiveTargetBudget = applyBudgetUpdateIfSafe(valuesGrid, formulasGrid, headerRow, writeCell);
+        const effectiveTargetBudget = applyBudgetUpdateIfSafe(valuesGrid, formulasGrid, headerRow, writeCell, group.allRowNums);
         return {
           vTgtRow,
           vTgtSlot,
@@ -1422,16 +1421,11 @@ export async function moveExpenseToJobDirect({
 
         if (idx === 0 && preparedPlacements.length === 1 && !createNewRow && tgtResolved.parsedSlot >= 1 && tgtResolved.parsedSlot <= 3) {
           const candidateRow = Math.max(2, Math.min(group.lastRowNum, 2 + Math.max(0, tgtOffset)));
+          const disallowedRetainerParent = isFixedScheduleRetainer(valuesGrid[1]) && group.allRowNums.length > 1 && (candidateRow === 2 || tgtResolved.parsedSlot !== 1);
           const bCol = tgtResolved.parsedSlot === 1 ? 75 : tgtResolved.parsedSlot === 2 ? 82 : 89;
           const curArr = valuesGrid[candidateRow - 1] || [];
-          const curDesc = String(curArr[bCol] ?? "").trim();
-          const curId = String(curArr[bCol + 6] ?? "").trim();
-          const curSt = String(curArr[bCol + 5] ?? "").trim();
-          const curReal = Boolean(curId && !isPlaceholderExpense(curId, curDesc, curSt));
-          if (!curReal) {
-            vTgtRow = candidateRow;
-            vTgtSlot = tgtResolved.parsedSlot;
-          }
+          const curReal = Boolean(String(curArr[bCol + 6] ?? "").trim() && !isPlaceholderExpense(String(curArr[bCol + 6] ?? "").trim(), String(curArr[bCol] ?? "").trim(), String(curArr[bCol + 5] ?? "").trim()));
+          if (!disallowedRetainerParent && !curReal) { vTgtRow = candidateRow; vTgtSlot = tgtResolved.parsedSlot; }
         } else if (idx === 0 && createNewRow) {
           vTgtRow = group.lastRowNum;
           vTgtSlot = 1;
@@ -2540,6 +2534,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
     applySlotWriteToGroup_,
     maybeRestoreRetainerSlot_,
     buildRevenueOrBudgetWrites_,
+    syncPostMoveInvoiceRechargedInGroup_,
   } = catalogMod;
   const { parseOutgoingsNoteParts_ } = workspacesMod;
 
@@ -2737,46 +2732,15 @@ export async function batchAssignOrUnassignJobItemsDirect({
         effectiveRecharged = rechCellVal;
       }
 
-      const formulaRowForStepC = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
-      const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
-        group,
-        itemType,
-        { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow: formulaRowForStepC }
-      );
-      if (budgetWrites.length > 0) {
-        applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
-      }
-
+      const isCnBatch = itemType === "invoice" && assignItems.some((reqItem) => { const k = String(typeof reqItem === "string" ? reqItem : (reqItem?.key || reqItem?.invoiceNo || reqItem?.appId) || "").trim().toLowerCase(); const a = catalog.byKey.get(k); return Boolean(a?.isCreditNote || Number(a?.amount) < -0.005); });
+      const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow: isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null, isCreditNotePlacement: isCnBatch });
+      if (budgetWrites.length > 0) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
       const hasExtRevLink = Boolean(matchedJob?.extra_fields?._externalLinks?.revenue?.spreadsheetId);
-      const shouldUnlinkExternalRevenue = Boolean(
-        itemType === "invoice" &&
-          updateJobRevenue &&
-          (unlinkExternalRevenue || (isVariableRetainerRow(valuesGrid[1]) && hasExtRevLink))
-      );
-
+      const shouldUnlinkExternalRevenue = Boolean(itemType === "invoice" && updateJobRevenue && (unlinkExternalRevenue || (isVariableRetainerRow(valuesGrid[1]) && hasExtRevLink)));
       let varRetUpdatedRev = undefined;
-      if (
-        itemType === "invoice" &&
-        !updateJobRevenue &&
-        !keepJobRevenue &&
-        !hasExtRevLink &&
-        isVariableRetainerRow(valuesGrid[1])
-      ) {
-        let realFeeTotal = 0;
-        let realInvCount = 0;
-        for (const rn of group.allRowNums) {
-          const rArr = valuesGrid[rn - 1] || [];
-          for (const bCol of [41, 48, 55]) {
-            const amt = parseFloat(String(rArr[bCol] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            const refStr = String(rArr[bCol + 1] ?? "").trim();
-            const rAmt = parseFloat(String(rArr[bCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            if (refStr && !refStr.toUpperCase().startsWith("PLACE-INV-") && !isPlaceholderInvoice(refStr)) {
-              realFeeTotal += amt - rAmt;
-              realInvCount++;
-            }
-          }
-        }
-        realFeeTotal = Math.round(realFeeTotal * 100) / 100;
+      if (itemType === "invoice" && !updateJobRevenue && !keepJobRevenue && !hasExtRevLink && isVariableRetainerRow(valuesGrid[1])) {
+        const { realFeeInvoiced, realInvCount } = sumRealInvoicesFromGridRows(valuesGrid, group.allRowNums, { includeDrafts: true });
+        const realFeeTotal = Math.max(0, realFeeInvoiced);
         if (realInvCount > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });
           const existingF = String(formulasGrid[1]?.[32] ?? "").trim();
@@ -2936,6 +2900,7 @@ export async function moveAccountingItemToJobDirect({
     applySlotWriteToGroup_,
     maybeRestoreRetainerSlot_,
     buildRevenueOrBudgetWrites_,
+    syncPostMoveInvoiceRechargedInGroup_,
   } = catalogMod;
   const { parseOutgoingsNoteParts_, buildUpdatedCosNote_ } = workspacesMod;
 
@@ -3100,15 +3065,10 @@ export async function moveAccountingItemToJobDirect({
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);
           if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
         }
+        if (itemType === "invoice") { const rechSync = syncPostMoveInvoiceRechargedInGroup_(group); if (rechSync.write) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [rechSync.write], "Confirmed"); }
         const formulaRowCase1 = isVariableRetainerRow(valuesGrid[1]) ? (formulasGrid[1] || null) : null;
-        const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
-          group,
-          itemType,
-          { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow: formulaRowCase1 }
-        );
-        if (budgetWrites.length > 0) {
-          applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
-        }
+        const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow: formulaRowCase1, isCreditNotePlacement: itemType === "invoice" && preparedPlacements.some((p) => p.isCreditNote) });
+        if (budgetWrites.length > 0) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, budgetWrites, "Confirmed");
         return {
           updatedRevenue,
           updatedDirectCosts,

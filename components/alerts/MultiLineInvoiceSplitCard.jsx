@@ -168,6 +168,12 @@ export default function MultiLineInvoiceSplitCard({
             initialAllocRecharged: round2(parseAmt(alloc.ofWhichRechgd)),
             initialLineCount: Array.isArray(alloc.lineIndices) ? alloc.lineIndices.length : 1,
             isFixedRetainer: Boolean(alloc.isFixedRetainer),
+            isVariableRetainer: Boolean(alloc.isVariableRetainer),
+            jobRevenue: round2(parseAmt(alloc.jobRevenue)),
+            uninvoicedRevenue: round2(parseAmt(alloc.uninvoicedRevenue)),
+            totalRealInvoiced: alloc.totalRealInvoiced !== undefined ? round2(parseAmt(alloc.totalRealInvoiced)) : null,
+            jobRechargedExpenses: round2(parseAmt(alloc.jobRechargedExpenses)),
+            autoOverrunChoice: "increase_revenue",
             expectedSlotFee: round2(parseAmt(alloc.expectedSlotFee)),
             jobObj: null,
           };
@@ -223,6 +229,8 @@ export default function MultiLineInvoiceSplitCard({
   const [cardError, setCardError] = useState("");
   const [pipelineResolvingLineIdx, setPipelineResolvingLineIdx] = useState(null);
   const [pipelineJobsCache, setPipelineJobsCache] = useState(null);
+  const [confirmedJobsCache, setConfirmedJobsCache] = useState(null);
+  const [configuringLineIdx, setConfiguringLineIdx] = useState(null);
 
   // Modal states
   const [exploreState, setExploreState] = useState(null);
@@ -239,6 +247,8 @@ export default function MultiLineInvoiceSplitCard({
     setPlaceModalState(null);
     setNewJobModalState(null);
     setPipelineJobsCache(null);
+    setConfirmedJobsCache(null);
+    setConfiguringLineIdx(null);
   }, [alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stagedNewJobsList = useMemo(() => {
@@ -473,6 +483,107 @@ export default function MultiLineInvoiceSplitCard({
     }
   };
 
+  const handleConfigureExistingOrPipelineLine = async (lineIdx) => {
+    const line = linesState[lineIdx];
+    const cfg = line?.jobKey ? jobConfigsByKey[line.jobKey] : null;
+    if (!line || !cfg || (cfg.kind !== "existing_job" && cfg.kind !== "promote_pipeline")) return;
+    setCardError("");
+    if (cfg.jobObj) {
+      if (cfg.kind === "promote_pipeline") {
+        openPlaceModalForPipelineJob(lineIdx, cfg.jobObj, pipelineJobsCache || {});
+      } else {
+        openPlaceModalForExistingJob(
+          lineIdx,
+          cfg.jobObj,
+          cfg.slotNum || 1,
+          null,
+          cfg.targetRowNum || cfg.jobRow || null,
+          Boolean(cfg.createNewRow),
+          cfg.slotLabel
+        );
+      }
+      return;
+    }
+    if (!targetClientId) return;
+    setConfiguringLineIdx(lineIdx);
+    try {
+      const tabName = cfg.kind === "promote_pipeline" ? "Pipeline" : "Confirmed";
+      let cached = tabName === "Pipeline" ? pipelineJobsCache : confirmedJobsCache;
+      if (!cached) {
+        const res = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "get_all_client_jobs",
+            clientId: targetClientId,
+            tabName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || `Failed to load ${tabName.toLowerCase()} jobs.`);
+        }
+        cached = {
+          jobs: Array.isArray(data.jobs) ? data.jobs : [],
+          crmTool: data.crmTool || "None",
+          crmDrives: data.crmDrives || "NA",
+          crmFieldLocks: data.crmFieldLocks || null,
+        };
+        if (tabName === "Pipeline") setPipelineJobsCache(cached);
+        else setConfirmedJobsCache(cached);
+      }
+      const list = cached.jobs || [];
+      let matched = null;
+      if (cfg.jobUuid) matched = list.find((j) => j.jobUuid === cfg.jobUuid) || null;
+      const targetRowLookup = cfg.kind === "promote_pipeline" ? cfg.pipelineRow : cfg.jobRow;
+      if (!matched && targetRowLookup) {
+        matched = list.find((j) => Number(j.rows?.[0]?.rowNum || j.rowNum) === Number(targetRowLookup)) || null;
+      }
+      if (!matched && cfg.projectCode) {
+        const codeMatches = list.filter(
+          (j) => String(j.projectCode || "").trim().toLowerCase() === String(cfg.projectCode).trim().toLowerCase()
+        );
+        if (codeMatches.length === 1) matched = codeMatches[0];
+      }
+      if (!matched && cfg.jobName) {
+        const nameMatches = list.filter(
+          (j) => String(j.jobName || "").trim().toLowerCase() === String(cfg.jobName).trim().toLowerCase()
+        );
+        if (nameMatches.length === 1) matched = nameMatches[0];
+      }
+      if (!matched) {
+        setExploreState({
+          lineIdx,
+          initialTab: tabName,
+          initialSearchQuery: cfg.projectCode || cfg.jobName || "",
+        });
+        return;
+      }
+      setJobConfigsByKey((prev) => ({
+        ...prev,
+        [line.jobKey]: { ...(prev[line.jobKey] || cfg), jobObj: matched },
+      }));
+      if (cfg.kind === "promote_pipeline") {
+        openPlaceModalForPipelineJob(lineIdx, matched, cached);
+      } else {
+        openPlaceModalForExistingJob(
+          lineIdx,
+          matched,
+          cfg.slotNum || 1,
+          null,
+          cfg.targetRowNum || cfg.jobRow || null,
+          Boolean(cfg.createNewRow),
+          cfg.slotLabel
+        );
+      }
+    } catch (err) {
+      const rawErr = err?.message || "Failed to load job details for configuration.";
+      setCardError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+    } finally {
+      setConfiguringLineIdx(null);
+    }
+  };
+
   const openNewJobModalForLine = (lineIdx, editExistingKey = null) => {
     const line = linesState[lineIdx];
     if (!line) return;
@@ -586,6 +697,32 @@ export default function MultiLineInvoiceSplitCard({
         } else {
           rech = Math.min(amount, Math.max(0, round2(rech)));
         }
+        const adjustedNewRev =
+          cc && cc.updateJobRevenue && cc.newJobRevenue !== undefined
+            ? (!isCreditNote && Number.isFinite(Number(cc.stagedAllocAmount)) && Math.abs(amount - Number(cc.stagedAllocAmount)) > 0.005
+                ? Math.max(0, round2(Number(cc.newJobRevenue) + (amount - Number(cc.stagedAllocAmount))))
+                : cc.newJobRevenue)
+            : undefined;
+        let autoRevUpdate = false;
+        let autoNewRev = undefined;
+        let autoKeepRev = false;
+        if (!cc && !cfg.isFixedRetainer && !isCreditNote && cfg.jobRevenue > 0.005) {
+          const baseInvoiced =
+            cfg.totalRealInvoiced !== null && cfg.totalRealInvoiced !== undefined
+              ? cfg.totalRealInvoiced
+              : Math.max(0, round2((cfg.jobRevenue || 0) - (cfg.uninvoicedRevenue || 0)));
+          const projectedOnJob = round2(baseInvoiced + amount);
+          const exceedsBudget = projectedOnJob > cfg.jobRevenue + 0.01;
+          const varRetDiffers = Boolean(cfg.isVariableRetainer && Math.abs(projectedOnJob - cfg.jobRevenue) > 0.01);
+          if (exceedsBudget || varRetDiffers) {
+            if (cfg.autoOverrunChoice === "keep_unchanged") {
+              autoKeepRev = true;
+            } else {
+              autoRevUpdate = true;
+              autoNewRev = projectedOnJob;
+            }
+          }
+        }
         splitAllocations.push({
           ...(cfg.jobUuid ? { jobUuid: cfg.jobUuid } : {}),
           ...(cfg.jobRow ? { jobRow: cfg.jobRow } : {}),
@@ -601,9 +738,13 @@ export default function MultiLineInvoiceSplitCard({
           costMonth: cc?.costMonth || "",
           updateClientName: cc?.updateClientName !== undefined ? Boolean(cc.updateClientName) : Boolean(cfg.updateClientName),
           newClientName: cc?.newClientName || cfg.newClientName || invoiceClient || "",
-          updateJobRevenue: Boolean(cc?.updateJobRevenue),
-          ...(cc?.newJobRevenue !== undefined ? { newJobRevenue: cc.newJobRevenue } : {}),
-          keepJobRevenue: Boolean(cc?.keepJobRevenue),
+          updateJobRevenue: cc ? Boolean(cc.updateJobRevenue) : autoRevUpdate,
+          ...(adjustedNewRev !== undefined
+            ? { newJobRevenue: adjustedNewRev }
+            : autoNewRev !== undefined
+              ? { newJobRevenue: autoNewRev }
+              : {}),
+          keepJobRevenue: cc ? Boolean(cc.keepJobRevenue) : autoKeepRev,
           unlinkExternalRevenue: Boolean(cc?.unlinkExternalRevenue),
           updateJobRecharged: Boolean(cc?.updateJobRecharged),
           ...(cc?.newJobRecharged !== undefined ? { newJobRecharged: cc.newJobRecharged } : {}),
@@ -640,6 +781,12 @@ export default function MultiLineInvoiceSplitCard({
         } else {
           rech = Math.min(amount, Math.max(0, round2(rech)));
         }
+        const promoAdjustedNewRev =
+          cc && cc.updateJobRevenue && cc.newJobRevenue !== undefined
+            ? (!isCreditNote && Number.isFinite(Number(cc.stagedAllocAmount)) && Math.abs(amount - Number(cc.stagedAllocAmount)) > 0.005
+                ? Math.max(0, round2(Number(cc.newJobRevenue) + (amount - Number(cc.stagedAllocAmount))))
+                : cc.newJobRevenue)
+            : undefined;
         pipelinePromotions.push({
           ...(cfg.jobUuid ? { jobUuid: cfg.jobUuid } : {}),
           ...(cfg.pipelineRow ? { pipelineRow: cfg.pipelineRow } : {}),
@@ -654,7 +801,7 @@ export default function MultiLineInvoiceSplitCard({
           updateClientName: Boolean(cc?.updateClientName),
           newClientName: cc?.newClientName || invoiceClient || "",
           updateJobRevenue: Boolean(cc?.updateJobRevenue),
-          ...(cc?.newJobRevenue !== undefined ? { newJobRevenue: cc.newJobRevenue } : {}),
+          ...(promoAdjustedNewRev !== undefined ? { newJobRevenue: promoAdjustedNewRev } : {}),
           keepJobRevenue: Boolean(cc?.keepJobRevenue),
           unlinkExternalRevenue: Boolean(cc?.unlinkExternalRevenue),
           updateJobRecharged: Boolean(cc?.updateJobRecharged),
@@ -998,6 +1145,59 @@ export default function MultiLineInvoiceSplitCard({
                                 </div>
                               );
                             })()}
+                            {!cfg.isFixedRetainer && !cfg.confirmConfig && !isCreditNote && cfg.jobRevenue > 0.005 && (() => {
+                              const groupedJobAmt = linesState.reduce(
+                                (sum, l) => (!alreadyPlacedLineIndices.has(l.rawIndex) && l.enabled && l.jobKey === line.jobKey ? round2(sum + parseAmt(l.amount)) : sum),
+                                0
+                              );
+                              const baseInvoiced =
+                                cfg.totalRealInvoiced !== null && cfg.totalRealInvoiced !== undefined
+                                  ? cfg.totalRealInvoiced
+                                  : Math.max(0, round2((cfg.jobRevenue || 0) - (cfg.uninvoicedRevenue || 0)));
+                              const projectedOnJob = round2(baseInvoiced + groupedJobAmt);
+                              const showNotice = projectedOnJob > cfg.jobRevenue + 0.01 || (cfg.isVariableRetainer && Math.abs(projectedOnJob - cfg.jobRevenue) > 0.01);
+                              if (!showNotice) return null;
+                              const choice = cfg.autoOverrunChoice || "increase_revenue";
+                              return (
+                                <div style={{ width: "100%", marginTop: "4px", padding: "6px 9px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e3a8a", fontSize: "11px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {`Projected total invoiced (${formatSignedGbp(projectedOnJob, { useCommas: true })}) exceeds job revenue (${formatSignedGbp(cfg.jobRevenue, { useCommas: true })})`}
+                                  </div>
+                                  <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                                      <input
+                                        type="radio"
+                                        name={`split_auto_rev_${line.jobKey}`}
+                                        checked={choice !== "keep_unchanged"}
+                                        onChange={() =>
+                                          setJobConfigsByKey((prev) => ({
+                                            ...prev,
+                                            [line.jobKey]: { ...(prev[line.jobKey] || cfg), autoOverrunChoice: "increase_revenue" },
+                                          }))
+                                        }
+                                        style={{ accentColor: "#2563eb" }}
+                                      />
+                                      <span>{`Increase revenue to ${formatSignedGbp(projectedOnJob, { useCommas: true })}`}</span>
+                                    </label>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", color: "#475569" }}>
+                                      <input
+                                        type="radio"
+                                        name={`split_auto_rev_${line.jobKey}`}
+                                        checked={choice === "keep_unchanged"}
+                                        onChange={() =>
+                                          setJobConfigsByKey((prev) => ({
+                                            ...prev,
+                                            [line.jobKey]: { ...(prev[line.jobKey] || cfg), autoOverrunChoice: "keep_unchanged" },
+                                          }))
+                                        }
+                                        style={{ accentColor: "#2563eb" }}
+                                      />
+                                      <span>{`Keep at ${formatSignedGbp(cfg.jobRevenue, { useCommas: true })}`}</span>
+                                    </label>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </>
                         )}
                         {cfg.kind === "promote_pipeline" && (
@@ -1113,6 +1313,29 @@ export default function MultiLineInvoiceSplitCard({
                           </>
                         ) : (
                           <>
+                            {(cfg.kind === "existing_job" || cfg.kind === "promote_pipeline") && (
+                              <button
+                                type="button"
+                                className="triage-btn"
+                                disabled={isAccepting || configuringLineIdx === lIdx}
+                                onClick={() => handleConfigureExistingOrPipelineLine(lIdx)}
+                                style={{
+                                  fontSize: "11.5px",
+                                  fontWeight: "600",
+                                  padding: "4px 9px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #93c5fd",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  cursor: isAccepting || configuringLineIdx === lIdx ? "default" : "pointer",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                }}
+                              >
+                                {configuringLineIdx === lIdx ? <><Spinner size={10} color="#1d4ed8" /> Loading...</> : "Configure"}
+                              </button>
+                            )}
                             {(cfg.kind === "existing_job" || cfg.kind === "promote_pipeline") && typeof onViewJob === "function" && (
                               <button
                                 type="button"
@@ -1460,6 +1683,10 @@ export default function MultiLineInvoiceSplitCard({
           allowJobNameEdit={false}
           onConfirm={(confirmResult) => {
             const { mode, lineIdx, jobKey, job, targetRowNum, targetSlotNum, slotLabel, createNewRow } = placeModalState;
+            const enrichedConfirm = {
+              ...(confirmResult || {}),
+              stagedAllocAmount: round2(parseAmt(placeModalState.invoice?.amount)),
+            };
             const newConfig =
               mode === "promote_pipeline"
                 ? {
@@ -1469,9 +1696,9 @@ export default function MultiLineInvoiceSplitCard({
                     clientName: job?.client || invoiceClient || targetClientName,
                     jobName: job?.jobName || "",
                     projectCode: job?.projectCode || "",
-                    crmOverride: Boolean(confirmResult?.crmOverride),
-                    crmOverrideNote: String(confirmResult?.crmOverrideNote || "").trim(),
-                    confirmConfig: confirmResult,
+                    crmOverride: Boolean(enrichedConfirm?.crmOverride),
+                    crmOverrideNote: String(enrichedConfirm?.crmOverrideNote || "").trim(),
+                    confirmConfig: enrichedConfirm,
                     jobObj: job,
                   }
                 : {
@@ -1485,9 +1712,9 @@ export default function MultiLineInvoiceSplitCard({
                     slotNum: targetSlotNum || 1,
                     slotLabel: slotLabel || `Invoice ${targetSlotNum || 1}`,
                     createNewRow: Boolean(createNewRow),
-                    updateClientName: Boolean(confirmResult?.updateClientName),
-                    newClientName: confirmResult?.newClientName || invoiceClient || "",
-                    confirmConfig: confirmResult,
+                    updateClientName: Boolean(enrichedConfirm?.updateClientName),
+                    newClientName: enrichedConfirm?.newClientName || invoiceClient || "",
+                    confirmConfig: enrichedConfirm,
                     jobObj: job,
                   };
 

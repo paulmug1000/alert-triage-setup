@@ -1786,8 +1786,9 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
           const base = s === 1 ? 41 : s === 2 ? 48 : 55;
           const amt = parseFloat(String(rArr[base] || "0").replace(/[£$€,\s]/g, "")) || 0;
           const ref = String(rArr[base + 1] || "").trim();
+          const st = String(rArr[base + 4] || "").trim();
           const rech = parseFloat(String(rArr[base + 5] || "0").replace(/[£$€,\s]/g, "")) || 0;
-          if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref)) {
+          if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st)) {
             realFeeTotal += Math.max(0, amt - rech);
             realInvCount++;
           }

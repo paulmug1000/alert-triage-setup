@@ -58,6 +58,7 @@ import {
   isVariableRetainerRow,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
+import { sumRealInvoicesFromGridRows } from "../utils/jobItemsHelpers.js";
 import { getSessionUser } from "./authService.js";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -2948,6 +2949,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
               !isFixedScheduleRetainer(acceptNormGroup.parentRow)
             ) {
               let hasOtherInvoices = false;
+              let hasOtherManualPlaceholder = false;
               for (const rNum of acceptNormGroup.allRowNums || []) {
                 const rArr = acceptNormGroup.allRows?.[rNum - 1] || [];
                 for (const [sIdx0, base] of [41, 48, 55].entries()) {
@@ -2959,18 +2961,22 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
                   const isReal = Boolean(ref && !isPlaceholderInvoice(ref, stStr) && !isDraftInvoice(ref, stStr));
                   if (isReal || (!isAuto && Math.abs(amt) > 0.01)) {
                     hasOtherInvoices = true;
-                    break;
+                  }
+                  if (!isReal && !isAuto && Math.abs(amt) > 0.01) {
+                    hasOtherManualPlaceholder = true;
                   }
                 }
-                if (hasOtherInvoices) break;
               }
-              if (!hasOtherInvoices) {
+              const allowMultiInvoiceUpdate = Boolean(option?.revenueMatchPrompt?.isMultiInvoiceJob) && !hasOtherManualPlaceholder;
+              if (!hasOtherInvoices || allowMultiInvoiceUpdate) {
                 const pRowNum = acceptNormGroup.parentRowNum;
                 const tgtBase = liveResolvedSlotInfo.slotNum === 1 ? 41 : liveResolvedSlotInfo.slotNum === 2 ? 48 : 55;
                 const tgtRowArr = acceptNormGroup.allRows?.[liveResolvedSlotInfo.rowNum - 1] || [];
                 const newInvAmt = parseFloat(String(tgtRowArr[tgtBase] || "0").replace(/[£$€,\s]/g, "")) || 0;
                 const newInvRech = Math.max(0, parseFloat(String(tgtRowArr[tgtBase + 5] || "0").replace(/[£$€,\s]/g, "")) || 0);
-                const targetFeeRevenue = Math.max(0, Math.round((newInvAmt - newInvRech) * 100) / 100);
+                const targetFeeRevenue = hasOtherInvoices
+                  ? Math.max(0, Math.round(sumRealInvoicesFromGridRows(acceptNormGroup.allRows, acceptNormGroup.allRowNums).realFeeInvoiced * 100) / 100)
+                  : Math.max(0, Math.round((newInvAmt - newInvRech) * 100) / 100);
                 if (!acceptNormGroup.allRows[pRowNum - 1]) acceptNormGroup.allRows[pRowNum - 1] = [];
                 acceptNormGroup.allRows[pRowNum - 1][32] = targetFeeRevenue;
                 finalBatchData = mergeSlotBatchWrites_(finalBatchData, [

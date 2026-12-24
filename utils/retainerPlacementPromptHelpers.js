@@ -254,7 +254,7 @@ function isRealExpenseSlot(sl) {
     (id || desc) &&
       !isAutoPhId(id) &&
       !isPlaceholderExpense(id, desc, st) &&
-      !isDraftExpense(id, desc, st)
+      !isDraftExpense(id, st)
   );
 }
 

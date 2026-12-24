@@ -430,6 +430,33 @@ export default function TriageAnalysisView({
         monthLabelHint: slotLabel,
       });
 
+      let projectDcOverrun = null;
+      if (!retainerDcEval?.shouldPrompt && !isRetainer && !jobRow.isJobCosting && amt > 0.005) {
+        const dcBudget =
+          Math.round((parseFloat(String(jobRow.rows?.[0]?.directCosts ?? jobRow.directCosts ?? "0").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
+        let committedDcSoFar = 0;
+        for (const r of Array.isArray(jobRow.rows) ? jobRow.rows : []) {
+          for (const sl of Array.isArray(r?.expenseSlots) ? r.expenseSlots : []) {
+            if (!sl) continue;
+            const slId = String(sl.transactionId || sl.appId || "").trim();
+            const slDesc = String(sl.description ?? sl.desc ?? "").trim();
+            const slSt = String(sl.status || "").trim();
+            if ((slId || slDesc) && !isPlaceholderExpense(slId, slDesc, slSt)) {
+              committedDcSoFar += parseFloat(String(sl.amount ?? "").replace(/[£$€,\s]/g, "")) || 0;
+            }
+          }
+        }
+        committedDcSoFar = Math.round(committedDcSoFar * 100) / 100;
+        const projectedDcTotal = Math.round((committedDcSoFar + amt) * 100) / 100;
+        if (dcBudget > 0 && projectedDcTotal > dcBudget + 0.01) {
+          projectDcOverrun = {
+            currentBudget: dcBudget,
+            committedSoFar: committedDcSoFar,
+            projectedTotal: projectedDcTotal,
+          };
+        }
+      }
+
       setPlacementPrompt({
         type: "expense_job",
         job: jobRow,
@@ -452,6 +479,8 @@ export default function TriageAnalysisView({
         daysToPay: 30,
         retainerDcEval: retainerDcEval?.shouldPrompt ? retainerDcEval : null,
         retainerBudgetChoice: retainerDcEval?.isOverrun ? "update" : "keep",
+        projectDcOverrun,
+        projectBudgetChoice: projectDcOverrun ? "update" : "keep",
       });
     } else {
       const invNo = alert.summary?.invoiceNo || alert.data?.accounting?.[5] || "";
@@ -773,7 +802,14 @@ export default function TriageAnalysisView({
                       newJobBudget: placementPrompt.retainerDcEval.projectedTotal,
                     }
                 : { keepJobBudget: true }
-              : {}),
+              : placementPrompt.projectDcOverrun
+                ? placementPrompt.projectBudgetChoice === "update"
+                  ? {
+                      updateJobBudget: true,
+                      newJobBudget: placementPrompt.projectDcOverrun.projectedTotal,
+                    }
+                  : { keepJobBudget: true }
+                : {}),
             expense: {
               description: placementPrompt.description,
               amount: parseFloat(placementPrompt.amount) || 0,
@@ -3631,11 +3667,22 @@ export default function TriageAnalysisView({
                   Update job revenue to match?
                 </h3>
                 <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
-                  Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>£{curRev.toFixed(2)}</strong>
-                  {rechAmt > 0 ? `, plus £${rechAmt.toFixed(2)} recharged` : ""}).<br />
-                  You are updating the invoice amount from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
-                  {rechAmt > 0 ? <> (new fee portion: <strong>£{nextRev.toFixed(2)}</strong>)</> : null}.<br /><br />
-                  Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                  {prompt?.isMultiInvoiceJob ? (
+                    <>
+                      Job <strong>&ldquo;{jobLabel}&rdquo;</strong> currently has revenue <strong>£{curRev.toFixed(2)}</strong>, with <strong>£{(Number(prompt?.otherRealFeeTotal) || 0).toFixed(2)}</strong> already invoiced on other entries.<br />
+                      Updating invoice{invRefLabel} from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
+                      {rechAmt > 0 ? <> (less £{rechAmt.toFixed(2)} recharged)</> : null} takes total invoiced fee to <strong>£{nextRev.toFixed(2)}</strong>.<br /><br />
+                      Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                    </>
+                  ) : (
+                    <>
+                      Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>£{curRev.toFixed(2)}</strong>
+                      {rechAmt > 0 ? `, plus £${rechAmt.toFixed(2)} recharged` : ""}).<br />
+                      You are updating the invoice amount from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
+                      {rechAmt > 0 ? <> (new fee portion: <strong>£{nextRev.toFixed(2)}</strong>)</> : null}.<br /><br />
+                      Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                    </>
+                  )}
                 </p>
                 <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", flexWrap: "wrap" }}>
                   <button
@@ -3904,6 +3951,56 @@ export default function TriageAnalysisView({
                               {isUnderrun
                                 ? `Set ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (no more bills expected)`
                                 : `Update ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            </span>
+                          </label>
+                        </div>
+                      );
+                    })()}
+                    {!placementPrompt.retainerDcEval && placementPrompt.projectDcOverrun && (() => {
+                      const po = placementPrompt.projectDcOverrun;
+                      return (
+                        <div
+                          style={{
+                            marginTop: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "6px",
+                            background: "#fffbeb",
+                            border: "1px solid #fcd34d",
+                            fontSize: "12px",
+                            color: "#92400e",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "6px",
+                          }}
+                        >
+                          <div style={{ fontWeight: 700 }}>
+                            Direct costs exceed job budget
+                          </div>
+                          <div>
+                            {`Committed direct costs: £${po.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} vs budget £${po.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                          </div>
+                          <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
+                            <input
+                              type="radio"
+                              name="triage_exp_project_budget"
+                              checked={placementPrompt.projectBudgetChoice === "update"}
+                              onChange={() => setPlacementPrompt((prev) => (prev ? { ...prev, projectBudgetChoice: "update" } : prev))}
+                              style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                            />
+                            <span>
+                              {`Increase job direct costs budget to £${po.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            </span>
+                          </label>
+                          <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
+                            <input
+                              type="radio"
+                              name="triage_exp_project_budget"
+                              checked={placementPrompt.projectBudgetChoice === "keep"}
+                              onChange={() => setPlacementPrompt((prev) => (prev ? { ...prev, projectBudgetChoice: "keep" } : prev))}
+                              style={{ marginTop: "2px", accentColor: "#2563eb" }}
+                            />
+                            <span>
+                              {`Keep job direct costs budget at £${po.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                             </span>
                           </label>
                         </div>

@@ -24,6 +24,7 @@ import {
   captureAccountingPreflightBaseline,
 } from "./accountingPreflightService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { sumRealInvoicesFromGridRows, sumRealExpensesFromGridRows, sumNonAutoSlotRechargedFromGridRows, reconcileIncreasedJobBillableTarget, reconcileIncreasedJobDirectCostsTarget } from "../utils/jobItemsHelpers.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
@@ -1686,7 +1687,7 @@ export function resolveExplicitPlaceholderSlotInGroup_(group, kind, replacePlace
     const st = normalizeStr_(rowArr[sc.base + 5]);
     const id = normalizeStr_(rowArr[sc.base + 6]);
     const isAuto = isAutoExpensePlaceholderId_(id) || (!id && /^placeholder/i.test(desc));
-    const isReal = Boolean(id && !isAuto && !isPlaceholderExpense(id, desc, st));
+    const isReal = Boolean(id && !isAuto && !isPlaceholderExpense(id, desc, st) && !(allowBlankRef && !st));
     return !isReal;
   };
 
@@ -1828,7 +1829,23 @@ export function maybeRestoreRetainerSlot_(group, clearedRowNum, clearedSlotNum, 
   }
 }
 
-export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow = null }) {
+export function syncPostMoveInvoiceRechargedInGroup_(group) {
+  const parentRowNum = group.parentRowNum;
+  const slotRechSum = sumNonAutoSlotRechargedFromGridRows(group.allRows, group.allRowNums);
+  const curJobRech = Math.max(0, round2_(parseMoney_(group.allRows?.[parentRowNum - 1]?.[17])));
+  if (slotRechSum > curJobRech + 0.01) {
+    if (group.allRows?.[parentRowNum - 1]) {
+      group.allRows[parentRowNum - 1][17] = slotRechSum;
+    }
+    return {
+      bumpedRecharged: slotRechSum,
+      write: { range: `Confirmed!R${parentRowNum}`, values: [[slotRechSum]] },
+    };
+  }
+  return { bumpedRecharged: undefined, write: null };
+}
+
+export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow = null, isCreditNotePlacement = false }) {
   const writes = [];
   const parentRowNum = group.parentRowNum;
   const parentRow = group.parentRow || group.allRows?.[parentRowNum - 1] || [];
@@ -1842,8 +1859,18 @@ export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue,
   let updatedDirectCosts;
 
   if (itemType === "invoice" && updateJobRevenue && newJobRevenue !== undefined) {
-    const requestedBillable = Math.max(0, round2_(parseMoney_(newJobRevenue)));
+    const rawReq = Math.max(0, round2_(parseMoney_(newJobRevenue)));
     const rechargedExp = Math.max(0, round2_(parseMoney_(group.allRows?.[parentRowNum - 1]?.[17])));
+    const { realInvoiced, realFeeInvoiced } = sumRealInvoicesFromGridRows(group.allRows, group.allRowNums);
+    const requestedBillable = reconcileIncreasedJobBillableTarget({
+      requestedBillable: rawReq,
+      postPlacementRealInvoiced: realInvoiced,
+      postPlacementRealFeeInvoiced: realFeeInvoiced,
+      rechargedExpenses: rechargedExp,
+      isVariableRetainer: isVarRet,
+      isFixedRetainer: isFixedScheduleRetainer(parentRow),
+      isCreditNotePlacement: Boolean(isCreditNotePlacement),
+    });
     const pureFee = Math.max(0, round2_(requestedBillable - rechargedExp));
     if (!isVarRet || !hasFormulaAt(32)) {
       writes.push({ range: `Confirmed!AG${parentRowNum}`, values: [[pureFee]] });
@@ -1855,7 +1882,14 @@ export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue,
   }
 
   if (itemType === "directCost" && updateJobBudget && newJobBudget !== undefined && !isJobCosting) {
-    const budget = Math.max(0, round2_(parseMoney_(newJobBudget)));
+    const rawBudget = Math.max(0, round2_(parseMoney_(newJobBudget)));
+    const realDc = sumRealExpensesFromGridRows(group.allRows, group.allRowNums);
+    const budget = reconcileIncreasedJobDirectCostsTarget({
+      requestedBudget: rawBudget,
+      postPlacementRealDirectCosts: realDc,
+      isFixedRetainer: isFixedScheduleRetainer(parentRow),
+      isJobCosting,
+    });
     if (!isVarRet || !hasFormulaAt(33)) {
       writes.push({ range: `Confirmed!AH${parentRowNum}`, values: [[budget]] });
       if (group.allRows?.[parentRowNum - 1]) {
@@ -2812,10 +2846,21 @@ export async function moveAccountingItemToJob({
       }
     }
 
+    if (itemType === "invoice") {
+      const rechSync = syncPostMoveInvoiceRechargedInGroup_(targetGroup);
+      if (rechSync.write) writeData.push(rechSync.write);
+    }
+
     const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
       targetGroup,
       itemType,
-      { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget }
+      {
+        updateJobRevenue,
+        newJobRevenue,
+        updateJobBudget,
+        newJobBudget,
+        isCreditNotePlacement: itemType === "invoice" && preparedPlacements.some(({ p }) => Number(p?.amount || 0) < -0.005),
+      }
     );
     if (budgetWrites.length > 0) writeData.push(...budgetWrites);
 

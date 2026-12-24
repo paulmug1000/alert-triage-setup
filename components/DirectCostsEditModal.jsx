@@ -19,6 +19,7 @@ import {
   getVisibleVarSeriesMonths,
   formatAssignmentMonthYear,
   toAssignmentMonthKey,
+  pickFirstAvailableMoveTargetSlot,
 } from "../utils/jobItemsHelpers";
 import {
   isConfirmedFixedRetainerJob,
@@ -305,9 +306,10 @@ export default function DirectCostsEditModal({
     });
   };
 
-  const save = async () => {
+  const executeSave = async (updateJobBudget = false, newJobBudget = undefined, keepJobBudget = false) => {
     if (isReadOnly) return;
     setSaving(true);
+    setBudgetPrompt(null);
     try {
       const res = await fetch("/api/triage", {
         method: "POST",
@@ -324,6 +326,8 @@ export default function DirectCostsEditModal({
           createNewRow: !!editSlot.createNewRow,
           jobClient: editSlot.jobClient || client?.clientName || "",
           jobName: editSlot.jobName || "",
+          ...(updateJobBudget && newJobBudget !== undefined ? { updateJobBudget: true, newJobBudget } : {}),
+          ...(keepJobBudget ? { keepJobBudget: true } : {}),
           expense: {
             description: isLocked ? (slot.description || description) : description,
             amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(stripCurrency(amount)) || 0) : (parseFloat(stripCurrency(amount)) || 0),
@@ -361,6 +365,49 @@ export default function DirectCostsEditModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveClick = () => {
+    if (isReadOnly) return;
+    if (
+      !isPlaceholder &&
+      String(effectiveTabName || "Confirmed") === "Confirmed" &&
+      job &&
+      !job.isJobCosting &&
+      !isConfirmedFixedRetainerJob(job)
+    ) {
+      const oldAmtNum = parseFloat(stripCurrency(slot.amount)) || 0;
+      const newAmtNum = isLocked
+        ? (oldAmtNum || parseFloat(stripCurrency(amount)) || 0)
+        : (parseFloat(stripCurrency(amount)) || 0);
+      const jobDcBudget =
+        parseFloat(String(job.rows?.[0]?.directCosts ?? job.directCosts ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+      let otherRealCosts = 0;
+      (job.rows || []).forEach((r) => {
+        (r.expenseSlots || []).forEach((sl) => {
+          if (Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) return;
+          const slId = String(sl.transactionId || "").trim();
+          const slDesc = String(sl.description || "").trim();
+          const slStatus = String(sl.status || "").trim();
+          if ((slId || slDesc) && !isPlaceholderExpense(slId, slDesc, slStatus)) {
+            otherRealCosts += parseFloat(String(sl.amount).replace(/[£$€,\s]/g, "")) || 0;
+          }
+        });
+      });
+      const projectedTotal = Math.round((otherRealCosts + newAmtNum) * 100) / 100;
+      if (jobDcBudget > 0 && newAmtNum > oldAmtNum + 0.01 && projectedTotal > jobDcBudget + 0.01) {
+        setBudgetPrompt({
+          mode: "save",
+          targetJobName: jobName || job.jobName || "this job",
+          projectedTotal,
+          currentBudget: jobDcBudget,
+          onConfirmYes: () => executeSave(true, projectedTotal, false),
+          onConfirmNo: () => executeSave(false, undefined, true),
+        });
+        return;
+      }
+    }
+    executeSave(false);
   };
 
   const doUpdatePeriodBudget = async ({ newAmount, resetToBase = false } = {}) => {
@@ -496,26 +543,8 @@ export default function DirectCostsEditModal({
       const targetParentRow = targetRows[0];
       const targetJobLastRow = targetRows[targetRows.length - 1]?.rowNum || targetParentRow?.rowNum;
 
-      // Find first available slot on target job (empty or auto-placeholder)
-      let foundTargetRowNum = null;
-      let foundTargetSlotNum = null;
-      for (const r of targetRows) {
-        for (const sl of (r.expenseSlots || [])) {
-          const slId = String(sl.transactionId || "").trim();
-          const slDesc = String(sl.description || "").trim();
-          const slAmt = parseFloat(stripCurrency(sl.amount)) || 0;
-          const slAuto = isAutoPlaceholder(slId || slDesc);
-          const slEmpty = !slId && !slDesc && Math.abs(slAmt) < 0.005;
-          if (slAuto || slEmpty) {
-            foundTargetRowNum = r.rowNum;
-            foundTargetSlotNum = sl.slotNum;
-            break;
-          }
-        }
-        if (foundTargetRowNum) break;
-      }
-
-      const createNewRow = !foundTargetRowNum;
+      // Find first available slot on target job (never target row_offset=0 or createNewRow on multi-row Fixed Retainers)
+      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "expense");
       const moveTxId = String(slot?.transactionId || transactionId || "").trim();
       const moveAllSiblingTranches = Boolean(!isPlaceholder && moveTxId);
       const res = await fetch("/api/triage", {
@@ -906,7 +935,7 @@ export default function DirectCostsEditModal({
                 )
               ) : (
                 <>
-                  Moving this expense brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
+                  {budgetPrompt.mode === "save" ? "Saving this expense" : "Moving this expense"} brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
                   <br />Would you like to increase the job&apos;s direct costs budget to match?
                 </>
               )}
@@ -1527,7 +1556,7 @@ export default function DirectCostsEditModal({
                   <button onClick={close} disabled={saving}
                     style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
                   {!isReadOnly && (
-                    <button onClick={save} disabled={saving}
+                    <button onClick={handleSaveClick} disabled={saving}
                       style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
                       {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
                     </button>

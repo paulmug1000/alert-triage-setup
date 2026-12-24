@@ -713,7 +713,7 @@ export function shouldExcludeInvoiceSlotFromProjectedTotal({
 /**
  * Sums non-placeholder, non-draft invoices from spreadsheet-shaped rows across AP/AW/BD slots.
  */
-export function sumRealInvoicesFromGridRows(allRows = [], rowNums = []) {
+export function sumRealInvoicesFromGridRows(allRows = [], rowNums = [], { includeDrafts = false } = {}) {
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const parseMoneyLocal = (v) => {
     const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
@@ -721,6 +721,7 @@ export function sumRealInvoicesFromGridRows(allRows = [], rowNums = []) {
   };
   let realInvoiced = 0;
   let realFeeInvoiced = 0;
+  let realInvCount = 0;
   const visitedRows = new Set();
   for (const rNum of Array.isArray(rowNums) ? rowNums : []) {
     const rn = Number(rNum);
@@ -731,16 +732,18 @@ export function sumRealInvoicesFromGridRows(allRows = [], rowNums = []) {
     for (const base of [41, 48, 55]) {
       const ref = String(rArr[base + 1] ?? "").trim();
       const st = String(rArr[base + 4] ?? "").trim();
-      if (!ref || isPlaceholderInvoice(ref, st) || isDraftInvoice(ref, st)) continue;
+      if (!ref || isPlaceholderInvoice(ref, st) || (!includeDrafts && isDraftInvoice(ref, st))) continue;
       const amt = parseMoneyLocal(rArr[base]);
       const rech = parseMoneyLocal(rArr[base + 5]);
       realInvoiced += amt;
       realFeeInvoiced += amt < 0 ? amt - rech : Math.max(0, amt - rech);
+      realInvCount++;
     }
   }
   return {
     realInvoiced: round2(realInvoiced),
     realFeeInvoiced: round2(realFeeInvoiced),
+    realInvCount,
   };
 }
 
@@ -794,4 +797,186 @@ export function reconcileIncreasedJobBillableTarget({
       : round2(Math.max(0, Number(postPlacementRealInvoiced) || 0));
 
   return floorBillable > req + 0.01 ? floorBillable : req;
+}
+
+/**
+ * Sums non-placeholder, non-draft direct expenses from spreadsheet-shaped rows across BX/CE/CL slots.
+ */
+export function sumRealExpensesFromGridRows(allRows = [], rowNums = []) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const parseMoneyLocal = (v) => {
+    const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  let total = 0;
+  const visitedRows = new Set();
+  for (const rNum of Array.isArray(rowNums) ? rowNums : []) {
+    const rn = Number(rNum);
+    if (!Number.isFinite(rn) || rn < 2 || visitedRows.has(rn)) continue;
+    visitedRows.add(rn);
+    const rArr = allRows?.[rn - 1];
+    if (!Array.isArray(rArr)) continue;
+    for (const base of [75, 82, 89]) {
+      const desc = String(rArr[base] ?? "").trim();
+      const amt = parseMoneyLocal(rArr[base + 1]);
+      const st = String(rArr[base + 5] ?? "").trim();
+      const id = String(rArr[base + 6] ?? "").trim();
+      if (!id && !desc) continue;
+      if (isPlaceholderExpense(id, desc, st) || isDraftExpense(id, st)) continue;
+      if (Math.abs(amt) <= 0.005) continue;
+      total += amt;
+    }
+  }
+  return Math.max(0, round2(total));
+}
+
+/**
+ * Reconciles a requested direct costs budget when increasing job budget on a project or
+ * variable retainer so it never undercuts post-placement real direct expenses.
+ */
+export function reconcileIncreasedJobDirectCostsTarget({
+  requestedBudget,
+  postPlacementRealDirectCosts,
+  isFixedRetainer = false,
+  isJobCosting = false,
+} = {}) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const req = Math.max(0, round2(requestedBudget));
+  if (isFixedRetainer || isJobCosting) return req;
+  const floor = Math.max(0, round2(postPlacementRealDirectCosts));
+  return floor > req + 0.01 ? floor : req;
+}
+
+/**
+ * Sums positive non-auto-placeholder ofWhichRecharged values across invoice slots (AP/AW/BD).
+ */
+export function sumNonAutoSlotRechargedFromGridRows(allRows = [], rowNums = []) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const parseMoneyLocal = (v) => {
+    const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  let total = 0;
+  const visitedRows = new Set();
+  for (const rNum of Array.isArray(rowNums) ? rowNums : []) {
+    const rn = Number(rNum);
+    if (!Number.isFinite(rn) || rn < 2 || visitedRows.has(rn)) continue;
+    visitedRows.add(rn);
+    const rArr = allRows?.[rn - 1];
+    if (!Array.isArray(rArr)) continue;
+    for (const base of [41, 48, 55]) {
+      const ref = String(rArr[base + 1] ?? "").trim();
+      const amt = parseMoneyLocal(rArr[base]);
+      const rech = parseMoneyLocal(rArr[base + 5]);
+      if (!ref.toUpperCase().startsWith("PLACE-INV-") && (ref || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005) && rech > 0) {
+        total += rech;
+      }
+    }
+  }
+  return Math.max(0, round2(total));
+}
+
+/**
+ * Picks the safest destination slot when moving an invoice or expense onto targetJob.
+ * Never targets the parent master row (row_offset=0) or createNewRow=true on multi-row Fixed Retainers.
+ */
+export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice") {
+  const parseMoneyLocal = (v) => {
+    const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  const rows = Array.isArray(targetJob?.rows) ? targetJob.rows : [];
+  const parentRow = rows[0] || targetJob || {};
+  const isRet = Boolean(
+    targetJob?.isRetainer ||
+      String(targetJob?.projectRetainer || parentRow?.projectRetainer || "").toLowerCase().includes("retainer")
+  );
+  const isVarRet = Boolean(targetJob?.isVariableRetainer || parentRow?.isVariableRetainer);
+  const isMultiRowFixedRetainer = Boolean(isRet && !isVarRet && rows.length > 1);
+  const candidateRows = isMultiRowFixedRetainer ? rows.slice(1) : rows;
+
+  if (mode === "invoice") {
+    if (isMultiRowFixedRetainer) {
+      for (const r of candidateRows) {
+        const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
+        const slot1 = slotsArr.find((s) => Number(s?.slotNum) === 1) || slotsArr[0] || null;
+        if (!slot1 || !String(slot1.ref || "").trim() || isPlaceholderInvoice(slot1.ref, slot1.status)) {
+          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+        }
+      }
+      return {
+        foundTargetRowNum: candidateRows[candidateRows.length - 1]?.rowNum || parentRow?.rowNum || null,
+        foundTargetSlotNum: 1,
+        createNewRow: false,
+      };
+    }
+
+    for (const r of candidateRows) {
+      const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
+      for (const n of [1, 2, 3]) {
+        const existing = slotsArr.find((s) => Number(s?.slotNum) === n);
+        const isOpen =
+          !existing ||
+          (!String(existing.ref || "").trim() && Math.abs(parseMoneyLocal(existing.amount)) < 0.005) ||
+          isPlaceholderInvoice(existing.ref, existing.status);
+        if (isOpen) {
+          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+        }
+      }
+    }
+    return { foundTargetRowNum: null, foundTargetSlotNum: 1, createNewRow: true };
+  }
+
+  // Expense mode
+  if (isMultiRowFixedRetainer) {
+    for (const r of candidateRows) {
+      const slotsArr = Array.isArray(r?.expenseSlots) ? r.expenseSlots : [];
+      const slot1 = slotsArr.find((s) => Number(s?.slotNum) === 1) || slotsArr[0] || null;
+      const id = String(slot1?.transactionId || slot1?.appId || "").trim();
+      const desc = String(slot1?.description ?? slot1?.desc ?? "").trim();
+      const amt = parseMoneyLocal(slot1?.amount);
+      if (!slot1 || (!id && !desc && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, slot1?.status)) {
+        return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+      }
+    }
+    return {
+      foundTargetRowNum: candidateRows[candidateRows.length - 1]?.rowNum || parentRow?.rowNum || null,
+      foundTargetSlotNum: 1,
+      createNewRow: false,
+    };
+  }
+
+  for (const r of candidateRows) {
+    const slotsArr = Array.isArray(r?.expenseSlots) ? r.expenseSlots : [];
+    for (const n of [1, 2, 3]) {
+      const existing = slotsArr.find((s) => Number(s?.slotNum) === n);
+      const id = String(existing?.transactionId || existing?.appId || "").trim();
+      const desc = String(existing?.description ?? existing?.desc ?? "").trim();
+      const amt = parseMoneyLocal(existing?.amount);
+      const isOpen =
+        !existing ||
+        (!id && !desc && Math.abs(amt) < 0.005) ||
+        String(id || desc).trim().toUpperCase().startsWith("PLACE-");
+      if (isOpen) {
+        return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+      }
+    }
+  }
+  return { foundTargetRowNum: null, foundTargetSlotNum: 1, createNewRow: true };
+}
+
+/**
+ * Returns the amount to deduct from invoicedSoFar / committedSoFar when replacing a
+ * blank-status forecast entry chosen via PlaceholderChoiceModal.
+ */
+export function computeReplacedBlankForecastDeduction(replacePlaceholderSlot) {
+  if (
+    !replacePlaceholderSlot ||
+    typeof replacePlaceholderSlot !== "object" ||
+    (!replacePlaceholderSlot.allowReplaceBlankStatusRef && !replacePlaceholderSlot._isBlankStatusRef)
+  ) {
+    return 0;
+  }
+  const n = parseFloat(String(replacePlaceholderSlot.amount ?? "").replace(/[£$€,\s]/g, ""));
+  return Number.isFinite(n) ? Math.max(0, Math.round(n * 100) / 100) : 0;
 }

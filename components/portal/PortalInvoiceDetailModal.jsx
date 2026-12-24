@@ -27,12 +27,13 @@ import {
   resolveFixedRetainerPlacementPeriod,
 } from "../../utils/retainerPlacementPromptHelpers";
 import {
+  normalizeInvRefKey,
   addDaysToYmd,
   diffDaysBetweenYmd,
   formatInvoiceDateDdMmmYy,
   parseInvoiceDateToYmd,
-  normalizeInvRefKey,
 } from "../../utils/portalInvoicesHelpers";
+import { computeReplacedBlankForecastDeduction } from "../../utils/jobItemsHelpers";
 import {
   formatPaymentDateSourceLongLabel,
   formatPaymentDateSourceShortLabel,
@@ -634,6 +635,8 @@ export default function PortalInvoiceDetailModal({
       retainerRowOffset = null,
       retainerPeriodYm = "",
       retainerPeriodId = null,
+      retainerChangeYear = null,
+      retainerChangeMonth = null,
       replacePlaceholderSlot = null,
       keepManualPlaceholders = false,
     } = {}
@@ -766,11 +769,53 @@ export default function PortalInvoiceDetailModal({
           status: srcSlot?.status && srcSlot.status !== "None" ? srcSlot.status : (invoice.status !== "None" ? invoice.status : ""),
         };
 
-        const targetInvoices = [...(targetJobObj.invoices || []), newSlot];
+        const rawExistingInvoices = Array.isArray(targetJobObj.invoices) ? targetJobObj.invoices : [];
+        let replacedPlaceholder = false;
+        const targetInvoices = replacePlaceholderSlot
+          ? rawExistingInvoices.map((inv) => {
+              if (replacedPlaceholder || !inv) return inv;
+              const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);
+              const repSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
+              const invRow = Number(inv.rowNumber || inv.childRowNum || inv.rowNum || 0);
+              const invSlot = Number(inv.slotNum || inv.slotNumber || 0);
+              const coordMatch = repRow > 0 && repSlot > 0 && invRow === repRow && invSlot === repSlot;
+              const repRef = String(replacePlaceholderSlot.ref || "").trim().toLowerCase();
+              const invRef = String(inv.ref || "").trim().toLowerCase();
+              const repAmt = parseMoney(replacePlaceholderSlot.amount, thousandsSeparator) || 0;
+              const invAmt = parseMoney(inv.amount, thousandsSeparator) || 0;
+              const sigMatch = (!repRow || !repSlot) && repRef === invRef && Math.abs(repAmt - invAmt) < 0.01;
+              if (coordMatch || sigMatch) {
+                replacedPlaceholder = true;
+                return { ...inv, ...newSlot };
+              }
+              return inv;
+            })
+          : rawExistingInvoices;
+        if (!replacedPlaceholder) {
+          targetInvoices.push(newSlot);
+        }
+
+        const postSlotRechSum = ROUND2(
+          targetInvoices.reduce((s, inv) => {
+            if (!inv) return s;
+            const refStr = String(inv.ref || "").trim().toUpperCase();
+            if (refStr.startsWith("PLACE-INV-")) return s;
+            const rVal = parseMoney(inv.ofWhichRechgd, thousandsSeparator) || 0;
+            return s + (rVal > 0 ? rVal : 0);
+          }, 0)
+        );
+        const curTargetRech = Math.max(0, ROUND2(parseMoney(targetJobObj.rechargedExpenses, thousandsSeparator) || 0));
+        const effectiveTargetRech = Math.max(curTargetRech, postSlotRechSum);
+        const pureFeeTarget =
+          updateJobRevenue && newJobRevenue !== undefined
+            ? Math.max(0, ROUND2(Number(newJobRevenue) - effectiveTargetRech))
+            : undefined;
+
         const saveTargetPayload = {
           ...targetJobObj,
           invoices: targetInvoices,
-          ...(updateJobRevenue && newJobRevenue !== undefined ? { revenue: String(newJobRevenue) } : {}),
+          ...(effectiveTargetRech > curTargetRech + 0.01 ? { rechargedExpenses: String(effectiveTargetRech) } : {}),
+          ...(pureFeeTarget !== undefined ? { revenue: String(pureFeeTarget) } : {}),
         };
         const resTarget = await fetch("/api/portal/save-job", {
           method: "POST",
@@ -784,6 +829,58 @@ export default function PortalInvoiceDetailModal({
         const targetData = await resTarget.json().catch(() => ({}));
         if (!resTarget.ok || !targetData?.success) {
           throw new Error(targetData?.error || "Failed to add invoice to destination job.");
+        }
+
+        if (retainerFeeMode === "this_month_only" && newPeriodRevenue !== undefined) {
+          const periodRes = await fetch("/api/portal/save-job", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "update_fixed_retainer_period_revenue",
+              clientId,
+              clientName,
+              jobUuid: targetJobObj.jobUuid || null,
+              retainerSeriesId: targetJobObj.retainerSeriesId || null,
+              retainerPeriodId: retainerPeriodId || null,
+              periodIndex: retainerPeriodIndex,
+              rowOffset: retainerRowOffset,
+              periodYm: String(retainerPeriodYm || ""),
+              newPeriodRevenue,
+            }),
+          });
+          const periodData = await periodRes.json().catch(() => ({}));
+          if (!periodRes.ok || !periodData?.success) {
+            throw new Error(periodData?.error || "Invoice added, but failed to update retainer period fee.");
+          }
+        } else if (retainerFeeMode === "from_month_onward" && newRetainerMonthlyFee !== undefined) {
+          const ymParts = String(retainerPeriodYm || "").match(/^(\d{4})-(\d{2})$/);
+          const cYear = retainerChangeYear ?? (ymParts ? Number(ymParts[1]) : null);
+          const cMonth = retainerChangeMonth ?? (ymParts ? Number(ymParts[2]) - 1 : null);
+          if (cYear && cMonth !== null) {
+            const feeRes = await fetch("/api/portal/save-job", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "change_retainer_monthly_amount",
+                clientId,
+                clientName,
+                client: targetJobObj.client || "",
+                jobName: targetJobObj.jobName || "",
+                parentRowNum: targetJobObj.rowNumber || null,
+                jobUuid: targetJobObj.jobUuid || null,
+                retainerSeriesId: targetJobObj.retainerSeriesId || null,
+                retainerPeriodId: retainerPeriodId || null,
+                changeYear: cYear,
+                changeMonth: cMonth,
+                newMonthlyAmount: newRetainerMonthlyFee,
+                changeWholeRetainer: false,
+              }),
+            });
+            const feeData = await feeRes.json().catch(() => ({}));
+            if (!feeRes.ok || !feeData?.success) {
+              throw new Error(feeData?.error || "Invoice added, but failed to update ongoing retainer fee.");
+            }
+          }
         }
 
         if (srcRawJob) {
@@ -829,9 +926,11 @@ export default function PortalInvoiceDetailModal({
   ) => {
     const targetJobObj = candidate.job;
     const invNet = Number(invoice?.netAmount) || 0;
+    const replacedDeduction = computeReplacedBlankForecastDeduction(replacePlaceholderSlot);
+    const effectiveInvoicedSoFar = Math.max(0, ROUND2(candidate.invoicedSoFar - replacedDeduction));
     if (invNet > 0.005) {
       if (isConfirmedVariableRetainerMonthJob(targetJobObj)) {
-        const projected = ROUND2(candidate.invoicedSoFar + invNet);
+        const projected = ROUND2(effectiveInvoicedSoFar + invNet);
         if (Math.abs(projected - candidate.billable) > 0.01) {
           setOverrunPrompt({
             candidate,
@@ -871,7 +970,7 @@ export default function PortalInvoiceDetailModal({
           }
         }
       } else if (candidate.billable > 0) {
-        const projected = ROUND2(candidate.invoicedSoFar + invNet);
+        const projected = ROUND2(effectiveInvoicedSoFar + invNet);
         if (projected > candidate.billable + 0.01) {
           setOverrunPrompt({
             candidate,
@@ -2133,6 +2232,8 @@ export default function PortalInvoiceDetailModal({
                                   retainerRowOffset: overrunPrompt.fixedPeriod.rowOffset,
                                   retainerPeriodYm: overrunPrompt.fixedPeriod.periodYm,
                                   retainerPeriodId: overrunPrompt.fixedPeriod.retainerPeriodId || null,
+                                  retainerChangeYear: overrunPrompt.fixedPeriod.changeYear,
+                                  retainerChangeMonth: overrunPrompt.fixedPeriod.changeMonth,
                                   replacePlaceholderSlot: overrunPrompt.replacePlaceholderSlot || null,
                                   keepManualPlaceholders: Boolean(overrunPrompt.keepManualPlaceholders),
                                 })

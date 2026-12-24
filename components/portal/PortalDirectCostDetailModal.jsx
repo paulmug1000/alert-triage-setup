@@ -37,6 +37,7 @@ import {
   resolveContractorCategoryName,
 } from "../../utils/contractorCategoriesHelpers";
 import { evaluateRetainerDirectCostPlacementPrompt } from "../../utils/retainerPlacementPromptHelpers";
+import { computeReplacedBlankForecastDeduction } from "../../utils/jobItemsHelpers";
 import {
   buildJobExpenseNoteKey,
   buildJobExpenseNoteLabel,
@@ -764,7 +765,33 @@ export default function PortalDirectCostDetailModal({
           appId: srcSlot ? srcSlot.appId : item.appId || "",
         };
 
-        const targetExps = [...(targetJobObj.directExpenses || []), newSlot];
+        const rawExistingExps = Array.isArray(targetJobObj.directExpenses) ? targetJobObj.directExpenses : [];
+        let replacedPlaceholder = false;
+        const targetExps = replacePlaceholderSlot
+          ? rawExistingExps.map((exp, idx) => {
+              if (replacedPlaceholder || !exp) return exp;
+              const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);
+              const repSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
+              const expRow = Number(exp.rowNumber || exp.childRowNum || exp.rowNum || 0);
+              const expSlot = Number(exp.slotNum || exp.slotNumber || idx + 1);
+              const coordMatch = repRow > 0 && repSlot > 0 && expRow === repRow && expSlot === repSlot;
+              const repId = String(replacePlaceholderSlot.appId || "").trim().toLowerCase();
+              const expId = String(exp.appId || "").trim().toLowerCase();
+              const repDesc = String(replacePlaceholderSlot.desc || replacePlaceholderSlot.description || "").trim().toLowerCase();
+              const expDesc = String(exp.desc ?? exp.description ?? "").trim().toLowerCase();
+              const repAmt = parseMoney(replacePlaceholderSlot.amount, thousandsSeparator) || 0;
+              const expAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
+              const sigMatch = (!repRow || !repSlot) && repId === expId && repDesc === expDesc && Math.abs(repAmt - expAmt) < 0.01;
+              if (coordMatch || sigMatch) {
+                replacedPlaceholder = true;
+                return { ...exp, ...newSlot };
+              }
+              return exp;
+            })
+          : rawExistingExps;
+        if (!replacedPlaceholder) {
+          targetExps.push(newSlot);
+        }
         const saveTargetPayload = {
           ...targetJobObj,
           directExpenses: targetExps,
@@ -871,7 +898,9 @@ export default function PortalDirectCostDetailModal({
           String(targetJobObj.projectRetainer || "").toLowerCase().includes("retainer")
       );
       if (!isRetainer && candidate.budget >= 0) {
-        const projected = ROUND2(candidate.committedSoFar + costNet);
+        const replacedDeduction = computeReplacedBlankForecastDeduction(replacePlaceholderSlot);
+        const effectiveCommitted = Math.max(0, ROUND2(candidate.committedSoFar - replacedDeduction));
+        const projected = ROUND2(effectiveCommitted + costNet);
         if (projected > candidate.budget + 0.01) {
           setOverrunPrompt({
             candidate,

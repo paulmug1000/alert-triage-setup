@@ -34,6 +34,8 @@ import {
 import {
   sumRealInvoicesFromGridRows,
   reconcileIncreasedJobBillableTarget,
+  sumRealExpensesFromGridRows,
+  reconcileIncreasedJobDirectCostsTarget,
 } from "../utils/jobItemsHelpers.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
@@ -4558,7 +4560,13 @@ export async function updateExpenseSlotDirect({
         const existingF = String(formulasGrid[1]?.[dcCol] ?? "").trim();
         const isVarRet = isVariableRetainerRow(valuesGrid[1]);
         if (updateJobBudget && newJobBudget !== undefined && (!isJC || !existingF.startsWith("="))) {
-          const parsedNewBudget = Math.max(0, Math.round((parseFloat(String(newJobBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+          const rawBudget = Math.max(0, Math.round((parseFloat(String(newJobBudget).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100);
+          const parsedNewBudget = reconcileIncreasedJobDirectCostsTarget({
+            requestedBudget: rawBudget,
+            postPlacementRealDirectCosts: sumRealExpensesFromGridRows(valuesGrid, group.allRowNums),
+            isFixedRetainer: isFixedScheduleRetainer(valuesGrid[1]),
+            isJobCosting: isJC,
+          });
           if (!existingF.startsWith("=")) {
             varRetAutoBumpedDc = parsedNewBudget;
             writeCell(1, dcCol, varRetAutoBumpedDc);

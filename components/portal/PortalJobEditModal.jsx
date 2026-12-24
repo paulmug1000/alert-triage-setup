@@ -4,7 +4,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import SplitMonthCard from "../SplitMonthCard";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderInvoice, isPlaceholderExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay } from "../../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isDraftExpense, isCrmDeal, isNoEndDateSentinel, normalizeLikelihoodInput, MIN_INPUT_MONTH, MAX_INPUT_MONTH, sanitizeSpreadsheetTerms, getTodayLocalIsoDate, formatInvoiceRefForDisplay } from "../../utils/helpers";
 import { sumRealReceivedJobExpenses, computeJobCostingContractorFromBills } from "../../utils/jobItemsHelpers";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import AssignAccountingItemsModal from "../AssignAccountingItemsModal";
@@ -3309,13 +3309,13 @@ export default function PortalJobEditModal({ ctx }) {
                 isJobCosting: Boolean(editingJob.isJobCosting || isClientJobCosting),
                 rowNum: targetRowNum,
                 currentRealInvoiced: scopedInvoices.reduce((sum, inv) => {
-                  if (inv.ref && !isPlaceholderInvoice(inv.ref, inv.status)) {
+                  if (inv.ref && !isPlaceholderInvoice(inv.ref, inv.status) && !isDraftInvoice(inv.ref, inv.status)) {
                     return sum + (parseMoney(inv.amount, thousandsSeparator) || 0);
                   }
                   return sum;
                 }, 0),
                 currentRealDirectCosts: scopedExpenses.reduce((sum, exp) => {
-                  if (!isPlaceholderExpense(exp.appId, exp.desc, exp.status) && exp.appId) {
+                  if (!isPlaceholderExpense(exp.appId, exp.desc, exp.status) && !isDraftExpense(exp, exp.status) && exp.appId) {
                     return sum + (parseMoney(exp.amount, thousandsSeparator) || 0);
                   }
                   return sum;

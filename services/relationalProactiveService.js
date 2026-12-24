@@ -21,7 +21,7 @@ import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./mast
 import { getSheetsClient } from "./sheetsClient.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
-import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays } from "../utils/helpers.js";
+import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, formatInvoiceRefForDisplay } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { checkPhase12Stage2SchemaStatus, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
@@ -303,7 +303,13 @@ function addActiveInvRefVariants_(set, val) {
   if (!s) return;
   set.add(s);
   const noHash = s.replace(/^#/, "");
-  if (noHash) set.add(noHash);
+  if (noHash) {
+    set.add(noHash);
+    if (/^\d+$/.test(noHash)) {
+      const noZeros = noHash.replace(/^0+(?=\d)/, "");
+      if (noZeros) set.add(noZeros);
+    }
+  }
 }
 
 /**
@@ -331,11 +337,18 @@ export function buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices
   });
 
   const activeAccountingInvRefs = new Set();
+  const dispRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
   for (const obj of leftSide.buSourceObjects || []) {
     const st = String(obj?.cells?.[9] ?? "").trim().toLowerCase();
     if (st === "deleted" || st === "voided") continue;
     addActiveInvRefVariants_(activeAccountingInvRefs, obj?.cells?.[5]);
     addActiveInvRefVariants_(activeAccountingInvRefs, obj?.rawInvoiceNo);
+    if (dispRule && dispRule.toLowerCase() !== "full") {
+      addActiveInvRefVariants_(
+        activeAccountingInvRefs,
+        formatInvoiceRefForDisplay(obj?.rawInvoiceNo || obj?.cells?.[5], dispRule)
+      );
+    }
   }
 
   if (leftSide.isOff || !Array.isArray(leftSide.leftBaseObjs)) {

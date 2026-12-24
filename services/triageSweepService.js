@@ -998,7 +998,8 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
 
           const invDiscCfg = tki?.automation_config?.invoices?.discrepancies || {};
           const isInvRuleIgnore = (k) => String(invDiscCfg[k] || "").trim().toLowerCase() === "ignore";
-          const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvRows, "invoice", invFormatRuleRel);
+          const ignoredLookupRuleRel = String(tki?.automation_config?.invoiceNumberFormatting || invFormatRuleRel || "").trim();
+          const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvRows, "invoice", ignoredLookupRuleRel);
           const relAlerts = [];
           for (const dRow of invDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
@@ -1023,7 +1024,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                     invoiceNo: app.invNo || dRow.entity_key,
                     externalId: matchedDbForIgn?.external_id || "",
                   },
-                  invFormatRuleRel
+                  ignoredLookupRuleRel
                 )
               ) {
                 continue;

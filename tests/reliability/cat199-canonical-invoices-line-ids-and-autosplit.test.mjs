@@ -50,6 +50,7 @@ const { invalidateClientRelationalMasterCache, buildMasterComparisonSeedGridsFro
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
 const { evaluateRelationalInvDomain } = await import("../../services/relationalComparisonEngine.js");
+const { buildInvCompCandidatesAndActiveRefs_ } = await import("../../services/relationalProactiveService.js");
 const {
   runPureInvoiceSequenceDirect,
   runPurePushInvDetailsDirect,
@@ -957,4 +958,73 @@ test("Cat199.6: applyTriageSplitInvoiceDirect persists canonical invoice_ref, ac
   assert.equal(sB.invoice_ref, "INV-03050");
   assert.deepEqual(extractJobInvoiceLineIds(sA), ["li-3050-0"]);
   assert.deepEqual(extractJobInvoiceLineIds(sB), ["li-3050-1"]);
+});
+
+test("Cat199.7: right-to-left pulse_vs_app matches legacy display-formatted refs and activeAccountingInvRefs includes display variants", async () => {
+  const jobId = makeSyntheticUuid(199701);
+  const invId = makeSyntheticUuid(199710);
+  const { fixture, seeds, harness } = makeStrictHarness({
+    invoiceMethod: "Whole",
+    displayRule: "StripPre",
+    extraJobs: [
+      { id: jobId, customer_name: "Acme Ltd", job_name: "Transition Job", revenue: 800 },
+    ],
+    extraJobInvoices: [
+      {
+        id: makeSyntheticUuid(199721),
+        job_id: jobId,
+        row_offset: 0,
+        slot_index: 0,
+        invoice_ref: "1034",
+        amount: 800,
+        send_date: "15-Jun-26",
+        status: "Sent",
+        accounting_invoice_id: null,
+        accounting_line_ids: [],
+      },
+    ],
+    accountingInvoices: [
+      {
+        id: invId,
+        external_id: "x-1034",
+        invoice_number: "INV-01034",
+        contact_name: "Acme Ltd",
+        sub_total: 800,
+        tax_total: 160,
+        total: 960,
+        line_items: [{ id: "L1034", a: 800 }],
+      },
+    ],
+  });
+
+  const sb = harness.supabase;
+  const tki = sb.__getRows("tenant_key_info")[0];
+  const syncCfg = tki.connector_state;
+  const acctInvs = sb.__getRows("accounting_invoices");
+  const invsByJobId = new Map([[jobId, sb.__getRows("pulse_job_invoices")]]);
+
+  const domainRes = evaluateRelationalInvDomain({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    masterBundle: { config: syncCfg, accountingInvoices: acctInvs },
+    keyInfoGrid: seeds.keyInfo,
+    invAppListSeed: seeds.invAppRows,
+    invDashListSeed: seeds.invDashRows,
+    invCompSeed: seeds.invComp,
+    entityInputs: {
+      confirmedJobs: sb.__getRows("pulse_jobs"),
+      invoicesByJobId: invsByJobId,
+      tenantKeyInfo: tki,
+    },
+  });
+
+  const rightMissing = (domainRes.flaggedRows || []).filter(
+    (r) => r.side === "pulse_vs_app" && r.discrepancy_flags?.missing
+  );
+  assert.equal(rightMissing.length, 0, "pulse_vs_app must not falsely flag legacy shorthand '1034' as deleted/missing");
+
+  const { activeAccountingInvRefs } = buildInvCompCandidatesAndActiveRefs_(syncCfg, acctInvs, { tki });
+  assert.equal(activeAccountingInvRefs.has("inv-01034"), true);
+  assert.equal(activeAccountingInvRefs.has("01034"), true);
+  assert.equal(activeAccountingInvRefs.has("1034"), true);
 });

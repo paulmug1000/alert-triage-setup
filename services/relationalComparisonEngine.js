@@ -1643,9 +1643,29 @@ export function evaluateRelationalInvDomain({
   }
 
   const leftByInvNo = new Map();
+  const leftByAcctId = new Map();
+  const leftByAltDisplayNo = new Map();
   for (const lObj of leftBaseObjs) {
-    const key = String(lObj.mapped[5] ?? "").toLowerCase();
+    if (lObj.accountingId && !leftByAcctId.has(lObj.accountingId)) {
+      leftByAcctId.set(lObj.accountingId, lObj);
+    }
+    const fStr = String(lObj.mapped[5] ?? "").trim();
+    const key = fStr.toLowerCase();
     if (key && !leftByInvNo.has(key)) leftByInvNo.set(key, lObj);
+    const strippedLKey = key.replace(/^#/, "");
+    if (strippedLKey && !leftByInvNo.has(strippedLKey)) leftByInvNo.set(strippedLKey, lObj);
+    if (displayFmtFallback && !gsEq(displayFmtFallback, "Full") && fStr) {
+      const altF = formatInvNumber_(fStr, displayFmtFallback, lObj.invoiceType || "").toLowerCase();
+      if (altF && altF !== key) {
+        if (!leftByAltDisplayNo.has(altF)) leftByAltDisplayNo.set(altF, []);
+        leftByAltDisplayNo.get(altF).push(lObj);
+        const altNoZero = /^\d+$/.test(altF) ? altF.replace(/^0+(?=\d)/, "") : "";
+        if (altNoZero && altNoZero !== altF && altNoZero !== key) {
+          if (!leftByAltDisplayNo.has(altNoZero)) leftByAltDisplayNo.set(altNoZero, []);
+          leftByAltDisplayNo.get(altNoZero).push(lObj);
+        }
+      }
+    }
   }
 
   const rightEvalRows = [];
@@ -1657,8 +1677,23 @@ export function evaluateRelationalInvDomain({
     const AT = rRow[0], AU = rRow[1], AV = rRow[2], AW = rRow[3], AX = rRow[4], AY = rRow[5];
     const AZ = rRow[6], BA = rRow[7], BB = rRow[8], BC = rRow[9], BD = rRow[10];
 
-    const ayKey = String(AY ?? "").toLowerCase();
-    const matchedLeftObj = ayKey ? leftByInvNo.get(ayKey) : null;
+    const ayKey = String(AY ?? "").trim().toLowerCase();
+    const strippedAyKey = ayKey.replace(/^#/, "");
+    const ayNoZero = /^\d+$/.test(strippedAyKey) ? strippedAyKey.replace(/^0+(?=\d)/, "") : "";
+    let matchedLeftObj =
+      (rObj.accountingInvoiceId && leftByAcctId.get(rObj.accountingInvoiceId)) ||
+      (ayKey ? leftByInvNo.get(ayKey) : null) ||
+      (strippedAyKey ? leftByInvNo.get(strippedAyKey) : null) ||
+      null;
+    if (!matchedLeftObj && displayFmtFallback && !gsEq(displayFmtFallback, "Full") && strippedAyKey) {
+      const cands =
+        leftByAltDisplayNo.get(strippedAyKey) ||
+        (ayNoZero ? leftByAltDisplayNo.get(ayNoZero) : null) ||
+        null;
+      if (Array.isArray(cands) && cands.length > 0) {
+        matchedLeftObj = cands.length === 1 ? cands[0] : (cands.find((c) => gsEq(AT, c.mapped[0])) || null);
+      }
+    }
     const matchedLeft = matchedLeftObj ? matchedLeftObj.mapped : null;
 
     const BH = matchedLeft ? matchedLeft[5] : "";

@@ -1,4 +1,5 @@
-import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, isPlaceholderExpense, isDraftExpense, toSheetDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, isPlaceholderExpense, isDraftExpense, toSheetDateFormat, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, formatInvoiceRefForDisplay } from "../utils/helpers.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -2621,7 +2622,13 @@ function addActiveInvRefToSet_(set, val) {
   if (!s) return;
   set.add(s);
   const noHash = s.replace(/^#/, "");
-  if (noHash) set.add(noHash);
+  if (noHash) {
+    set.add(noHash);
+    if (/^\d+$/.test(noHash)) {
+      const noZeros = noHash.replace(/^0+(?=\d)/, "");
+      if (noZeros) set.add(noZeros);
+    }
+  }
 }
 
 /**
@@ -2655,7 +2662,9 @@ async function loadActiveAccountingInvRefsFromDb_(sbCtx) {
       return null;
     }
 
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
     const f1Format = String(cfg?.inv_app_list_meta?.headerRows?.[0]?.[5] || "Full").trim();
+    const dispRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
     const refs = new Set();
     const PAGE_SIZE = 1000;
     for (let from = 0; ; from += PAGE_SIZE) {
@@ -2676,6 +2685,9 @@ async function loadActiveAccountingInvRefsFromDb_(sbCtx) {
         if (st === "deleted" || st === "voided") continue;
         addActiveInvRefToSet_(refs, row?.invoice_number);
         addActiveInvRefToSet_(refs, formatAccountingInvRefForMatch_(row?.invoice_number, f1Format));
+        if (dispRule && dispRule.toLowerCase() !== "full") {
+          addActiveInvRefToSet_(refs, formatInvoiceRefForDisplay(row?.invoice_number, dispRule));
+        }
       }
       if (rows.length < PAGE_SIZE) break;
     }

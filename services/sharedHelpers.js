@@ -1001,13 +1001,39 @@ export function resolveCanonicalInvoiceMatch(
 
   const queryLower = cleanRaw.toLowerCase();
   const queryNoZeros = queryLower.replace(/^0+(?=\d)/, "");
-  const queryBase = queryLower.replace(/-\d+$/, "");
-  const hasLegacySuffix = queryBase !== queryLower && queryBase.length > 0;
+  const suffixMatch = /^(.+)-([1-9]\d?)$/.exec(cleanRaw);
+  const queryBase = suffixMatch ? suffixMatch[1].toLowerCase() : queryLower;
+  const suffixOrdinal = suffixMatch ? parseInt(suffixMatch[2], 10) : null;
+  const hasLegacySuffix = Boolean(suffixMatch && queryBase.length > 0);
   const queryBaseNoZeros = queryBase.replace(/^0+(?=\d)/, "");
   const hintClientNorm = String(hintClient || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
   const hasHintAmt = hintAmount !== null && hintAmount !== undefined && hintAmount !== "" && Number.isFinite(Number(hintAmount));
   const hintAmtNum = hasHintAmt ? Number(hintAmount) : null;
   const isQb = /quickbooks/i.test(String(accountingTool || ""));
+
+  const getNonZeroLines = (rec) => {
+    let items = rec?.line_items;
+    if (typeof items === "string" && items.trim()) {
+      try {
+        items = JSON.parse(items);
+      } catch {
+        items = [];
+      }
+    }
+    if (!Array.isArray(items)) return [];
+    return items
+      .map((li) => {
+        if (!li || typeof li !== "object") return null;
+        const rawAmt = li.a ?? li.amount ?? li.lineAmount ?? li.LineAmount ?? 0;
+        const amt = Number(rawAmt);
+        if (!Number.isFinite(amt) || Math.abs(amt) <= 0.005) return null;
+        return {
+          lineId: String(li.id || li.lineId || li.LineItemID || li.line_id || "").trim(),
+          amount: amt,
+        };
+      })
+      .filter(Boolean);
+  };
 
   const normalizeYmdQuick = (v) => {
     if (!v) return "";
@@ -1067,9 +1093,18 @@ export function resolveCanonicalInvoiceMatch(
       const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
       const rawSub = Number(r.sub_total ?? r.total ?? 0);
       const baseSub = isQb ? rawSub * rate : rawSub / rate;
-      if (Math.abs(baseSub - hintAmtNum) <= 0.05 || Math.abs(rawSub - hintAmtNum) <= 0.05) {
-        score += 25;
+      let amtMatched = Math.abs(baseSub - hintAmtNum) <= 0.05 || Math.abs(rawSub - hintAmtNum) <= 0.05;
+      if (!amtMatched && hasLegacySuffix && suffixOrdinal !== null) {
+        const nzLines = getNonZeroLines(r);
+        const ordLine = nzLines[suffixOrdinal - 1];
+        if (ordLine) {
+          const lineBase = isQb ? ordLine.amount * rate : ordLine.amount / rate;
+          if (Math.abs(lineBase - hintAmtNum) <= 0.05 || Math.abs(ordLine.amount - hintAmtNum) <= 0.05) {
+            amtMatched = true;
+          }
+        }
       }
+      if (amtMatched) score += 25;
     }
     if (hintYmd) {
       const rYmd = normalizeYmdQuick(r.issue_date);
@@ -1078,23 +1113,33 @@ export function resolveCanonicalInvoiceMatch(
     return score;
   };
 
-  const toResult = (rec) => ({
-    record: rec,
-    canonicalRef: String(rec.invoice_number ?? "").replace(/^'/, "").trim(),
-    accountingInvoiceId: rec.id || null,
-  });
+  const toResult = (rec, { viaLegacySuffix = false } = {}) => {
+    let matchedLineIds = [];
+    if (viaLegacySuffix && suffixOrdinal !== null) {
+      const nzLines = getNonZeroLines(rec);
+      if (suffixOrdinal >= 1 && suffixOrdinal <= nzLines.length && nzLines[suffixOrdinal - 1]?.lineId) {
+        matchedLineIds = [nzLines[suffixOrdinal - 1].lineId];
+      }
+    }
+    return {
+      record: rec,
+      canonicalRef: String(rec.invoice_number ?? "").replace(/^'/, "").trim(),
+      accountingInvoiceId: rec.id || null,
+      ...(viaLegacySuffix ? { matchedLineIds, legacySuffixOrdinal: suffixOrdinal } : {}),
+    };
+  };
 
-  if (exactMatches.length === 1) return toResult(exactMatches[0]);
+  if (exactMatches.length === 1) return toResult(exactMatches[0], { viaLegacySuffix: false });
   if (exactMatches.length > 1) {
     const scored = exactMatches.map((r) => ({ r, score: scoreCandidate(r) })).sort((a, b) => b.score - a.score);
-    return toResult(scored[0].r);
+    return toResult(scored[0].r, { viaLegacySuffix: false });
   }
 
-  if (fuzzyMatches.length === 1) return toResult(fuzzyMatches[0]);
+  if (fuzzyMatches.length === 1) return toResult(fuzzyMatches[0], { viaLegacySuffix: hasLegacySuffix });
   if (fuzzyMatches.length > 1) {
     const scored = fuzzyMatches.map((r) => ({ r, score: scoreCandidate(r) })).sort((a, b) => b.score - a.score);
     if (scored[0].score >= 20 && scored[0].score > scored[1].score) {
-      return toResult(scored[0].r);
+      return toResult(scored[0].r, { viaLegacySuffix: hasLegacySuffix });
     }
   }
   return null;

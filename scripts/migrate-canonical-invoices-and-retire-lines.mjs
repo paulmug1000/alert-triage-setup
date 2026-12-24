@@ -64,6 +64,7 @@ import {
 import {
   DAG_VECTORS_VERSION,
   loadPureRelationalInputs,
+  recalculateClientPureRelational,
   runPureRelationalCalculation,
 } from "../services/calcEngine/pureRelationalCalcEngine.js";
 import {
@@ -417,6 +418,227 @@ function buildAfterConnectorCfg_(connectorCfg, needsHeaderF1Reset) {
   return nextCfg;
 }
 
+const MONTH_ABBRS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const ANRPR_PROJECT_RESTORE_BY_ID = {
+  "e8979d30-2683-4f7f-8827-d80cfd5fd542": { ref: "", send_date: "1-Feb-27", days_to_pay: 30 },
+  "0fb8436e-bd06-48e4-9e01-6bffd35f01ca": { ref: "", send_date: "31-Jan-27", days_to_pay: 30 },
+  "6fd63465-cae0-4825-b894-eb2de014e509": { ref: "", send_date: "1-Feb-27", days_to_pay: 30 },
+  "d06e6807-0c6c-4983-948c-cb6fe0586300": { ref: "", send_date: "1-Mar-27", days_to_pay: 30 },
+  "f9012880-2ace-4e00-9ee0-6be376f5a3b3": { ref: "PLACE-INV-Mar-27-7510", send_date: "1-Jan-27", days_to_pay: 30 },
+  "7181d9d9-7cd2-4b7e-a76c-457cc7eaf482": { ref: "PLACE-INV-Dec-26-5381", send_date: "28-Feb-27", days_to_pay: 30 },
+};
+
+const THRIVE_7118424B_DELETE_ID = "52adc2cc-313f-40d9-a450-b747b5f2c3c1";
+const THRIVE_7118424B_RESTORE_ID = "539d981a-e2b1-4d65-bcf7-d864143c4ce9";
+const THRIVE_7118424B_SIBLING_ID = "d6e8434d-a2ff-4c7b-bedb-ba1104f22404";
+
+function formatYmToSheetDate_(periodYm, dayNum) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(periodYm || "").trim());
+  if (!m) return "";
+  const yrShort = m[1].slice(-2);
+  const monIdx = parseInt(m[2], 10) - 1;
+  const monAbbr = MONTH_ABBRS[monIdx] || "Jan";
+  return `${dayNum}-${monAbbr}-${yrShort}`;
+}
+
+function planCronDuplicatePlaceholderRestorations_({ client, jobInvoices, periods = [] }) {
+  const realSlots = (jobInvoices || []).filter(isRealJobInvoice);
+  const byBase = new Map();
+  for (const r of realSlots) {
+    const ref = String(r.invoice_ref || "").replace(/^['#]+/, "").trim();
+    const sufM = /^(.+)-([1-9]\d?)$/.exec(ref);
+    const base = sufM ? sufM[1] : ref;
+    if (!byBase.has(base)) byBase.set(base, { suffixed: [], unsuffixed: [] });
+    if (sufM) byBase.get(base).suffixed.push(r);
+    else byBase.get(base).unsuffixed.push(r);
+  }
+
+  const periodsById = new Map((periods || []).filter((p) => p?.id).map((p) => [p.id, p]));
+  const invsById = new Map((jobInvoices || []).map((r) => [r.id, r]));
+  const placeholdersByJob = new Map();
+  for (const r of jobInvoices || []) {
+    if (!r.is_placeholder || !r.job_id) continue;
+    if (!placeholdersByJob.has(r.job_id)) placeholdersByJob.set(r.job_id, []);
+    placeholdersByJob.get(r.job_id).push(r);
+  }
+
+  const modeDaysToPay = (jobId) => {
+    const phs = placeholdersByJob.get(jobId) || [];
+    const counts = new Map();
+    for (const p of phs) {
+      const d = Number(p.days_to_pay);
+      if (!Number.isFinite(d) || d <= 0) continue;
+      counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    if (counts.size > 0) {
+      return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+    if (jobId === "78288a12-0ef8-40ef-9331-8ebaf9b23078") return 30;
+    return client.client_name === "ANRPR" ? 30 : 15;
+  };
+
+  const modeSendDay = (jobId) => {
+    const phs = placeholdersByJob.get(jobId) || [];
+    const counts = new Map();
+    for (const p of phs) {
+      const m = /^(\d{1,2})-[A-Za-z]{3}-\d{2}$/.exec(String(p.send_date || "").trim());
+      if (!m) continue;
+      const d = parseInt(m[1], 10);
+      if (d >= 1 && d <= 28) counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    if (counts.size > 0) {
+      return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+    return client.client_name === "ANRPR" ? 1 : 10;
+  };
+
+  const stripPaymentTiming = (rawFn) => {
+    if (!rawFn || typeof rawFn !== "object") return {};
+    const next = { ...rawFn };
+    delete next._paymentTiming;
+    return next;
+  };
+
+  const deleteIds = [];
+  const restorePatches = [];
+  const touchedJobIds = new Set();
+  const unhandledCollisions = [];
+
+  for (const [base, group] of byBase.entries()) {
+    const hasUnlinkedSuffixed = group.suffixed.some((r) => !r.accounting_invoice_id);
+    const collidingUnsuf = group.unsuffixed.filter(
+      (r) => Boolean(r.accounting_invoice_id) && String(r.updated_at || "") >= "2026-12-24"
+    );
+    if (!hasUnlinkedSuffixed || collidingUnsuf.length === 0) continue;
+
+    for (const row of collidingUnsuf) {
+      // Case 2: Thrive Harvey Nash 7118424b (2250 part-paid overwrite)
+      if (row.id === THRIVE_7118424B_DELETE_ID) {
+        deleteIds.push(row.id);
+        touchedJobIds.add(row.job_id);
+        continue;
+      }
+      if (row.id === THRIVE_7118424B_RESTORE_ID) {
+        restorePatches.push({
+          id: row.id,
+          job_id: row.job_id,
+          patch: {
+            amount: 2613.33,
+            invoice_ref: "PLACE-INV-Jan-27-2482",
+            send_date: "1-Jan-27",
+            days_to_pay: 15,
+            status: "",
+            is_placeholder: true,
+            accounting_invoice_id: null,
+            accounting_line_ids: [],
+            raw_cells: [2613.33, "PLACE-INV-Jan-27-2482", "1-Jan-27", 15, "", "", ""],
+            field_notes: {},
+            terms_due_date: "",
+            terms_days_to_pay: null,
+            payment_date_source: "",
+          },
+        });
+        touchedJobIds.add(row.job_id);
+        const sib = invsById.get(THRIVE_7118424B_SIBLING_ID);
+        if (sib && Math.abs(Number(sib.amount) - 2613.34) > 0.005) {
+          const nextRaw = Array.isArray(sib.raw_cells) ? [...sib.raw_cells] : [2613.34, sib.invoice_ref || "", sib.send_date || "", sib.days_to_pay ?? 15, "", "", ""];
+          nextRaw[0] = 2613.34;
+          restorePatches.push({
+            id: sib.id,
+            job_id: sib.job_id,
+            isSiblingAdjustment: true,
+            patch: { amount: 2613.34, raw_cells: nextRaw },
+          });
+        }
+        continue;
+      }
+
+      // Case 3: ANRPR 6 project slots (exact values from bridge recentLogs[0])
+      const anrprSpec = ANRPR_PROJECT_RESTORE_BY_ID[row.id];
+      if (anrprSpec) {
+        restorePatches.push({
+          id: row.id,
+          job_id: row.job_id,
+          patch: {
+            invoice_ref: anrprSpec.ref,
+            send_date: anrprSpec.send_date,
+            days_to_pay: anrprSpec.days_to_pay,
+            status: "",
+            is_placeholder: true,
+            accounting_invoice_id: null,
+            accounting_line_ids: [],
+            raw_cells: [row.amount, anrprSpec.ref, anrprSpec.send_date, anrprSpec.days_to_pay, "", "", ""],
+            field_notes: stripPaymentTiming(row.field_notes),
+            terms_due_date: "",
+            terms_days_to_pay: null,
+            payment_date_source: "",
+          },
+        });
+        touchedJobIds.add(row.job_id);
+        continue;
+      }
+
+      // Case 1: Fixed retainer period slot
+      if (row.retainer_period_id && periodsById.has(row.retainer_period_id)) {
+        const period = periodsById.get(row.retainer_period_id);
+        const dayNum = modeSendDay(row.job_id);
+        const restoredSendDate = formatYmToSheetDate_(period.period_ym, dayNum);
+        const restoredDtp = modeDaysToPay(row.job_id);
+        if (!restoredSendDate) {
+          unhandledCollisions.push({ base, id: row.id, reason: `Invalid period_ym ${period.period_ym}` });
+          continue;
+        }
+        restorePatches.push({
+          id: row.id,
+          job_id: row.job_id,
+          patch: {
+            invoice_ref: "",
+            send_date: restoredSendDate,
+            days_to_pay: restoredDtp,
+            status: "",
+            is_placeholder: true,
+            accounting_invoice_id: null,
+            accounting_line_ids: [],
+            raw_cells: [row.amount, "", restoredSendDate, restoredDtp, "", "", ""],
+            field_notes: stripPaymentTiming(row.field_notes),
+            terms_due_date: "",
+            terms_days_to_pay: null,
+            payment_date_source: "",
+          },
+        });
+        touchedJobIds.add(row.job_id);
+        continue;
+      }
+
+      unhandledCollisions.push({ base, id: row.id, job_id: row.job_id, reason: "Unrecognized colliding row" });
+    }
+  }
+
+  return {
+    deleteIds,
+    restorePatches,
+    touchedJobIds,
+    unhandledCollisions,
+    restoredCount: deleteIds.length + restorePatches.filter((p) => !p.isSiblingAdjustment).length,
+  };
+}
+
+function applyCronRestorationsInMemory_(jobInvoices, restorationPlan) {
+  if (!restorationPlan || (restorationPlan.deleteIds.length === 0 && restorationPlan.restorePatches.length === 0)) {
+    return jobInvoices;
+  }
+  const delSet = new Set(restorationPlan.deleteIds);
+  const patchById = new Map(restorationPlan.restorePatches.map((p) => [p.id, p.patch]));
+  const out = [];
+  for (const inv of jobInvoices || []) {
+    if (delSet.has(inv.id)) continue;
+    const p = patchById.get(inv.id);
+    out.push(p ? { ...inv, ...p } : inv);
+  }
+  return out;
+}
+
 function buildAfterTki_(tki, displayRule) {
   if (!tki) return tki;
   return {
@@ -465,10 +687,15 @@ async function simulateClientFinancialImpact_({
   beforeJobInvoices,
   afterJobInvoices,
   plannedUpdates,
+  restorationPlan = null,
   todayYmd,
 }) {
   // 1. Core Dashboard / Performance P&L, Monthly Cashflow & VAT
   const baseInputs = await loadPureRelationalInputs(sb, client.id);
+  const restoredBaseInvoices =
+    restorationPlan && restorationPlan.restoredCount > 0
+      ? applyCronRestorationsInMemory_(baseInputs.invoices || [], restorationPlan)
+      : (baseInputs.invoices || []);
   const storedDagV = Number(baseInputs?._dagState?.domain_vectors?.v) || DAG_VECTORS_VERSION;
   const calcOpts = {
     useStoredRollupDate: true,
@@ -476,11 +703,11 @@ async function simulateClientFinancialImpact_({
     useLegacyGpByPlRow49: storedDagV < 4,
     useLegacyRetainerSlot1Only: storedDagV < 5,
   };
-  const beforeCalc = runPureRelationalCalculation(baseInputs, calcOpts);
+  const beforeCalc = runPureRelationalCalculation({ ...baseInputs, invoices: restoredBaseInvoices }, calcOpts);
   const afterInputs = {
     ...baseInputs,
     tenantKeyInfo: buildAfterTki_(baseInputs.tenantKeyInfo || beforeTki, afterTki?.automation_config?.invoiceNumberFormatting || "Full"),
-    invoices: applyPlannedUpdatesInMemory_(baseInputs.invoices || [], plannedUpdates),
+    invoices: applyPlannedUpdatesInMemory_(restoredBaseInvoices, plannedUpdates),
   };
   const afterCalc = runPureRelationalCalculation(afterInputs, calcOpts);
 
@@ -1125,8 +1352,8 @@ async function main() {
   }
 
   const invoiceSelectCols = schemaStatus.lineAllocationsReady
-    ? "id, client_id, job_id, invoice_ref, amount, send_date, days_to_pay, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, accounting_line_ids, field_notes, raw_cells, row_offset, slot_index"
-    : "id, client_id, job_id, invoice_ref, amount, send_date, days_to_pay, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, field_notes, raw_cells, row_offset, slot_index";
+    ? "id, client_id, job_id, retainer_period_id, invoice_ref, amount, send_date, days_to_pay, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, accounting_line_ids, field_notes, raw_cells, row_offset, slot_index, updated_at"
+    : "id, client_id, job_id, retainer_period_id, invoice_ref, amount, send_date, days_to_pay, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, field_notes, raw_cells, row_offset, slot_index, updated_at";
 
   const todayYmd = getTodayLondonYmd();
   const slotRows = [];
@@ -1136,6 +1363,7 @@ async function main() {
   const totals = {
     clients: 0,
     needsLinesToWhole: 0,
+    cronDupsRestored: 0,
     realJobSlots: 0,
     refsToCanonicalize: 0,
     fksToLink: 0,
@@ -1160,7 +1388,7 @@ async function main() {
       comparisonExecMode: "relational",
     };
 
-    const [tki, connectorCfg, acctRes, jobsRes, jobInvRes] = await Promise.all([
+    const [tki, connectorCfg, acctRes, jobsRes, jobInvRes, periodsRes] = await Promise.all([
       loadTenantKeyInfo(client.id, { supabase: sb }).catch(() => null),
       loadTenantConnectorConfig(client.id, { supabase: sb, clientName: client.client_name }).catch(() => null),
       fetchAllPagedRows((from, to) =>
@@ -1188,17 +1416,35 @@ async function main() {
           .order("id", { ascending: true })
           .range(from, to)
       ),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_retainer_periods")
+          .select("id, job_id, period_index, period_ym")
+          .eq("client_id", client.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
     if (acctRes.error) throw new Error(`Failed loading accounting_invoices for ${client.client_name}: ${acctRes.error.message}`);
     if (jobsRes.error) throw new Error(`Failed loading pulse_jobs for ${client.client_name}: ${jobsRes.error.message}`);
     if (jobInvRes.error) throw new Error(`Failed loading pulse_job_invoices for ${client.client_name}: ${jobInvRes.error.message}`);
+    if (periodsRes.error) throw new Error(`Failed loading pulse_retainer_periods for ${client.client_name}: ${periodsRes.error.message}`);
 
     const acctInvoices = acctRes.data || [];
     const jobs = jobsRes.data || [];
     const jobInvoices = jobInvRes.data || [];
+    const periods = periodsRes.data || [];
     const jobsById = new Map(jobs.map((j) => [j.id, j]));
 
-    let plan = planClientSlotUpdates({ client, tki, connectorCfg, acctInvoices, jobInvoices });
+    const restorationPlan = planCronDuplicatePlaceholderRestorations_({ client, jobInvoices, periods });
+    if (restorationPlan.unhandledCollisions.length > 0) {
+      throw new Error(
+        `Unhandled cron-duplicate collisions on ${client.client_name}: ${JSON.stringify(restorationPlan.unhandledCollisions)}`
+      );
+    }
+    const restoredJobInvoices = applyCronRestorationsInMemory_(jobInvoices, restorationPlan);
+
+    let plan = planClientSlotUpdates({ client, tki, connectorCfg, acctInvoices, jobInvoices: restoredJobInvoices });
     let afterAcctInvoices = acctInvoices;
 
     // Read-only live Whole preview for legacy "Lines" tenants in --dry-run
@@ -1228,7 +1474,7 @@ async function main() {
             tki,
             connectorCfg,
             acctInvoices: afterAcctInvoices,
-            jobInvoices,
+            jobInvoices: restoredJobInvoices,
             forceLegacySuffixOrdinal: true,
           });
           console.log(`  [Preview Whole] ${client.client_name}: fetched ${afterAcctInvoices.length} live Whole document(s) read-only.`);
@@ -1240,7 +1486,7 @@ async function main() {
       }
     }
 
-    const afterJobInvoices = applyPlannedUpdatesInMemory_(jobInvoices, plan.updates);
+    const afterJobInvoices = applyPlannedUpdatesInMemory_(restoredJobInvoices, plan.updates);
     const afterTki = buildAfterTki_(tki, plan.displayRuleToPersist);
     const afterConnectorCfg = buildAfterConnectorCfg_(connectorCfg, plan.needsHeaderF1Reset);
 
@@ -1251,9 +1497,10 @@ async function main() {
       afterTki,
       beforeAcctInvoices: acctInvoices,
       afterAcctInvoices,
-      beforeJobInvoices: jobInvoices,
+      beforeJobInvoices: restoredJobInvoices,
       afterJobInvoices,
       plannedUpdates: plan.updates,
+      restorationPlan,
       todayYmd,
     });
 
@@ -1268,18 +1515,22 @@ async function main() {
       beforeAcctInvoices: acctInvoices,
       afterAcctInvoices,
       jobs,
-      beforeJobInvoices: jobInvoices,
+      beforeJobInvoices: restoredJobInvoices,
       afterJobInvoices,
       displayRule: plan.displayRuleToPersist,
       pulseAlertsSchemaReady: Boolean(pulseAlertsSchema.alertsTableReady),
     });
 
-    slotRows.push(plan.summary);
+    slotRows.push({
+      ...plan.summary,
+      cronDupsRestored: restorationPlan.restoredCount,
+    });
     finRows.push(finSim.summary);
     alertRows.push(alertSim.summary);
 
     totals.clients++;
     if (plan.summary.needsLinesToWhole) totals.needsLinesToWhole++;
+    totals.cronDupsRestored += restorationPlan.restoredCount;
     totals.realJobSlots += plan.summary.realJobSlots;
     totals.refsToCanonicalize += plan.summary.refsToCanonicalize;
     totals.fksToLink += plan.summary.fksToLink;
@@ -1316,6 +1567,40 @@ async function main() {
     }
 
     console.log(`\nApplying migration for ${client.client_name}...`);
+
+    const dirtyBridgeTabs = new Set();
+
+    // 1. Restore any cron-overwritten placeholders FIRST (06:20 Thrive / 06:30 ANRPR)
+    if (restorationPlan.deleteIds.length > 0) {
+      const { error: delLayoutErr } = await sb
+        .from("pulse_sheet_bridge_layout_map")
+        .delete()
+        .eq("client_id", client.id)
+        .eq("entity_type", "job_invoice")
+        .in("entity_id", restorationPlan.deleteIds);
+      if (delLayoutErr) {
+        console.warn(`  Warning deleting layout_map rows for ${client.client_name}: ${delLayoutErr.message}`);
+      }
+      const { error: delInvErr } = await sb
+        .from("pulse_job_invoices")
+        .delete()
+        .eq("client_id", client.id)
+        .in("id", restorationPlan.deleteIds);
+      if (delInvErr) throw new Error(`Failed deleting duplicate cron rows on ${client.client_name}: ${delInvErr.message}`);
+    }
+    for (const rp of restorationPlan.restorePatches) {
+      const { error: rpErr } = await sb
+        .from("pulse_job_invoices")
+        .update(rp.patch)
+        .eq("id", rp.id)
+        .eq("client_id", client.id);
+      if (rpErr) throw new Error(`Failed restoring placeholder ${rp.id} on ${client.client_name}: ${rpErr.message}`);
+      const jobRec = jobsById.get(rp.job_id);
+      dirtyBridgeTabs.add(String(jobRec?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
+    }
+    if (restorationPlan.restoredCount > 0) {
+      console.log(`  Restored ${restorationPlan.restoredCount} cron-overwritten placeholder slot(s) (${restorationPlan.deleteIds.length} deleted, ${restorationPlan.restorePatches.length} restored/adjusted).`);
+    }
 
     const nextAutoCfg = afterTki?.automation_config || {};
     if (plan.summary.needsLinesToWhole || !tki?.automation_config?.invoiceNumberFormatting) {
@@ -1355,12 +1640,11 @@ async function main() {
         tki: refreshedTki,
         connectorCfg: afterConnectorCfg,
         acctInvoices: freshAcctInvoices,
-        jobInvoices,
+        jobInvoices: restoredJobInvoices,
         forceLegacySuffixOrdinal: true,
       });
     }
 
-    const dirtyBridgeTabs = new Set();
     let updatedRows = 0;
     for (const u of freshPlan.updates) {
       const patch = {};
@@ -1406,8 +1690,8 @@ async function main() {
       beforeAcctInvoices: acctInvoices,
       afterAcctInvoices: freshAcctInvoices,
       jobs,
-      beforeJobInvoices: jobInvoices,
-      afterJobInvoices: applyPlannedUpdatesInMemory_(jobInvoices, freshPlan.updates),
+      beforeJobInvoices: restoredJobInvoices,
+      afterJobInvoices: applyPlannedUpdatesInMemory_(restoredJobInvoices, freshPlan.updates),
       displayRule: freshPlan.displayRuleToPersist,
       pulseAlertsSchemaReady: Boolean(pulseAlertsSchema.alertsTableReady),
     });
@@ -1433,6 +1717,14 @@ async function main() {
     }
     if (Object.keys(freshAlertSim.rehashPlan.handledHashMap).length > 0) {
       await updateHandledAlertHashesBatch(process.env.AUTOMATION_COMMANDER_SHEET_ID || "", freshAlertSim.rehashPlan.handledHashMap).catch(() => {});
+    }
+
+    if (restorationPlan.restoredCount > 0) {
+      await recalculateClientPureRelational({
+        clientId: client.id,
+        clientName: client.client_name,
+        persist: true,
+      });
     }
 
     await computeAndPersistRelationalDiscrepancies(ctx, { domains: ["inv"], source: "db" });

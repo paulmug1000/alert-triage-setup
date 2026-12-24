@@ -1028,3 +1028,205 @@ test("Cat199.7: right-to-left pulse_vs_app matches legacy display-formatted refs
   assert.equal(activeAccountingInvRefs.has("01034"), true);
   assert.equal(activeAccountingInvRefs.has("1034"), true);
 });
+
+test("Cat199.8: user-entered -1/-2 suffixes resolve to canonical ref + line ID, reconcile cleanly in InvComp, and heal in place without overwriting PLACE-INV", async () => {
+  // 8a. resolveCanonicalInvoiceMatch maps 2250-1/-2 -> canonical "2250" + line IDs, while exact "2319-35938" and "2026-1" stay verbatim
+  const acctWhole = [
+    {
+      id: makeSyntheticUuid(199801),
+      invoice_number: "2250",
+      record_kind: "invoice",
+      contact_name: "Harvey Nash",
+      sub_total: 3930,
+      tax_total: 0,
+      total: 3930,
+      currency_rate: 1,
+      issue_date: "2026-12-13",
+      line_items: [
+        { id: "10165-L0001", a: 3000, d: "USA Landing Pages" },
+        { id: "10165-L0002", a: 930, d: "USA SoW Brand & Landing Page" },
+      ],
+    },
+    {
+      id: makeSyntheticUuid(199802),
+      invoice_number: "2319-35938",
+      record_kind: "invoice",
+      contact_name: "Theatre Co",
+      sub_total: 74.52,
+      tax_total: 0,
+      total: 74.52,
+      currency_rate: 1,
+      issue_date: "2026-06-15",
+      line_items: [{ id: "li-exact-1", a: 74.52, d: "Fees" }],
+    },
+    {
+      id: makeSyntheticUuid(199803),
+      invoice_number: "2026-1",
+      record_kind: "invoice",
+      contact_name: "Exact Co",
+      sub_total: 500,
+      tax_total: 0,
+      total: 500,
+      currency_rate: 1,
+      issue_date: "2026-06-15",
+      line_items: [{ id: "li-exact-2", a: 500, d: "Fees" }],
+    },
+  ];
+
+  const m1 = resolveCanonicalInvoiceMatch("2250-1", acctWhole, {
+    displayRule: "Full",
+    hintClient: "Harvey Nash",
+    hintAmount: 3000,
+    accountingTool: "QuickBooks",
+  });
+  assert.equal(m1?.canonicalRef, "2250");
+  assert.deepEqual(m1?.matchedLineIds, ["10165-L0001"]);
+
+  const m2 = resolveCanonicalInvoiceMatch("2250-2", acctWhole, {
+    displayRule: "Full",
+    hintClient: "Harvey Nash",
+    hintAmount: 930,
+    accountingTool: "QuickBooks",
+  });
+  assert.equal(m2?.canonicalRef, "2250");
+  assert.deepEqual(m2?.matchedLineIds, ["10165-L0002"]);
+
+  const mExactLong = resolveCanonicalInvoiceMatch("2319-35938", acctWhole, { displayRule: "Full" });
+  assert.equal(mExactLong?.canonicalRef, "2319-35938");
+  assert.equal(mExactLong?.matchedLineIds, undefined);
+
+  const mExactShort = resolveCanonicalInvoiceMatch("2026-1", acctWhole, { displayRule: "Full" });
+  assert.equal(mExactShort?.canonicalRef, "2026-1");
+  assert.equal(mExactShort?.matchedLineIds, undefined);
+
+  // 8b. InvComp reconciles Whole "2250" against unhealed "2250-1" + "2250-2" with zero discrepancies
+  const jobA = makeSyntheticUuid(199811);
+  const jobB = makeSyntheticUuid(199812);
+  const jobC = makeSyntheticUuid(199813);
+  const { fixture, seeds, harness } = makeStrictHarness({
+    invoiceMethod: "Whole",
+    displayRule: "Full",
+    accountingTool: "QuickBooks",
+    extraJobs: [
+      { id: jobA, customer_name: "Harvey Nash", job_name: "USA Landing Pages", revenue: 3000, vat_applicable: "No" },
+      { id: jobB, customer_name: "Harvey Nash", job_name: "USA SoW Brand & Landing Page", revenue: 930, vat_applicable: "No" },
+      { id: jobC, customer_name: "Harvey Nash", job_name: "SoW Go-To-Market Programme", revenue: 3930, vat_applicable: "No" },
+    ],
+    extraJobInvoices: [
+      {
+        id: makeSyntheticUuid(199821),
+        job_id: jobA,
+        row_offset: 0,
+        slot_index: 0,
+        invoice_ref: "2250-1",
+        amount: 3000,
+        send_date: "13-Dec-26",
+        status: "Sent",
+        accounting_invoice_id: null,
+        accounting_line_ids: [],
+      },
+      {
+        id: makeSyntheticUuid(199822),
+        job_id: jobB,
+        row_offset: 0,
+        slot_index: 0,
+        invoice_ref: "2250-2",
+        amount: 930,
+        send_date: "13-Dec-26",
+        status: "Sent",
+        accounting_invoice_id: null,
+        accounting_line_ids: [],
+      },
+      {
+        id: makeSyntheticUuid(199823),
+        job_id: jobC,
+        row_offset: 0,
+        slot_index: 0,
+        invoice_ref: "PLACE-INV-Jan-27-1",
+        amount: 3930,
+        send_date: "1-Jan-27",
+        status: "",
+        is_placeholder: true,
+        accounting_invoice_id: null,
+        accounting_line_ids: [],
+      },
+    ],
+    accountingInvoices: [
+      {
+        id: acctWhole[0].id,
+        external_id: "10165",
+        invoice_number: "2250",
+        contact_name: "Harvey Nash",
+        sub_total: 3930,
+        tax_total: 0,
+        total: 3930,
+        issue_date: "2026-12-13",
+        due_date: "2026-12-28",
+        status: "AWAITING_PAYMENT",
+        line_items: acctWhole[0].line_items,
+      },
+    ],
+  });
+
+  const sb = harness.supabase;
+  const tki = sb.__getRows("tenant_key_info")[0];
+  const syncCfg = tki.connector_state;
+  const acctInvs = sb.__getRows("accounting_invoices");
+  const allJobInvs = sb.__getRows("pulse_job_invoices");
+  const invsByJobId = new Map();
+  for (const r of allJobInvs) {
+    if (!invsByJobId.has(r.job_id)) invsByJobId.set(r.job_id, []);
+    invsByJobId.get(r.job_id).push(r);
+  }
+
+  const domainRes = evaluateRelationalInvDomain({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    masterBundle: { config: syncCfg, accountingInvoices: acctInvs },
+    keyInfoGrid: seeds.keyInfo,
+    invAppListSeed: seeds.invAppRows,
+    invDashListSeed: seeds.invDashRows,
+    invCompSeed: seeds.invComp,
+    entityInputs: {
+      confirmedJobs: sb.__getRows("pulse_jobs"),
+      invoicesByJobId: invsByJobId,
+      tenantKeyInfo: tki,
+    },
+  });
+  const flags2250 = (domainRes.flaggedRows || []).filter(
+    (r) =>
+      r.is_flagged &&
+      (r.entity_key === "2250" || r.entity_key === "2250-1" || r.entity_key === "2250-2") &&
+      (r.side === "app_vs_pulse" || r.discrepancy_flags?.missing)
+  );
+  assert.equal(flags2250.length, 0, `Expected 0 discrepancies for 2250-1/2250-2 vs Whole 2250, got ${JSON.stringify(flags2250)}`);
+
+  // 8c. runPurePushInvDetailsDirect heals 2250-1 & 2250-2 in place to 2250 + line IDs and leaves jobC placeholder untouched
+  const ctx = {
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    clientSheetId: fixture.clientSheetId,
+    masterSheetId: fixture.masterSheetId,
+  };
+  const repo = await loadPureAutomatorRepo(ctx, {
+    includeConfirmed: true,
+    includePipeline: false,
+    includeOutgoings: false,
+    includeMasterTables: ["invoices"],
+  });
+  await runPurePushInvDetailsDirect(ctx, { repoOverride: repo, dryRun: false });
+  await repo.commit({ skipRecompute: true, skipComparisonRecompute: true });
+
+  const afterRows = sb.__getRows("pulse_job_invoices");
+  const aRow = afterRows.find((r) => r.id === makeSyntheticUuid(199821));
+  const bRow = afterRows.find((r) => r.id === makeSyntheticUuid(199822));
+  const cRow = afterRows.find((r) => r.id === makeSyntheticUuid(199823));
+  assert.equal(aRow.invoice_ref, "2250");
+  assert.equal(aRow.accounting_invoice_id, acctWhole[0].id);
+  assert.deepEqual(extractJobInvoiceLineIds(aRow), ["10165-L0001"]);
+  assert.equal(bRow.invoice_ref, "2250");
+  assert.equal(bRow.accounting_invoice_id, acctWhole[0].id);
+  assert.deepEqual(extractJobInvoiceLineIds(bRow), ["10165-L0002"]);
+  assert.equal(cRow.invoice_ref, "PLACE-INV-Jan-27-1");
+  assert.equal(cRow.is_placeholder, true);
+});

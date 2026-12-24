@@ -2454,7 +2454,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         ? fetchPaginatedTableForClient_(
           supabase,
           "accounting_invoices",
-          "id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_rate, record_kind",
+          "id, invoice_number, invoice_type, contact_name, sub_total, issue_date, currency_rate, record_kind, line_items",
           ctx.clientId,
           (q) => q.eq("record_kind", "invoice")
         )
@@ -3005,6 +3005,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   const expTabAndParentRowById = new Map();
   let totalInvsDesired = 0;
   let totalExpsDesired = 0;
+  const inboundNormalizedTabs = new Set();
 
   for (const { tabName, sourceJob } of plannedJobsMeta) {
     const jobId = jobIdByTabAndRow.get(`${sourceJob.tab_type}:${sourceJob.sheet_row_num}`);
@@ -3129,7 +3130,16 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
           if (canonMatch) {
             effectiveInvRef = canonMatch.canonicalRef;
             effectiveAccInvId = canonMatch.accountingInvoiceId || effectiveAccInvId || null;
+            if (effectiveLineIds.length === 0 && Array.isArray(canonMatch.matchedLineIds) && canonMatch.matchedLineIds.length > 0) {
+              effectiveLineIds = canonMatch.matchedLineIds;
+            }
             if (effectiveRawCells.length > 1) effectiveRawCells[1] = effectiveInvRef;
+            const expectedSheetRef = String(
+              formatInvoiceRefForDisplay(effectiveInvRef, invDisplayFormatRule) || effectiveInvRef
+            ).trim();
+            if (expectedSheetRef && expectedSheetRef !== String(inv.invoice_ref).trim()) {
+              inboundNormalizedTabs.add(tabName);
+            }
           }
         }
       } else if (existingRec && !inv.is_placeholder && effectiveLineIds.length === 0) {
@@ -3473,6 +3483,17 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   // Keep pulse_notes.job_id synchronized with live pulse_jobs UUIDs when job identities or row numbers changed
   if (didJobIdentityOrRowChange || forceFullUpsert) {
     await syncPulseNotesJobIdsForClient_(supabase, ctx.clientId).catch(() => { });
+  }
+
+  // Push normalized canonical/display refs back to Google Sheet when user entered a shorthand/legacy `-N` suffix
+  if (fromInboundSheetBridge && inboundNormalizedTabs.size > 0 && ctx?.clientName) {
+    import("./clientSheetBridgeService.js")
+      .then(({ scheduleOutboundSheetBridgeSync }) => {
+        if (typeof scheduleOutboundSheetBridgeSync === "function") {
+          scheduleOutboundSheetBridgeSync(ctx.clientName, [...inboundNormalizedTabs]);
+        }
+      })
+      .catch(() => {});
   }
 
   const prevMeta =

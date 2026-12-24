@@ -1383,9 +1383,18 @@ export function evaluateRelationalInvDomain({
     }
   }
 
+  const leftInvNoLowerSet = new Set();
+  for (const lObj of leftBaseObjs) {
+    const lf = String(lObj.mapped[5] ?? "").trim().toLowerCase();
+    if (!lf) continue;
+    leftInvNoLowerSet.add(lf);
+    leftInvNoLowerSet.add(lf.replace(/^#/, ""));
+  }
+
   const rightByInvNo = new Map();
   const rightAllByInvNo = new Map();
   const rightAllObjsByInvNo = new Map();
+  const rightByLegacyBaseNo = new Map();
   const rightAllByAcctId = new Map();
   const rightInvCounts = new Map();
   for (let rIdx = 0; rIdx < rightBaseObjs.length; rIdx++) {
@@ -1409,6 +1418,14 @@ export function evaluateRelationalInvDomain({
       rightAllByInvNo.get(strippedKey).push(dashEntry);
       if (!rightAllObjsByInvNo.has(strippedKey)) rightAllObjsByInvNo.set(strippedKey, []);
       rightAllObjsByInvNo.get(strippedKey).push({ rObj, dashEntry });
+    }
+    if (!leftInvNoLowerSet.has(strippedKey)) {
+      const legM = /^(.+)-([1-9]\d?)$/.exec(strippedKey);
+      if (legM && legM[1]) {
+        const baseKey = legM[1];
+        if (!rightByLegacyBaseNo.has(baseKey)) rightByLegacyBaseNo.set(baseKey, []);
+        rightByLegacyBaseNo.get(baseKey).push({ rObj, dashEntry, legacyOrdinal: parseInt(legM[2], 10) });
+      }
     }
     rightInvCounts.set(lowerKey, (rightInvCounts.get(lowerKey) || 0) + 1);
   }
@@ -1454,17 +1471,21 @@ export function evaluateRelationalInvDomain({
       matchedPairs = rightAllObjsByInvNo.get(fKey);
     } else if (strippedFKey && rightAllObjsByInvNo.has(strippedFKey)) {
       matchedPairs = rightAllObjsByInvNo.get(strippedFKey);
+    } else if (fKey && rightByLegacyBaseNo.has(fKey)) {
+      matchedPairs = rightByLegacyBaseNo.get(fKey);
+    } else if (strippedFKey && rightByLegacyBaseNo.has(strippedFKey)) {
+      matchedPairs = rightByLegacyBaseNo.get(strippedFKey);
     } else if (displayFmtFallback && !gsEq(displayFmtFallback, "Full") && fKey) {
       const altF = formatInvNumber_(String(F ?? ""), displayFmtFallback, lObj.invoiceType || "").toLowerCase();
       const altNoZero = /^\d+$/.test(altF) ? altF.replace(/^0+(?=\d)/, "") : "";
       const hitAltKey =
-        altF && altF !== fKey && rightAllObjsByInvNo.has(altF)
+        altF && altF !== fKey && (rightAllObjsByInvNo.has(altF) || rightByLegacyBaseNo.has(altF))
           ? altF
-          : altNoZero && altNoZero !== fKey && rightAllObjsByInvNo.has(altNoZero)
+          : altNoZero && altNoZero !== fKey && (rightAllObjsByInvNo.has(altNoZero) || rightByLegacyBaseNo.has(altNoZero))
             ? altNoZero
             : "";
       if (hitAltKey) {
-        const altCandidates = rightAllObjsByInvNo.get(hitAltKey);
+        const altCandidates = rightAllObjsByInvNo.get(hitAltKey) || rightByLegacyBaseNo.get(hitAltKey);
         if ((leftAltKeyCounts.get(hitAltKey) || 0) === 1 || altCandidates.some((p) => gsEq(A, p.rObj.mapped[0]))) {
           matchedPairs = altCandidates;
         }
@@ -1498,6 +1519,19 @@ export function evaluateRelationalInvDomain({
           if (anyOverlap) break;
         }
         hasDisjointLineAllocations = !anyOverlap;
+      } else if (nonBalSlots.length > 1) {
+        const seenOrds = new Set();
+        let allDistinctOrds = true;
+        for (const ro of nonBalSlots) {
+          const refS = String(ro.mapped[5] ?? "").trim().replace(/^#/, "");
+          const ordM = /^.+-([1-9]\d?)$/.exec(refS);
+          if (!ordM || seenOrds.has(ordM[1])) {
+            allDistinctOrds = false;
+            break;
+          }
+          seenOrds.add(ordM[1]);
+        }
+        hasDisjointLineAllocations = allDistinctOrds;
       }
     }
     const W = S === 1 || isBlankCell(M) ? "" : isMultiMatched && !hasDisjointLineAllocations ? 1 : "";
@@ -1685,13 +1719,26 @@ export function evaluateRelationalInvDomain({
       (ayKey ? leftByInvNo.get(ayKey) : null) ||
       (strippedAyKey ? leftByInvNo.get(strippedAyKey) : null) ||
       null;
-    if (!matchedLeftObj && displayFmtFallback && !gsEq(displayFmtFallback, "Full") && strippedAyKey) {
-      const cands =
-        leftByAltDisplayNo.get(strippedAyKey) ||
-        (ayNoZero ? leftByAltDisplayNo.get(ayNoZero) : null) ||
-        null;
-      if (Array.isArray(cands) && cands.length > 0) {
-        matchedLeftObj = cands.length === 1 ? cands[0] : (cands.find((c) => gsEq(AT, c.mapped[0])) || null);
+    if (!matchedLeftObj && strippedAyKey) {
+      const aySufM = /^(.+)-([1-9]\d?)$/.exec(strippedAyKey);
+      const ayBaseKey = aySufM ? aySufM[1] : "";
+      const ayBaseNoZero = ayBaseKey && /^\d+$/.test(ayBaseKey) ? ayBaseKey.replace(/^0+(?=\d)/, "") : "";
+      if (ayBaseKey) {
+        matchedLeftObj =
+          leftByInvNo.get(ayBaseKey) ||
+          (ayBaseNoZero ? leftByInvNo.get(ayBaseNoZero) : null) ||
+          null;
+      }
+      if (!matchedLeftObj && displayFmtFallback && !gsEq(displayFmtFallback, "Full")) {
+        const cands =
+          leftByAltDisplayNo.get(strippedAyKey) ||
+          (ayNoZero ? leftByAltDisplayNo.get(ayNoZero) : null) ||
+          (ayBaseKey ? leftByAltDisplayNo.get(ayBaseKey) : null) ||
+          (ayBaseNoZero ? leftByAltDisplayNo.get(ayBaseNoZero) : null) ||
+          null;
+        if (Array.isArray(cands) && cands.length > 0) {
+          matchedLeftObj = cands.length === 1 ? cands[0] : (cands.find((c) => gsEq(AT, c.mapped[0])) || null);
+        }
       }
     }
     const matchedLeft = matchedLeftObj ? matchedLeftObj.mapped : null;

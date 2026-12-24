@@ -2645,7 +2645,17 @@ export function filterDeletedInvoiceCandidatesAgainstActiveRefs_(candidateRefs =
   return candidateRefs.filter((ref) => {
     const low = String(ref || "").replace(/^'/, "").trim().toLowerCase();
     if (!low) return false;
-    return !activeAccountingInvRefs.has(low) && !activeAccountingInvRefs.has(low.replace(/^#/, ""));
+    const noHash = low.replace(/^#/, "");
+    if (activeAccountingInvRefs.has(low) || activeAccountingInvRefs.has(noHash)) return false;
+    const sufM = /^(.+)-([1-9]\d?)$/.exec(noHash);
+    if (sufM) {
+      const base = sufM[1];
+      const baseNoZeros = /^\d+$/.test(base) ? base.replace(/^0+(?=\d)/, "") : "";
+      if (activeAccountingInvRefs.has(base) || (baseNoZeros && activeAccountingInvRefs.has(baseNoZeros))) {
+        return false;
+      }
+    }
+    return true;
   });
 }
 

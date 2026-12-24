@@ -55,6 +55,7 @@ import { reconcileClientInvoiceCommissionTriggers } from "../commissionsService.
 import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
+import { resolveCanonicalInvoiceMatch } from "../sharedHelpers.js";
 import {
   reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
   resolveAssignedAlertsInMemoryAndCache,
@@ -2221,6 +2222,14 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       const formatted = formatInvoiceNoByRule_(refRaw, f1Rule) || refRaw;
       const fmtKey = normalizeInvoiceRef(formatted);
       const keys = new Set([directKey, fmtKey].filter(Boolean));
+      const sufM = /^(.+)-([1-9]\d?)$/.exec(refRaw);
+      if (sufM && !invMap[directKey]) {
+        const baseRaw = sufM[1];
+        const baseNorm = normalizeInvoiceRef(baseRaw);
+        const baseFmtNorm = normalizeInvoiceRef(formatInvoiceNoByRule_(baseRaw, f1Rule) || baseRaw);
+        if (baseNorm) keys.add(baseNorm);
+        if (baseFmtNorm) keys.add(baseFmtNorm);
+      }
       for (const nKey of keys) {
         if (!locsByNormRef.has(nKey)) locsByNormRef.set(nKey, []);
         locsByNormRef.get(nKey).push({ job, inv });
@@ -2764,6 +2773,61 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
     if (normRaw && !acctRecByNormRef.has(normRaw)) acctRecByNormRef.set(normRaw, rec);
   }
 
+  // Heal user-entered or legacy `-1`..`-99` suffixed slots before InvComp evaluation
+  // so they canonicalize in place without duplicating into open PLACE-INV placeholders.
+  const allAcctInvsForHeal = repo.masterBundle?.accountingInvoices || [];
+  if (allAcctInvsForHeal.length > 0) {
+    for (const job of repo.confirmedJobs) {
+      for (const inv of repo.getInvoicesForJob(job.id)) {
+        const rawRef = String(inv.invoice_ref || "").replace(/^['#]+/, "").trim();
+        if (!rawRef || isPlaceholderInvoice_(rawRef)) continue;
+        const sufM = /^(.+)-([1-9]\d?)$/.exec(rawRef);
+        if (!sufM) continue;
+        const fullNorm = normalizeInvoiceRef(rawRef);
+        if (acctRecByNormRef.has(fullNorm)) continue;
+        let matchedRec = acctRecByNormRef.get(normalizeInvoiceRef(sufM[1])) || null;
+        if (!matchedRec && displayFmtRule && displayFmtRule.toLowerCase() !== "full") {
+          matchedRec =
+            resolveCanonicalInvoiceMatch(rawRef, allAcctInvsForHeal, {
+              displayRule: displayFmtRule,
+              hintClient: job.customer_name || "",
+              hintAmount: inv.amount,
+              hintSendDate: inv.send_date,
+            })?.record || null;
+        }
+        if (!matchedRec) continue;
+        const canonNo = String(matchedRec.invoice_number || "").replace(/^'/, "").trim();
+        if (!canonNo) continue;
+        const ord = parseInt(sufM[2], 10);
+        let healDirty = false;
+        if (inv.invoice_ref !== canonNo) {
+          inv.invoice_ref = canonNo;
+          healDirty = true;
+        }
+        if (matchedRec.id && inv.accounting_invoice_id !== matchedRec.id) {
+          inv.accounting_invoice_id = matchedRec.id;
+          healDirty = true;
+        }
+        if (extractJobInvoiceLineIds(inv).length === 0) {
+          let rawItems = matchedRec.line_items;
+          if (typeof rawItems === "string" && rawItems.trim()) {
+            try { rawItems = JSON.parse(rawItems); } catch { rawItems = []; }
+          }
+          const nzLines = getNonZeroLineItems_(Array.isArray(rawItems) ? rawItems : []);
+          if (ord >= 1 && ord <= nzLines.length && nzLines[ord - 1]?.lineId) {
+            applyJobInvoiceLineIdsToMemory(inv, [nzLines[ord - 1].lineId]);
+            healDirty = true;
+          }
+        }
+        if (healDirty) {
+          repo.syncInvoiceRawCells(inv);
+          repo.upsertInvoice(inv);
+          repo.markJobTabDirty("Confirmed");
+        }
+      }
+    }
+  }
+
   const invEval = computeInvCompEvaluation_(repo, {
     alertGrid,
     keyInfoGrid,
@@ -2783,6 +2847,14 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         if (!norm || isPlaceholderInvoice_(norm)) continue;
         if (!map.has(norm)) map.set(norm, []);
         map.get(norm).push({ job, inv });
+        const locSufM = /^(.+)-([1-9]\d?)$/.exec(String(inv.invoice_ref || "").replace(/^['#]+/, "").trim());
+        if (locSufM && !acctRecByNormRef.has(norm)) {
+          const baseNorm = normalizeInvoiceRef(locSufM[1]);
+          if (baseNorm) {
+            if (!map.has(baseNorm)) map.set(baseNorm, []);
+            map.get(baseNorm).push({ job, inv });
+          }
+        }
         if (inv.accounting_invoice_id) {
           if (!byAcctId.has(inv.accounting_invoice_id)) byAcctId.set(inv.accounting_invoice_id, []);
           byAcctId.get(inv.accounting_invoice_id).push({ job, inv });

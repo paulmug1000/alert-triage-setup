@@ -6,6 +6,7 @@ import {
 import {
   registerMobilePushDevice,
   unregisterMobilePushDevice,
+  unregisterMobilePushDeviceByToken,
   setMobilePushDeviceEnabled,
   getMobilePushStatusForUser,
 } from "../../../services/mobilePushService";
@@ -30,6 +31,14 @@ export default async function handler(req, res) {
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
+    if (req.method === "POST" && req.body?.action === "unregister") {
+      const unregRl = await checkRateLimit("mobile-push-unreg", getTrustedClientIp(req), 20, 60);
+      if (!unregRl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many notification requests. Please retry shortly." });
+      }
+      const result = await unregisterMobilePushDeviceByToken({ pushToken: req.body?.pushToken });
+      return res.status(200).json({ success: true, ...result });
+    }
     return res.status(401).json({ success: false, error: "Active session required." });
   }
 

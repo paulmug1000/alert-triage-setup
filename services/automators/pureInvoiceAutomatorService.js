@@ -2182,6 +2182,23 @@ function buildAccountingInvoicePaymentSummary_(repo) {
     const isPartPaid = payments.length > 0 && hasPartPaidAmounts;
     const isPaid = status.toUpperCase() === "PAID" || (amtDue <= 0.01 && amtPaid > 0.01);
 
+    const rawLineItems = rec.line_items ?? [];
+    let parsedLineItems = [];
+    if (Array.isArray(rawLineItems)) {
+      parsedLineItems = rawLineItems;
+    } else if (typeof rawLineItems === "string" && rawLineItems.trim().startsWith("[")) {
+      try {
+        const tmp = JSON.parse(rawLineItems);
+        if (Array.isArray(tmp)) parsedLineItems = tmp;
+      } catch { }
+    }
+    const normalizedLineItems = parsedLineItems
+      .map((li) => ({
+        lineId: String(li?.LineItemID || li?.lineItemId || li?.lineId || li?.Id || li?.id || "").trim(),
+        netHome: toHome(li?.LineAmount ?? li?.Amount ?? li?.netAmount ?? li?.amount ?? 0),
+      }))
+      .filter((li) => li.lineId);
+
     if (!grouped[normKey]) {
       grouped[normKey] = {
         normKey,
@@ -2195,6 +2212,7 @@ function buildAccountingInvoicePaymentSummary_(repo) {
         payments,
         paidDate,
         dueDate,
+        lineItems: normalizedLineItems,
       };
     }
   }
@@ -2297,19 +2315,35 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         const jobShare = jobShareById.get(jId) ?? 1;
         const targetNetTotal = isMultipleJobs ? round2_(summary.netTotal * jobShare) : summary.netTotal;
         const baseInv = jobLocs.find((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))?.inv || jobLocs[0].inv;
+        const groupNonBalSum = round2_(
+          jobLocs
+            .filter((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))
+            .reduce((acc, l) => acc + Math.max(0, parseMoneyLocal_(l.inv.amount)), 0)
+        );
+        const allJobNonBalSum = round2_(
+          jobLocsAll
+            .filter((l) => !String(l.inv.status || "").toLowerCase().includes("balance"))
+            .reduce((acc, l) => acc + Math.max(0, parseMoneyLocal_(l.inv.amount)), 0)
+        );
         // Preserve distinct line-allocated slots on the same job when computing part-paid tranches
         const ownedLineIds = extractJobInvoiceLineIds(baseInv);
-        const allocatedNetTotal =
+        const ownedLineIdSet = new Set(ownedLineIds);
+        const matchedLineSum =
           ownedLineIds.length > 0 && Array.isArray(summary.lineItems) && summary.lineItems.length > 0
             ? round2_(
                 summary.lineItems
-                  .filter((li) => ownedLineIds.includes(String(li?.LineItemID || li?.lineItemId || li?.id || "")))
-                  .reduce((acc, li) => acc + (parseMoneyLocal_(li?.LineAmount ?? li?.netAmount ?? li?.amount) || 0), 0)
+                  .filter((li) => ownedLineIdSet.has(String(li?.lineId || li?.LineItemID || li?.lineItemId || li?.Id || li?.id || "").trim()))
+                  .reduce((acc, li) => acc + (Number(li?.netHome ?? parseMoneyLocal_(li?.LineAmount ?? li?.netAmount ?? li?.amount)) || 0), 0)
               )
-            : targetNetTotal;
-        const effectiveTargetNetTotal = allocatedNetTotal > 0.01 ? allocatedNetTotal : targetNetTotal;
+            : 0;
+        const effectiveTargetNetTotal =
+          matchedLineSum > 0.01
+            ? matchedLineSum
+            : distinctNonEmptySigs.length > 1 && allJobNonBalSum > 0.01 && groupNonBalSum > 0.01
+              ? round2_(targetNetTotal * (groupNonBalSum / allJobNonBalSum))
+              : targetNetTotal;
         const effectiveShare =
-          summary.netTotal > 0.01 && allocatedNetTotal > 0.01
+          summary.netTotal > 0.01 && effectiveTargetNetTotal > 0.01
             ? Math.min(1, effectiveTargetNetTotal / summary.netTotal)
             : jobShare;
         const sendDate = parseDateAny_(baseInv.send_date) || nowDate;

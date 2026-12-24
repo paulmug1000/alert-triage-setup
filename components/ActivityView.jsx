@@ -516,7 +516,7 @@ export default function ActivityView({
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "95px" }}>Invoice #</th>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Client / Job & Status Details</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Client / job & status details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -609,7 +609,7 @@ export default function ActivityView({
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "95px" }}>Invoice #</th>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Client / Job & Status Details</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Client / job & status details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -713,8 +713,8 @@ export default function ActivityView({
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "105px" }}>Supplier / Ref</th>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Supplier / Job & Status Details</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "105px" }}>Supplier / ref</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Supplier / job & status details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -806,8 +806,8 @@ export default function ActivityView({
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "110px" }}>Supplier / Item</th>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Location & Status Details</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "110px" }}>Supplier / item</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Location & status details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -890,8 +890,8 @@ export default function ActivityView({
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "115px" }}>Entry / Description</th>
-                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Location & Amount Details</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "115px" }}>Entry / description</th>
+                    <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Location & amount details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -981,7 +981,7 @@ export default function ActivityView({
         {hasCreatedJobs && (
           <div style={{ marginBottom: "12px" }}>
             <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "8px" }}>
-              Created Confirmed Jobs ({details.createdJobs.length}):
+              Created confirmed jobs ({details.createdJobs.length}):
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {details.createdJobs.map((cj, i) => (
@@ -1019,7 +1019,7 @@ export default function ActivityView({
         {/* CRM OPPORTUNITIES */}
         {hasOpportunities && (
           <div style={{ marginBottom: "10px" }}>
-            <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>Opportunity Updates:</div>
+            <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>Opportunity updates:</div>
             <ul style={{ margin: "0", paddingLeft: "18px", lineHeight: "1.6" }}>
               {details.opportunities.map((op, i) => (
                 <li key={i}>
@@ -1035,7 +1035,7 @@ export default function ActivityView({
         {hasSkippedJobs && (
           <div style={{ marginBottom: "10px" }}>
             <div style={{ fontWeight: "600", color: "#475569", marginBottom: "6px" }}>
-              Verified / Skipped Existing Jobs ({details.skippedJobs.length}):
+              Verified / skipped existing jobs ({details.skippedJobs.length}):
             </div>
             <ul style={{ margin: "0", paddingLeft: "18px", lineHeight: "1.5", fontSize: "11px", color: "#64748b" }}>
               {details.skippedJobs.map((sj, i) => (
@@ -1052,7 +1052,7 @@ export default function ActivityView({
           <div style={{ marginBottom: "10px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", flexWrap: "wrap", gap: "6px" }}>
               <div style={{ fontWeight: "600", color: "#1e293b" }}>
-                Session Overview ({details.totalViews || 0} page{details.totalViews === 1 ? "" : "s"} viewed):
+                Session overview ({details.totalViews || 0} page{details.totalViews === 1 ? "" : "s"} viewed):
               </div>
               {details.timeSpanText && (
                 <span style={{
@@ -1091,7 +1091,7 @@ export default function ActivityView({
             {hasViews && (
               <details style={{ marginTop: "6px" }}>
                 <summary style={{ color: "#64748b", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}>
-                  View Click Stream ({details.viewsLog.length} events)
+                  View click stream ({details.viewsLog.length} events)
                 </summary>
                 <div style={{
                   maxHeight: "150px",
@@ -1127,7 +1127,7 @@ export default function ActivityView({
         {/* JOB CHANGES */}
         {hasChanges && (
           <div style={{ marginBottom: "10px" }}>
-            <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>Modified Fields:</div>
+            <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>Modified fields:</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
               {Object.entries(details.changes).map(([field, val], i) => (
                 <div key={i} style={{ fontFamily: "monospace", fontSize: "11px" }}>
@@ -1142,7 +1142,7 @@ export default function ActivityView({
         {/* RAW LOG ACCORDION */}
         {effectiveIsAdmin && ev.rawDetails && (
           <details style={{ marginTop: "6px", cursor: "pointer" }}>
-            <summary style={{ color: "#64748b", fontSize: "11px", fontWeight: "600" }}>Raw Log Detail</summary>
+            <summary style={{ color: "#64748b", fontSize: "11px", fontWeight: "600" }}>Raw log detail</summary>
             <pre style={{
               margin: "6px 0 0 0",
               padding: "8px",

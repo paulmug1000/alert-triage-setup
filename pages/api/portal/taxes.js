@@ -86,7 +86,7 @@ export function redactPortalTaxesPayloadForUser(data, sessionUser) {
   }
 
   if (!canViewDividends && out.corpTax && typeof out.corpTax === "object") {
-    const DIVIDEND_ROW_RE = /dividend|retained\s*\/\s*net\s*profit\s*incl/i;
+    const DIVIDEND_ROW_RE = /dividend|retained\s*(?:\/\s*net\s*)?profit/i;
     const nextUnified = out.corpTax.unifiedByFy && typeof out.corpTax.unifiedByFy === "object" ? {} : null;
     if (nextUnified) {
       for (const [k, entry] of Object.entries(out.corpTax.unifiedByFy)) {

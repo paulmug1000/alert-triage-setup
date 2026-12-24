@@ -1,9 +1,16 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { applyMovedInvoiceSlotMetadataDirect, extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
+import {
+  applyMovedInvoiceSlotMetadataDirect,
+  computeUnallocatedInvoiceRemainder,
+  computeVarRetainerDcAutoBump,
+  extractJobInvoiceLineIds,
+  resolveExpenseFreeSlotSkippingParent,
+} from "./invoiceLineAllocationsSchemaStatus.js";
 import {
   isJobCostingStyle,
+  isDraftExpense,
   toSheetDateFormat,
   isNoEndDateSentinel,
   canonicalizeInvoiceStatus,
@@ -24,7 +31,7 @@ import {
   formatInvoiceRefForDisplay,
   isJobCostingColJLikelihoodFormula,
 } from "../utils/helpers.js";
-import { sumRealInvoicesFromGridRows, reconcileIncreasedJobBillableTarget, sumRealExpensesFromGridRows, sumNonAutoSlotRechargedFromGridRows, reconcileIncreasedJobDirectCostsTarget } from "../utils/jobItemsHelpers.js";
+import { sumRealInvoicesFromGridRows, reconcileIncreasedJobBillableTarget, sumRealExpensesFromGridRows, sumNonAutoSlotRechargedFromGridRows, reconcileIncreasedJobDirectCostsTarget, computeJobCostingContractorFromBills } from "../utils/jobItemsHelpers.js";
 import { verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -528,6 +535,7 @@ export async function assignExpenseToJobDirect({
   expenseUuid = null,
   jobBudget = undefined,
   fromTriage = false,
+  replacePlaceholderSlot = null,
 }) {
   const expenseList = Array.isArray(expenses) && expenses.length > 0 ? expenses : (expense ? [expense] : []);
   if (expenseList.length === 0) return { handled: false };
@@ -609,6 +617,7 @@ export async function assignExpenseToJobDirect({
             exp,
             {
               preferRequestedIfValid: Boolean(!fromTriage && expenseList.length === 1),
+              allowReplaceBlankStatusRequestedSlot: Boolean(replacePlaceholderSlot?.allowReplaceBlankStatusRef),
               cachedAllRows: valuesGrid,
               jobClient: jobClient || job.customer_name || "",
               jobName: jobName || job.job_name || "",
@@ -626,29 +635,10 @@ export async function assignExpenseToJobDirect({
             tSlot = liveResolved.slotNum;
             if (liveResolved.createdNewRow && firstNewVRow === null) firstNewVRow = tVRow;
           } else {
-            let foundFree = null;
-            for (const rn of group.allRowNums) {
-              const rArr = valuesGrid[rn - 1] || [];
-              for (let s = 1; s <= 3; s++) {
-                const bc = s === 1 ? 75 : s === 2 ? 82 : 89;
-                const dV = String(rArr[bc] ?? "").trim();
-                const aV = parseFloat(String(rArr[bc + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-                const idV = String(rArr[bc + 6] ?? "").trim();
-                if (!idV && !dV && aV === 0) {
-                  foundFree = { rowNum: rn, slotNum: s };
-                  break;
-                }
-              }
-              if (foundFree) break;
-            }
-            if (foundFree) {
-              tVRow = foundFree.rowNum;
-              tSlot = foundFree.slotNum;
-            } else {
-              tVRow = appendVirtualChildRow();
-              tSlot = 1;
-              if (firstNewVRow === null) firstNewVRow = tVRow;
-            }
+            const isMultiRowFixedRetExp = isFixedScheduleRetainer(valuesGrid[1]) && !isVariableRetainerRow(valuesGrid[1]) && group.allRowNums.length > 1;
+            const foundFree = resolveExpenseFreeSlotSkippingParent(group, valuesGrid, isMultiRowFixedRetExp);
+            if (foundFree) { tVRow = foundFree.rowNum; tSlot = foundFree.slotNum; }
+            else { tVRow = appendVirtualChildRow(); tSlot = 1; if (firstNewVRow === null) firstNewVRow = tVRow; }
           }
         }
 
@@ -692,30 +682,11 @@ export async function assignExpenseToJobDirect({
 
       let varRetAutoBumpedDc = null;
       if (effectiveTab === "Confirmed" && isVariableRetainerRow(valuesGrid[1])) {
-        let realBillsTotal = 0;
-        for (const rn of group.allRowNums) {
-          const rArr = valuesGrid[rn - 1] || [];
-          for (const bCol of [75, 82, 89]) {
-            const dStr = String(rArr[bCol] ?? "").trim();
-            const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-            const stStr = String(rArr[bCol + 5] ?? "").trim().toLowerCase();
-            const idStr = String(rArr[bCol + 6] ?? "").trim();
-            if (aNum !== 0 && stStr !== "draft" && !isAutoExpensePlaceholderId_(idStr) && !isPlaceholderExpense(idStr, dStr, stStr)) {
-              realBillsTotal += aNum;
-            }
-          }
-        }
-        realBillsTotal = Math.round(realBillsTotal * 100) / 100;
-        const curDC = parseFloat(String(valuesGrid[1]?.[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-        if (realBillsTotal > curDC + 0.01) {
-          const isJC = isJobCostingStyle({ headers: headerRow });
-          const dcCol = isJC ? 10 : 33;
-          const existingF = String(formulasGrid[1]?.[dcCol] ?? "").trim();
-          if (!existingF.startsWith("=")) {
-            varRetAutoBumpedDc = realBillsTotal;
-            writeCell(1, dcCol, varRetAutoBumpedDc);
-            if (isJC) valuesGrid[1][33] = varRetAutoBumpedDc;
-          }
+        const bump = computeVarRetainerDcAutoBump({ allRowNums: group.allRowNums, valuesGrid, formulasGrid, headerRow, isJC: isJobCostingStyle({ headers: headerRow }), isDraftExpenseFn: isDraftExpense, isAutoExpensePhFn: isAutoExpensePlaceholderId_, isPlaceholderExpenseFn: isPlaceholderExpense, computeJcContractorFn: computeJobCostingContractorFromBills });
+        if (bump) {
+          varRetAutoBumpedDc = bump.value;
+          writeCell(1, bump.dcCol, bump.value);
+          if (bump.syncCol33 !== null) valuesGrid[1][33] = bump.syncCol33;
         }
       }
 
@@ -1067,6 +1038,17 @@ export async function moveInvoiceToJobDirect({
   });
 
   if (!tgtReconcRes?.handled) return { handled: false };
+  const movedSrcLineIds = matchedSrcInv ? extractJobInvoiceLineIds(matchedSrcInv) : [];
+  if (matchedSrcInv && (matchedSrcInv.accounting_invoice_id || movedSrcLineIds.length > 0)) {
+    const mTgt = tgtReconcRes.mutRes || {};
+    await applyMovedInvoiceSlotMetadataDirect(
+      supabase,
+      sbCtx.clientId,
+      tgtReconcRes.job.id,
+      [{ rowOffset: Math.max(0, Number(mTgt.vTgtRow || 2) - 2), slotIndex: Math.max(0, Number(mTgt.vTgtSlot || 1) - 1), invoiceRef: invRef, accountingInvoiceId: matchedSrcInv.accounting_invoice_id || null, accountingLineIds: movedSrcLineIds }],
+      tgtReconcRes.normRes?.relocations || []
+    );
+  }
 
   const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
     sbCtx,
@@ -2638,10 +2620,17 @@ export async function batchAssignOrUnassignJobItemsDirect({
         const otherPlacements = (slotMap.get(key) || []).filter((p) => p.job.id !== matchedJob.id);
         const inOutgoings = itemType === "directCost" && (outgoingsScan.outgoingsByAppId.get(key) || []).length > 0;
         if (otherPlacements.length > 0 || inOutgoings) {
-          throw Object.assign(
-            new Error(`"${itemType === "invoice" ? `#${authItem.invoiceNo}` : authItem.displayDescription}" is already assigned elsewhere. Use Reassign to move it.`),
-            { statusCode: 409 }
-          );
+          let allowPartialRemainder = false;
+          if (itemType === "invoice" && otherPlacements.length > 0) {
+            const rem = computeUnallocatedInvoiceRemainder(authItem.amount, otherPlacements, authItem.lineItems || authItem.line_items || []);
+            if (rem.hasRemainder) allowPartialRemainder = true;
+          }
+          if (!allowPartialRemainder) {
+            throw Object.assign(
+              new Error(`"${itemType === "invoice" ? `#${authItem.invoiceNo}` : authItem.displayDescription}" is already assigned elsewhere. Use Reassign to move it.`),
+              { statusCode: 409 }
+            );
+          }
         }
 
         const targetMonthKey = (typeof reqItem === "object" && reqItem?.monthKey) || authItem.monthKey || "";
@@ -3082,6 +3071,7 @@ export async function moveAccountingItemToJobDirect({
             movedSlotMeta.push({
               rowOffset: Math.max(0, vRow - 2),
               slotIndex: Math.max(0, vSlot - 1),
+              invoiceRef: entry.invoiceRef || "",
               accountingInvoiceId: entry.accountingInvoiceId || null,
               accountingLineIds: Array.isArray(entry.accountingLineIds) ? entry.accountingLineIds : [],
             });
@@ -3106,7 +3096,7 @@ export async function moveAccountingItemToJobDirect({
     if (!tgtReconcRes?.handled) return { handled: false };
 
     if (itemType === "invoice" && Array.isArray(tgtReconcRes.mutRes?.movedSlotMeta) && tgtReconcRes.mutRes.movedSlotMeta.length > 0) {
-      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, tgtReconcRes.job.id, tgtReconcRes.mutRes.movedSlotMeta);
+      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, tgtReconcRes.job.id, tgtReconcRes.mutRes.movedSlotMeta, tgtReconcRes.normRes?.relocations || []);
     }
 
     const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -4540,7 +4530,8 @@ export async function saveTableDataDirect({
   }
 
   if (outWrites.length > 0) {
-    const { data: existingOut } = await fetchAllPagedRows((f, t) => supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).order("id", { ascending: true }).range(f, t));
+    const { data: existingOut, error: outErr } = await fetchAllPagedRows((f, t) => supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).order("id", { ascending: true }).range(f, t));
+    if (outErr) throw new Error(`Failed loading Outgoings items: ${outErr.message}`);
     const outByRow = new Map((existingOut || []).map((o) => [Number(o.sheet_row_num), o]));
     const modifiedRows = new Set();
     const newRowsSet = new Set();

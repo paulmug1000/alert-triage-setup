@@ -533,7 +533,7 @@ export default function AuthGateView({
                         fontSize: "0.9rem"
                       }}
                     >
-                      Email Address
+                      Email address
                     </label>
                     <button
                       type="button"
@@ -572,7 +572,7 @@ export default function AuthGateView({
                       padding: "0.875rem 1rem",
                       border: "2px solid rgba(255, 255, 255, 0.3)",
                       borderRadius: "8px",
-                      fontSize: "16px",
+                      fontSize: "14px",
                       boxSizing: "border-box",
                       background: "#ffffff",
                       color: "#0047AB",
@@ -627,7 +627,7 @@ export default function AuthGateView({
                       <span>Sending code...</span>
                     </>
                   ) : (
-                    "Send Verification Code"
+                    "Send verification code"
                   )}
                 </button>
               </div>
@@ -648,7 +648,7 @@ export default function AuthGateView({
                   fontSize: "0.9rem"
                 }}
               >
-                Verification Code
+                Verification code
               </label>
               <p
                 style={{
@@ -728,7 +728,7 @@ export default function AuthGateView({
                   <span>Verifying...</span>
                 </>
               ) : (
-                "Verify & Sign In"
+                "Verify & sign in"
               )}
             </button>
 
@@ -758,7 +758,7 @@ export default function AuthGateView({
                 e.currentTarget.style.background = "transparent";
               }}
             >
-              Use Different Email
+              Use different email
             </button>
 
             {/* Resend Code Option */}

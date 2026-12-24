@@ -4117,16 +4117,16 @@ export default function TriageAnalysisView({
                     <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "14px" }}>{confirmJobModal.client}</div>
                   </div>
                   <div>
-                    <span style={{ color: "#64748b", fontSize: "12px" }}>Job Name:</span>
+                    <span style={{ color: "#64748b", fontSize: "12px" }}>Job name:</span>
                     <div style={{ fontWeight: "600", color: "#0f172a" }}>{confirmJobModal.jobName}</div>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>Project Code:</span>
+                      <span style={{ color: "#64748b", fontSize: "12px" }}>Project code:</span>
                       <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.projectCode || "Auto-assigned"}</div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>{isAdmin ? "Job Type / Tab:" : "Job type:"}</span>
+                      <span style={{ color: "#64748b", fontSize: "12px" }}>{isAdmin ? "Job type / tab:" : "Job type:"}</span>
                       <div style={{ display: "inline-block", background: "#f1f5f9", padding: "2px 8px", borderRadius: "4px", fontWeight: "600", color: "#334155" }}>
                         {confirmJobModal.projectRetainer} ({confirmJobModal.tabName})
                       </div>
@@ -4138,20 +4138,20 @@ export default function TriageAnalysisView({
                       </div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>Direct Costs:</span>
+                      <span style={{ color: "#64748b", fontSize: "12px" }}>Direct costs:</span>
                       <div style={{ fontWeight: "700", color: "#dc2626" }}>
                         £{parseFloat(confirmJobModal.directCosts || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
                     </div>
                     {confirmJobModal.startDate && (
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Start Date:</span>
+                        <span style={{ color: "#64748b", fontSize: "12px" }}>Start date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.startDate}</div>
                       </div>
                     )}
                     {confirmJobModal.endDate && (
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>End Date:</span>
+                        <span style={{ color: "#64748b", fontSize: "12px" }}>End date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{formatJobEndDateDisplay(confirmJobModal.endDate)}</div>
                       </div>
                     )}
@@ -4196,10 +4196,10 @@ export default function TriageAnalysisView({
                   {isSavingPlacement ? (
                     <>
                       <Spinner />
-                      <span>Creating Job...</span>
+                      <span>Creating job...</span>
                     </>
                   ) : (
-                    "✓ Confirm & Create Job"
+                    "✓ Confirm & create job"
                   )}
                 </button>
               </div>

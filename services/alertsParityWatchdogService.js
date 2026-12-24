@@ -548,6 +548,7 @@ export async function verifyRelationalAlertsParity({
       if (!schema.alertsTableReady) {
         const legacyMap = buildCanonicalLegacyProjection_(cl, memRows || [], lookups, []);
         results.push({
+          clientId: cl.id,
           clientName: cl.client_name,
           mode,
           matched: true,
@@ -576,6 +577,7 @@ export async function verifyRelationalAlertsParity({
       // Clients still in 'legacy' mode with 0 rows backfilled are reported as clean/pending rather than drifted
       if (mode === "legacy" && (!pulseRows || pulseRows.length === 0)) {
         results.push({
+          clientId: cl.id,
           clientName: cl.client_name,
           mode,
           matched: true,
@@ -592,6 +594,7 @@ export async function verifyRelationalAlertsParity({
 
       const { diffs, uncappedAdditionsCount } = diffLegacyVsRelationalMaps_(legacyMap, pulseRows || []);
       results.push({
+        clientId: cl.id,
         clientName: cl.client_name,
         mode,
         matched: diffs.length === 0,
@@ -604,6 +607,7 @@ export async function verifyRelationalAlertsParity({
       });
     } catch (err) {
       results.push({
+        clientId: cl.id,
         clientName: cl.client_name,
         mode,
         matched: false,

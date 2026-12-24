@@ -371,10 +371,10 @@ export function resolveFixedRetainerPlacementPeriod({
         if (isAuto || isEmpty) hasOpenSlot = true;
         if (isReal) hasReal = true;
         if (!isReal && !isAuto && Math.abs(amt) > 0.005) {
-          slotForecastFee += Math.max(0, amt - rech);
+          slotForecastFee += amt < 0 ? amt - rech : Math.max(0, amt - rech);
         }
         if (isReal && !matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "invoice")) {
-          existingCommittedAmount += Math.max(0, amt - rech);
+          existingCommittedAmount += amt < 0 ? amt - rech : Math.max(0, amt - rech);
         }
       }
       if (slots.length < 3) hasOpenSlot = true;

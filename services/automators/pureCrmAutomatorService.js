@@ -73,7 +73,10 @@ import {
 } from "../crmWriteCircuitBreaker.js";
 import { formatGasDate } from "../utils/sheetValueUtils.js";
 import { reconcileClientCrmCommissions } from "../commissionsService.js";
-import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import {
+  markClientRelationalInputsDirty,
+  recalculateClientPureRelational,
+} from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
@@ -3077,6 +3080,7 @@ async function reconcileCommissionsAfterCrmRun_(ctx, { dryRun = false } = {}) {
       dryRun,
     });
     if (!dryRun && commRes.dirtyDomains?.length > 0) {
+      await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
       await recalculateClientPureRelational({
         clientId: ctx.clientId,
         clientName: ctx.clientName || "",

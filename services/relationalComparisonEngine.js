@@ -1472,7 +1472,7 @@ export function evaluateRelationalInvDomain({
         (strippedFKey && rightAllObjsByInvNo.get(strippedFKey)) ||
         [];
       // Union null-FK legacy slots sharing the exact same fKey
-      const nullFkRefMatches = byRef.filter((p) => !p.rObj?.accountingId);
+      const nullFkRefMatches = byRef.filter((p) => !p.rObj?.accountingInvoiceId);
       if (nullFkRefMatches.length > 0) {
         const seenR = new Set(byId.map((p) => p.rObj));
         matchedPairs = [...byId, ...nullFkRefMatches.filter((p) => !seenR.has(p.rObj))];
@@ -1580,7 +1580,16 @@ export function evaluateRelationalInvDomain({
 
     const T = S === 1 ? "" : !gsEq(A, N) ? 1 : "";
     const U = S === 1 ? "" : Math.abs(toNumOrZero(C) - toNumOrZero(O)) > 0.02 ? 1 : "";
-    const V = S === 1 ? "" : Math.floor(gsN(toSerialOrNull(G) ?? G)) !== Math.floor(gsN(toSerialOrNull(P) ?? P)) ? 1 : "";
+    const V = (() => {
+      if (S === 1) return "";
+      const gInt = Math.floor(gsN(toSerialOrNull(G) ?? G));
+      if (isMultiMatched) {
+        const nonBalDates = matchedRightObjs.filter((ro) => !/balance/i.test(String(ro?.mapped?.[5] || "")));
+        const pool = nonBalDates.length > 0 ? nonBalDates : matchedRightObjs;
+        return pool.every((ro) => Math.floor(gsN(toSerialOrNull(ro?.mapped?.[6]) ?? ro?.mapped?.[6])) === gInt) ? "" : 1;
+      }
+      return gInt !== Math.floor(gsN(toSerialOrNull(P) ?? P)) ? 1 : "";
+    })();
 
     let X = "";
     if (S !== 1 && !isBlankCell(F) && !isBlankCell(I)) {
@@ -1780,11 +1789,21 @@ export function evaluateRelationalInvDomain({
 
     const BO = !isBlankCell(AT) && isBlankCell(BH) ? 1 : "";
     const rightSiblingSum = (() => {
-      const grp =
-        (rObj?.accountingInvoiceId && rightAllByAcctId.get(rObj.accountingInvoiceId)) ||
+      const byId = rObj?.accountingInvoiceId ? (rightAllByAcctId.get(rObj.accountingInvoiceId) || []) : [];
+      const byRef =
         (ayKey && rightAllObjsByInvNo.get(ayKey)) ||
         (strippedAyKey && rightAllObjsByInvNo.get(strippedAyKey)) ||
         [];
+      let grp = byId.length > 0 ? [...byId] : [...byRef];
+      if (byId.length > 0 && byRef.length > 0) {
+        const seenR = new Set(grp.map((p) => p.rObj));
+        for (const p of byRef) {
+          if (!p.rObj?.accountingInvoiceId && !seenR.has(p.rObj)) {
+            seenR.add(p.rObj);
+            grp.push(p);
+          }
+        }
+      }
       if (grp.length <= 1) return toNumOrZero(AV);
       return grp.reduce((acc, p) => acc + toNumOrZero(p?.rObj?.mapped?.[2]), 0);
     })();

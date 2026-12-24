@@ -2146,22 +2146,26 @@ export async function reconcileClientInvoiceCommissionTriggers({
     outgRes,
   ] = await Promise.all([
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
-    fetchAllPagedRows(() => supabase.from("pulse_jobs").select("*").eq("client_id", clientId)),
-    fetchAllPagedRows(() => supabase.from("pulse_job_invoices").select("*").eq("client_id", clientId)),
+    fetchAllPagedRows((from, to) => supabase.from("pulse_jobs").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
+    fetchAllPagedRows((from, to) => supabase.from("pulse_job_invoices").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
     supabase.from("pulse_retainer_series").select("*").eq("client_id", clientId),
-    fetchAllPagedRows(() => supabase.from("pulse_retainer_periods").select("*").eq("client_id", clientId)),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) => supabase.from("pulse_retainer_periods").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_invoices")
         .select("id, status, total, amount_due, amount_paid, issue_date, due_date, fully_paid_date")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("*")
         .eq("client_id", clientId)
         .order("instalment_index", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase.from("pulse_employees").select("id, employee_name").eq("client_id", clientId),
     fetchAllPagedRows((from, to) =>
@@ -2170,7 +2174,11 @@ export async function reconcileClientInvoiceCommissionTriggers({
   ]);
 
   if (jobsRes.error) throw new Error(`Failed loading jobs for invoice commission triggers: ${jobsRes.error.message}`);
+  if (invoicesRes.error) throw new Error(`Failed loading invoices for commission triggers: ${invoicesRes.error.message}`);
+  if (periodsRes.error) throw new Error(`Failed loading retainer periods for commission triggers: ${periodsRes.error.message}`);
+  if (accInvRes.error) throw new Error(`Failed loading accounting invoices for commission triggers: ${accInvRes.error.message}`);
   if (instRes.error) throw new Error(`Failed loading commission instalments for invoice triggers: ${instRes.error.message}`);
+  if (outgRes.error) throw new Error(`Failed loading outgoings for commission triggers: ${outgRes.error.message}`);
 
   const jobs = jobsRes.data || [];
   const invoices = invoicesRes.data || [];

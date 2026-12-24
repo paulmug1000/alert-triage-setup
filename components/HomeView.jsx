@@ -1516,8 +1516,8 @@ export default function HomeView({
             <thead>
               <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
                 <th style={{ padding: "10px 14px", fontWeight: "700" }}>Client</th>
-                <th style={{ padding: "10px 14px", fontWeight: "700" }}>Setup Status</th>
-                <th style={{ padding: "10px 14px", fontWeight: "700" }}>Active Alerts</th>
+                <th style={{ padding: "10px 14px", fontWeight: "700" }}>Setup status</th>
+                <th style={{ padding: "10px 14px", fontWeight: "700" }}>Active alerts</th>
                 <th style={{ padding: "10px 14px", fontWeight: "700" }}>Integrations</th>
                 <th style={{ padding: "10px 14px", fontWeight: "700", textAlign: "right" }}>Actions</th>
               </tr>

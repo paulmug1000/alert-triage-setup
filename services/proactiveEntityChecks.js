@@ -3102,6 +3102,7 @@ export function checkDirectCostsMismatchFromEntities_(clientName, sharedData) {
         if (diff > TOLERANCE) {
           alerts.push({
             alertType: "direct_costs_mismatch",
+            ...(job.id ? { jobUuid: job.id } : {}),
             alertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}${job.projectCode ? `|${job.projectCode}` : ""}|budget:${directCostsAmt.toFixed(2)}|exp:${totalExpenses.toFixed(2)}`,
             legacyAlertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}${job.projectCode ? `|${job.projectCode}` : ""}`,
             heading: "Direct costs / total expenses mismatch",
@@ -3129,6 +3130,7 @@ export function checkDirectCostsMismatchFromEntities_(clientName, sharedData) {
         if (diffA > TOLERANCE) {
           alerts.push({
             alertType: "direct_costs_mismatch",
+            ...(job.id ? { jobUuid: job.id } : {}),
             alertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}${job.projectCode ? `|${job.projectCode}` : ""}|budget:${directCostsAmt.toFixed(2)}|exp:${parentExp.toFixed(2)}`,
             legacyAlertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}${job.projectCode ? `|${job.projectCode}` : ""}`,
             heading: "Direct costs / total expenses mismatch",
@@ -3200,6 +3202,7 @@ export function checkDirectCostsMismatchFromEntities_(clientName, sharedData) {
             const suffix = txId || expDate || `child-${ci}`;
             alerts.push({
               alertType: "direct_costs_mismatch",
+              ...(job.id ? { jobUuid: job.id } : {}),
               alertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}|${suffix}${job.projectCode ? `|${job.projectCode}` : ""}|exp:${childExp.toFixed(2)}|expected:${expectedForRow.toFixed(2)}`,
               legacyAlertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}|${suffix}${job.projectCode ? `|${job.projectCode}` : ""}`,
               heading: "Direct costs / total expenses mismatch",

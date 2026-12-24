@@ -288,7 +288,7 @@ export function classifyInvoiceEntityTier(inv = {}, isConfTab = true) {
   );
   const isEmpty = !ref && Math.abs(amt) < 0.005 && Math.abs(rech) < 0.005 && !sent && !st && !hasFormula;
   const isAuto = isAutoInvoicePlaceholderRef(ref);
-  const isReal = Boolean(ref && !isAuto);
+  const isReal = Boolean(ref && !isAuto && !isPlaceholderInvoice(ref, st));
   const tier = isReal ? 0 : !isEmpty && !isAuto ? 1 : isAuto ? 2 : 3;
   return { tier, isEmpty, isAuto, isReal, amt, ref, sent, st, rech };
 }

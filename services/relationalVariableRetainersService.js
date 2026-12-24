@@ -15,6 +15,11 @@ import { allocateSheetRowsAtomic, isDirectRelationalWriteEnabled, mergePreserved
 import { isJobCostingColJLikelihoodFormula, isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE, isPlaceholderInvoice, isPlaceholderExpense, stripSheetTextEscape, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, parseVariableRetainerTag, formatVariableRetainerTag, formatVarRetainerMonthJobName, parseSheetDate, evaluateVariableRetainerConversionEligibility, hasActiveCrmIntegration, isCrmDrivenTab, ALLOWED_JOB_ADDED_SOURCES, buildJobAddedMeta, resolveDirectCostPlaceholderVat, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, checkFixedRetainerInPlaceRevenueAlignment } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, rebalanceVariableRetainerAutoPlaceholderExpense_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncPureRetainerJobSemanticFormulasDirect_, toDateRawScalar_ } from "./relationalRetainersShared.js";
 import { changeRetainerMonthlyAmountDirect } from "./relationalRetainersService.js";
+import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalVariableRetainersService.js must never run in browser code.");
@@ -2364,6 +2369,17 @@ export async function saveVariableRetainerSeriesDirect({
         const resolvedAccInvId = !isPh && refLow
           ? (invFkByRef.get(refLow) ?? (matchedInv && String(matchedInv.invoice_ref || "").trim().toLowerCase() === refLow ? matchedInv.accounting_invoice_id : null) ?? null)
           : null;
+        const sameRefMatchedInv = Boolean(
+          !isPh &&
+            refLow &&
+            matchedInv &&
+            !matchedInv.is_placeholder &&
+            String(matchedInv.invoice_ref || "").trim().toLowerCase() === refLow
+        );
+        const preservedLineIdsVar = sameRefMatchedInv ? extractJobInvoiceLineIds(matchedInv) : [];
+        const lineAllocStatusVar = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+          lineAllocationsReady: false,
+        }));
 
         const rec = {
           accounting_invoice_id: resolvedAccInvId,
@@ -2392,7 +2408,11 @@ export async function saveVariableRetainerSeriesDirect({
           cell_notes: preservedNotes,
         };
         const sp = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: rec, tabName: "Confirmed" });
-        const fullPayload = { ...rec, field_formulas: sp.fieldFormulas, field_notes: sp.fieldNotes };
+        const lineIdPatchVar = buildJobInvoiceLineIdsDbPatch(
+          { accounting_line_ids: preservedLineIdsVar, field_notes: sp.fieldNotes },
+          { typedReady: Boolean(lineAllocStatusVar?.lineAllocationsReady), existingFieldNotes: sp.fieldNotes }
+        );
+        const fullPayload = { ...rec, field_formulas: sp.fieldFormulas, field_notes: sp.fieldNotes, ...lineIdPatchVar };
         if (matchedInv) invUpdates.push({ id: matchedInv.id, payload: fullPayload });
         else invInserts.push({ ...fullPayload, job_id: savedJobRow.id, client_id: sbCtx.clientId, client_name: sbCtx.clientName });
       }
@@ -3318,6 +3338,9 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     }
 
     if (nextInvs.length > 0) {
+      const pipeAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+        lineAllocationsReady: false,
+      }));
       const invInserts = nextInvs.map((inv, idx) => {
         const rec = {
           ...inv,
@@ -3339,7 +3362,11 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
           custom_formulas: {},
         };
         const spInv = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: rec, tabName: "Pipeline" });
-        return { ...rec, field_formulas: spInv.fieldFormulas, field_notes: spInv.fieldNotes };
+        const lineIdPatchPipe = buildJobInvoiceLineIdsDbPatch(
+          { accounting_line_ids: extractJobInvoiceLineIds(inv), field_notes: spInv.fieldNotes },
+          { typedReady: Boolean(pipeAllocStatus?.lineAllocationsReady), existingFieldNotes: spInv.fieldNotes }
+        );
+        return { ...rec, field_formulas: spInv.fieldFormulas, field_notes: spInv.fieldNotes, ...lineIdPatchPipe };
       });
       const { error: pipeInvInsErr } = await supabase.from("pulse_job_invoices").insert(invInserts);
       if (pipeInvInsErr) throw new Error(`Failed inserting converted pipeline invoices: ${pipeInvInsErr.message}`);

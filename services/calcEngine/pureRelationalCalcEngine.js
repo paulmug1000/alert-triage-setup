@@ -141,10 +141,15 @@ async function recordSupersededDirtyDomains_(cid, domains) {
   const cleanCid = String(cid || "").trim();
   if (!cleanCid) return;
   const isFull = !Array.isArray(domains) || domains.length === 0;
+  const normDomains = isFull ? [] : [...new Set(domains.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean))];
   const cur = _localPendingDomainsByClient.get(cleanCid);
   _localPendingDomainsByClient.set(
     cleanCid,
-    cur === "FULL" || isFull ? "FULL" : mergeDirtyDomains_(Array.isArray(cur) ? cur : [], domains) || "FULL"
+    cur === "FULL" || isFull || normDomains.length === 0
+      ? "FULL"
+      : Array.isArray(cur) && cur.length > 0
+        ? mergeDirtyDomains_(cur, normDomains) || "FULL"
+        : normDomains
   );
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(200).catch(() => false);
@@ -152,18 +157,24 @@ async function recordSupersededDirtyDomains_(cid, domains) {
       const key = `${RECALC_PENDING_DOMAINS_PREFIX}${cleanCid}`;
       const existingRaw = await redisClient.get(key);
       let nextVal;
-      if (existingRaw === "FULL" || isFull) {
+      if (existingRaw === "FULL" || isFull || normDomains.length === 0) {
         nextVal = "FULL";
+      } else if (!existingRaw) {
+        nextVal = JSON.stringify(normDomains);
       } else {
         let prevArr = [];
         try {
-          const parsed = existingRaw ? JSON.parse(existingRaw) : [];
+          const parsed = JSON.parse(existingRaw);
           if (Array.isArray(parsed)) prevArr = parsed;
         } catch {
           prevArr = [];
         }
-        const merged = mergeDirtyDomains_(prevArr, domains);
-        nextVal = merged && merged.length > 0 ? JSON.stringify(merged) : "FULL";
+        if (prevArr.length > 0) {
+          const merged = mergeDirtyDomains_(prevArr, normDomains);
+          nextVal = merged && merged.length > 0 ? JSON.stringify(merged) : "FULL";
+        } else {
+          nextVal = JSON.stringify(normDomains);
+        }
       }
       await redisClient.set(key, nextVal, { EX: 86400 });
     }
@@ -1778,8 +1789,9 @@ export async function loadPureRelationalInputs(
     dagStatesReady: false,
     stage5Ready: false,
   }));
+  const dagStaleFull = await isDagStateStale_(clientId).catch(() => false);
   let dagStateRow = null;
-  if (stage5Status.dagStatesReady) {
+  if (stage5Status.dagStatesReady && !dagStaleFull) {
     dagStateRow = await supabase
       .from("pulse_calc_dag_states")
       .select(DAG_STATE_SELECT_COLS)
@@ -1834,6 +1846,7 @@ export async function loadPureRelationalInputs(
     stage3SchemaStatus: stage3Status,
     _stage5SchemaStatus: stage5Status,
     _dagState: dagStateRow,
+    _dagStateStale: Boolean(dagStaleFull),
     _dagClosure: null,
     _dagSkipLoads: null,
     reconGrids,
@@ -1893,8 +1906,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     options.useLegacyGpByPlRow49 !== undefined ? Boolean(options.useLegacyGpByPlRow49) : false;
   const effectiveLegacyRetainerSlot1Only =
     options.useLegacyRetainerSlot1Only !== undefined ? Boolean(options.useLegacyRetainerSlot1Only) : false;
+  const calBucketForHydrate = computeClientCalendarBucket({ tenantKeyInfo, jobs });
   const canHydrateDag = Boolean(
-    effectiveAllowPipelineOverflow === true &&
+    !inputs?._dagStateStale &&
+      !_localDagStaleByClient.has(String(inputs?.clientId || "").trim()) &&
+      effectiveAllowPipelineOverflow === true &&
       effectiveLegacyGpByPlRow49 === false &&
       effectiveLegacyRetainerSlot1Only === false &&
       requestedClosure &&
@@ -1905,7 +1921,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       String(dv.fyStartIso || "") === String(fyCalendar.fyStartIso || "") &&
       Number(dv.windowOffsetMonths || 0) === windowOffsetMonths &&
       Boolean(dv.allowRunRateContinuation) === Boolean(allowRunRateContinuation) &&
-      String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === String(dv.sheetBridgeMode || "")
+      String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === String(dv.sheetBridgeMode || "") &&
+      Number(inputs?._dagState?.horizon_fy_idx || 0) === Number(calBucketForHydrate.horizonFyIdx || 0) &&
+      (requestedClosure.runPipeline ||
+        calBucketForHydrate.pipelineDateBucket === "STATIC" ||
+        String(inputs?._dagState?.pipeline_date_bucket || "") === String(calBucketForHydrate.pipelineDateBucket || ""))
   );
   const closure = canHydrateDag ? requestedClosure : expandDirtyDagClosure_(null);
 
@@ -2200,12 +2220,12 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       for (let m = 0; m < totalMonths; m++) {
         if (!isBlankMetricCell_(rollupMeta.actualVatCashByMonth[m])) {
           nextR304[m] = rollupMeta.actualVatCashByMonth[m];
-        } else if (!Array.isArray(vatPeriodActuals) && !isBlankMetricCell_(prevR304[m])) {
+        } else if (!Array.isArray(inputs?.vatPeriodActuals) && !isBlankMetricCell_(prevR304[m])) {
           nextR304[m] = prevR304[m];
         }
         if (!isBlankMetricCell_(rollupMeta.actualVatAccrualByMonth[m])) {
           nextR305[m] = rollupMeta.actualVatAccrualByMonth[m];
-        } else if (!Array.isArray(vatPeriodActuals) && !isBlankMetricCell_(prevR305[m])) {
+        } else if (!Array.isArray(inputs?.vatPeriodActuals) && !isBlankMetricCell_(prevR305[m])) {
           nextR305[m] = prevR305[m];
         }
       }

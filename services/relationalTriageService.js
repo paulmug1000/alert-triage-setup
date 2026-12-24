@@ -15,7 +15,13 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { getToleranceValues, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
-import { applyJobInvoiceLineIdsToMemory } from "./invoiceLineAllocationsSchemaStatus.js";
+import {
+  applyJobInvoiceLineIdsToMemory,
+  applyMovedInvoiceSlotMetadataDirect,
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
 import { normalizeInvoiceLineItems_ } from "./invoiceMatchingHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { canViewSalariesAndDividends, isReadOnlySession, stripSheetTextEscape } from "./userPermissions.js";
@@ -74,6 +80,7 @@ import {
   getJobCostingRowFormulasMap,
   hasActiveCrmIntegration,
   isCrmDrivenTab,
+  isDraftExpense,
   isDraftInvoice,
   isFixedScheduleRetainer,
   isJobCostingStyle,
@@ -87,6 +94,7 @@ import {
   validateDateRange,
 } from "../utils/helpers.js";
 import {
+  computeJobCostingContractorFromBills,
   sumRealInvoicesFromEntities,
   reconcileIncreasedJobBillableTarget,
 } from "../utils/jobItemsHelpers.js";
@@ -339,6 +347,7 @@ function resolveEntitySlotTarget_(items = [], {
   kind = "invoice",
   requestedOffset = 0,
   requestedSlot0 = 0,
+  minRowOffset = 0,
   explicitEntityId = null,
   targetRefOrId = "",
   targetAmount = 0,
@@ -347,6 +356,8 @@ function resolveEntitySlotTarget_(items = [], {
   isAutoPlaceholderFn = () => false,
   isPlaceholderFn = () => false,
 } = {}) {
+  const safeMinOff = Math.max(0, Number(minRowOffset) || 0);
+  const effRequestedOffset = Math.max(safeMinOff, Math.max(0, Number(requestedOffset) || 0));
   const normRef = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
   const refField = kind === "invoice" ? "invoice_ref" : "external_app_id";
   const targetNorm = normRef(targetRefOrId);
@@ -362,8 +373,18 @@ function resolveEntitySlotTarget_(items = [], {
     if (sameRef) return { item: sameRef, row_offset: Number(sameRef.row_offset) || 0, slot_index: Number(sameRef.slot_index) || 0, created: false };
   }
 
+  if (!writesRef) {
+    const exactOff = Math.max(0, Number(requestedOffset) || 0);
+    const exactRequested = items.find(
+      (it) => Number(it.row_offset || 0) === exactOff && Number(it.slot_index || 0) === requestedSlot0
+    );
+    if (exactRequested) {
+      return { item: exactRequested, row_offset: exactOff, slot_index: requestedSlot0, created: false };
+    }
+  }
+
   const atRequested = items.find(
-    (it) => Number(it.row_offset || 0) === requestedOffset && Number(it.slot_index || 0) === requestedSlot0
+    (it) => Number(it.row_offset || 0) === effRequestedOffset && Number(it.slot_index || 0) === requestedSlot0
   );
   if (atRequested) {
     const rRef = String(atRequested[refField] || "").trim();
@@ -371,15 +392,16 @@ function resolveEntitySlotTarget_(items = [], {
       ? isPlaceholderFn(rRef, atRequested.status) || isAutoPlaceholderFn(rRef)
       : isPlaceholderFn(rRef, atRequested.description, atRequested.status) || isAutoPlaceholderFn(rRef);
     if (!rRef || isPh || (!writesRef && (!targetNorm || normRef(rRef) === targetNorm))) {
-      return { item: atRequested, row_offset: requestedOffset, slot_index: requestedSlot0, created: false };
+      return { item: atRequested, row_offset: effRequestedOffset, slot_index: requestedSlot0, created: false };
     }
   } else if (!writesRef) {
-    return { item: null, row_offset: requestedOffset, slot_index: requestedSlot0, created: true };
+    return { item: null, row_offset: effRequestedOffset, slot_index: requestedSlot0, created: true };
   }
 
   // Priority: (1) manual placeholder matching amt, (2) auto placeholder, (3) any manual placeholder, (4) free slot
   const tgtAmtNum = Math.abs(parseNumericOrDefault_(targetAmount, 0));
   const manualMatch = items.find((it) => {
+    if (Number(it.row_offset || 0) < safeMinOff) return false;
     const rRef = String(it[refField] || "").trim();
     if (isAutoPlaceholderFn(rRef)) return false;
     const isMan = kind === "invoice"
@@ -389,10 +411,11 @@ function resolveEntitySlotTarget_(items = [], {
   });
   if (manualMatch) return { item: manualMatch, row_offset: Number(manualMatch.row_offset) || 0, slot_index: Number(manualMatch.slot_index) || 0, created: false };
 
-  const autoMatch = items.find((it) => isAutoPlaceholderFn(String(it[refField] || "").trim()));
+  const autoMatch = items.find((it) => Number(it.row_offset || 0) >= safeMinOff && isAutoPlaceholderFn(String(it[refField] || "").trim()));
   if (autoMatch) return { item: autoMatch, row_offset: Number(autoMatch.row_offset) || 0, slot_index: Number(autoMatch.slot_index) || 0, created: false };
 
   const anyManual = items.find((it) => {
+    if (Number(it.row_offset || 0) < safeMinOff) return false;
     const rRef = String(it[refField] || "").trim();
     if (isAutoPlaceholderFn(rRef)) return false;
     return kind === "invoice"
@@ -402,9 +425,9 @@ function resolveEntitySlotTarget_(items = [], {
   if (anyManual) return { item: anyManual, row_offset: Number(anyManual.row_offset) || 0, slot_index: Number(anyManual.slot_index) || 0, created: false };
 
   if (!atRequested) {
-    return { item: null, row_offset: requestedOffset, slot_index: requestedSlot0, created: true };
+    return { item: null, row_offset: effRequestedOffset, slot_index: requestedSlot0, created: true };
   }
-  const free = findNextFreeSlotCoord_(items, requestedOffset);
+  const free = findNextFreeSlotCoord_(items, effRequestedOffset);
   return { item: null, row_offset: free.row_offset, slot_index: free.slot_index, created: true };
 }
 
@@ -687,6 +710,30 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     }
   }
 
+  const { data: extraJobInvs } = await supabase
+    .from("pulse_job_invoices")
+    .select("id, invoice_ref, accounting_invoice_id, accounting_line_ids, field_notes")
+    .eq("client_id", sbCtx.clientId)
+    .eq("job_id", extraJob.id);
+  const keptRefNorm = String(keptInv.invoice_ref || "").replace(/^#/, "").trim().toLowerCase();
+  const mergedLineIds = new Set(extractJobInvoiceLineIds(keptInv));
+  let mergedAcctInvId = keptInv.accounting_invoice_id || null;
+  for (const eInv of extraJobInvs || []) {
+    const eRefNorm = String(eInv.invoice_ref || "").replace(/^#/, "").trim().toLowerCase();
+    if (
+      (mergedAcctInvId && eInv.accounting_invoice_id && eInv.accounting_invoice_id === mergedAcctInvId) ||
+      (keptRefNorm && eRefNorm === keptRefNorm)
+    ) {
+      if (!mergedAcctInvId && eInv.accounting_invoice_id) mergedAcctInvId = eInv.accounting_invoice_id;
+      for (const lid of extractJobInvoiceLineIds(eInv)) mergedLineIds.add(lid);
+    }
+  }
+  const mergedLineIdsArr = [...mergedLineIds];
+  const allocStatusForMerge =
+    mergedLineIdsArr.length > 0
+      ? await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false }))
+      : { lineAllocationsReady: false };
+
   const { error: delMap1Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", extraJob.id);
   if (delMap1Err) throw new Error(`Failed deleting extra job bridge layout: ${delMap1Err.message}`);
   const { error: delMap2Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", extraJob.id);
@@ -746,16 +793,25 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     record: { ...keptInv, custom_formulas: nextCustomFormulas },
     tabName: "Confirmed",
   });
+  const lineIdMergePatch =
+    mergedLineIdsArr.length > 0
+      ? buildJobInvoiceLineIdsDbPatch(
+          { accounting_line_ids: mergedLineIdsArr, field_notes: invSplit.fieldNotes },
+          { typedReady: allocStatusForMerge.lineAllocationsReady, existingFieldNotes: invSplit.fieldNotes }
+        )
+      : {};
 
   const { error: updInvErr } = await supabase
     .from("pulse_job_invoices")
     .update({
       amount: newAmountNum,
+      ...(mergedAcctInvId && !keptInv.accounting_invoice_id ? { accounting_invoice_id: mergedAcctInvId } : {}),
       raw_cells: nextRawCells,
       custom_formulas: nextCustomFormulas,
       semantic_formulas: nextInvSemanticFormulas,
       field_formulas: invSplit.fieldFormulas,
       field_notes: invSplit.fieldNotes,
+      ...lineIdMergePatch,
     })
     .eq("id", keptInv.id)
     .eq("client_id", sbCtx.clientId);
@@ -2103,7 +2159,7 @@ export async function applyTriageCellUpdatesDirect({
       normalizeKind: semSlotKind,
       repackSlots: Boolean(semSlotKind),
       skipCommit: false,
-      mutateEntitiesFn: async ({ job: draftJob, invoices, expenses, isJobCosting }) => {
+      mutateEntitiesFn: async ({ job: draftJob, invoices, expenses, retainerPeriods, isJobCosting }) => {
         const parentRow1 = parseValidRow_(draftJob.sheet_row_num) ?? 2;
         for (const [fName, val] of Object.entries(semJobAction.jobFields || {})) {
           applyTypedJobFieldWrite_(draftJob, fName, val, {
@@ -2113,8 +2169,13 @@ export async function applyTriageCellUpdatesDirect({
           });
         }
         if (semSlotKind === "invoice") {
+          const isMultiRowFixedRetMin =
+            isFixedScheduleRetainerEntity(draftJob, retainerPeriods) &&
+            !isVariableRetainerEntity_(draftJob) &&
+            Math.max(0, Number(draftJob.sheet_child_row_count) || 0, retainerPeriods.length) >= 1;
           const tgt = resolveEntitySlotTarget_(invoices, {
             kind: "invoice",
+            minRowOffset: isMultiRowFixedRetMin ? 1 : 0,
             explicitEntityId: semJobAction.jobInvoiceId || null,
             requestedSlot0: Math.max(0, (Number(semJobAction.targetSlotNum) || 1) - 1),
             targetRefOrId: alert?.summary?.invoiceNo || "",
@@ -2144,8 +2205,13 @@ export async function applyTriageCellUpdatesDirect({
           }
           targetInv.raw_cells = buildCompatRawCellsForInvoice(targetInv, writeTab === "Confirmed");
         } else if (semSlotKind === "expense") {
+          const isMultiRowFixedRetMin =
+            isFixedScheduleRetainerEntity(draftJob, retainerPeriods) &&
+            !isVariableRetainerEntity_(draftJob) &&
+            Math.max(0, Number(draftJob.sheet_child_row_count) || 0, retainerPeriods.length) >= 1;
           const tgt = resolveEntitySlotTarget_(expenses, {
             kind: "expense",
+            minRowOffset: isMultiRowFixedRetMin ? 1 : 0,
             explicitEntityId: semJobAction.jobExpenseId || null,
             requestedSlot0: Math.max(0, (Number(semJobAction.targetSlotNum) || 1) - 1),
             targetRefOrId: alert?.summary?.transactionId || alert?.summary?.appId || "",
@@ -2457,9 +2523,14 @@ export async function applyTriageCellUpdatesDirect({
           const writesInvRef = jobUpdates.some(
             (u) => invColToSlot[u.colLetters]?.f === "ref" && String(u.value ?? "").trim() !== ""
           );
+          const isMultiRowFixedRetMin =
+            isFixedScheduleRetainerEntity(draftJob, retainerPeriods) &&
+            !isVariableRetainerEntity_(draftJob) &&
+            Math.max(0, Number(draftJob.sheet_child_row_count) || 0, retainerPeriods.length) >= 1;
           const tgt = resolveEntitySlotTarget_(invoices, {
             kind: "invoice",
             requestedOffset: origOffset,
+            minRowOffset: isMultiRowFixedRetMin ? 1 : 0,
             requestedSlot0: origSlot - 1,
             explicitEntityId: option?.semanticAction?.jobInvoiceId || null,
             targetRefOrId: alert?.summary?.invoiceNo || "",
@@ -2499,9 +2570,14 @@ export async function applyTriageCellUpdatesDirect({
           const writesExpId = jobUpdates.some(
             (u) => expColToSlot[u.colLetters]?.f === "id" && String(u.value ?? "").trim() !== ""
           );
+          const isMultiRowFixedRetMin =
+            isFixedScheduleRetainerEntity(draftJob, retainerPeriods) &&
+            !isVariableRetainerEntity_(draftJob) &&
+            Math.max(0, Number(draftJob.sheet_child_row_count) || 0, retainerPeriods.length) >= 1;
           const tgt = resolveEntitySlotTarget_(expenses, {
             kind: "expense",
             requestedOffset: origOffset,
+            minRowOffset: isMultiRowFixedRetMin ? 1 : 0,
             requestedSlot0: origSlot - 1,
             explicitEntityId: option?.semanticAction?.jobExpenseId || null,
             targetRefOrId: alert?.summary?.transactionId || alert?.summary?.appId || "",
@@ -2647,8 +2723,8 @@ export async function applyTriageCellUpdatesDirect({
         }
 
         // Variable retainer auto-adjust across ALL 1:N invoices/expenses
-        if (!didUpdateJobRevenue && !keepJobRevenue && writeTab === "Confirmed" && !isJobCosting && isVariableRetainerEntity_(draftJob)) {
-          if (activeInvTarget) {
+        if (!didUpdateJobRevenue && !keepJobRevenue && writeTab === "Confirmed" && isVariableRetainerEntity_(draftJob)) {
+          if (!isJobCosting && activeInvTarget) {
             let realFee = 0;
             let hasReal = false;
             for (const inv of invoices) {
@@ -2679,20 +2755,40 @@ export async function applyTriageCellUpdatesDirect({
               const amt = parseNumericOrDefault_(exp.amount, 0);
               const st = String(exp.status || "").trim();
               const id = String(exp.external_app_id || "").trim();
-              if (amt !== 0 && st.toLowerCase() !== "draft" && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
+              if (amt !== 0 && !isDraftExpense(id, st) && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
                 realExp += amt;
               }
             }
             realExp = round2(realExp);
-            const curAH = parseNumericOrDefault_(draftJob.direct_costs, 0);
-            const ahForm = String(draftJob.field_formulas?.direct_costs || draftJob.custom_formulas?.["33"] || "").trim();
-            if (realExp > curAH + 0.01 && !ahForm.startsWith("=")) {
-              draftJob.direct_costs = realExp;
-              if (draftJob.raw_scalars && typeof draftJob.raw_scalars === "object") {
-                const nextRs = { ...draftJob.raw_scalars };
-                if (realExp === 0) delete nextRs["33"];
-                else if (Object.prototype.hasOwnProperty.call(nextRs, "33")) nextRs["33"] = realExp;
-                draftJob.raw_scalars = nextRs;
+            if (isJobCosting) {
+              const kForm = String(draftJob.field_formulas?.jc_contractor_costs || draftJob.custom_formulas?.["10"] || "").trim();
+              const extCosts = parseNumericOrDefault_(draftJob.jc_external_costs, 0);
+              const nextK = computeJobCostingContractorFromBills({
+                realAttachedBills: realExp,
+                externalCosts: extCosts,
+                legacyPropSuccFeeAmt: 0,
+              });
+              const curK = parseNumericOrDefault_(draftJob.jc_contractor_costs, 0);
+              if (nextK > curK + 0.01 && !kForm.startsWith("=")) {
+                draftJob.jc_contractor_costs = nextK;
+                if (draftJob.raw_scalars && typeof draftJob.raw_scalars === "object") {
+                  const nextRs = { ...draftJob.raw_scalars };
+                  if (nextK === 0) delete nextRs["10"];
+                  else if (Object.prototype.hasOwnProperty.call(nextRs, "10")) nextRs["10"] = nextK;
+                  draftJob.raw_scalars = nextRs;
+                }
+              }
+            } else {
+              const curAH = parseNumericOrDefault_(draftJob.direct_costs, 0);
+              const ahForm = String(draftJob.field_formulas?.direct_costs || draftJob.custom_formulas?.["33"] || "").trim();
+              if (realExp > curAH + 0.01 && !ahForm.startsWith("=")) {
+                draftJob.direct_costs = realExp;
+                if (draftJob.raw_scalars && typeof draftJob.raw_scalars === "object") {
+                  const nextRs = { ...draftJob.raw_scalars };
+                  if (realExp === 0) delete nextRs["33"];
+                  else if (Object.prototype.hasOwnProperty.call(nextRs, "33")) nextRs["33"] = realExp;
+                  draftJob.raw_scalars = nextRs;
+                }
               }
             }
           }
@@ -2993,12 +3089,15 @@ export async function applyTriageSplitInvoiceDirect({
   );
 
   const normInvNo = invoiceNo.replace(/^#/, "").toLowerCase();
+  const normCanonInvNo = String(canonicalInvoiceNo || "").replace(/^#/, "").toLowerCase();
   let existingPlacedForInvoiceTotal = 0;
   for (const cj of confirmedJobs) {
     const cjInvs = jobsBundle?.invoicesByJobId?.get?.(cj.id) || [];
     for (const inv of cjInvs) {
       const ref = String(inv?.invoice_ref || "").trim().replace(/^#/, "").toLowerCase();
-      if (!inv?.is_placeholder && ref && ref === normInvNo) {
+      const fkMatch = Boolean(matchedAcctId && inv?.accounting_invoice_id && inv.accounting_invoice_id === matchedAcctId);
+      const refMatch = Boolean(ref && (ref === normInvNo || (normCanonInvNo && ref === normCanonInvNo)));
+      if (!inv?.is_placeholder && (fkMatch || refMatch)) {
         existingPlacedForInvoiceTotal = round2(existingPlacedForInvoiceTotal + (Number(inv.amount) || 0));
       }
     }
@@ -3264,6 +3363,8 @@ export async function applyTriageSplitInvoiceDirect({
           amount: pe.promo.amount,
           ofWhichRechgd: pe.promo.ofWhichRechgd,
           costMonth: pe.promo.costMonth,
+          lineIndices: pe.promo.lineIndices,
+          lineIds: pe.promo.lineIds,
           targetRowNum: null,
           slotNum: 1,
           updateClientName: pe.promo.updateClientName,
@@ -3314,9 +3415,14 @@ export async function applyTriageSplitInvoiceDirect({
       skipCommit: !isLast || parsedNewJobs.length > 0,
       mutateEntitiesFn: async ({ job: draftJob, invoices, expenses, retainerPeriods, isJobCosting }) => {
         const requestedOffset = alloc.targetRowNum ? Math.max(0, alloc.targetRowNum - realParent) : 0;
+        const isMultiRowFixedRetMin =
+          isFixedScheduleRetainerEntity(draftJob, retainerPeriods) &&
+          !isVariableRetainerEntity_(draftJob) &&
+          Math.max(0, Number(draftJob.sheet_child_row_count) || 0, retainerPeriods.length) >= 1;
         const tgt = resolveEntitySlotTarget_(invoices, {
           kind: "invoice",
           requestedOffset,
+          minRowOffset: isMultiRowFixedRetMin ? 1 : 0,
           requestedSlot0: Math.max(0, (Number(alloc.slotNum) || 1) - 1),
           targetRefOrId: invoiceNo,
           targetAmount: alloc.amount,
@@ -3537,6 +3643,20 @@ export async function applyTriageSplitInvoiceDirect({
             error: directFixedCreate?.error || `Failed creating retainer job "${nj.jobName}".`,
           };
         }
+        if (directFixedCreate?.jobUuid) {
+          const njLineIds = resolveAllocLineIds_(nj);
+          if (matchedAcctId || njLineIds.length > 0) {
+            await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, directFixedCreate.jobUuid, [
+              {
+                rowOffset: 1,
+                slotIndex: 0,
+                invoiceRef: canonicalInvoiceNo,
+                accountingInvoiceId: matchedAcctId || null,
+                accountingLineIds: njLineIds,
+              },
+            ]);
+          }
+        }
         totalCellsWritten += 8;
       } else {
         const directCreateRes = await createJobFromInvoiceDirect({
@@ -3575,6 +3695,20 @@ export async function applyTriageSplitInvoiceDirect({
             statusCode: directCreateRes?.statusCode || 400,
             error: directCreateRes?.error || `Failed creating job "${nj.jobName}".`,
           };
+        }
+        if (directCreateRes?.jobUuid) {
+          const njLineIds = resolveAllocLineIds_(nj);
+          if (matchedAcctId || njLineIds.length > 0) {
+            await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, directCreateRes.jobUuid, [
+              {
+                rowOffset: 0,
+                slotIndex: 0,
+                invoiceRef: canonicalInvoiceNo,
+                accountingInvoiceId: matchedAcctId || null,
+                accountingLineIds: njLineIds,
+              },
+            ]);
+          }
         }
         totalCellsWritten += 8;
       }

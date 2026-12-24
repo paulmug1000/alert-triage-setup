@@ -4,7 +4,7 @@ import { fetchVatData } from "../../../services/vatService.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
-import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { installSheetIdBoundary, unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { redactTaxesPayloadForNonAdmin } from "./vat.js";
 
@@ -79,7 +79,7 @@ export default async function handler(req, res) {
 
   const verifiedClientId = bindAuth.clientId || clientId;
   const verifiedClientName = bindAuth.clientName || clientName || "Client";
-  const verifiedClientSheetId = clientSheetId || bindAuth.clientSheetId || "";
+  const verifiedClientSheetId = bindAuth.clientSheetId || unwrapSheetId(clientSheetId) || "";
 
   try {
     if (req.method === "POST") {

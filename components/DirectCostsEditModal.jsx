@@ -543,8 +543,13 @@ export default function DirectCostsEditModal({
       const targetParentRow = targetRows[0];
       const targetJobLastRow = targetRows[targetRows.length - 1]?.rowNum || targetParentRow?.rowNum;
 
-      // Find first available slot on target job (never target row_offset=0 or createNewRow on multi-row Fixed Retainers)
-      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "expense");
+      const preferredPeriodRowNum =
+        extraRetainerOpts?.preferredTargetRowNum ||
+        (extraRetainerOpts?.retainerRowOffset !== undefined && targetParentRow?.rowNum
+          ? Number(targetParentRow.rowNum) + Number(extraRetainerOpts.retainerRowOffset)
+          : null);
+      // Find first available slot on matched retainer period row (or target job)
+      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "expense", preferredPeriodRowNum);
       const moveTxId = String(slot?.transactionId || transactionId || "").trim();
       const moveAllSiblingTranches = Boolean(!isPlaceholder && moveTxId);
       const res = await fetch("/api/triage", {
@@ -651,15 +656,37 @@ export default function DirectCostsEditModal({
                 retainerRowOffset: retainerDcEval.rowOffset,
                 retainerPeriodYm: retainerDcEval.periodYm,
                 retainerPeriodId: retainerDcEval.retainerPeriodId || null,
+                preferredTargetRowNum: retainerDcEval.rowNum || null,
               })
             : executeMove(targetJob, true, retainerDcEval.projectedTotal),
-        onConfirmNo: () => executeMove(targetJob, false),
+        onConfirmNo: () =>
+          executeMove(
+            targetJob,
+            false,
+            undefined,
+            retainerDcEval.retainerKind === "fixed"
+              ? {
+                  retainerRowOffset: retainerDcEval.rowOffset,
+                  preferredTargetRowNum: retainerDcEval.rowNum || null,
+                }
+              : null
+          ),
       });
       return;
     }
 
     if (isConfirmedFixedRetainerJob(targetJob)) {
-      executeMove(targetJob, false);
+      executeMove(
+        targetJob,
+        false,
+        undefined,
+        retainerDcEval?.retainerKind === "fixed" && retainerDcEval?.rowOffset !== undefined
+          ? {
+              retainerRowOffset: retainerDcEval.rowOffset,
+              preferredTargetRowNum: retainerDcEval.rowNum || null,
+            }
+          : null
+      );
       return;
     }
 

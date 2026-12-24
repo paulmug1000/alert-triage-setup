@@ -581,7 +581,8 @@ async function allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count = 1, m
       .lte("sheet_row_num", maxRow);
     const fyStartYm = options?.fyStartYm || ctx?.fyStartYm || null;
     if (normTab === "budget" && fyStartYm) {
-      q = q.eq("fy_start_ym", String(fyStartYm).trim());
+      const cleanFy = String(fyStartYm).trim();
+      q = q.or(`fy_start_ym.is.null,fy_start_ym.eq.${cleanFy}`);
     }
     const { data: rows, error: qErr } = await q;
     if (qErr) throw new Error(qErr.message);
@@ -608,9 +609,9 @@ async function allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count = 1, m
  * is active and capacity exists; returns `null` (pure-relational overflow row) when
  * `sheet_bridge_mode === "off"` OR when the legacy template band is full.
  */
-export async function tryAllocateTemplateSheetRow(ctx, tabType, minRow, maxRow) {
+export async function tryAllocateTemplateSheetRow(ctx, tabType, minRow, maxRow, options = {}) {
   try {
-    const rows = await allocateSheetRowsAtomic(ctx, tabType, 1, minRow, maxRow);
+    const rows = await allocateSheetRowsAtomic(ctx, tabType, 1, minRow, maxRow, options);
     return Array.isArray(rows) && Number.isInteger(Number(rows[0])) ? Number(rows[0]) : null;
   } catch (err) {
     const msg = String(err?.message || err || "");

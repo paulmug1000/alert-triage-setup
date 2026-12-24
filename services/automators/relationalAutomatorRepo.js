@@ -55,6 +55,7 @@ import {
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 import {
   loadPureRelationalInputs,
+  markClientRelationalInputsDirty,
   recalculateClientPureRelational,
   runPureRelationalCalculation,
 } from "../calcEngine/pureRelationalCalcEngine.js";
@@ -2022,6 +2023,7 @@ export async function loadPureAutomatorRepo(
 
       try {
         if ((hasEntityMutations || forceRecompute) && !skipRecompute) {
+          await markClientRelationalInputsDirty(clientId).catch(() => {});
           const recalcRes = await recalculateClientPureRelational({
             clientId,
             clientName,

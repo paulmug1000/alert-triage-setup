@@ -584,8 +584,13 @@ export default function InvoicesEditModal({
       const targetParentRow = targetRows[0];
       const targetJobLastRow = targetRows[targetRows.length - 1]?.rowNum || targetParentRow?.rowNum;
 
-      // Find first available slot on target job (never target row_offset=0 or createNewRow on multi-row Fixed Retainers)
-      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "invoice");
+      const preferredPeriodRowNum =
+        extraRetainerOpts?.preferredTargetRowNum ||
+        (extraRetainerOpts?.retainerRowOffset !== undefined && targetParentRow?.rowNum
+          ? Number(targetParentRow.rowNum) + Number(extraRetainerOpts.retainerRowOffset)
+          : null);
+      // Find first available slot on matched retainer period row (or target job)
+      const { foundTargetRowNum, foundTargetSlotNum, createNewRow } = pickFirstAvailableMoveTargetSlot(targetJob, "invoice", preferredPeriodRowNum);
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -741,6 +746,7 @@ export default function InvoicesEditModal({
                 retainerRowOffset: fixedPeriod.rowOffset,
                 retainerPeriodYm: fixedPeriod.periodYm,
                 retainerPeriodId: fixedPeriod.retainerPeriodId || null,
+                preferredTargetRowNum: fixedPeriod.rowNum || null,
               }),
             onConfirmNo: () =>
               executeMove(targetJob, false, undefined, {
@@ -750,12 +756,23 @@ export default function InvoicesEditModal({
                 retainerRowOffset: fixedPeriod.rowOffset,
                 retainerPeriodYm: fixedPeriod.periodYm,
                 retainerPeriodId: fixedPeriod.retainerPeriodId || null,
+                preferredTargetRowNum: fixedPeriod.rowNum || null,
               }),
           });
           return;
         }
       }
-      executeMove(targetJob, false);
+      executeMove(
+        targetJob,
+        false,
+        undefined,
+        fixedPeriod && !fixedPeriod.spansMultiplePeriods
+          ? {
+              retainerRowOffset: fixedPeriod.rowOffset,
+              preferredTargetRowNum: fixedPeriod.rowNum || null,
+            }
+          : null
+      );
       return;
     }
 

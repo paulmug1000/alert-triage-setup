@@ -46,7 +46,10 @@ import { syncExpenseTransactionBreakdownDirect } from "../nativeOutgoingsSyncSer
 import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
-import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import {
+  markClientRelationalInputsDirty,
+  recalculateClientPureRelational,
+} from "../calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "../clientSheetBridgeService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import {
@@ -3114,6 +3117,7 @@ async function reconcileCommissionsAfterExpenseRun_(ctx, { absorbedMatches = [],
       dryRun,
     });
     if (!dryRun && (commRes.dirtyDomains?.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0)) {
+      await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
       await recalculateClientPureRelational({
         clientId: ctx.clientId,
         clientName: ctx.clientName || "",

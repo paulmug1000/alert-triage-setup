@@ -110,11 +110,27 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     return r;
   };
 
-  const [{ data: job, error: jErr }, { data: invs }, { data: exps }, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }, { data: maxLayoutRows }, { data: maxJobRows }] =
+  const [{ data: job, error: jErr }, invsRes, expsRes, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }, { data: maxLayoutRows }, { data: maxJobRows }] =
     await Promise.all([
       supabase.from("pulse_jobs").select("*").eq("client_id", ctx.clientId).eq("id", jobId).maybeSingle(),
-      supabase.from("pulse_job_invoices").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
-      supabase.from("pulse_job_expenses").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_job_invoices")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("job_id", jobId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_job_expenses")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .eq("job_id", jobId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
       optionalSelect_(
         supabase.from("pulse_retainer_periods").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
         "pulse_retainer_periods"
@@ -163,6 +179,10 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     ]);
 
   if (jErr || !job?.id) return { synced: false };
+  if (invsRes?.error) throw new Error(`Failed loading pulse_job_invoices for bridge layout sync: ${invsRes.error.message}`);
+  if (expsRes?.error) throw new Error(`Failed loading pulse_job_expenses for bridge layout sync: ${expsRes.error.message}`);
+  const invs = invsRes?.data || [];
+  const exps = expsRes?.data || [];
 
   const minTabRow = effectiveTab === "Pipeline" ? 6 : 2;
   const parseValidRow_ = (v) => {

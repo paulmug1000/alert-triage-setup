@@ -880,7 +880,7 @@ export function sumNonAutoSlotRechargedFromGridRows(allRows = [], rowNums = []) 
  * Picks the safest destination slot when moving an invoice or expense onto targetJob.
  * Never targets the parent master row (row_offset=0) or createNewRow=true on multi-row Fixed Retainers.
  */
-export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice") {
+export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", preferredRowNum = null) {
   const parseMoneyLocal = (v) => {
     const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
     return Number.isFinite(n) ? n : 0;
@@ -894,9 +894,23 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice") {
   const isVarRet = Boolean(targetJob?.isVariableRetainer || parentRow?.isVariableRetainer);
   const isMultiRowFixedRetainer = Boolean(isRet && !isVarRet && rows.length > 1);
   const candidateRows = isMultiRowFixedRetainer ? rows.slice(1) : rows;
+  const preferredRow =
+    preferredRowNum !== null && preferredRowNum !== undefined
+      ? candidateRows.find((r) => Number(r?.rowNum) === Number(preferredRowNum)) || null
+      : null;
 
   if (mode === "invoice") {
     if (isMultiRowFixedRetainer) {
+      if (preferredRow) {
+        const slotsArr = Array.isArray(preferredRow?.invoiceSlots) ? preferredRow.invoiceSlots : [];
+        for (const n of [1, 2, 3]) {
+          const ex = slotsArr.find((s) => Number(s?.slotNum) === n);
+          if (!ex || !String(ex.ref || "").trim() || isPlaceholderInvoice(ex.ref, ex.status)) {
+            return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
+          }
+        }
+        return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+      }
       for (const r of candidateRows) {
         const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
         const slot1 = slotsArr.find((s) => Number(s?.slotNum) === 1) || slotsArr[0] || null;
@@ -915,11 +929,20 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice") {
       const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
       for (const n of [1, 2, 3]) {
         const existing = slotsArr.find((s) => Number(s?.slotNum) === n);
-        const isOpen =
+        const isEmptyOrAuto =
           !existing ||
           (!String(existing.ref || "").trim() && Math.abs(parseMoneyLocal(existing.amount)) < 0.005) ||
-          isPlaceholderInvoice(existing.ref, existing.status);
-        if (isOpen) {
+          String(existing.ref || "").trim().toUpperCase().startsWith("PLACE-");
+        if (isEmptyOrAuto) {
+          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+        }
+      }
+    }
+    for (const r of candidateRows) {
+      const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
+      for (const n of [1, 2, 3]) {
+        const existing = slotsArr.find((s) => Number(s?.slotNum) === n);
+        if (existing && isPlaceholderInvoice(existing.ref, existing.status)) {
           return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
         }
       }
@@ -929,6 +952,19 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice") {
 
   // Expense mode
   if (isMultiRowFixedRetainer) {
+    if (preferredRow) {
+      const slotsArr = Array.isArray(preferredRow?.expenseSlots) ? preferredRow.expenseSlots : [];
+      for (const n of [1, 2, 3]) {
+        const ex = slotsArr.find((s) => Number(s?.slotNum) === n);
+        const id = String(ex?.transactionId || ex?.appId || "").trim();
+        const desc = String(ex?.description ?? ex?.desc ?? "").trim();
+        const amt = parseMoneyLocal(ex?.amount);
+        if (!ex || (!id && !desc && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, ex?.status)) {
+          return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
+        }
+      }
+      return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+    }
     for (const r of candidateRows) {
       const slotsArr = Array.isArray(r?.expenseSlots) ? r.expenseSlots : [];
       const slot1 = slotsArr.find((s) => Number(s?.slotNum) === 1) || slotsArr[0] || null;

@@ -5,6 +5,7 @@ import { getToleranceValues } from "./sharedHelpers.js";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  isDraftExpense,
   formatInvoiceRefForSheet,
   formatTextForSheetUserEntered,
   stripSheetTextEscape,
@@ -17,6 +18,7 @@ import {
   isFixedScheduleRetainer,
 } from "../utils/helpers.js";
 import {
+  computeJobCostingContractorFromBills,
   sumRealInvoicesFromGridRows,
   reconcileIncreasedJobBillableTarget,
 } from "../utils/jobItemsHelpers.js";
@@ -386,14 +388,24 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           const amt = parseFloat(String(rArr[base + 1] || "0").replace(/[£$€,\s]/g, "")) || 0;
           const st = String(rArr[base + 5] || "").trim();
           const id = String(rArr[base + 6] || "").trim();
-          if (amt !== 0 && st.toLowerCase() !== "draft" && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
+          if (amt !== 0 && !isDraftExpense(id, st) && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
             realBillsTotal += amt;
           }
         }
       }
       realBillsTotal = Math.round(realBillsTotal * 100) / 100;
-      const curAH = parseFloat(String(liveGroup.parentRow?.[33] || "0").replace(/[£$€,\s]/g, "")) || 0;
-      if (realBillsTotal > curAH + 0.01) {
+      const isJC = isJobCostingStyle({ headers: liveGroup.allRows?.[0] || [] });
+      const curTarget = isJC
+        ? (parseFloat(String(liveGroup.parentRow?.[10] || "0").replace(/[£$€,\s]/g, "")) || 0)
+        : (parseFloat(String(liveGroup.parentRow?.[33] || "0").replace(/[£$€,\s]/g, "")) || 0);
+      const nextTarget = isJC
+        ? computeJobCostingContractorFromBills({
+            realAttachedBills: realBillsTotal,
+            externalCosts: parseFloat(String(liveGroup.parentRow?.[16] || "0").replace(/[£$€,\s]/g, "")) || 0,
+            legacyPropSuccFeeAmt: 0,
+          })
+        : realBillsTotal;
+      if (nextTarget > curTarget + 0.01) {
         try {
           const fResp = await sheets.spreadsheets.values.get({
             spreadsheetId: sheetIdClean,
@@ -401,16 +413,19 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
             valueRenderOption: "FORMULA",
           });
           const fRow = fResp.data?.values?.[0] || [];
-          const isJC = isJobCostingStyle({ headers: liveGroup.allRows?.[0] || [] });
           const dcColIdx = isJC ? 10 : 33;
           const dcColLetter = isJC ? "K" : "AH";
           const dcFormula = String(fRow[dcColIdx] ?? "").trim();
           if (!dcFormula.startsWith("=")) {
-            valueUpdates.push({ range: `Confirmed!${dcColLetter}${liveGroup.parentRowNum}`, values: [[realBillsTotal]] });
-            if (liveGroup.parentRow) liveGroup.parentRow[33] = realBillsTotal;
-            if (liveGroup.allRows?.[liveGroup.parentRowNum - 1]) liveGroup.allRows[liveGroup.parentRowNum - 1][33] = realBillsTotal;
+            valueUpdates.push({ range: `Confirmed!${dcColLetter}${liveGroup.parentRowNum}`, values: [[nextTarget]] });
+            if (liveGroup.parentRow) liveGroup.parentRow[dcColIdx] = nextTarget;
+            if (liveGroup.allRows?.[liveGroup.parentRowNum - 1]) liveGroup.allRows[liveGroup.parentRowNum - 1][dcColIdx] = nextTarget;
+            if (isJC) {
+              if (liveGroup.parentRow) liveGroup.parentRow[33] = realBillsTotal;
+              if (liveGroup.allRows?.[liveGroup.parentRowNum - 1]) liveGroup.allRows[liveGroup.parentRowNum - 1][33] = realBillsTotal;
+            }
             effectiveJobBudget = realBillsTotal;
-            varRetAutoBumpedDc = realBillsTotal;
+            varRetAutoBumpedDc = nextTarget;
           }
         } catch (fErr) {
           console.warn("Variable retainer AH formula check warning:", fErr.message);

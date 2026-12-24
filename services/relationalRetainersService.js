@@ -3995,6 +3995,21 @@ export async function applyRetainerSplitInvoiceDirect({
     },
   });
   if (!reconcMissingRes?.handled) return { handled: false };
+  const splitTokenBase = String(
+    (reconcMissingRes.persistedInvs || []).find((i) => !i.is_placeholder && Number(i.row_offset) === targetOffset)?.accounting_invoice_id ||
+      cleanRef
+  ).trim();
+  if (splitTokenBase) {
+    const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+    await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, job.id, [
+      {
+        rowOffset: targetOffset,
+        slotIndex: 0,
+        invoiceRef: cleanRef,
+        accountingLineIds: [`${splitTokenBase}:retainer`],
+      },
+    ]);
+  }
   await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
     tabName: "Confirmed",
     job: reconcMissingRes.job,
@@ -4051,6 +4066,17 @@ export async function applyRetainerSplitInvoiceDirect({
           invoices: reconcExRes.persistedInvs,
           expenses: reconcExRes.persistedExps,
         });
+      }
+      if (splitTokenBase) {
+        const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, exJob.id, [
+          {
+            rowOffset: 0,
+            slotIndex: 0,
+            invoiceRef: cleanRef,
+            accountingLineIds: [`${splitTokenBase}:extra_retainer`],
+          },
+        ]);
       }
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: exJob.id, repackSlots: false });
       const { propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");
@@ -4207,6 +4233,18 @@ export async function applyRetainerSplitInvoiceDirect({
       field_notes: sp.fieldNotes,
     });
     if (insExInvErr) throw new Error(`Failed inserting extra retainer split invoice: ${insExInvErr.message}`);
+    if (splitTokenBase) {
+      const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, insertedExtraJob.id, [
+        {
+          rowOffset: 0,
+          slotIndex: 0,
+          invoiceRef: cleanRef,
+          accountingInvoiceId: invFkByRef.get(cleanRef.toLowerCase()) || null,
+          accountingLineIds: [`${splitTokenBase}:extra_retainer`],
+        },
+      ]);
+    }
   }
 
   await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {

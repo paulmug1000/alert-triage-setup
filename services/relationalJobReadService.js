@@ -15,6 +15,7 @@
  */
 
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { computeUnallocatedInvoiceRemainder } from "./invoiceLineAllocationsSchemaStatus.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
   preloadClientRelationalJobsBundle,
@@ -2764,21 +2765,40 @@ export async function loadAccountingCatalogDirect({
       const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, scoringTargetJob, "invoice");
       if (otherPlacements.length > 0) {
         const primaryJob = otherPlacements[0].job;
+        const primaryPlacements = otherPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
+        const amountOnPrimaryJob = round2_(
+          primaryPlacements.reduce((s, p) => s + parseMoneySimple_(p.slot.amount), 0)
+        );
         assignedToOtherJobs.push({
           ...item,
+          amountOnJob: amountOnPrimaryJob || item.amount,
           matchScore: score,
           isLikelyMatch,
           ...(matchReason ? { matchReason } : {}),
           sourceType: "job",
-          trancheCount: otherPlacements.length,
-          isPartPaidSplit: otherPlacements.length > 1,
+          trancheCount: primaryPlacements.length,
+          isPartPaidSplit: primaryPlacements.length > 1,
           assignedJob: {
+            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
             client: primaryJob.client,
             jobName: primaryJob.jobName,
             projectCode: primaryJob.projectCode,
             isRetainer: primaryJob.isRetainer,
           },
         });
+        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, item.lineItems || item.line_items || []);
+        if (remInfo.hasRemainder) {
+          unassigned.push({
+            ...item,
+            amount: remInfo.remainingAmount,
+            isPartiallyAllocatedRemainder: true,
+            alreadyAllocatedAmount: remInfo.placedSum,
+            unallocatedLineIds: remInfo.unallocatedLineIds,
+            matchScore: score,
+            isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
+          });
+        }
       } else {
         unassigned.push({
           ...item,
@@ -3044,14 +3064,20 @@ export async function loadAccountingCatalogDirect({
       const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "directCost");
       if (otherJobPlacements.length > 0) {
         const primaryJob = otherJobPlacements[0].job;
+        const primaryPlacements = otherJobPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
+        const amountOnPrimaryJob = round2_(
+          primaryPlacements.reduce((s, p) => s + parseMoneySimple_(p.slot.amount), 0)
+        );
         assignedToOtherJobs.push({
           ...item,
+          amountOnJob: amountOnPrimaryJob || item.amount,
           matchScore: score,
           isLikelyMatch,
           sourceType: "job",
-          trancheCount: otherJobPlacements.length,
-          isPartPaidSplit: otherJobPlacements.length > 1,
+          trancheCount: primaryPlacements.length,
+          isPartPaidSplit: primaryPlacements.length > 1,
           assignedJob: {
+            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
             client: primaryJob.client,
             jobName: primaryJob.jobName,
             projectCode: primaryJob.projectCode,

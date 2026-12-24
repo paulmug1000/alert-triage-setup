@@ -19,6 +19,11 @@ import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { persistIsolatedJobPureEntityAdapter_ } from "./relationalJobWriteEngine.js";
 import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
+import {
   buildCanonicalJobTabHeaderRow,
   parseTabGridToRelationalModel,
   projectPhase8ModelToTabGrid,
@@ -554,6 +559,7 @@ async function persistSingleIsolatedJobGridDirect_({
   preservedNotesGrid = {},
   preservedExtraFields = null,
   addedMetaOverride = null,
+  carryOverInvs = [],
 }) {
   if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
     return persistIsolatedJobPureEntityAdapter_({
@@ -568,6 +574,7 @@ async function persistSingleIsolatedJobGridDirect_({
       preservedNotesGrid,
       preservedExtraFields,
       addedMetaOverride,
+      carryOverInvs,
     });
   }
 
@@ -590,14 +597,14 @@ async function persistSingleIsolatedJobGridDirect_({
   const pj = parsed?.jobs?.[0];
   if (!pj) throw new Error(`Failed parsing ${tabName} job at row ${realParentRowNum}`);
 
-  const [{ invFkByRef, expFkByExtId }, existingSlotMeta] = await Promise.all([
+  const [{ invFkByRef, expFkByExtId }, existingSlotMeta, lineAllocStatus] = await Promise.all([
     resolveSlotFkMapsDirect_(supabase, sbCtx.clientId, {
       invoiceRefs: (pj.invoices || []).filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
       expenseIds: (pj.expenses || []).filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
     }),
     existingJob?.id
       ? Promise.all([
-        supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
+        supabase.from("pulse_job_invoices").select("id, row_offset, slot_index, invoice_ref, is_placeholder, accounting_invoice_id, accounting_line_ids, field_notes").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
         supabase.from("pulse_job_expenses").select("id, row_offset, slot_index, external_app_id, is_placeholder").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
         supabase.from("pulse_retainer_periods").select("id, period_index").eq("client_id", sbCtx.clientId).eq("job_id", existingJob.id),
       ]).then(([ir, er, pr]) => ({
@@ -606,7 +613,17 @@ async function persistSingleIsolatedJobGridDirect_({
         existingPeriods: pr.data || [],
       }))
       : Promise.resolve({ existingInvs: [], existingExps: [], existingPeriods: [] }),
+    checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
   ]);
+  const lineAllocReady = Boolean(lineAllocStatus?.lineAllocationsReady);
+  const carryByRef = new Map();
+  for (const prev of [...(existingSlotMeta.existingInvs || []), ...(Array.isArray(carryOverInvs) ? carryOverInvs : [])]) {
+    const rk = String(prev?.invoice_ref || "").trim().toLowerCase();
+    if (!rk || prev?.is_placeholder) continue;
+    if (!carryByRef.has(rk)) carryByRef.set(rk, []);
+    carryByRef.get(rk).push(prev);
+  }
+  const usedCarryIds = new Set();
 
   const mergedExtra = mergePreservedJobExtraFields_(preservedExtraFields ?? existingJob?.extra_fields, pj.extra_fields || {});
   if (addedMetaOverride) {
@@ -700,12 +717,40 @@ async function persistSingleIsolatedJobGridDirect_({
   const invPayloads = (pj.invoices || []).map((inv, idx) => {
     const sp = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: inv, tabName });
     const rl = String(inv.invoice_ref || "").trim().toLowerCase();
+    let matchedCarry = null;
+    if (!inv.is_placeholder && rl) {
+      const cands = carryByRef.get(rl) || [];
+      matchedCarry =
+        cands.find(
+          (c) =>
+            !usedCarryIds.has(c.id || c) &&
+            Number(c.row_offset) === Number(inv.row_offset) &&
+            Number(c.slot_index) === Number(inv.slot_index)
+        ) ||
+        cands.find((c) => !usedCarryIds.has(c.id || c)) ||
+        null;
+      if (matchedCarry) usedCarryIds.add(matchedCarry.id || matchedCarry);
+    }
+    const prevLineIds = matchedCarry ? extractJobInvoiceLineIds(matchedCarry) : [];
+    const nextFieldNotes =
+      matchedCarry?.field_notes && typeof matchedCarry.field_notes === "object"
+        ? {
+            ...(sp.fieldNotes || {}),
+            ...(matchedCarry.field_notes._paymentTiming !== undefined && sp.fieldNotes?._paymentTiming === undefined
+              ? { _paymentTiming: matchedCarry.field_notes._paymentTiming }
+              : {}),
+          }
+        : sp.fieldNotes;
+    const lineIdPatch = buildJobInvoiceLineIdsDbPatch(
+      { accounting_line_ids: prevLineIds, field_notes: nextFieldNotes },
+      { typedReady: lineAllocReady, existingFieldNotes: nextFieldNotes }
+    );
     return {
       job_id: savedJob.id,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
       retainer_period_id: Number(inv.row_offset) >= 1 ? (periodIdByIdx.get(Number(inv.row_offset) - 1) || null) : null,
-      accounting_invoice_id: !inv.is_placeholder && rl ? (invFkByRef.get(rl) || null) : null,
+      accounting_invoice_id: !inv.is_placeholder && rl ? (invFkByRef.get(rl) ?? matchedCarry?.accounting_invoice_id ?? null) : null,
       row_offset: inv.row_offset,
       slot_index: inv.slot_index,
       slot_order: inv.slot_order ?? idx,
@@ -722,7 +767,8 @@ async function persistSingleIsolatedJobGridDirect_({
       custom_formulas: inv.custom_formulas || {},
       field_formulas: sp.fieldFormulas,
       cell_notes: inv.cell_notes || {},
-      field_notes: sp.fieldNotes,
+      field_notes: nextFieldNotes,
+      ...lineIdPatch,
     };
   });
 
@@ -1892,10 +1938,18 @@ export async function savePortalJobDirect({
           targetIdx = invChildMonthYms.findIndex((ym, idx) => ym === invYm && invChildUsedSlots[idx].size < 3);
         }
         if (targetIdx === -1) {
-          targetIdx = invChildUsedSlots.findIndex((set) => set.size === 0);
+          targetIdx = invChildUsedSlots.findIndex(
+            (set, idx) =>
+              set.size === 0 &&
+              (invYm === null || invChildMonthYms[idx] === null || invChildMonthYms[idx] === invYm)
+          );
         }
         if (targetIdx === -1) {
-          targetIdx = invChildUsedSlots.findIndex((set) => set.size < 3);
+          targetIdx = invChildUsedSlots.findIndex(
+            (set, idx) =>
+              set.size < 3 &&
+              (invYm === null || invChildMonthYms[idx] === null || invChildMonthYms[idx] === invYm)
+          );
         }
         if (targetIdx === -1) {
           targetIdx = childInvoices.length;
@@ -2224,6 +2278,7 @@ export async function savePortalJobDirect({
     preservedNotesGrid: existingSourceNotesGrid,
     preservedExtraFields: preservedExtraForSave,
     addedMetaOverride,
+    carryOverInvs: isSheetChange ? sourceInvs : [],
   });
 
   const savedJobId = persistRes.savedJob.id;
@@ -2948,7 +3003,10 @@ export async function confirmPortalJobDirect({
   for (let off = 1; off <= childCount; off++) {
     childRowsData.push(mergeProjRow_(1 + off));
   }
-  const shouldProvisionRetainer = isRetainer && childRowsData.length === 0;
+  const shouldProvisionRetainer = isRetainer && pipePeriods.length === 0;
+  if (shouldProvisionRetainer && childRowsData.length > 0) {
+    childRowsData.length = 0;
+  }
   let targetParentRow = 2;
   if (!isClientSheetBridgeOff(sbCtx)) {
     const allocated = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + childRowsData.length, 2, 500000);
@@ -3045,6 +3103,7 @@ export async function confirmPortalJobDirect({
     preservedNotesGrid: pipeProj?.notesGrid && typeof pipeProj.notesGrid === "object" ? pipeProj.notesGrid : {},
     preservedExtraFields: pipeJob.extra_fields || null,
     addedMetaOverride: buildJobAddedMeta("promoted"),
+    carryOverInvs: pipeInvs,
   });
 
   let finalParentRow = Number(persistConf.savedJob.sheet_row_num || targetParentRow);
@@ -3568,6 +3627,7 @@ export async function unconfirmPortalJobDirect({
       delete nextPipeExtra._matchContractorToBills;
       return nextPipeExtra;
     })(),
+    carryOverInvs: confInvs,
     addedMetaOverride: buildJobAddedMeta("unconfirmed"),
   });
 

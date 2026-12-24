@@ -47,6 +47,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  isDraftExpense,
   isDraftInvoice,
   isFixedScheduleRetainer,
   parseYearMonth,
@@ -58,7 +59,7 @@ import {
   isVariableRetainerRow,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
-import { sumRealInvoicesFromGridRows } from "../utils/jobItemsHelpers.js";
+import { computeJobCostingContractorFromBills, sumRealInvoicesFromGridRows } from "../utils/jobItemsHelpers.js";
 import { getSessionUser } from "./authService.js";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -3035,23 +3036,41 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
                   for (const base of [75, 82, 89]) {
                     const desc = String(rArr[base] || "").trim();
                     const amt = parseFloat(String(rArr[base + 1] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                    const st = String(rArr[base + 5] || "").trim();
                     const id = String(rArr[base + 6] || "").trim();
-                    if (amt > 0 && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc)) {
+                    if (amt !== 0 && !isDraftExpense(id, st) && !isAutoExpensePlaceholderId_(id) && !isPlaceholderExpense(id, desc, st)) {
                       realExp += amt;
                     }
                   }
                 }
                 realExp = Math.round(realExp * 100) / 100;
-                const curAH = parseFloat(String(acceptNormGroup.parentRow?.[33] || "0").replace(/[£$€,\s]/g, "")) || 0;
-                if (realExp > curAH + 0.01 && !isJobCostingWriteTab) {
-                  const fResp = await sheets.spreadsheets.values.get({
-                    spreadsheetId: alert.clientId,
-                    range: `Confirmed!AH${pRowNum}`,
-                    valueRenderOption: "FORMULA",
-                  }).catch(() => null);
-                  const ahForm = String(fResp?.data?.values?.[0]?.[0] ?? "").trim();
-                  if (!ahForm.startsWith("=")) {
-                    finalBatchData = mergeSlotBatchWrites_(finalBatchData, [{ range: `Confirmed!AH${pRowNum}`, values: [[realExp]] }]);
+                if (isJobCostingWriteTab) {
+                  const extCosts = parseFloat(String(acceptNormGroup.parentRow?.[16] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  const nextK = computeJobCostingContractorFromBills({ realAttachedBills: realExp, externalCosts: extCosts, legacyPropSuccFeeAmt: 0 });
+                  const curK = parseFloat(String(acceptNormGroup.parentRow?.[10] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  if (nextK > curK + 0.01) {
+                    const fResp = await sheets.spreadsheets.values.get({
+                      spreadsheetId: alert.clientId,
+                      range: `Confirmed!K${pRowNum}`,
+                      valueRenderOption: "FORMULA",
+                    }).catch(() => null);
+                    const kForm = String(fResp?.data?.values?.[0]?.[0] ?? "").trim();
+                    if (!kForm.startsWith("=")) {
+                      finalBatchData = mergeSlotBatchWrites_(finalBatchData, [{ range: `Confirmed!K${pRowNum}`, values: [[nextK]] }]);
+                    }
+                  }
+                } else {
+                  const curAH = parseFloat(String(acceptNormGroup.parentRow?.[33] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  if (realExp > curAH + 0.01) {
+                    const fResp = await sheets.spreadsheets.values.get({
+                      spreadsheetId: alert.clientId,
+                      range: `Confirmed!AH${pRowNum}`,
+                      valueRenderOption: "FORMULA",
+                    }).catch(() => null);
+                    const ahForm = String(fResp?.data?.values?.[0]?.[0] ?? "").trim();
+                    if (!ahForm.startsWith("=")) {
+                      finalBatchData = mergeSlotBatchWrites_(finalBatchData, [{ range: `Confirmed!AH${pRowNum}`, values: [[realExp]] }]);
+                    }
                   }
                 }
               }

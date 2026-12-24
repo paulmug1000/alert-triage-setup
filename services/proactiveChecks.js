@@ -1945,7 +1945,7 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
             const childExp = sumExpSlotAmounts_(cr.row);
             if (childExp === 0) continue;
             const mult = detectPeriodMultiplier_(cr.row, revenueAmt);
-            const childSheetRow = cr.sheetRow;
+            const childSheetRow = cr.sheetRow + startRow - 1;
             const ovAmt = sharedData?.periodDirectCostOverridesByRow?.[childSheetRow];
             const expectedForRow =
               typeof ovAmt === "number" && Number.isFinite(ovAmt) && ovAmt >= 0
@@ -1964,8 +1964,10 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
               const expDate = String(cr.row[78] || "").trim();
               const suffix = txId || expDate || `child-${ci}`;
 
+              const childJobUuid = sharedData?.confirmedJobsByRow?.get?.(sheetRow)?.id || null;
               alerts.push({
                 alertType: "direct_costs_mismatch",
+                ...(childJobUuid ? { jobUuid: childJobUuid } : {}),
                 alertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}|${suffix}${projectCode ? `|${projectCode}` : ""}|exp:${childExp.toFixed(2)}|expected:${expectedForRow.toFixed(2)}`,
                 legacyAlertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}|${suffix}${projectCode ? `|${projectCode}` : ""}`,
                 heading: "Direct costs / total expenses mismatch",
@@ -1983,8 +1985,10 @@ export async function checkDirectCostsMismatch_(clientName, clientSheetId, share
       if (mismatch) {
         const isVarRetDc = isVariableRetainerRow(row);
         const jobTypeLabelDc = isRetainer ? "Retainer" : "Project";
+        const parentJobUuid = sharedData?.confirmedJobsByRow?.get?.(sheetRow)?.id || null;
         alerts.push({
           alertType: "direct_costs_mismatch",
+          ...(parentJobUuid ? { jobUuid: parentJobUuid } : {}),
           alertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}${projectCode ? `|${projectCode}` : ""}|budget:${directCostsAmt.toFixed(2)}|exp:${mismatchExpTotal.toFixed(2)}`,
           legacyAlertKey: `direct_costs_mismatch|${clientName}|${jobClient}|${jobName}|${tabName}${projectCode ? `|${projectCode}` : ""}`,
           heading: "Direct costs / total expenses mismatch", detail, jobName, endClientName: jobClient, projectCode, confirmedRow: sheetRow,

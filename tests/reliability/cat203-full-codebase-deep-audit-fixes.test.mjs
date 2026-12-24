@@ -19,8 +19,8 @@ function readSrc(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
-test("cat203: unified SYSTEM_VERSION bumped to 3.086 and Code.gs bumped to Version 1.34", () => {
-  assert.equal(SYSTEM_VERSION, "3.086");
+test("cat203: unified SYSTEM_VERSION bumped to 3.087 and Code.gs bumped to Version 1.34", () => {
+  assert.equal(SYSTEM_VERSION, "3.087");
   const codeGs = fs.readFileSync(path.join(REPO_ROOT, "client-GAS-scripts/Code.gs"), "utf8");
   assert.match(codeGs, /Version 1\.34/);
   assert.match(codeGs, /function outgNotesCellMatches_/);
@@ -209,9 +209,19 @@ test("cat203: Wave 3 — weeklyCashflowEngine deduplicates R9/R11/R20/R22, skips
   // Note: commission row (-2000) skipped; VAT tweak (-300) and Bonus (-400) NOT double-counted!
   assert.equal(Math.round(sumNet(adminModel) * 100) / 100, -9200);
   assert.equal(Math.round(sumNet(seniorModel) * 100) / 100, -9200);
+  assert.ok(Number.isFinite(adminModel.summary?.endOf13WeekBalance));
+  assert.ok(Number.isFinite(seniorModel.summary?.endOf13WeekBalance));
   assert.equal(
-    Math.round(adminModel.endingBalance * 100) / 100,
-    Math.round(seniorModel.endingBalance * 100) / 100
+    Math.round(adminModel.summary.endOf13WeekBalance * 100) / 100,
+    Math.round(seniorModel.summary.endOf13WeekBalance * 100) / 100
+  );
+
+  // Mid-month boundary day check (20th: day 15 delta in Month 1 is < startMs; day 28 is >= startMs)
+  const adminMid = compileWeeklyCashflowModel({ ...baseArgs, todayYmd: "2026-12-20", isSeniorUser: false });
+  const seniorMid = compileWeeklyCashflowModel({ ...baseArgs, todayYmd: "2026-12-20", isSeniorUser: true });
+  assert.equal(
+    Math.round(adminMid.summary.endOf13WeekBalance * 100) / 100,
+    Math.round(seniorMid.summary.endOf13WeekBalance * 100) / 100
   );
 });
 
@@ -263,4 +273,112 @@ test("cat203: Wave 4 — splitEntityFormulasAndNotes preserves _-prefixed metada
   assert.deepEqual(out.fieldNotes._paymentTiming, payTiming);
   assert.notEqual(out.fieldNotes._lineAllocations, "[object Object]");
   assert.equal(out.fieldNotes.invoice_ref, "Visible note");
+});
+
+test("cat203: v3.087 final audit — taxes redaction strips Retained / net profit % rows (78/81)", () => {
+  const raw = {
+    corpTax: {
+      sections: [
+        {
+          sectionKey: "pct",
+          rows: [
+            { sheetRow: 78, label: "Retained / net profit %", values: [20] },
+            { sheetRow: 81, label: "Retained / net profit %", values: [12] },
+            { sheetRow: 49, label: "Operating profit", values: [100] },
+          ],
+        },
+      ],
+    },
+  };
+  const redacted = redactPortalTaxesPayloadForUser(raw, {
+    email: "senior@example.com",
+    role: "Senior (Restricted)",
+    isAdmin: false,
+  });
+  const labels = (redacted.corpTax?.sections?.[0]?.rows || []).map((r) => r.label);
+  assert.deepEqual(labels, ["Operating profit"]);
+});
+
+test("cat203: v3.087 final audit — source wiring checks for pulse_alerts positional probe, op.opId, colIndexToLetter(+1), accountingInvoiceId, childSheetRow, mobile-push unregister", async () => {
+  const fs = await import("node:fs");
+  const root = process.cwd();
+  const read = (p) => fs.readFileSync(`${root}/${p}`, "utf8");
+
+  const ignoredSvc = read("services/ignoredAccountingItemsService.js");
+  assert.ok(ignoredSvc.includes("checkPulseAlertsSchemaStatus(sb)"));
+  assert.ok(!ignoredSvc.includes("checkPulseAlertsSchemaStatus({ supabase: sb })"));
+  assert.ok(ignoredSvc.includes("handled_condition_hash: pr.condition_hash || \"\""));
+
+  const bridgeSvc = read("services/clientSheetBridgeService.js");
+  assert.ok(bridgeSvc.includes("op?.opId || op?.id"));
+  assert.ok(bridgeSvc.includes("isEscapedFormulaMatch"));
+
+  const compilerSvc = read("services/cashAdjustmentsCompiler.js");
+  assert.ok(compilerSvc.includes("colIndexToLetter(rawColIdx + 1)"));
+
+  const compSvc = read("services/relationalComparisonEngine.js");
+  assert.ok(compSvc.includes("!p.rObj?.accountingInvoiceId"));
+  assert.ok(!compSvc.includes("!p.rObj?.accountingId"));
+
+  const proactiveSvc = read("services/proactiveChecks.js");
+  assert.ok(proactiveSvc.includes("const childSheetRow = cr.sheetRow + startRow - 1;"));
+
+  const taxBillsSvc = read("services/taxBillsService.js");
+  assert.ok(taxBillsSvc.includes("statutoryCorpTaxDueYm"));
+  assert.ok(taxBillsSvc.includes("addMonthsToYm(endYm, 10)"));
+
+  const mobilePushApi = read("pages/api/auth/mobile-push.js");
+  assert.ok(mobilePushApi.includes("unregisterMobilePushDeviceByToken"));
+  assert.ok(mobilePushApi.includes("mobile-push-unreg"));
+
+  const { computeUnallocatedInvoiceRemainder } = await import("../../services/invoiceLineAllocationsSchemaStatus.js");
+  const rem = computeUnallocatedInvoiceRemainder(
+    1000,
+    [{ slot: { amount: 400, accounting_line_ids: ["L1"] } }],
+    [
+      { LineItemID: "L1", LineAmount: 400 },
+      { LineItemID: "L2", LineAmount: 600 },
+    ]
+  );
+  assert.equal(rem.hasRemainder, true);
+  assert.equal(rem.remainingAmount, 600);
+  assert.deepEqual(rem.unallocatedLineIds, ["L2"]);
+
+  const { pickFirstAvailableMoveTargetSlot } = await import("../../utils/jobItemsHelpers.js");
+  const retJob = {
+    isRetainer: true,
+    rows: [
+      { rowNum: 2, invoiceSlots: [] },
+      { rowNum: 3, invoiceSlots: [{ slotNum: 1, ref: "INV-1", status: "Paid", amount: 1000 }] },
+      { rowNum: 4, invoiceSlots: [{ slotNum: 1, ref: "INV-2", status: "Sent", amount: 1000 }] },
+    ],
+  };
+  const slotPick = pickFirstAvailableMoveTargetSlot(retJob, "invoice", 4);
+  assert.equal(slotPick.foundTargetRowNum, 4);
+  assert.equal(slotPick.foundTargetSlotNum, 2);
+
+  const { classifyInvoiceEntityTier } = await import("../../services/domain/jobItemsDomainService.js");
+  const manPh = classifyInvoiceEntityTier({ invoice_ref: "NO REF", status: "Placeholder", amount: 500 }, true);
+  assert.equal(manPh.isReal, false);
+  assert.equal(manPh.tier, 1);
+
+  const { computeTaxPotAdequacySummary } = await import("../../services/taxBillsService.js");
+  const adequacy = computeTaxPotAdequacySummary({
+    taxSchedule: {
+      vatBills: [],
+      corpTaxBills: [
+        {
+          periodKey: "fy26",
+          periodStartYm: "2025-04",
+          periodEndYm: "2026-03",
+          defaultDueYm: "2026-12",
+          modelledAmount: 10000,
+        },
+      ],
+    },
+    asOfYm: "2026-12",
+    taxReserveCash: 0,
+    hasTaxReserveAccount: true,
+  });
+  assert.equal(adequacy.accruedUnpaidCorpTax, 10000);
 });

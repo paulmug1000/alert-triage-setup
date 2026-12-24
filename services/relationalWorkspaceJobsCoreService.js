@@ -1,4 +1,9 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import {
+  buildJobInvoiceLineIdsDbPatch,
+  checkInvoiceLineAllocationsSchemaStatus,
+  extractJobInvoiceLineIds,
+} from "./invoiceLineAllocationsSchemaStatus.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
@@ -2226,19 +2231,23 @@ export async function resolveJobAndSlotDirect_({
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
     if (directSlot?.id && directSlot.job_id) {
-      const { data: directJob } = await supabase
-        .from("pulse_jobs")
-        .select("*")
-        .eq("id", directSlot.job_id)
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle();
-      if (directJob?.id) {
-        existingSlot = directSlot;
-        job = directJob;
-        effectiveTab = directJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
-        parsedSlot = Number(directSlot.slot_index) + 1;
-        const dParentRow = parseValidSheetRow_(directJob.sheet_row_num);
-        parsedRow = dParentRow !== null ? dParentRow + Number(directSlot.row_offset || 0) : NaN;
+      if (jobUuid && UUID_REGEX.test(String(jobUuid)) && String(directSlot.job_id) !== String(jobUuid)) {
+        // Do not adopt a slot row from a different job when the caller explicitly scoped jobUuid.
+      } else {
+        const { data: directJob } = await supabase
+          .from("pulse_jobs")
+          .select("*")
+          .eq("id", directSlot.job_id)
+          .eq("client_id", sbCtx.clientId)
+          .maybeSingle();
+        if (directJob?.id) {
+          existingSlot = directSlot;
+          job = directJob;
+          effectiveTab = directJob.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
+          parsedSlot = Number(directSlot.slot_index) + 1;
+          const dParentRow = parseValidSheetRow_(directJob.sheet_row_num);
+          parsedRow = dParentRow !== null ? dParentRow + Number(directSlot.row_offset || 0) : NaN;
+        }
       }
     }
   }
@@ -2874,15 +2883,28 @@ export async function reconcileAndPersistJobSlotsDirect_({
   const relocatedInvSources = new Set(invRelocMap.values());
   const invsToUpdate = [];
   const invsToInsert = [];
+  const coreLineAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+    lineAllocationsReady: false,
+  }));
 
   parsedInvs.forEach((pInv, idx) => {
     const refLow = String(pInv.invoice_ref || "").trim().toLowerCase();
     const coordKey = `${pInv.row_offset}:${pInv.slot_index}`;
     let matchedPre = null;
     if (!pInv.is_placeholder && refLow) {
-      matchedPre = existingInvs.find(
-        (e) => !usedInvIds.has(e.id) && !e.is_placeholder && String(e.invoice_ref || "").trim().toLowerCase() === refLow
-      ) || null;
+      matchedPre =
+        existingInvs.find(
+          (e) =>
+            !usedInvIds.has(e.id) &&
+            !e.is_placeholder &&
+            Number(e.row_offset) === Number(pInv.row_offset) &&
+            Number(e.slot_index) === Number(pInv.slot_index) &&
+            String(e.invoice_ref || "").trim().toLowerCase() === refLow
+        ) ||
+        existingInvs.find(
+          (e) => !usedInvIds.has(e.id) && !e.is_placeholder && String(e.invoice_ref || "").trim().toLowerCase() === refLow
+        ) ||
+        null;
     }
     if (!matchedPre && invRelocMap.has(coordKey)) {
       const candidate = invByCoord.get(invRelocMap.get(coordKey));
@@ -2907,6 +2929,26 @@ export async function reconcileAndPersistJobSlotsDirect_({
       (stInvLow.includes("sent") || stInvLow.includes("paid"))
     );
     const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(pInv.is_placeholder);
+    const sameRefMatchedPre = Boolean(
+      !effectiveInvIsPlaceholder &&
+        matchedPre &&
+        !matchedPre.is_placeholder &&
+        ((refLow && String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow) || isRealInvNoRef)
+    );
+    const preservedCoreLineIds = sameRefMatchedPre ? extractJobInvoiceLineIds(matchedPre) : [];
+    const nextCoreFieldNotes =
+      sameRefMatchedPre && matchedPre?.field_notes && typeof matchedPre.field_notes === "object"
+        ? {
+            ...(invSplit.fieldNotes || {}),
+            ...(matchedPre.field_notes._paymentTiming !== undefined && invSplit.fieldNotes?._paymentTiming === undefined
+              ? { _paymentTiming: matchedPre.field_notes._paymentTiming }
+              : {}),
+          }
+        : invSplit.fieldNotes;
+    const coreLineIdPatch = buildJobInvoiceLineIdsDbPatch(
+      { accounting_line_ids: preservedCoreLineIds, field_notes: nextCoreFieldNotes },
+      { typedReady: Boolean(coreLineAllocStatus?.lineAllocationsReady), existingFieldNotes: nextCoreFieldNotes }
+    );
     const resolvedAccInvId = !effectiveInvIsPlaceholder
       ? (refLow
         ? (invFkByRef.get(refLow) ?? (matchedPre && String(matchedPre.invoice_ref || "").trim().toLowerCase() === refLow ? matchedPre.accounting_invoice_id : null) ?? null)
@@ -2935,7 +2977,8 @@ export async function reconcileAndPersistJobSlotsDirect_({
       custom_formulas: pInv.custom_formulas || {},
       field_formulas: invSplit.fieldFormulas,
       cell_notes: pInv.cell_notes || {},
-      field_notes: invSplit.fieldNotes,
+      field_notes: nextCoreFieldNotes,
+      ...coreLineIdPatch,
     };
 
     if (matchedPre) invsToUpdate.push({ id: matchedPre.id, payload });
@@ -3995,7 +4038,12 @@ export async function updateInvoiceSlotDirect({
         if (!matchingInv) matchingInv = sameJobMatches[0];
       }
     }
-    if (!matchingInv && !job?.id && hasParsedRow) {
+    const hasExplicitJobTarget = Boolean(
+      job?.id ||
+        String(jobUuid || "").trim() ||
+        (!Number.isNaN(parsedRow) && parsedRow >= 2)
+    );
+    if (!matchingInv && !hasExplicitJobTarget && hasParsedRow) {
       matchingInv = refMatches.find((r) => rowOfInv(r) === parsedRow) || null;
       if (!matchingInv) {
         let bestDist = Infinity;
@@ -4010,7 +4058,7 @@ export async function updateInvoiceSlotDirect({
         }
       }
     }
-    if (!matchingInv && !job?.id) matchingInv = refMatches[0] || null;
+    if (!matchingInv && !hasExplicitJobTarget) matchingInv = refMatches[0] || null;
     if (matchingInv && job?.id && matchingInv.job_id !== job.id) {
       matchingInv = null;
     }
@@ -4404,9 +4452,16 @@ export async function updateExpenseSlotDirect({
       const matchingExps = (allExpRows || []).filter(
         (r) => String(r.external_app_id || "").trim().toLowerCase() === cleanTargetRef
       );
+      const hasExplicitExpJobTarget = Boolean(
+        job?.id ||
+          String(jobUuid || "").trim() ||
+          (!Number.isNaN(parsedRow) && parsedRow >= 2)
+      );
       const preferredExp = job?.id
         ? (matchingExps.find((r) => r.job_id === job.id) || null)
-        : (matchingExps[0] || null);
+        : !hasExplicitExpJobTarget
+          ? (matchingExps[0] || null)
+          : null;
       if (preferredExp) {
         if (!job?.id) {
           const { data: matchedJob } = await supabase

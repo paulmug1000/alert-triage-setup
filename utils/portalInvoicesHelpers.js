@@ -1340,6 +1340,14 @@ export function assembleUnifiedPortalInvoices({
       .join(" ")
       .toLowerCase();
 
+    const hasUnallocatedRemainder = Boolean(
+      matchedAcct &&
+        !isUnassigned &&
+        !isPlaceholder &&
+        (netAmount === 0 || slotTotalNet === 0 || Math.sign(netAmount) === Math.sign(slotTotalNet)) &&
+        Math.abs(netAmount) > 0.02 &&
+        Math.abs(netAmount) - Math.abs(slotTotalNet) > 0.02
+    );
     const rowObj = {
       id,
       invoiceNo,
@@ -1349,6 +1357,8 @@ export function assembleUnifiedPortalInvoices({
       isPlaceholder,
       isAutoPlaceholder: Boolean(isAutoPlaceholderFlag),
       isUnassigned: Boolean(isUnassigned),
+      hasUnallocatedRemainder,
+      unallocatedNetAmount: hasUnallocatedRemainder ? round2(netAmount - slotTotalNet) : 0,
       isPrePulse,
       isCreditNote,
       isMultiJobSplit,
@@ -1728,7 +1738,7 @@ export function matchesPortalInvoiceFilter(inv, filter = "all") {
     case "overdueToSend":
       return Boolean(inv.isOverdueToSend);
     case "unassigned":
-      return Boolean(inv.isUnassigned && !inv.isPrePulse);
+      return Boolean((inv.isUnassigned || inv.hasUnallocatedRemainder) && !inv.isPrePulse);
     case "awaiting":
       return Boolean(!inv.isCreditNote && (inv.status === "Sent" || inv.status === "Part-paid"));
     case "attention":

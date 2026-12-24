@@ -1268,7 +1268,7 @@ export default function IntegrationsView({
                   <div>
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>📊</span>
-                      <span>Accounting Tool</span>
+                      <span>Accounting tool</span>
                       <span style={{ color: "#94a3b8" }}>({client.accountingTool || "None"})</span>
                     </div>
 
@@ -1317,7 +1317,7 @@ export default function IntegrationsView({
                   <div>
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>👥</span>
-                      <span>CRM Tool</span>
+                      <span>CRM tool</span>
                       <span style={{ color: "#94a3b8" }}>
                         ({String(client.crmTool || "").toLowerCase().includes("sheet")
                           ? "Google Sheet"
@@ -1365,7 +1365,7 @@ export default function IntegrationsView({
       {isAdmin && (
         <div style={{ marginTop: "32px", background: "#f8fafc", borderRadius: "12px", border: "1px solid #e2e8f0", padding: "16px 20px" }}>
           <h4 style={{ margin: "0 0 6px 0", fontSize: "13.5px", fontWeight: "700", color: "#0f172a" }}>
-            💡 Vault & Broker Architecture
+            Vault & broker architecture
           </h4>
           <p style={{ margin: 0, fontSize: "12px", color: "#475569", lineHeight: "1.6" }}>
             All credentials are encrypted with AES-256-GCM in Redis. Google Apps Script queries <code style={{ background: "#e2e8f0", padding: "2px 5px", borderRadius: "4px" }}>/api/integrations/token</code> during automated sync cycles using client-specific tokens. When any connection is authorised, automated notifications are immediately sent to all Admins and assigned Client Managers.
@@ -1686,9 +1686,9 @@ function XeroCard({
         {(isConnected || xero.reconnectRequired) && (
           <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
-              <span style={{ color: "#64748b" }}>Connection Mode:</span>
+              <span style={{ color: "#64748b" }}>Connection mode:</span>
               <span style={{ fontWeight: "600", color: xero.isSharedGrant ? "#0284c7" : "#0f172a" }}>
-                {xero.isSharedGrant ? "Central Advisor Account" : "Dedicated Client Account"}
+                {xero.isSharedGrant ? "Central advisor account" : "Dedicated client account"}
               </span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
@@ -1702,14 +1702,14 @@ function XeroCard({
               </span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
-              <span style={{ color: "#64748b" }}>Token Status:</span>
+              <span style={{ color: "#64748b" }}>Token status:</span>
               <span style={{ fontWeight: "600", color: xero.reconnectRequired ? "#dc2626" : "#15803d" }}>
-                {xero.reconnectRequired ? "Re-authorisation Required" : "Connected (Auto-refreshes)"}
+                {xero.reconnectRequired ? "Re-authorisation required" : "Connected (auto-refreshes)"}
               </span>
             </div>
             {xero.lastRefreshedAt && (
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: "#64748b" }}>Last Refreshed:</span>
+                <span style={{ color: "#64748b" }}>Last refreshed:</span>
                 <span style={{ color: "#334155" }}>{new Date(xero.lastRefreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
             )}
@@ -1718,7 +1718,7 @@ function XeroCard({
             {xero.availableTenants && xero.availableTenants.length > 1 && (
               <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px dashed #cbd5e1" }}>
                 <label style={{ display: "block", fontSize: "11px", color: "#475569", fontWeight: "700", marginBottom: "4px" }}>
-                  Switch Organisation ({xero.availableTenants.length} available):
+                  Switch organisation ({xero.availableTenants.length} available):
                 </label>
                 <div style={{ display: "flex", gap: "6px" }}>
                   <select
@@ -1786,7 +1786,7 @@ function XeroCard({
                   cursor: "pointer"
                 }}
               >
-                {actionLoading ? "Processing..." : (xero.isSharedGrant ? "Unlink Organisation" : "Disconnect & Revoke")}
+                {actionLoading ? "Processing..." : (xero.isSharedGrant ? "Unlink organisation" : "Disconnect & revoke")}
               </button>
               <button
                 onClick={onTestToken}
@@ -1805,7 +1805,7 @@ function XeroCard({
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
                 }}
               >
-                {brokerTesting ? "Testing..." : "⚡ Test Broker"}
+                {brokerTesting ? "Testing..." : "Test broker"}
               </button>
             </>
           ) : xero.reconnectRequired ? (
@@ -1866,7 +1866,7 @@ function XeroCard({
                     cursor: "pointer"
                   }}
                 >
-                  {brokerTesting ? "Testing..." : "⚡ Test Broker / Retry"}
+                  {brokerTesting ? "Testing..." : "Test broker / retry"}
                 </button>
               </div>
             </div>
@@ -1897,7 +1897,7 @@ function XeroCard({
                 ) : xero.reconnectRequired ? (
                   `Re-connect Xero for ${client.clientName}`
                 ) : (
-                  `Connect Dedicated Xero for ${client.clientName}`
+                  `Connect dedicated Xero for ${client.clientName}`
                 )}
               </button>
             </div>
@@ -1998,7 +1998,7 @@ function QuickBooksCard({
         {(isConnected || qb.reconnectRequired) && (
           <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
-              <span style={{ color: "#64748b" }}>Company Name:</span>
+              <span style={{ color: "#64748b" }}>Company name:</span>
               <span style={{ fontWeight: "600", color: "#0f172a" }}>{qb.companyName || qb.tenantName || "N/A"}</span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
@@ -2006,14 +2006,14 @@ function QuickBooksCard({
               <span style={{ fontFamily: "monospace", color: "#334155" }}>{qb.realmId || qb.tenantId || "N/A"}</span>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
-              <span style={{ color: "#64748b" }}>Token Status:</span>
+              <span style={{ color: "#64748b" }}>Token status:</span>
               <span style={{ fontWeight: "600", color: qb.reconnectRequired ? "#dc2626" : "#15803d" }}>
-                {qb.reconnectRequired ? "Re-authorisation Required" : "Connected (Auto-refreshes)"}
+                {qb.reconnectRequired ? "Re-authorisation required" : "Connected (auto-refreshes)"}
               </span>
             </div>
             {qb.lastRefreshedAt && (
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ color: "#64748b" }}>Last Refreshed:</span>
+                <span style={{ color: "#64748b" }}>Last refreshed:</span>
                 <span style={{ color: "#334155" }}>{new Date(qb.lastRefreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
             )}
@@ -2060,7 +2060,7 @@ function QuickBooksCard({
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
                 }}
               >
-                {brokerTesting ? "Testing..." : "⚡ Test Broker"}
+                {brokerTesting ? "Testing..." : "Test broker"}
               </button>
             </>
           ) : qb.reconnectRequired ? (
@@ -2121,7 +2121,7 @@ function QuickBooksCard({
                     cursor: "pointer"
                   }}
                 >
-                  {brokerTesting ? "Testing..." : "⚡ Test Broker / Retry"}
+                  {brokerTesting ? "Testing..." : "Test broker / retry"}
                 </button>
               </div>
             </div>
@@ -2349,7 +2349,7 @@ function CrmCard({
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
                 }}
               >
-                {brokerTesting ? "Testing..." : "⚡ Test Broker"}
+                {brokerTesting ? "Testing..." : "Test broker"}
               </button>
             </>
           ) : toolData.reconnectRequired ? (
@@ -2410,7 +2410,7 @@ function CrmCard({
                     cursor: "pointer"
                   }}
                 >
-                  {brokerTesting ? "Testing..." : "⚡ Test Broker / Retry"}
+                  {brokerTesting ? "Testing..." : "Test broker / retry"}
                 </button>
               </div>
             </div>

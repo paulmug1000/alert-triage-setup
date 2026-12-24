@@ -892,14 +892,27 @@ async function executeRecalculateClientPureRelational_({
   const lockHandle = persist ? await acquireClientRecalcRedisLock_(clientId) : null;
   try {
   let effectiveDirtyDomains = dirtyDomains;
+  let observedDirtySeq = 0;
+  if (persist) {
+    const seqs = await readCurrentRecalcSeqs_(clientId);
+    observedDirtySeq = Number(seqs?.dirtySeq) || 0;
+    const cleanSeqNow = Number(seqs?.cleanSeq) || 0;
+    if (observedDirtySeq <= cleanSeqNow) {
+      observedDirtySeq = await markClientRelationalInputsDirty(clientId).catch(() => observedDirtySeq);
+    }
+    const pendingCrossLambda = await consumePendingDirtyDomains_(clientId).catch(() => ({ hasPending: false, domains: null }));
+    if (pendingCrossLambda?.hasPending) {
+      effectiveDirtyDomains = mergeDirtyDomains_(effectiveDirtyDomains, pendingCrossLambda.domains);
+    }
+  }
   let commSyncDirtyDomains = [];
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
   const domainWantsCommSync =
     persist &&
     !skipCommissionsSync &&
-    (!Array.isArray(dirtyDomains) ||
-      dirtyDomains.length === 0 ||
-      dirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));
+    (!Array.isArray(effectiveDirtyDomains) ||
+      effectiveDirtyDomains.length === 0 ||
+      effectiveDirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));
   let shouldSyncCommissions = domainWantsCommSync;
   if (shouldSyncCommissions) {
     try {
@@ -943,19 +956,6 @@ async function executeRecalculateClientPureRelational_({
         `[pureRelationalCalcEngine] Budget live-salary sync warning (${clientId}):`,
         budSyncErr?.message || budSyncErr
       );
-    }
-  }
-
-  let observedDirtySeq = 0;
-  if (persist) {
-    const seqs = await readCurrentRecalcSeqs_(clientId);
-    observedDirtySeq = Number(seqs?.dirtySeq) || 0;
-    if (observedDirtySeq === 0) {
-      observedDirtySeq = await markClientRelationalInputsDirty(clientId).catch(() => 0);
-    }
-    const pendingCrossLambda = await consumePendingDirtyDomains_(clientId).catch(() => ({ hasPending: false, domains: null }));
-    if (pendingCrossLambda?.hasPending) {
-      effectiveDirtyDomains = mergeDirtyDomains_(effectiveDirtyDomains, pendingCrossLambda.domains);
     }
   }
   const effectiveAllowOverflow = persist ? true : Boolean(allowPipelineOverflow);

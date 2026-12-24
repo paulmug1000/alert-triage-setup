@@ -660,7 +660,7 @@ export default function PortalInvoiceDetailModal({
         hasAccountingIntegration &&
         !invoice.isPlaceholder &&
         invoice.hasAccountingMatch &&
-        !invoice.isMultiJobSplit &&
+        (!invoice.isMultiJobSplit || (pickerMode === "move" && pickerSourceJob?.type === "Confirmed" && targetJobObj?.type === "Confirmed")) &&
         invoice.invoiceNo &&
         (pickerMode === "assign" || pickerSourceJob?.type === "Confirmed")
       );
@@ -668,6 +668,7 @@ export default function PortalInvoiceDetailModal({
       if (isAccountingConfirmedAction) {
         const cleanKey = normalizeInvRefKey(invoice.invoiceNo);
         const moveItemKey = String(pickerSourceJob?.slots?.[0]?.ref || invoice.invoiceNo || "").trim().toLowerCase();
+        const srcRawJobForMove = pickerSourceJob ? jobsById?.[pickerSourceJob.jobId] : null;
         const body =
           pickerMode === "move"
             ? {
@@ -676,6 +677,15 @@ export default function PortalInvoiceDetailModal({
                 clientName,
                 itemType: "invoice",
                 itemKey: moveItemKey,
+                ...(pickerSourceJob
+                  ? {
+                      sourceJob: {
+                        jobUuid: srcRawJobForMove?.jobUuid || srcRawJobForMove?.id || null,
+                        rowNum: srcRawJobForMove?.rowNumber || null,
+                        invoiceUuid: pickerSourceJob?.slots?.[0]?.invoiceUuid || null,
+                      },
+                    }
+                  : {}),
                 targetJob: targetPayload,
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
                 ...(keepJobRevenue ? { keepJobRevenue: true } : {}),

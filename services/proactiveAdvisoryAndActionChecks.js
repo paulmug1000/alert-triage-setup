@@ -914,6 +914,29 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         .eq("job_id", newJobId);
     }
 
+    const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+    const splitBaseToken = String(targetInv.accounting_invoice_id || targetInv.invoice_ref || targetInv.id).trim();
+    if (splitBaseToken) {
+      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, job.id, [
+        {
+          rowOffset: Number(targetInv.row_offset || 0),
+          slotIndex: Number(targetInv.slot_index || 0),
+          invoiceRef: targetInv.invoice_ref || "",
+          accountingInvoiceId: targetInv.accounting_invoice_id || null,
+          accountingLineIds: [`${splitBaseToken}:retainer`],
+        },
+      ]);
+      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, newJobId, [
+        {
+          rowOffset: 0,
+          slotIndex: 0,
+          invoiceRef: targetInv.invoice_ref || "",
+          accountingInvoiceId: targetInv.accounting_invoice_id || null,
+          accountingLineIds: [`${splitBaseToken}:extra_project`],
+        },
+      ]);
+    }
+
     // 3. Optionally clone percentage-based commissions from the retainer onto the new project
     let copiedCommissionsCount = 0;
     const affectedTabs = ["Confirmed"];

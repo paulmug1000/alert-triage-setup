@@ -135,17 +135,32 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
           allNotes: Array.isArray(r.allNotes) ? r.allNotes.map(() => "") : r.allNotes,
         };
       }
-      return r;
+      const RESTRICTED_NOTE_RE = /dividend|director|salar|payroll|paye|\bnic\b|pension|remuneration|net\s*pay|wages/i;
+      const scrubNotes = (arr) =>
+        Array.isArray(arr)
+          ? arr.map((n) =>
+              typeof n === "string" && n.includes("\n")
+                ? n.split("\n").filter((ln) => !RESTRICTED_NOTE_RE.test(ln)).join("\n")
+                : typeof n === "string" && RESTRICTED_NOTE_RE.test(n)
+                  ? ""
+                  : n
+            )
+          : arr;
+      return {
+        ...r,
+        ...(Array.isArray(r.rollingNotes) ? { rollingNotes: scrubNotes(r.rollingNotes) } : {}),
+        ...(Array.isArray(r.allNotes) ? { allNotes: scrubNotes(r.allNotes) } : {}),
+      };
     });
   };
 
   let redactedAdjItemsByMonth = payload.adjustmentItemsByMonth;
   if (payload.adjustmentItemsByMonth && typeof payload.adjustmentItemsByMonth === "object") {
     redactedAdjItemsByMonth = Object.create(null);
+    const RESTRICTED_TITLE_RE = /dividend|director|salar|payroll|paye|\bnic\b|pension|remuneration|net\s*pay|wages/i;
     for (const [ym, byCat] of Object.entries(payload.adjustmentItemsByMonth)) {
       if (!byCat || typeof byCat !== "object") continue;
       const nextByCat = Object.create(null);
-      const RESTRICTED_TITLE_RE = /dividend|director|salar|payroll|paye|\bnic\b|pension|remuneration|net\s*pay/i;
       for (const [catKey, list] of Object.entries(byCat)) {
         if (
           catKey === "cashSalaries" ||
@@ -157,13 +172,13 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
           continue;
         }
         if (Array.isArray(list)) {
-          const isExpOrOutCat = catKey === "expenses" || catKey === "cashOutgoings" || catKey === "otherExpenses";
           const filtered = list
             .filter((it) => {
               if (!it || typeof it !== "object") return true;
               const tk = String(it.targetRowKey || it.target_row_key || it.category || "").toLowerCase();
               if (tk.includes("dividend") || tk.includes("salar")) return false;
-              if (isExpOrOutCat && RESTRICTED_TITLE_RE.test(String(it.title || it.label || ""))) return false;
+              const combinedText = `${String(it.title || it.label || "")} ${String(it.clientNote || it.client_note || it.notes || "")}`;
+              if (RESTRICTED_TITLE_RE.test(combinedText)) return false;
               return true;
             })
             .map((it) => (it && typeof it === "object" ? { ...it } : it));
@@ -279,6 +294,13 @@ export async function buildPortalCashPayload({
       Math.abs(potStats.taxReserveCash || 0) > 0.005 ||
       configuredBanks.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
     if (isTransfersMode && hasTaxReserveAccount) {
+      const effectiveTrackedTaxReserve =
+        trackedTaxReserveAccounts.length > 0
+          ? trackedTaxReserveAccounts
+          : configuredBanks
+              .filter((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve")
+              .map((b) => String(b?.name || b?.accountName || b?.id || "").trim())
+              .filter(Boolean);
       const taxSchedule = await loadClientTaxBillsSchedule({
         clientId: sbCtx.clientId,
         clientName: sbCtx.clientName,
@@ -290,7 +312,7 @@ export async function buildPortalCashPayload({
           clientName: sbCtx.clientName || "",
           masterSheetId: sbCtx.masterSheetId || "",
           asOfYm: latestBdYm,
-          configuredTaxReserveAccounts: trackedTaxReserveAccounts,
+          configuredTaxReserveAccounts: effectiveTrackedTaxReserve,
           isTransfersMode: true,
         }).catch(() => null);
         taxPotAdequacy = computeTaxPotAdequacySummary({

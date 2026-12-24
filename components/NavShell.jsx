@@ -767,7 +767,7 @@ export default function NavShell({
             decoding="sync"
             className="pma-topbar-brand-logo"
           />
-          <span className="pma-topbar-title">Management Area</span>
+          <span className="pma-topbar-title">Management area</span>
         </a>
         {user && (
           <>

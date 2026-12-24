@@ -803,10 +803,11 @@ export function parseLegacyCashAdjustmentRowToVirtualItem(adjRow, { pipelineScop
         const allowedRows = [meta.primaryBaseRow, meta.secondaryBaseRow].filter(Boolean).map(Number);
         if (!allowedRows.includes(refRow)) return false;
         const colRef = String(cellMatch[1] || "").toUpperCase();
+        const rawColIdx = Number(adjRow.sheet_col_idx);
         const expectedCol =
           adjRow.sheet_col_letter ||
-          (Number.isInteger(Number(adjRow.sheet_col_idx)) && Number(adjRow.sheet_col_idx) >= 1
-            ? colIndexToLetter(Number(adjRow.sheet_col_idx) - 1)
+          (Number.isInteger(rawColIdx) && rawColIdx >= 1 && rawColIdx <= 36
+            ? colIndexToLetter(rawColIdx + 1)
             : "");
         if (expectedCol && colRef !== String(expectedCol).toUpperCase()) return false;
         return true;

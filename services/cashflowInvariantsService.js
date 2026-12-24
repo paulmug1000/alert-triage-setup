@@ -160,7 +160,16 @@ export async function verifyClientCashflowInvariants({
     loadedInputs = await loadPureRelationalInputs(supabase, clientId);
   }
   if (!loadedResult) {
-    loadedResult = runPureRelationalCalculation(loadedInputs);
+    const preCals = buildCalendarsForClient_(loadedInputs, null);
+    const preTotalMonths = Array.isArray(preCals?.fyCalendar?.months) ? preCals.fyCalendar.months.length : 36;
+    const preFyCount = preCals?.fyCalendar?.fyCount || Math.max(3, Math.ceil(preTotalMonths / 12));
+    loadedResult = runPureRelationalCalculation(loadedInputs, {
+      useStoredRollupDate: true,
+      fyCount: preFyCount,
+      allowRunRateContinuation: Boolean(
+        preFyCount > 3 || Number(loadedInputs?.tenantKeyInfo?.fy_count) > 3
+      ),
+    });
   }
 
   const { fyCalendar, bridgeFyCalendar, windowOffsetMonths } = buildCalendarsForClient_(

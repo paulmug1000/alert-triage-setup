@@ -998,6 +998,11 @@ export default function PortalJobsView({
             action: "move",
             itemType: "directCost",
             itemKey: exp.appId,
+            sourceJob: {
+              jobUuid: editingJob?.jobUuid || editingJob?.id || null,
+              tabName: editingJob?.type || "Confirmed",
+              rowNum: editingJob?.rowNumber || null,
+            },
             targetJob: {
               jobUuid: targetJob.jobUuid || null,
               rowNum: targetJob.rowNumber,
@@ -3591,6 +3596,12 @@ export default function PortalJobsView({
               action: "move",
               itemType: "invoice",
               itemKey: inv.ref,
+              sourceJob: {
+                jobUuid: targetJob?.jobUuid || targetJob?.id || null,
+                tabName: targetJob?.type || "Confirmed",
+                rowNum: targetJob?.rowNumber || null,
+                invoiceUuid: inv?.invoiceUuid || null,
+              },
               targetJob: {
                 jobUuid: bulkMoveTargetJob.jobUuid || null,
                 rowNum: bulkMoveTargetJob.rowNumber,

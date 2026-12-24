@@ -305,7 +305,7 @@ export async function updateInvoicePaymentTiming({
   mode = "override",
   overridePaymentDate = "",
   overrideNote = "",
-  todayYmd = getTodayLocalIsoDate(),
+  todayYmd = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()),
   supabase = null,
 } = {}) {
   const cid = String(clientId || "").trim();
@@ -581,7 +581,7 @@ export async function updateInvoicePaymentTiming({
 export async function reconcileClientUnpaidInvoiceEffectiveDates({
   clientId = "",
   clientName = "",
-  todayYmd = getTodayLocalIsoDate(),
+  todayYmd = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()),
   supabase = null,
 } = {}) {
   const cid = String(clientId || "").trim();

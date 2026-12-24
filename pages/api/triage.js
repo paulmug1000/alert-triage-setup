@@ -1282,6 +1282,7 @@ export default async function handler(req, res) {
           itemType: b.itemType || "invoice",
           itemKey: b.itemKey || "",
           sourceType: b.sourceType || "auto",
+          sourceJob: b.sourceJob || null,
           targetJob: b.targetJob,
           updateJobRevenue: Boolean(b.updateJobRevenue),
           newJobRevenue: b.newJobRevenue,

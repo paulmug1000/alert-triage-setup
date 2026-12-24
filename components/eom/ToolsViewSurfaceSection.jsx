@@ -1027,14 +1027,14 @@ export default function ToolsViewSurfaceSection({
                           style={{ padding: "4px 8px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "12px" }}>
                           <option value="">None</option>
                           <option value="salaries">Salaries</option>
-                          <option value="cash_balance">Cash Balance</option>
-                          <option value="mark_actual">Mark Month Actual</option>
+                          <option value="cash_balance">Cash balance</option>
+                          <option value="mark_actual">Mark month actual</option>
                           <option value="mark_nb_exclude">Exclude new business to find</option>
-                          <option value="create_backup">Create Dashboard Backup</option>
-                          <option value="time_import">Time Report Import</option>
-                          <option value="alert_check">Alert Check (InvComp/DirComp/CRMComp)</option>
-                          <option value="push_outgoings">Push Outgoings</option>
-                          <option value="cashflow_recon">Cashflow Recon</option>
+                          <option value="create_backup">Create dashboard backup</option>
+                          <option value="time_import">Time report import</option>
+                          <option value="alert_check">Alert check (InvComp/DirComp/CRMComp)</option>
+                          <option value="push_outgoings">Push outgoings</option>
+                          <option value="cashflow_recon">Cashflow recon</option>
                           <option value="revenue_check">Cross check</option>
                         </select>
                         <label style={{ fontSize: "12px", color: "#666", display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" }}>
@@ -1115,14 +1115,14 @@ export default function ToolsViewSurfaceSection({
                       style={{ padding: "5px 8px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "12px" }}>
                       <option value="">None</option>
                       <option value="salaries">Salaries</option>
-                      <option value="cash_balance">Cash Balance</option>
-                      <option value="mark_actual">Mark Month Actual</option>
+                      <option value="cash_balance">Cash balance</option>
+                      <option value="mark_actual">Mark month actual</option>
                       <option value="mark_nb_exclude">Exclude new business to find</option>
-                      <option value="create_backup">Create Dashboard Backup</option>
-                      <option value="time_import">Time Report Import</option>
-                      <option value="alert_check">Alert Check (InvComp/DirComp/CRMComp)</option>
-                      <option value="push_outgoings">Push Outgoings</option>
-                      <option value="cashflow_recon">Cashflow Recon</option>
+                      <option value="create_backup">Create dashboard backup</option>
+                      <option value="time_import">Time report import</option>
+                      <option value="alert_check">Alert check (InvComp/DirComp/CRMComp)</option>
+                      <option value="push_outgoings">Push outgoings</option>
+                      <option value="cashflow_recon">Cashflow recon</option>
                       <option value="revenue_check">Cross check</option>
                     </select>
                   </div>
@@ -1190,7 +1190,7 @@ export default function ToolsViewSurfaceSection({
                   onClick={handleSeedDefaultTasks}
                   style={{ padding: "6px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
                 >
-                  🌱 Pre-populate from Active Templates
+                  Pre-populate from active templates
                 </button>
               )}
             </div>
@@ -1216,7 +1216,7 @@ export default function ToolsViewSurfaceSection({
                     <div>
                       <div style={{ marginBottom: "8px" }}>
                         <label style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", display: "block", marginBottom: "4px" }}>
-                          Source / Task Type
+                          Source / task type
                         </label>
                         <select
                           value={eomDefaultTaskDraft.templateId ? "template" : "custom"}
@@ -1230,8 +1230,8 @@ export default function ToolsViewSurfaceSection({
                           }}
                           style={{ padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px", marginBottom: "8px" }}
                         >
-                          <option value="template">Linked Template Library</option>
-                          <option value="custom">Custom Task Name</option>
+                          <option value="template">Linked template library</option>
+                          <option value="custom">Custom task name</option>
                         </select>
                       </div>
 
@@ -2476,9 +2476,9 @@ export default function ToolsViewSurfaceSection({
                                   <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Salary</th>
                                   <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee NICs</th>
                                   <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er NICs</th>
-                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Student Loan</th>
-                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er Pension</th>
-                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee Pension</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Student loan</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Er pension</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>Ee pension</th>
                                   <th style={{ padding: "8px 10px", textAlign: "right", fontWeight: "700", color: "#475569" }}>PAYE</th>
                                 </tr>
                               </thead>

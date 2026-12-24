@@ -198,6 +198,7 @@ async function fetchMonthlyPLReportData_({
     headers: ["Description"],
     rowMap: new Map(),
     rowOrder: [],
+    failedMonthHeaders: [],
   };
 
   let succeededMonths = 0;
@@ -281,6 +282,7 @@ async function fetchMonthlyPLReportData_({
       succeededMonths++;
     } catch (err) {
       lastMonthErr = err instanceof Error ? err : new Error(String(err));
+      reportData.failedMonthHeaders.push(monthHeader);
       console.warn(`[NativePL] Month ${monthHeader} fetch failed (continuing remaining months): ${lastMonthErr.message}`);
     }
   }
@@ -292,15 +294,82 @@ async function fetchMonthlyPLReportData_({
   return reportData;
 }
 
-async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
+async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid, { failedMonthHeaders = [] } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !ctx?.clientId) return;
+
+  let effectiveGrid = nextGrid;
+  if (Array.isArray(failedMonthHeaders) && failedMonthHeaders.length > 0 && Array.isArray(nextGrid) && nextGrid.length > 0) {
+    try {
+      const priorBundle = await preloadClientRelationalMasterBundle(ctx, {
+        source: "db",
+        tables: ["plLines"],
+      });
+      const tkiPrev = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+      const priorHeaders =
+        sourceTab === "Year0PLFromApp"
+          ? tkiPrev?.connector_state?.year0_pl_headers
+          : tkiPrev?.connector_state?.pl_headers;
+      const priorLines = (priorBundle?.accountingPlLines || []).filter(
+        (ln) => String(ln?.source_tab || "PLFromApp") === sourceTab
+      );
+      if (Array.isArray(priorHeaders) && priorHeaders.length > 1 && priorLines.length > 0) {
+        const nextHdrs = [...(nextGrid[0] || ["Description"])];
+        const nextHdrNorm = new Set(nextHdrs.map((h) => String(h || "").trim().toLowerCase()));
+        const priorColByFailedHdr = new Map();
+        for (const fh of failedMonthHeaders) {
+          const fhNorm = String(fh || "").trim().toLowerCase();
+          if (!fhNorm || nextHdrNorm.has(fhNorm)) continue;
+          const pIdx = priorHeaders.findIndex((h) => String(h || "").trim().toLowerCase() === fhNorm);
+          if (pIdx >= 1) priorColByFailedHdr.set(fh, pIdx);
+        }
+        if (priorColByFailedHdr.size > 0) {
+          const splicedHeaders = [...nextHdrs];
+          const splicedMeta = [];
+          for (const [fh, pIdx] of priorColByFailedHdr.entries()) {
+            const targetIdx = splicedHeaders.length;
+            splicedHeaders.push(fh);
+            splicedMeta.push({ targetIdx, pIdx });
+          }
+          const rowByLabel = new Map();
+          const rowsOut = [];
+          for (let r = 1; r < nextGrid.length; r++) {
+            const copy = [...(nextGrid[r] || [])];
+            while (copy.length < splicedHeaders.length) copy.push("");
+            const label = String(copy[0] || "").trim();
+            if (label && !rowByLabel.has(label.toLowerCase())) rowByLabel.set(label.toLowerCase(), copy);
+            rowsOut.push(copy);
+          }
+          for (const pl of priorLines) {
+            const label = String(pl?.account_name || "").trim();
+            if (!label) continue;
+            const vals = Array.isArray(pl?.month_values) ? pl.month_values : [];
+            let targetRow = rowByLabel.get(label.toLowerCase());
+            if (!targetRow) {
+              targetRow = new Array(splicedHeaders.length).fill("");
+              targetRow[0] = label;
+              rowByLabel.set(label.toLowerCase(), targetRow);
+              rowsOut.push(targetRow);
+            }
+            for (const { targetIdx, pIdx } of splicedMeta) {
+              if (pIdx - 1 < vals.length && vals[pIdx - 1] !== undefined && vals[pIdx - 1] !== null) {
+                targetRow[targetIdx] = vals[pIdx - 1];
+              }
+            }
+          }
+          effectiveGrid = [splicedHeaders, ...rowsOut];
+        }
+      }
+    } catch (mergeErr) {
+      console.warn(`[NativePL] Failed merging prior cached months for ${sourceTab}:`, mergeErr?.message || mergeErr);
+    }
+  }
 
   const parsedPl = parsePLTabGrid({
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     sourceTab,
-    grid: nextGrid,
+    grid: effectiveGrid,
   });
 
   await syncMasterIngestionRowsAdaptive_(supabase, {
@@ -317,9 +386,9 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
   });
 
   if (sourceTab === "PLFromApp") {
-    await saveConnectorConfigPatch(ctx, { pl_headers: nextGrid[0] || [] });
+    await saveConnectorConfigPatch(ctx, { pl_headers: effectiveGrid[0] || [] });
   } else if (sourceTab === "Year0PLFromApp") {
-    await saveConnectorConfigPatch(ctx, { year0_pl_headers: nextGrid[0] || [] });
+    await saveConnectorConfigPatch(ctx, { year0_pl_headers: effectiveGrid[0] || [] });
   }
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
@@ -430,7 +499,9 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
   const nextGrid = buildPLMatrixFromReportData_(reportData, "PLFromApp");
 
   if (persistToDb) {
-    await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid);
+    await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid, {
+      failedMonthHeaders: reportData.failedMonthHeaders || [],
+    });
     await syncTenantPlCategoriesFromDb_(ctx, {
       headerLabel: reportData.headers?.[0] || "Description",
       logLabel: "pullNativeProfitAndLoss",
@@ -524,7 +595,9 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
   const nextGrid = buildPLMatrixFromReportData_(reportData, "Year0PLFromApp");
 
   if (persistToDb) {
-    await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid);
+    await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid, {
+      failedMonthHeaders: reportData.failedMonthHeaders || [],
+    });
     await syncTenantPlCategoriesFromDb_(ctx, {
       headerLabel: reportData.headers?.[0] || "Description",
       logLabel: "pullNativeYear0ProfitAndLoss",

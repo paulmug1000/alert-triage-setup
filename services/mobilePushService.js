@@ -202,6 +202,45 @@ export async function unregisterMobilePushDevice({ email, pushToken }) {
   return { unregistered: true };
 }
 
+/**
+ * Unregisters a native push device strictly by its possession-verified token
+ * so signing out after web-session expiry does not orphan push delivery.
+ */
+export async function unregisterMobilePushDeviceByToken({ pushToken }) {
+  const cleanToken = String(pushToken || "").trim();
+  if (!isValidPushToken(cleanToken)) return { unregistered: false };
+
+  const nowIso = new Date().toISOString();
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    const schema = await checkMobileSchemaStatus(sb);
+    if (schema.pushDevicesReady) {
+      const { error } = await sb
+        .from("mobile_push_devices")
+        .update({ notifications_enabled: false, disabled_at: nowIso })
+        .eq("push_token", cleanToken);
+      if (!error) return { unregistered: true };
+    }
+  }
+
+  const ownerKey = `pma:mobile_push_owner:${crypto.createHash("sha256").update(cleanToken).digest("hex")}`;
+  try {
+    await ensureRedisConnected(400);
+    if (redisClient?.isOpen) {
+      const ownerEmail = await redisClient.get(ownerKey);
+      if (ownerEmail) {
+        const map = await readRedisUserPushMap(ownerEmail);
+        if (Object.prototype.hasOwnProperty.call(map, cleanToken)) {
+          delete map[cleanToken];
+          await writeRedisUserPushMap(ownerEmail, map);
+        }
+      }
+      await redisClient.del(ownerKey);
+    }
+  } catch { }
+  return { unregistered: true };
+}
+
 export async function setMobilePushDeviceEnabled({ email, pushToken = "", enabled }) {
   const normEmail = normalizeEmail(email);
   const isEnabled = Boolean(enabled);

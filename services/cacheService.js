@@ -519,12 +519,12 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
           const { data: cRow } = resolvedClientUuid
             ? await sb
                 .from("clients")
-                .select("id, client_name, client_sheet_id, master_sheet_id")
+                .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
                 .eq("id", resolvedClientUuid)
                 .maybeSingle()
             : await sb
                 .from("clients")
-                .select("id, client_name, client_sheet_id, master_sheet_id")
+                .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
                 .eq("client_sheet_id", cleanClientId)
                 .maybeSingle();
           if (cRow) {
@@ -532,19 +532,24 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
               const oldest = _sheetIdClientMetaCache.keys().next().value;
               if (oldest !== undefined) _sheetIdClientMetaCache.delete(oldest);
             }
+            const synthClientId =
+              cRow.client_sheet_id ||
+              (cRow.normalized_key || cRow.client_name
+                ? `sb-client-${String(cRow.normalized_key || cRow.client_name).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`
+                : null);
             const metaEntry = {
               id: cRow.id || null,
               client_name: cRow.client_name || null,
-              client_sheet_id: cRow.client_sheet_id || null,
+              client_sheet_id: synthClientId || null,
               master_sheet_id: cRow.master_sheet_id || null,
               expiresAt: Date.now() + SHEET_META_CACHE_TTL_MS,
             };
             _sheetIdClientMetaCache.set(cleanClientId, metaEntry);
             if (cRow.id) _sheetIdClientMetaCache.set(cRow.id, metaEntry);
-            if (cRow.client_sheet_id) _sheetIdClientMetaCache.set(cRow.client_sheet_id, metaEntry);
+            if (synthClientId) _sheetIdClientMetaCache.set(synthClientId, metaEntry);
             resolvedClientUuid = cRow.id || resolvedClientUuid;
             resolvedClientName = cRow.client_name || null;
-            if (cRow.client_sheet_id) cleanClientId = cRow.client_sheet_id;
+            if (synthClientId) cleanClientId = synthClientId;
             if (!cleanMasterId && cRow.master_sheet_id) cleanMasterId = cRow.master_sheet_id;
           }
         }
@@ -758,6 +763,10 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
         addPortalKeys(resolvedClientUuid);
       }
+    }
+    if (hasAnyScope("vat", "taxes")) {
+      l1Patterns.push(`pma_vat_${cleanClientId}*`);
+      exactKeys.add(`pma_vat_${cleanClientId}`);
     }
     if (hasAnyScope("cash")) {
       l1Patterns.push(

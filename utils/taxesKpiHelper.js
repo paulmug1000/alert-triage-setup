@@ -64,8 +64,11 @@ function round2_(n) {
 }
 
 function getCurrentLocalYm_() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+  }).format(new Date());
 }
 
 function parseYm_(ym) {

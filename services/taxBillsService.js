@@ -1010,8 +1010,14 @@ export function computeTaxPotAdequacySummary({
   postAsOfTransfersTotal = 0,
   pendingTransferTotal = 0,
 } = {}) {
-  const now = new Date();
-  const prevCal = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const londonParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(new Date());
+  const londonYear = Number(londonParts.find((p) => p.type === "year")?.value || new Date().getUTCFullYear());
+  const londonMonth1 = Number(londonParts.find((p) => p.type === "month")?.value || new Date().getUTCMonth() + 1);
+  const prevCal = new Date(Date.UTC(londonYear, londonMonth1 - 2, 1));
   const fallbackAsOf = `${prevCal.getUTCFullYear()}-${String(prevCal.getUTCMonth() + 1).padStart(2, "0")}`;
   const effectiveAsOfYm = /^\d{4}-\d{2}$/.test(String(asOfYm || "").trim())
     ? String(asOfYm).trim()
@@ -1037,18 +1043,28 @@ export function computeTaxPotAdequacySummary({
       if (!bill || bill.isPlaceholder) continue;
       const startYm = String(bill.periodStartYm || "").trim();
       const endYm = String(bill.periodEndYm || "").trim();
-      const dueYm = String(bill.existingBill?.defaultDueYm || bill.defaultDueYm || "").trim();
+      const isCorpTax = taxType === "corp_tax";
+      const rawCashDueYm = String(bill.existingBill?.defaultDueYm || bill.defaultDueYm || "").trim();
+      const statutoryCorpTaxDueYm = isCorpTax
+        ? (/^\d{4}-\d{2}$/.test(endYm)
+            ? addMonthsToYm(endYm, 10)
+            : /^\d{4}-\d{2}$/.test(rawCashDueYm)
+              ? addMonthsToYm(rawCashDueYm, 1)
+              : "")
+        : "";
+      const dueYm = isCorpTax ? (statutoryCorpTaxDueYm || rawCashDueYm) : rawCashDueYm;
       if (!startYm || startYm > effectiveAsOfYm) continue;
 
       const periodKey = String(bill.periodKey || startYm);
       const rawPeriodLabel = String(bill.periodLabel || `${fmtYmShort_(startYm)}${endYm && endYm !== startYm ? `–${fmtYmShort_(endYm)}` : ""}`);
       const periodLabel =
-        taxType === "corp_tax"
+        isCorpTax
           ? sanitizeInternalFyPeriodLabel(rawPeriodLabel, { periodStartYm: startYm, periodEndYm: endYm })
           : rawPeriodLabel;
-      const dueLabel = String(bill.defaultDueLabel || (dueYm ? fmtYmShort_(dueYm) : "—"));
-
-      const isCorpTax = taxType === "corp_tax";
+      const dueLabel =
+        isCorpTax && dueYm
+          ? fmtYmShort_(dueYm)
+          : String(bill.defaultDueLabel || (dueYm ? fmtYmShort_(dueYm) : "—"));
 
       if (bill.existingBill) {
         const status = String(bill.existingBill.status || "").trim().toLowerCase();
@@ -1072,7 +1088,11 @@ export function computeTaxPotAdequacySummary({
           let futureSum = 0;
           const futureYms = [];
           for (const leg of sched) {
-            const pYm = String(leg?.payment_ym || "").trim();
+            const rawLegYm = String(leg?.payment_ym || "").trim();
+            const pYm =
+              isCorpTax && sched.length === 1 && (!rawLegYm || rawLegYm === rawCashDueYm) && statutoryCorpTaxDueYm
+                ? statutoryCorpTaxDueYm
+                : rawLegYm;
             const amt = Number(leg?.amount) || 0;
             if (pYm && pYm > effectiveAsOfYm && amt > 0) {
               const rAmt = round2(amt);

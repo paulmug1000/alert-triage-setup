@@ -15,7 +15,7 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   checkIgnoredAccountingItemsSchemaStatus,
   isMissingIgnoredAccountingItemsSchemaError,
@@ -518,19 +518,22 @@ export async function ignoreAccountingItemsForClient({
   if (!skipAlertSync && clientId && (invKeys.size > 0 || invExts.size > 0 || dcKeys.size > 0 || dcExts.size > 0)) {
     try {
       const sb = getSupabaseAdmin();
-      const paStatus = sb ? await checkPulseAlertsSchemaStatus({ supabase: sb }).catch(() => ({ schemaReady: false })) : { schemaReady: false };
-      if (sb && paStatus.schemaReady) {
+      const paStatus = sb ? await checkPulseAlertsSchemaStatus(sb).catch(() => ({ alertsTableReady: false })) : { alertsTableReady: false };
+      if (sb && paStatus.alertsTableReady) {
         const alertTypes = [
           ...(hasInv ? INVOICE_ALERT_TYPES : []),
           ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
         ];
-        const { data: paRows, error: paErr } = await sb
-          .from("pulse_alerts")
-          .select("id, alert_type, legacy_fingerprint_hash, alert_summary, payload, ignore_reason")
-          .eq("client_id", clientId)
-          .in("alert_type", alertTypes)
-          .in("status", ["active", "pending_automation", "snoozed"])
-          .limit(1000);
+        const { data: paRows, error: paErr } = await fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_alerts")
+            .select("id, alert_type, condition_hash, legacy_fingerprint_hash, alert_summary, payload, ignore_reason")
+            .eq("client_id", clientId)
+            .in("alert_type", alertTypes)
+            .in("status", ["active", "pending_automation", "snoozed"])
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
         if (!paErr && Array.isArray(paRows) && paRows.length > 0) {
           for (const pr of paRows) {
             const fakeMem = {
@@ -553,8 +556,14 @@ export async function ignoreAccountingItemsForClient({
               .from("pulse_alerts")
               .update({
                 status: "ignored",
+                handled_condition_hash: pr.condition_hash || "",
                 permanently_ignored_in_inbox: true,
                 ignore_reason: cleanReason || pr.ignore_reason || "Permanently ignored from inbox",
+                actioned_at: ignoredAtIso,
+                actioned_by_email: ignoredBy,
+                actioned_by_name: ignoredByName,
+                action_kind: "acknowledged",
+                action_taken: "Ignored",
                 payload: nextPayload,
                 updated_at: ignoredAtIso,
               })
@@ -787,19 +796,22 @@ export async function unignoreAccountingItemsForClient({
   if (clientId && (effectiveKeys.size > 0 || effectiveExts.size > 0)) {
     try {
       const sb = getSupabaseAdmin();
-      const paStatus = sb ? await checkPulseAlertsSchemaStatus({ supabase: sb }).catch(() => ({ schemaReady: false })) : { schemaReady: false };
-      if (sb && paStatus.schemaReady) {
+      const paStatus = sb ? await checkPulseAlertsSchemaStatus(sb).catch(() => ({ alertsTableReady: false })) : { alertsTableReady: false };
+      if (sb && paStatus.alertsTableReady) {
         const alertTypes = [
           ...(hasInv ? INVOICE_ALERT_TYPES : []),
           ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
         ];
-        const { data: paRows, error: paErr } = await sb
-          .from("pulse_alerts")
-          .select("id, alert_type, alert_summary, payload")
-          .eq("client_id", clientId)
-          .in("alert_type", alertTypes)
-          .eq("status", "ignored")
-          .limit(1000);
+        const { data: paRows, error: paErr } = await fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_alerts")
+            .select("id, alert_type, alert_summary, payload")
+            .eq("client_id", clientId)
+            .in("alert_type", alertTypes)
+            .eq("status", "ignored")
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
         if (!paErr && Array.isArray(paRows) && paRows.length > 0) {
           const nowIso = new Date().toISOString();
           for (const pr of paRows) {
@@ -821,6 +833,8 @@ export async function unignoreAccountingItemsForClient({
               .from("pulse_alerts")
               .update({
                 status: "auto_resolved",
+                handled_condition_hash: "",
+                review_after_date: "",
                 permanently_ignored_in_inbox: false,
                 ignore_reason: "",
                 payload: nextPayload,

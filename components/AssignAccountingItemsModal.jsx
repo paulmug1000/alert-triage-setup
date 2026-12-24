@@ -770,6 +770,7 @@ export default function AssignAccountingItemsModal({
       const res = await callMutationEndpoint("move", {
         itemKey: isInvoice ? item.invoiceNo : item.appId,
         sourceType: item.sourceType || "auto",
+        ...(item.assignedJob ? { sourceJob: item.assignedJob } : {}),
         ...(isInvoice && shouldIncrease
           ? { updateJobRevenue: true, newJobRevenue: projected }
           : {}),

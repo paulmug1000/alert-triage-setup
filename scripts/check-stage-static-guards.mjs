@@ -511,7 +511,7 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
         const colLit = extractStringLiteral(args[0])?.toLowerCase() || "";
         const isInOnChildFk =
           step.name === "in" &&
-          (colLit === "job_id" || colLit === "parent_entity_id") &&
+          (colLit === "job_id" || colLit === "parent_entity_id" || colLit === "retainer_series_id") &&
           HIGH_VOLUME_TABLES.has(tableName);
         if (
           !isInOnChildFk &&

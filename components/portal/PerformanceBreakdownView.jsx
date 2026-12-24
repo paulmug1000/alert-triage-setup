@@ -922,7 +922,7 @@ export default function PerformanceBreakdownView({
                             <thead>
                               <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, width: "105px" }}>Date</th>
-                                <th style={{ padding: "9px 16px", fontWeight: 600 }}>Supplier / Description</th>
+                                <th style={{ padding: "9px 16px", fontWeight: 600 }}>Supplier / description</th>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, width: "120px" }}>Reference</th>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "95px" }}>Net</th>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, textAlign: "right", width: "80px" }}>VAT</th>

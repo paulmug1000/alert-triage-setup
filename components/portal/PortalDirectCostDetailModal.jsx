@@ -677,7 +677,7 @@ export default function PortalDirectCostDetailModal({
         hasAccountingIntegration &&
         !item.isPlaceholder &&
         item.hasAccountingMatch &&
-        !item.isMultiJobSplit &&
+        (!item.isMultiJobSplit || (pickerMode === "move" && pickerSourceJob?.type === "Confirmed" && targetJobObj?.type === "Confirmed")) &&
         item.appId &&
         (pickerMode === "assign" || pickerSourceJob?.type === "Confirmed")
       );
@@ -685,6 +685,7 @@ export default function PortalDirectCostDetailModal({
       if (isAccountingConfirmedAction) {
         const cleanKey = normalizeDirectCostAppIdKey(item.appId);
         const moveItemKey = String(pickerSourceJob?.slots?.[0]?.appId || item.appId || "").trim().toLowerCase();
+        const srcRawJobForMove = pickerSourceJob ? jobsById?.[pickerSourceJob.jobId] : null;
         const body =
           pickerMode === "move"
             ? {
@@ -693,6 +694,14 @@ export default function PortalDirectCostDetailModal({
                 clientName,
                 itemType: "directCost",
                 itemKey: moveItemKey,
+                ...(pickerSourceJob
+                  ? {
+                      sourceJob: {
+                        jobUuid: srcRawJobForMove?.jobUuid || srcRawJobForMove?.id || null,
+                        rowNum: srcRawJobForMove?.rowNumber || null,
+                      },
+                    }
+                  : {}),
                 targetJob: targetPayload,
                 ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
                 ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),

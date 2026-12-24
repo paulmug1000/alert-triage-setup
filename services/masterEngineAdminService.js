@@ -380,14 +380,13 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
   });
 
   // Safe diff-sync preserving UUID FKs, revenue_line rows, and Migration 0068 overrides across pre/post-migration schemas
-  const { data: existingAllInvRows, error: exInvErr } = await fetchAllPagedRows((from, to) =>
-    supabase
+  const { data: existingAllInvRows, error: exInvErr } = await fetchAllPagedRows((from, to) => {
+    let q = supabase
       .from("accounting_invoices")
-      .select("*")
-      .eq("client_name", ctx.clientName)
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
+      .select("*");
+    q = ctx.clientId ? q.eq("client_id", ctx.clientId) : q.eq("client_name", ctx.clientName);
+    return q.order("id", { ascending: true }).range(from, to);
+  });
   if (exInvErr) throw new Error(`Failed loading existing accounting_invoices: ${exInvErr.message}`);
   const existingInvRows = (existingAllInvRows || []).filter(
     (er) => !er?.record_kind || er.record_kind === "invoice"
@@ -456,11 +455,11 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
     .filter((er) => er?.id && !keepInvIds.has(er.id))
     .map((er) => er.id);
   for (let i = 0; i < staleInvIds.length; i += 200) {
-    const { error: delInvErr } = await supabase
+    let delQ = supabase
       .from("accounting_invoices")
-      .delete()
-      .eq("client_name", ctx.clientName)
-      .in("id", staleInvIds.slice(i, i + 200));
+      .delete();
+    delQ = ctx.clientId ? delQ.eq("client_id", ctx.clientId) : delQ.eq("client_name", ctx.clientName);
+    const { error: delInvErr } = await delQ.in("id", staleInvIds.slice(i, i + 200));
     if (delInvErr) throw new Error(`Failed pruning stale accounting_invoices: ${delInvErr.message}`);
   }
   return invToUpdate.length + invToInsert.length;
@@ -526,14 +525,13 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
   });
 
   // Safe diff-sync preserving UUID FKs and Migration 0031 bill_details across pre/post-migration schemas
-  const { data: existingDcRows, error: exDcErr } = await fetchAllPagedRows((from, to) =>
-    supabase
+  const { data: existingDcRows, error: exDcErr } = await fetchAllPagedRows((from, to) => {
+    let q = supabase
       .from("accounting_direct_costs")
-      .select("*")
-      .eq("client_name", ctx.clientName)
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
+      .select("*");
+    q = ctx.clientId ? q.eq("client_id", ctx.clientId) : q.eq("client_name", ctx.clientName);
+    return q.order("id", { ascending: true }).range(from, to);
+  });
   if (exDcErr) throw new Error(`Failed loading existing accounting_direct_costs: ${exDcErr.message}`);
   const existingDcBySrk = new Map();
   const existingDcQueueByExt = new Map();
@@ -595,11 +593,11 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
     .filter((er) => er?.id && !keepDcIds.has(er.id))
     .map((er) => er.id);
   for (let i = 0; i < staleDcIds.length; i += 200) {
-    const { error: delDcErr } = await supabase
+    let delQ = supabase
       .from("accounting_direct_costs")
-      .delete()
-      .eq("client_name", ctx.clientName)
-      .in("id", staleDcIds.slice(i, i + 200));
+      .delete();
+    delQ = ctx.clientId ? delQ.eq("client_id", ctx.clientId) : delQ.eq("client_name", ctx.clientName);
+    const { error: delDcErr } = await delQ.in("id", staleDcIds.slice(i, i + 200));
     if (delDcErr) throw new Error(`Failed pruning stale accounting_direct_costs: ${delDcErr.message}`);
   }
   return dcToUpdate.length + dcToInsert.length;

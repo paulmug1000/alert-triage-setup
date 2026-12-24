@@ -206,21 +206,58 @@ export function buildJobInvoiceLineIdsDbPatch(
 
 /**
  * Copies accounting_invoice_id and accounting_line_ids onto newly moved invoice
- * slot rows after a cross-job move reconciles the destination job.
+ * slot rows after a cross-job move reconciles (and optionally repacks) the destination job.
  */
-export async function applyMovedInvoiceSlotMetadataDirect(supabase, clientId, jobId, movedSlotMeta = []) {
+export async function applyMovedInvoiceSlotMetadataDirect(
+  supabase,
+  clientId,
+  jobId,
+  movedSlotMeta = [],
+  relocations = []
+) {
   if (!supabase || !clientId || !jobId || !Array.isArray(movedSlotMeta) || movedSlotMeta.length === 0) return;
   try {
     const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase });
+    const normRef = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
     for (const meta of movedSlotMeta) {
-      const { data: placedRow } = await supabase
+      const fromVRow = Number(meta.rowOffset) + 2;
+      const fromVSlot = Number(meta.slotIndex) + 1;
+      const reloc = Array.isArray(relocations)
+        ? relocations.find(
+            (r) =>
+              !r?.isEmpty &&
+              Number(r?.fromRow) === fromVRow &&
+              Number(r?.fromSlot) === fromVSlot
+          )
+        : null;
+      const targetRowOffset = reloc ? Math.max(0, Number(reloc.toRow) - 2) : Math.max(0, Number(meta.rowOffset) || 0);
+      const targetSlotIndex = reloc ? Math.max(0, Number(reloc.toSlot) - 1) : Math.max(0, Number(meta.slotIndex) || 0);
+      let { data: placedRow } = await supabase
         .from("pulse_job_invoices")
-        .select("id, field_notes, accounting_invoice_id")
+        .select("id, invoice_ref, field_notes, accounting_invoice_id")
         .eq("client_id", clientId)
         .eq("job_id", jobId)
-        .eq("row_offset", meta.rowOffset)
-        .eq("slot_index", meta.slotIndex)
+        .eq("row_offset", targetRowOffset)
+        .eq("slot_index", targetSlotIndex)
         .maybeSingle();
+      const wantedRef = normRef(meta.invoiceRef);
+      if (wantedRef && placedRow?.id && normRef(placedRow.invoice_ref) !== wantedRef) {
+        placedRow = null;
+      }
+      if (!placedRow?.id && wantedRef) {
+        const { data: jobInvs } = await supabase
+          .from("pulse_job_invoices")
+          .select("id, invoice_ref, field_notes, accounting_invoice_id")
+          .eq("client_id", clientId)
+          .eq("job_id", jobId)
+          .limit(500);
+        placedRow =
+          (jobInvs || []).find(
+            (r) =>
+              normRef(r.invoice_ref) === wantedRef &&
+              (!r.accounting_invoice_id || (meta.accountingInvoiceId && r.accounting_invoice_id === meta.accountingInvoiceId))
+          ) || null;
+      }
       if (!placedRow?.id) continue;
       const metaPatch = {};
       if (meta.accountingInvoiceId && !placedRow.accounting_invoice_id) {
@@ -240,4 +277,97 @@ export async function applyMovedInvoiceSlotMetadataDirect(supabase, clientId, jo
       }
     }
   } catch { /* non-blocking metadata copy */ }
+}
+
+/**
+ * Computes remaining unallocated net balance and unallocated line IDs for a
+ * partially-placed accounting invoice so it can still appear in Unassigned and
+ * be placed on a second job instead of returning HTTP 409.
+ */
+export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], lineItems = []) {
+  const total = Math.round((Number(acctAmount) || 0) * 100) / 100;
+  const placedSum = Math.round(
+    (Array.isArray(placements) ? placements : []).reduce(
+      (s, p) => s + (Number(p?.slot?.amount ?? p?.amount ?? p?.allocatedNetAmount ?? 0) || 0),
+      0
+    ) * 100
+  ) / 100;
+  const sameSign = total === 0 || placedSum === 0 || Math.sign(total) === Math.sign(placedSum);
+  const absRemaining = Math.abs(total) - Math.abs(placedSum);
+  const hasRemainder = sameSign && Math.abs(total) > 0.02 && absRemaining > 0.02;
+  const remainingAmount = hasRemainder ? Math.round((total - placedSum) * 100) / 100 : 0;
+  const usedLineIds = new Set();
+  for (const p of Array.isArray(placements) ? placements : []) {
+    for (const lid of extractJobInvoiceLineIds(p?.slot || p)) usedLineIds.add(lid);
+  }
+  const parsedLines = Array.isArray(lineItems) ? lineItems : [];
+  const unallocatedLineIds = hasRemainder
+    ? parsedLines
+        .map((li) => String(li?.LineItemID || li?.lineItemId || li?.lineId || li?.Id || li?.id || "").trim())
+        .filter((lid) => lid && !usedLineIds.has(lid))
+    : [];
+  return { hasRemainder, placedSum, remainingAmount, unallocatedLineIds };
+}
+
+/**
+ * Finds the first empty expense slot in a job row group while skipping the
+ * parent master row (rowNum === group.parentRowNum) on multi-row Fixed Retainers.
+ */
+export function resolveExpenseFreeSlotSkippingParent(group, valuesGrid, isMultiRowFixedRetainer) {
+  const parentRn = Number(group?.parentRowNum || group?.allRowNums?.[0] || 2);
+  for (const rn of group?.allRowNums || []) {
+    if (isMultiRowFixedRetainer && Number(rn) === parentRn) continue;
+    const rArr = valuesGrid?.[rn - 1] || [];
+    for (let s = 1; s <= 3; s++) {
+      const bc = s === 1 ? 75 : s === 2 ? 82 : 89;
+      const dV = String(rArr[bc] ?? "").trim();
+      const aV = parseFloat(String(rArr[bc + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+      const idV = String(rArr[bc + 6] ?? "").trim();
+      if (!idV && !dV && aV === 0) return { rowNum: rn, slotNum: s };
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes Variable Retainer direct cost / Job Costing Col K target from real
+ * non-draft attached bills (including negative credit notes).
+ */
+export function computeVarRetainerDcAutoBump({
+  allRowNums = [],
+  valuesGrid = [],
+  formulasGrid = [],
+  headerRow = [],
+  isJC = false,
+  isDraftExpenseFn,
+  isAutoExpensePhFn,
+  isPlaceholderExpenseFn,
+  computeJcContractorFn,
+}) {
+  let realBillsTotal = 0;
+  for (const rn of allRowNums) {
+    const rArr = valuesGrid[rn - 1] || [];
+    for (const bCol of [75, 82, 89]) {
+      const dStr = String(rArr[bCol] ?? "").trim();
+      const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+      const stStr = String(rArr[bCol + 5] ?? "").trim();
+      const idStr = String(rArr[bCol + 6] ?? "").trim();
+      if (aNum !== 0 && !isDraftExpenseFn(idStr, stStr) && !isAutoExpensePhFn(idStr) && !isPlaceholderExpenseFn(idStr, dStr, stStr)) {
+        realBillsTotal += aNum;
+      }
+    }
+  }
+  realBillsTotal = Math.round(realBillsTotal * 100) / 100;
+  if (isJC) {
+    const extCosts = parseFloat(String(valuesGrid[1]?.[16] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+    const nextK = computeJcContractorFn({ realAttachedBills: realBillsTotal, externalCosts: extCosts, legacyPropSuccFeeAmt: 0 });
+    const curK = parseFloat(String(valuesGrid[1]?.[10] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+    const existingF = String(formulasGrid[1]?.[10] ?? "").trim();
+    if (nextK > curK + 0.01 && !existingF.startsWith("=")) return { dcCol: 10, value: nextK, syncCol33: realBillsTotal };
+    return null;
+  }
+  const curDC = parseFloat(String(valuesGrid[1]?.[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+  const existingF = String(formulasGrid[1]?.[33] ?? "").trim();
+  if (realBillsTotal > curDC + 0.01 && !existingF.startsWith("=")) return { dcCol: 33, value: realBillsTotal, syncCol33: null };
+  return null;
 }

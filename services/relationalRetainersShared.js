@@ -746,6 +746,9 @@ async function syncPureRetainerJobSemanticFormulasDirect_(
     ),
   ]);
   if (jobsRes.error) throw new Error(`Failed loading retainer jobs for semantic sync: ${jobsRes.error.message}`);
+  if (invRes.error) throw new Error(`Failed loading retainer invoices for semantic sync: ${invRes.error.message}`);
+  if (expRes.error) throw new Error(`Failed loading retainer expenses for semantic sync: ${expRes.error.message}`);
+  if (perRes.error) throw new Error(`Failed loading retainer periods for semantic sync: ${perRes.error.message}`);
 
   const invByJob = new Map();
   for (const i of invRes.data || []) {

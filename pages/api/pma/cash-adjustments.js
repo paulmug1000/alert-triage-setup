@@ -278,12 +278,19 @@ export default async function handler(req, res) {
         configuredBankAccounts.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
       let taxPotTransfers = null;
       if (isTransfersMode && hasTaxReserveAccount && taxSchedule) {
+        const effectiveTrackedTaxReserve =
+          trackedTaxReserveAccounts.length > 0
+            ? trackedTaxReserveAccounts
+            : configuredBankAccounts
+                .filter((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve")
+                .map((b) => String(b?.name || b?.accountName || b?.id || "").trim())
+                .filter(Boolean);
         taxPotTransfers = await loadClientTaxPotTransfers({
           clientId: adjRes.clientId || resolvedClientId,
           clientName: adjRes.clientName || resolvedClientName,
-          masterSheetId: tkiInfo?.master_sheet_id || "",
+          masterSheetId: bindAuth.masterSheetId || "",
           asOfYm: latestBdYm,
-          configuredTaxReserveAccounts: trackedTaxReserveAccounts,
+          configuredTaxReserveAccounts: effectiveTrackedTaxReserve,
           isTransfersMode: true,
         }).catch(() => null);
       }

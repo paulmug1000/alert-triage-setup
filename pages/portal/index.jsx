@@ -454,20 +454,36 @@ export default function PortalPage({
   }, [activeView, selectedClient?.clientId]);
 
   // Month View live payload state (hydrated from SSR or PMA handoff / AppGlobals cache when available)
+  const navHandoffMatchesSsrClient = Boolean(
+    !activeViewAsClientUser &&
+      navHandoff?.client &&
+      ssrActiveClient &&
+      ((ssrActiveClient.clientId &&
+        navHandoff.client.clientId &&
+        String(navHandoff.client.clientId) === String(ssrActiveClient.clientId)) ||
+        (ssrActiveClient.clientName &&
+          navHandoff.client.clientName &&
+          String(navHandoff.client.clientName).trim().toLowerCase() ===
+            String(ssrActiveClient.clientName).trim().toLowerCase()))
+  );
   const initialHydratedPayload =
     initialPayload ||
-    (!activeViewAsClientUser && navHandoff?.payload) ||
+    (navHandoffMatchesSsrClient && navHandoff?.payload) ||
     (!activeViewAsClientUser && ssrActiveClient?.clientId && typeof getCachedClientData === "function"
       ? getCachedClientData(ssrActiveClient.clientId, "portal_payload", 120000)?.data || null
       : null);
   const initialHydratedPerformance =
     initialPerformanceData ||
-    (!activeViewAsClientUser && navHandoff?.performanceData) ||
+    (navHandoffMatchesSsrClient && navHandoff?.performanceData) ||
     (!activeViewAsClientUser && ssrActiveClient?.clientId && typeof getCachedClientData === "function"
       ? getCachedClientData(ssrActiveClient.clientId, "portal_perf", 120000)?.data || null
       : null);
 
-  const [payload, setPayload] = useState(() => initialHydratedPayload || null);
+  const [payload, setPayload] = useState(() =>
+    initialHydratedPayload && ssrActiveClient?.clientId
+      ? { ...initialHydratedPayload, _clientId: ssrActiveClient.clientId }
+      : initialHydratedPayload || null
+  );
   const [loadingPayload, setLoadingPayload] = useState(false);
   const [payloadError, setPayloadError] = useState(null);
 

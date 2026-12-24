@@ -39,6 +39,27 @@ function isOwnBasePinExpression(expr, meta, periodYm) {
         .map((k) => `cash.${String(k).toLowerCase()}`);
       return allowedKeys.includes(refKey);
     }
+function isOwnBasePinExpression(expr, meta, periodYm = "") {
+  const s = String(expr || "").trim();
+  if (!s.startsWith("=")) return false;
+  const matchesOwnBase_ = (rawTok) => {
+    const tok = String(rawTok || "").trim();
+    if (/^\(\s*@\{cash\.secondary\.confirmed_cash_incoming\}\s*\+\s*@\{cash\.secondary\.pipeline_cash_incoming\}\s*\)$/i.test(tok) && Number(meta?.secondaryIncludesPipelineRow) === 48) {
+      return true;
+    }
+    if (/^\(\s*\$?[A-Z]{1,3}\$?47\s*\+\s*\$?[A-Z]{1,3}\$?48\s*\)$/i.test(tok) && Number(meta?.secondaryIncludesPipelineRow) === 48) {
+      return true;
+    }
+    const semMatch = /^@\{([^:}]+)(?::(\d{4}-\d{2}))?\}$/i.exec(tok);
+    if (semMatch) {
+      const refKey = String(semMatch[1] || "").toLowerCase();
+      const refYm = String(semMatch[2] || "").trim();
+      if (refYm && periodYm && refYm !== periodYm) return false;
+      const allowedKeys = [meta.primaryBaseSemanticKey, meta.secondaryBaseSemanticKey]
+        .filter(Boolean)
+        .map((k) => `cash.${String(k).toLowerCase()}`);
+      return allowedKeys.includes(refKey);
+    }
     const cellMatch = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(tok);
     if (cellMatch) {
       const refRow = Number(cellMatch[2]);
@@ -47,11 +68,12 @@ function isOwnBasePinExpression(expr, meta, periodYm) {
     }
     return false;
   };
-  const m1 = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  const pinAtom = "(\\([^)]+\\)|@\\{cash\\.[^}]+\\}|\\$?[A-Z]{1,3}\\$?\\d+)";
+  const m1 = new RegExp(`^=\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*-\\s*${pinAtom}$`, "i").exec(s);
   if (m1) return matchesOwnBase_(m1[2]);
-  const m2 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)\s*([+-]\s*\d+(?:\.\d+)?)$/i.exec(s);
+  const m2 = new RegExp(`^=\\s*-\\s*${pinAtom}\\s*([+-]\\s*\\d+(?:\\.\\d+)?)$`, "i").exec(s);
   if (m2) return matchesOwnBase_(m2[1]);
-  const m3 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  const m3 = new RegExp(`^=\\s*-\\s*${pinAtom}$`, "i").exec(s);
   if (m3) return matchesOwnBase_(m3[1]);
   return false;
 }
@@ -70,7 +92,7 @@ async function main() {
   const { data: items, error } = await fetchAllPagedRows((from, to) =>
     supabase
       .from("pulse_cash_adjustment_items")
-      .select("id, client_id, client_name, target_row_key, period_ym, effect_mode, source_kind, amount, formula_expr, semantic_formula, is_active, metadata")
+      .select("id, client_id, client_name, target_row_key, period_ym, pipeline_scope, effect_mode, source_kind, amount, formula_expr, semantic_formula, is_active, metadata")
       .eq("effect_mode", "pin_total")
       .order("id", { ascending: true })
       .range(from, to)
@@ -96,7 +118,8 @@ async function main() {
   for (const it of items || []) {
     const meta = resolveComposableCategoryMeta(it.target_row_key);
     if (!meta) continue;
-    const baseAdj = adjByKey.get(`${it.client_id}::${meta.primaryAdjRow}::${String(it.period_ym || "").trim()}`);
+    const adjRowNum = it.pipeline_scope === "incl_only" && meta.secondaryAdjRow ? meta.secondaryAdjRow : meta.primaryAdjRow;
+    const baseAdj = adjByKey.get(`${it.client_id}::${adjRowNum}::${String(it.period_ym || "").trim()}`);
     const origFormula = String(
       it.metadata?.originalFormula || it.formula_expr || baseAdj?.formula || ""
     ).trim();

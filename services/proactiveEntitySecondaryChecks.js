@@ -77,8 +77,9 @@ export async function checkDeletedInvoicesFromEntities_(
       const isVarRet = isVariableRetainerJob_(job);
       const jobTypeLabel = isRet ? "Retainer" : "Project";
       for (const inv of job.allInvoices) {
-        if (!inv.invoiceRef || invIndex.has(inv.invoiceRef)) continue;
-        invIndex.set(inv.invoiceRef, {
+        if (!inv.invoiceRef) continue;
+        if (!invIndex.has(inv.invoiceRef)) invIndex.set(inv.invoiceRef, []);
+        invIndex.get(inv.invoiceRef).push({
           jobUuid: job.id || null,
           jobInvoiceId: inv.id || null,
           rowNum: inv.effectiveRowNum || job.baseRow || "",
@@ -101,8 +102,10 @@ export async function checkDeletedInvoicesFromEntities_(
     const toolLabel = formatAccountingToolName_(sharedData?.accountingTool);
 
     for (const candidateRef of candidateRefs) {
-      const found = invIndex.get(candidateRef);
-      if (!found) continue;
+      const foundList = invIndex.get(candidateRef);
+      if (!foundList || foundList.length === 0) continue;
+      const multiSplit = foundList.length > 1;
+      for (const found of foundList) {
 
       const sentDateObj = parseConfirmedDate_(found.sentDate);
       const sentDateValid = sentDateObj !== null;
@@ -121,7 +124,9 @@ export async function checkDeletedInvoicesFromEntities_(
 
       alerts.push({
         alertType: "deleted_invoice",
-        alertKey: `deleted_invoice|${clientName}|${candidateRef}`,
+        alertKey: multiSplit
+          ? `deleted_invoice|${clientName}|${candidateRef}|${found.jobInvoiceId || found.jobUuid || found.rowNum}`
+          : `deleted_invoice|${clientName}|${candidateRef}`,
         ...(found.jobUuid ? { jobUuid: found.jobUuid } : {}),
         ...(found.jobInvoiceId ? { jobInvoiceId: found.jobInvoiceId } : {}),
         heading: isCreditNote
@@ -162,6 +167,7 @@ export async function checkDeletedInvoicesFromEntities_(
           clientName,
         },
       });
+      }
     }
   } catch { /* parity safe */ }
   return alerts;

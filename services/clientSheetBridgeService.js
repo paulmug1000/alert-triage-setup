@@ -3108,7 +3108,11 @@ export function buildOutgNotesMirrorUpdates(outboundOutgoingsNoteChanges = [], c
     if (ch.row0 < 0 || ch.row0 > 110 || ch.col0 < 0 || ch.col0 > 47) continue;
     const rawNote = String(ch.to ?? "");
     const curVal = String(currentOutgNotesValues?.[ch.row0]?.[ch.col0] ?? "");
-    if (rawNote !== curVal) {
+    const isEscapedFormulaMatch =
+      rawNote !== "" &&
+      /^[\s'’]*[=+\-@]/.test(rawNote) &&
+      curVal === "'" + rawNote.replace(/^'+/, "");
+    if (rawNote !== curVal && !isEscapedFormulaMatch) {
       cellChanges.push({
         tabName: "OutgNotes",
         row0: ch.row0,
@@ -3383,12 +3387,13 @@ export async function saveBaselineRecord_(
     if (finalPendingOps === undefined) {
       finalPendingOps = existingPendingOps;
     } else if (existingPendingOps.length > 0) {
+      const getStructOpId_ = (op) => String(op?.opId || op?.id || "").trim();
       const seenOpIds = new Set(
-        finalPendingOps.map((op) => String(op?.id || "").trim()).filter(Boolean)
+        finalPendingOps.map((op) => getStructOpId_(op)).filter(Boolean)
       );
       const mergedPending = [...finalPendingOps];
       for (const op of existingPendingOps) {
-        const opId = String(op?.id || "").trim();
+        const opId = getStructOpId_(op);
         if (!opId) continue;
         if (seenOpIds.has(opId) || executedSet.has(opId)) continue;
         seenOpIds.add(opId);

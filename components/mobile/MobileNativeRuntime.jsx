@@ -131,6 +131,7 @@ export default function MobileNativeRuntime() {
             return;
           }
           if (refreshRes.status === 401) {
+            await cleanupMobileSessionOnLogout().catch(() => {});
             await clearKeychainDeviceToken();
             setBiometricLockEnabled(false);
             setIsLocked(false);

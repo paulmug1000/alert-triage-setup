@@ -10,6 +10,7 @@ import { hasNBToFindInBudget, parseMoney } from "../../../services/deepDiveHelpe
 import { computeBudgetModel } from "../../../services/calcEngine/outgoingsCalc.js";
 import { buildPublicBudgetLocksByFy } from "../../../utils/budgetCalcHelper.js";
 import { redactBelowOperatingProfitForRestrictedUser } from "../../../utils/corpTaxCalcHelper.js";
+import { isEmployeeCommissionOutgoingRow } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
@@ -714,14 +715,12 @@ export default async function handler(req, res) {
         if (responseData.breakdown && typeof responseData.breakdown === "object") {
           const nextExpenses = Array.isArray(responseData.breakdown.expenses)
             ? responseData.breakdown.expenses.filter(
-                (it) => !SENSITIVE_BUDGET_RE.test(String(it?.label || it?.name || it?.category || ""))
+                (it) =>
+                  !SENSITIVE_BUDGET_RE.test(String(it?.label || it?.name || it?.category || "")) &&
+                  !isEmployeeCommissionOutgoingRow(it) &&
+                  !/assumed\s+commissions\s*\(employees\)/i.test(String(it?.label || it?.name || ""))
               )
             : responseData.breakdown.expenses;
-          const nextCommSummary =
-            responseData.breakdown.budgetCommissionsSummary &&
-            typeof responseData.breakdown.budgetCommissionsSummary === "object"
-              ? { ...responseData.breakdown.budgetCommissionsSummary, empNetCost: 0 }
-              : responseData.breakdown.budgetCommissionsSummary;
           responseData.breakdown = {
             ...responseData.breakdown,
             salaries: [],
@@ -734,7 +733,7 @@ export default async function handler(req, res) {
             makingUpCos: null,
             profitShare: null,
             ...(nextExpenses !== undefined ? { expenses: nextExpenses } : {}),
-            ...(nextCommSummary !== undefined ? { budgetCommissionsSummary: nextCommSummary } : {}),
+            budgetCommissionsSummary: null,
             ...(Array.isArray(responseData.breakdown.belowOperatingProfitByFy)
               ? {
                   belowOperatingProfitByFy: responseData.breakdown.belowOperatingProfitByFy.map((b) =>
@@ -747,14 +746,8 @@ export default async function handler(req, res) {
         if (responseData.dividendRows) responseData.dividendRows = [];
         if (responseData.employmentAllowance !== undefined) responseData.employmentAllowance = null;
         if (responseData.statutoryRecovery !== undefined) responseData.statutoryRecovery = null;
-        if (
-          responseData.budgetCommissionsSummary &&
-          typeof responseData.budgetCommissionsSummary === "object"
-        ) {
-          responseData.budgetCommissionsSummary = {
-            ...responseData.budgetCommissionsSummary,
-            empNetCost: 0,
-          };
+        if (responseData.budgetCommissionsSummary !== undefined) {
+          responseData.budgetCommissionsSummary = null;
         }
         if (Array.isArray(responseData.belowOperatingProfitByYear)) {
           responseData.belowOperatingProfitByYear = responseData.belowOperatingProfitByYear.map((b) =>

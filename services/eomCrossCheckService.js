@@ -565,6 +565,23 @@ function buildAllMonthsInvoiceToJobLinks_(acctInvoices = [], jobInvoices = [], j
       pulseGroups.push(g);
     }
   }
+  // Merge partial-FK null siblings (`ref:<exact>`) into matching `aid:<id>` group sharing the exact same ref
+  const aidGroupByRef = new Map();
+  for (const g of pulseGroups) {
+    if (g.gKey.startsWith("aid:") && g.refKeys?.exact && !aidGroupByRef.has(g.refKeys.exact)) {
+      aidGroupByRef.set(g.refKeys.exact, g);
+    }
+  }
+  for (let i = pulseGroups.length - 1; i >= 0; i--) {
+    const g = pulseGroups[i];
+    if (g.gKey.startsWith("ref:") && g.refKeys?.exact && aidGroupByRef.has(g.refKeys.exact)) {
+      const target = aidGroupByRef.get(g.refKeys.exact);
+      target.netAmount = round2_(target.netAmount + g.netAmount);
+      target.rechargedAmount = round2_(target.rechargedAmount + g.rechargedAmount);
+      target.slices.push(...g.slices);
+      pulseGroups.splice(i, 1);
+    }
+  }
 
   const matchedAcctIdx = new Set();
   const matchedPulseIdx = new Set();

@@ -2430,6 +2430,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
   preservedNotesGrid = {},
   preservedExtraFields = null,
   addedMetaOverride = null,
+  carryOverInvs = [],
 }) {
   const vGrid = [headerRow];
   const fGrid = [headerRow];
@@ -2470,6 +2471,8 @@ export async function persistIsolatedJobPureEntityAdapter_({
   const periodByIdx = new Map(existingRetPeriods.map((p) => [Number(p.period_index), p]));
 
   const usedInvIds = new Set();
+  const usedCarryInvKeys = new Set();
+  const safeCarryInvs = Array.isArray(carryOverInvs) ? carryOverInvs : [];
   const mappedInvs = (pj.invoices || []).map((rec, idx) => {
     const normK = (v) => String(v || "").trim().toLowerCase();
     const rk = normK(rec.invoice_ref);
@@ -2486,12 +2489,36 @@ export async function persistIsolatedJobPureEntityAdapter_({
       );
     }
     if (match) usedInvIds.add(match.id);
+    const carryMatch =
+      !match && rk && !rPh
+        ? safeCarryInvs.find((ci) => {
+            const ck = ci?.id || ci;
+            return !usedCarryInvKeys.has(ck) && !ci?.is_placeholder && normK(ci?.invoice_ref) === rk;
+          }) || null
+        : null;
+    if (carryMatch) usedCarryInvKeys.add(carryMatch.id || carryMatch);
+    const metaSrc =
+      match && (!rPh && rk && normK(match.invoice_ref) === rk)
+        ? match
+        : carryMatch;
     const pRec = Number(rec.row_offset) >= 1 ? periodByIdx.get(Number(rec.row_offset) - 1) || null : null;
+    const preservedLineIds = metaSrc ? extractJobInvoiceLineIds(metaSrc) : [];
+    const nextFieldNotes =
+      metaSrc?.field_notes && typeof metaSrc.field_notes === "object"
+        ? {
+            ...(rec.field_notes && typeof rec.field_notes === "object" ? rec.field_notes : {}),
+            ...(metaSrc.field_notes._paymentTiming !== undefined
+              ? { _paymentTiming: safeJsonClone_(metaSrc.field_notes._paymentTiming) }
+              : {}),
+          }
+        : rec.field_notes;
     return {
       ...rec,
       id: match?.id || `tmp-inv-${idx}`,
       retainer_period_id: pRec?.id || match?.retainer_period_id || null,
-      accounting_invoice_id: match?.accounting_invoice_id ?? null,
+      accounting_invoice_id: !rPh ? (metaSrc?.accounting_invoice_id ?? match?.accounting_invoice_id ?? null) : null,
+      accounting_line_ids: preservedLineIds,
+      ...(nextFieldNotes && typeof nextFieldNotes === "object" ? { field_notes: nextFieldNotes } : {}),
       description: rec.description || match?.description || "",
       semantic_formulas: match?.semantic_formulas ? safeJsonClone_(match.semantic_formulas) : {},
     };

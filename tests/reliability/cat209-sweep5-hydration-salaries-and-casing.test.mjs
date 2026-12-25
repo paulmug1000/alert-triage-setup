@@ -277,3 +277,54 @@ test("Cat209.5: computeStandingFutureSheetOverrideMap reclassifies EoR standing 
   assert.equal(inferredE.has("alice::2026-12"), false);
   assert.equal(inferredE.has("rhys::2027-01"), true);
 });
+
+test("Cat209.6: v3.095 polish deduplicates Portal Salaries fetch, formats psInput/eaOpeningInput to 2dp, and polishes IntegrationsView copy", () => {
+  const salViewSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalSalariesView.jsx"), "utf8");
+  assert.ok(
+    salViewSrc.includes("!onRefreshMatrix &&\n      (salariesViewMode === \"monthly\" || salariesViewMode === \"breakdown\")"),
+    "PortalSalariesView must skip standalone fetchMonthlyMatrix when parent passes onRefreshMatrix"
+  );
+
+  const portalSrc = fs.readFileSync(path.join(ROOT, "pages/portal/index.jsx"), "utf8");
+  for (const refName of [
+    "inFlightKeyDataClientIdRef.current !== cid",
+    "inFlightCashClientIdRef.current !== cid",
+    "inFlightInvoicesClientIdRef.current !== cid",
+    "inFlightDirectCostsClientIdRef.current !== cid",
+    "inFlightBudgetClientIdRef.current !== cid",
+    "inFlightSalariesMatrixClientIdRef.current !== cid",
+    "inFlightNbDetailClientIdRef.current !== cid",
+    "inFlightLeadSourceClientIdRef.current !== cid",
+  ]) {
+    assert.ok(portalSrc.includes(refName), `Track B preloader must guard against in-flight ${refName}`);
+  }
+
+  const modalsSrc = fs.readFileSync(path.join(ROOT, "components/salaries/SalariesPayrollModals.jsx"), "utf8");
+  assert.ok(
+    modalsSrc.includes("(Math.round(relSeed * 100) / 100).toFixed(2)"),
+    "psInput releasedInMonth seed must be formatted to 2dp"
+  );
+  assert.ok(
+    modalsSrc.includes("(Math.round(sugSeed * 100) / 100).toFixed(2)"),
+    "psInput suggestedReleaseAmount seed must be formatted to 2dp"
+  );
+  assert.ok(
+    modalsSrc.includes("(Math.round(Number(eaConfig.openingBalance) * 100) / 100).toFixed(2)"),
+    "eaOpeningInput seed must be formatted to 2dp"
+  );
+
+  const intSrc = fs.readFileSync(path.join(ROOT, "components/IntegrationsView.jsx"), "utf8");
+  assert.equal(intSrc.includes('accountLabel: "Organization"'), false, "Use UK spelling Organisation");
+  assert.ok(intSrc.includes('accountLabel: "Organisation"'));
+  assert.equal(intSrc.includes("automated {category.toLowerCase()} connection"), false, "Use categoryProseLabel to keep CRM uppercase");
+  assert.ok(intSrc.includes('const categoryProseLabel = category === "CRM" ? "CRM" : category.toLowerCase();'));
+  assert.ok(intSrc.includes("automated {categoryProseLabel} connection"));
+  assert.ok(
+    intSrc.includes('style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>({formatAccountingToolDisplay('),
+    "Accounting tool eyebrow parenthetical must preserve brand casing"
+  );
+  assert.ok(
+    intSrc.includes('<span>CRM tool</span>\n                      <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>'),
+    "CRM tool eyebrow parenthetical must preserve brand casing"
+  );
+});

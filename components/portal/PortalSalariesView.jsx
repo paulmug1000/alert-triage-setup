@@ -398,6 +398,7 @@ export default function PortalSalariesView({
 
   useEffect(() => {
     if (
+      !onRefreshMatrix &&
       (salariesViewMode === "monthly" || salariesViewMode === "breakdown") &&
       !propMatrixData &&
       !propMatrixLoading &&
@@ -410,6 +411,7 @@ export default function PortalSalariesView({
       fetchMonthlyMatrix();
     }
   }, [
+    onRefreshMatrix,
     salariesViewMode,
     propMatrixData,
     propMatrixLoading,

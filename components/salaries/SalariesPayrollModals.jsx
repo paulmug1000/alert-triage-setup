@@ -463,11 +463,13 @@ export default function SalariesPayrollModals({
     setSummaryError("");
     const m = monthSummaryConfig?.month;
     if (m?.profitShare) {
+      const relSeed = Number(m.profitShare.releasedInMonth);
+      const sugSeed = Number(m.profitShare.suggestedReleaseAmount);
       setPsInput(
-        m.profitShare.releasedInMonth > 0
-          ? String(m.profitShare.releasedInMonth)
-          : m.profitShare.suggestedReleaseAmount > 0
-            ? String(m.profitShare.suggestedReleaseAmount)
+        Number.isFinite(relSeed) && relSeed > 0
+          ? (Math.round(relSeed * 100) / 100).toFixed(2)
+          : Number.isFinite(sugSeed) && sugSeed > 0
+            ? (Math.round(sugSeed * 100) / 100).toFixed(2)
             : ""
       );
     } else {
@@ -1376,7 +1378,11 @@ export default function SalariesPayrollModals({
                         <button
                           type="button"
                           onClick={() => {
-                            setEaOpeningInput(eaConfig?.openingBalance != null ? String(eaConfig.openingBalance) : "");
+                            setEaOpeningInput(
+                              eaConfig?.openingBalance != null && Number.isFinite(Number(eaConfig.openingBalance))
+                                ? (Math.round(Number(eaConfig.openingBalance) * 100) / 100).toFixed(2)
+                                : ""
+                            );
                             setEaOpeningEditorOpen(true);
                           }}
                           style={{ fontSize: "11px", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}

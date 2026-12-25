@@ -2085,12 +2085,16 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if (!s.keyData && !s.loadingKeyData) return fetchKeyData(client, false, true);
+            if (!s.keyData && !s.loadingKeyData && inFlightKeyDataClientIdRef.current !== cid) {
+              return fetchKeyData(client, false, true);
+            }
             return null;
           },
           () => {
             const s = dataStateRef.current;
-            if (clientHasCash && !s.cashflowData && !s.loadingCashflow) return fetchCashflow(client, false, true);
+            if (clientHasCash && !s.cashflowData && !s.loadingCashflow && inFlightCashClientIdRef.current !== cid) {
+              return fetchCashflow(client, false, true);
+            }
             return null;
           },
         ],
@@ -2098,14 +2102,14 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if ((!s.invoicesData || s.invoicesData._schemaV !== 6) && !s.loadingInvoices) {
+            if ((!s.invoicesData || s.invoicesData._schemaV !== 6) && !s.loadingInvoices && inFlightInvoicesClientIdRef.current !== cid) {
               return fetchInvoices(client, false, true);
             }
             return null;
           },
           () => {
             const s = dataStateRef.current;
-            if ((!s.directCostsData || s.directCostsData._schemaV !== 2) && !s.loadingDirectCosts) {
+            if ((!s.directCostsData || s.directCostsData._schemaV !== 2) && !s.loadingDirectCosts && inFlightDirectCostsClientIdRef.current !== cid) {
               return fetchDirectCosts(client, false, true);
             }
             return null;
@@ -2115,14 +2119,14 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if ((clientHasBudget || (isAdminOrManager && !activeViewAsClientUser)) && !s.budgetData && !s.loadingBudget) {
+            if ((clientHasBudget || (isAdminOrManager && !activeViewAsClientUser)) && !s.budgetData && !s.loadingBudget && inFlightBudgetClientIdRef.current !== cid) {
               return fetchBudget(client, false, true);
             }
             return null;
           },
           () => {
             const s = dataStateRef.current;
-            if (!isSeniorRestricted && !s.salariesMatrixData && !s.loadingSalariesMatrix) {
+            if (!isSeniorRestricted && !s.salariesMatrixData && !s.loadingSalariesMatrix && inFlightSalariesMatrixClientIdRef.current !== cid) {
               return fetchSalariesMatrix(client, false, true);
             }
             return null;
@@ -2145,12 +2149,14 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if (clientHasNbMenu && !s.nbDetailData && !s.loadingNbDetail) return fetchNbDetail(client, false, true);
+            if (clientHasNbMenu && !s.nbDetailData && !s.loadingNbDetail && inFlightNbDetailClientIdRef.current !== cid) {
+              return fetchNbDetail(client, false, true);
+            }
             return null;
           },
           () => {
             const s = dataStateRef.current;
-            if (clientHasLeadSource && !s.leadSourceData && !s.loadingLeadSource) {
+            if (clientHasLeadSource && !s.leadSourceData && !s.loadingLeadSource && inFlightLeadSourceClientIdRef.current !== cid) {
               return fetchLeadSourceAnalysis(client, false, true);
             }
             return null;

@@ -68,7 +68,7 @@ const CRM_TOOLS_CONFIG = {
     bgColor: "rgba(37, 99, 235, 0.12)",
     icon: "CL",
     description: "Connects Close CRM via OAuth 2.0 or API key. Pulls active opportunities, deal stages, and values into Pulse.",
-    accountLabel: "Organization",
+    accountLabel: "Organisation",
     getAccountValue: (m) => m?.organizationName || m?.tenantName,
     idLabel: "Org ID",
     getIdValue: (m) => m?.organizationId
@@ -1277,7 +1277,7 @@ export default function IntegrationsView({
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>📊</span>
                       <span>Accounting tool</span>
-                      <span style={{ color: "#94a3b8" }}>({formatAccountingToolDisplay(client.accountingTool, "None")})</span>
+                      <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>({formatAccountingToolDisplay(client.accountingTool, "None")})</span>
                     </div>
 
                     {accToolType === "xero" ? (
@@ -1326,7 +1326,7 @@ export default function IntegrationsView({
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>👥</span>
                       <span>CRM tool</span>
-                      <span style={{ color: "#94a3b8" }}>
+                      <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>
                         ({String(client.crmTool || "").toLowerCase().includes("sheet")
                           ? "Google Sheet"
                           : String(client.crmTool || "").toLowerCase().includes("excel")
@@ -2495,6 +2495,7 @@ function EmptyToolCard({
   sourceTestResult
 }) {
   const displayVal = configuredName || "None";
+  const categoryProseLabel = category === "CRM" ? "CRM" : category.toLowerCase();
   const norm = String(configuredName || "").trim().toLowerCase();
   const isGoogle = norm.includes("sheet") || norm.includes("google");
   const isExcel = norm.includes("excel");
@@ -2624,12 +2625,12 @@ function EmptyToolCard({
           {/* Status descriptive summary */}
           <p style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.45", margin: "0 0 14px 0" }}>
             {status === "healthy"
-              ? `Automated ${category.toLowerCase()} sequences are running successfully on cadence and ingesting data.`
+              ? `Automated ${categoryProseLabel} sequences are running successfully on cadence and ingesting data.`
               : status === "running"
-                ? `An automated ${category.toLowerCase()} sequence is currently executing${isAdmin ? " on the client Master Sheet" : ""}.`
+                ? `An automated ${categoryProseLabel} sequence is currently executing${isAdmin ? " on the client Master Sheet" : ""}.`
                 : status === "error"
                   ? `Automated sequence requires attention: ${isAdmin ? (health?.summary || health?.signalFeedback || "Latest run failed") : sanitizeSpreadsheetTerms(health?.summary || health?.signalFeedback || "Latest run failed")}`
-                  : `This client uses ${toolTitle} as their ${category.toLowerCase()} data source without an active automation schedule.`}
+                  : `This client uses ${toolTitle} as their ${categoryProseLabel} data source without an active automation schedule.`}
           </p>
 
           {/* Compact sequence metrics grid */}
@@ -2808,7 +2809,7 @@ function EmptyToolCard({
         </div>
 
         <p style={{ fontSize: "12px", color: "#64748b", lineHeight: "1.45", margin: "0 0 14px 0" }}>
-          This client does not currently have an automated {category.toLowerCase()} connection {isAdmin ? "configured in their spreadsheet settings." : "configured in Pulse."}
+          This client does not currently have an automated {categoryProseLabel} connection {isAdmin ? "configured in their spreadsheet settings." : "configured in Pulse."}
         </p>
       </div>
 

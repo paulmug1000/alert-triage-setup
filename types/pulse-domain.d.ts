@@ -1,0 +1,167 @@
+// Shared domain type blueprints for Pulse cross-service objects.
+// Referenced via JSDoc `@param {import("../types/pulse-domain.js").Foo}` in `// @ts-check` modules.
+// Zero runtime footprint — completely erased outside TypeScript / IDE checking.
+
+export * from "./database.gen.js";
+
+import type {
+  PulseJobCommissionsRow,
+  PulseJobInvoicesRow,
+  TenantKeyInfoRow,
+} from "./database.gen.js";
+
+export interface SupabaseSheetContext {
+  clientId?: string | null;
+  clientName?: string;
+  normalizedKey?: string;
+  masterSheetId?: string | null;
+  clientSheetId?: string | null;
+  reconSheetId?: string | null;
+  spreadsheetId?: string | null;
+  masterMode?: string;
+  clientMode?: string;
+  inputsMode?: string;
+  sheetBridgeMode?: string;
+  phase8Mode?: string;
+  phase9CalcMode?: string;
+  gridStorageRetired?: boolean;
+  clientRow?: Record<string, any> | null;
+  metadata?: Record<string, any> | null;
+  [key: string]: any;
+}
+
+export interface FyMonthEntry {
+  index?: number;
+  ym: string;
+  label?: string;
+  shortLabel?: string;
+  fyIndex?: number;
+  monthInFy?: number;
+  year?: number;
+  month1?: number;
+}
+
+export interface FyCalendar {
+  fyStartYear: number;
+  fyStartMonth1: number;
+  fyStartIso?: string;
+  fyCount?: number;
+  months: FyMonthEntry[];
+  [key: string]: any;
+}
+
+export interface TenantKeyInfoHydrated extends Partial<TenantKeyInfoRow> {
+  fyCalendar?: FyCalendar | null;
+  bridgeFyCalendar?: FyCalendar | null;
+  script_properties?: Record<string, any> | null;
+  [key: string]: any;
+}
+
+export interface CompactInvoiceLineItem {
+  id?: string;
+  lineId?: string;
+  LineItemID?: string;
+  lineItemId?: string;
+  Id?: string;
+  d?: string;
+  description?: string;
+  a?: number | string;
+  amountGbp?: number | string;
+  amount?: number | string;
+  LineAmount?: number | string;
+  q?: number;
+  u?: number;
+  ac?: string;
+  accountCode?: string;
+  tx?: string;
+}
+
+export interface JobPlacementJobRef {
+  id?: string;
+  jobUuid?: string;
+  parentRowNum?: number;
+  sheet_row_num?: number | null;
+  tabName?: string;
+  tab_type?: string;
+  client?: string;
+  customer_name?: string | null;
+  jobName?: string;
+  job_name?: string | null;
+  projectCode?: string;
+  project_code?: string | null;
+}
+
+export interface InvoiceSlotPlacement {
+  job?: JobPlacementJobRef;
+  slotRow?: Partial<Omit<PulseJobInvoicesRow, "amount">> & { amount?: number | string | null };
+  slot?: {
+    id?: string;
+    amount?: number | string | null;
+    accounting_line_ids?: string[] | null;
+    lineIds?: string[] | null;
+  };
+  rowOffset?: number;
+  slotNum?: number;
+  amount?: number | string | null;
+  allocatedNetAmount?: number | string | null;
+  accounting_line_ids?: string[] | null;
+  lineIds?: string[] | null;
+}
+
+export interface StrictInvoicePlacement {
+  job: JobPlacementJobRef;
+  slotRow: Partial<Omit<PulseJobInvoicesRow, "amount">> & { amount?: number | string | null };
+  rowOffset?: number;
+  slotNum?: number;
+}
+
+export interface CommissionAgreementInput extends Partial<PulseJobCommissionsRow> {
+  [key: string]: any;
+}
+
+export interface PaymentDayProfile {
+  netPayDay?: number;
+  payeNicDay?: number;
+  pensionDay?: number;
+  vatDdDay?: number;
+  corpTaxDay?: number;
+  dividendsDay?: number;
+}
+
+export interface TaxPaymentScheduleLeg {
+  payment_ym?: string;
+  amount?: number | string;
+  paid_at?: string | null;
+  reconciled_ym?: string | null;
+  note?: string;
+}
+
+export interface ExistingTaxBillView {
+  id?: string;
+  status?: string;
+  actualAmount?: number;
+  defaultDueYm?: string;
+  paidAt?: string | null;
+  cashflowMode?: string;
+  paymentSchedule?: TaxPaymentScheduleLeg[];
+  rebalanceSchedule?: any[];
+  [key: string]: any;
+}
+
+export interface TaxScheduleBillItem {
+  periodKey?: string;
+  periodLabel?: string;
+  periodStartYm?: string;
+  periodEndYm?: string;
+  defaultDueYm?: string;
+  defaultDueLabel?: string;
+  modelledAmount?: number | null;
+  monthlyAccrualsByYm?: Record<string, number> | null;
+  isPlaceholder?: boolean;
+  existingBill?: ExistingTaxBillView | null;
+}
+
+export interface TaxSchedulePayload {
+  vatBills?: TaxScheduleBillItem[];
+  corpTaxBills?: TaxScheduleBillItem[];
+}

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * CASHFLOW INVARIANTS & COMPILER VERIFIER (`services/cashflowInvariantsService.js`)
@@ -48,6 +49,7 @@ if (typeof window !== "undefined") {
   );
 }
 
+/** @type {Set<number>} */
 const COMPOSABLE_ROW_NUMS_SET = new Set(
   CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [c.primaryAdjRow, c.secondaryAdjRow])
 );
@@ -131,9 +133,22 @@ async function fetchPagedByClient_(supabase, table, selectCols, clientId) {
  * Verifies Cash compiler equivalence, zero-sum timing shifts, and multi-year
  * accounting/roll-forward identities for a single client (strictly read-only).
  */
+/**
+ * Verifies Cash compiler equivalence, zero-sum timing shifts, and multi-year
+ * accounting/roll-forward identities for a single client (strictly read-only).
+ * @param {object} [params]
+ * @param {any} [params.supabase]
+ * @param {string} [params.clientId]
+ * @param {string} [params.clientName]
+ * @param {any} [params.inputs]
+ * @param {any} [params.calcResult]
+ * @param {any} [params.cashflowLineRows]
+ * @param {number} [params.tolerance]
+ * @param {number} [params.maxViolations]
+ */
 export async function verifyClientCashflowInvariants({
-  supabase,
-  clientId,
+  supabase = null,
+  clientId = "",
   clientName = "",
   inputs = null,
   calcResult = null,

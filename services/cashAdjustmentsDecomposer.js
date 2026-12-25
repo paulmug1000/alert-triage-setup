@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * COMPOSABLE CASH ADJUSTMENTS DECOMPOSER (`services/cashAdjustmentsDecomposer.js`)
@@ -322,9 +323,20 @@ function formatLabelForTermSegment_(seg, fallbackLabel) {
  * into one individual `delta` item per effective term.
  * Returns `null` if the item is not eligible or already decomposed.
  */
+/**
+ * Decomposes a single multi-term arithmetic `legacy_backfill` item (`=a+b-c`)
+ * into one individual `delta` item per effective term.
+ * Returns `null` if the item is not eligible or already decomposed.
+ * @param {object} [params]
+ * @param {any} [params.item]
+ * @param {string} [params.rawFormula]
+ * @param {string} [params.noteText]
+ * @param {any} [params.termDictionary]
+ * @param {any} [params.categoryMeta]
+ */
 export function decomposeMultiTermArithmeticItem({
-  item,
-  rawFormula,
+  item = null,
+  rawFormula = "",
   noteText = "",
   termDictionary = null,
   categoryMeta = null,
@@ -543,9 +555,15 @@ function parsePinBaseExpression_(expr, meta = null, periodYm = "", opts = {}) {
  *   - `{ action: 'update_in_place', patch }` for pure commission items
  *   - `{ action: 'replace', items }` for compound `delta + commission` or `pin_total + commission`
  *   - `null` when no action is needed (already clean / idempotent)
+ * @param {object} [params]
+ * @param {any} [params.item]
+ * @param {string} [params.rawFormula]
+ * @param {string} [params.rawSemFormula]
+ * @param {string} [params.noteText]
+ * @param {any} [params.categoryMeta]
  */
 export function decomposeAutoCommissionItem({
-  item,
+  item = null,
   rawFormula = "",
   rawSemFormula = "",
   noteText = undefined,

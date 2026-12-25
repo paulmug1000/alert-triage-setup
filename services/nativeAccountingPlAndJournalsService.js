@@ -1,3 +1,4 @@
+// @ts-check
 // Split module from services/nativeAccountingPullService.js — verbatim extraction (no logic changes).
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
@@ -1781,7 +1782,9 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       }
 
       const key = `${String(A ?? "").toLowerCase()}\0${String(B ?? "").toLowerCase()}`;
+      /** @type {number | string} */
       let EQ = "";
+      /** @type {number | string} */
       let ER = "";
       let ES = 0;
       let ET = 0;
@@ -1813,7 +1816,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
             } else {
               EQ = edateSerial(entry.pStart, Math.max(0, prevM - 1));
             }
-            if (EQ !== "") {
+            if (typeof EQ === "number") {
               ES = entry.pRev > 0 && spanAp > 1e-9 ? Math.max(1, roundHalfAwayFromZero(spanAp / entry.pRev, 0)) : 1;
               ER = eomonthSerial(edateSerial(EQ, ES - 1), 0);
               ET = netAp / Math.max(1, ES);
@@ -1862,7 +1865,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
             if (projEndAdj === "5-day adjust") calcEnd = dayVal <= 5 ? prevMEnd : mEnd;
             else if (projEndAdj === "10-day adjust") calcEnd = dayVal <= 10 ? prevMEnd : mEnd;
             else if (projEndAdj === "15-day adjust") calcEnd = dayVal <= 15 ? prevMEnd : mEnd;
-            ER = calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
+            ER = typeof EQ === "number" && calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
           } else if (typeof AM === "number") {
             // If EQ is "", ER would evaluate calcEnd < "" (true in Sheets), producing EOMONTH(EQ,0) -> #VALUE!; safe blank fallback
             ER = "";
@@ -1892,7 +1895,7 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
           }
           if (typeof AM === "number" && EQ !== "" && ES > 0) {
             const calcEnd = eomonthSerial(edateSerial(eomonthSerial(EQ, -1) + 1, ES - 1), 0);
-            ER = calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
+            ER = typeof EQ === "number" && calcEnd < EQ ? eomonthSerial(EQ, 0) : calcEnd;
           }
           if (isRetainer) {
             lastRetainerByKey.set(key, {
@@ -2349,7 +2352,7 @@ function buildRevCompGridVerbatim_({
   });
 
   const sortedOutput = [comparisonOutput[0]].concat(
-    comparisonOutput.slice(1).sort((a, b) => Math.abs(b[3]) - Math.abs(a[3]))
+    comparisonOutput.slice(1).sort((a, b) => Math.abs(Number(b[3]) || 0) - Math.abs(Number(a[3]) || 0))
   );
 
   if (sortedOutput.length > 1) {
@@ -2414,7 +2417,7 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
   }
 
   if (!targetDate && !Array.isArray(revCompGridOverride)) {
-    const propMonth = cfgRow?.script_properties?.rev_comp_target_month;
+    const propMonth = /** @type {any} */ (cfgRow)?.script_properties?.rev_comp_target_month;
     if (propMonth) {
       targetDate = parseRevCompDateCell_(propMonth) || null;
     }

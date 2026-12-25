@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * PULSE: PERMANENTLY IGNORED ACCOUNTING ITEMS SERVICE
@@ -348,7 +349,7 @@ export async function loadIgnoredAccountingItemsBatchForClients(
  * Persists permanently ignored accounting items and syncs alert_memory / caches.
  */
 export async function ignoreAccountingItemsForClient({
-  clientId,
+  clientId = "",
   clientName = "",
   clientSheetId = "",
   masterSheetId = "",
@@ -625,7 +626,7 @@ export async function ignoreAccountingItemsForClient({
  * and reopens any matching ignored missing-item alerts in alert_memory.
  */
 export async function unignoreAccountingItemsForClient({
-  clientId,
+  clientId = "",
   clientName = "",
   clientSheetId = "",
   masterSheetId = "",

@@ -228,7 +228,23 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
 
   /** @type {Map<string, Set<string>>} */
   const tables = new Map();
+  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
+  const columnTypes = new Map();
   const views = new Set();
+
+  const extractColDefMeta = (clauseText) => {
+    const trimmed = String(clauseText || "").trim();
+    const m = trimmed.match(/^("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+(.+)$/s);
+    if (!m) return null;
+    const colName = normalizeIdentifier(m[1]);
+    const rest = m[2].trim();
+    const typeMatch = rest.match(
+      /^([a-zA-Z][a-zA-Z0-9_]*(?:\s+precision|\s+with(?:out)?\s+time\s+zone|\s+varying)?(?:\s*\([^)]*\))?(?:\s*\[\s*\])*)/i
+    );
+    const sqlType = typeMatch ? typeMatch[1].replace(/\s+/g, " ").trim() : "TEXT";
+    const nullable = !/\b(?:NOT\s+NULL|PRIMARY\s+KEY)\b/i.test(rest);
+    return { colName, sqlType, nullable };
+  };
 
   for (const fileName of files) {
     const rawSql = fs.readFileSync(path.join(resolvedDir, fileName), "utf8");
@@ -243,13 +259,16 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
       const block = readBalancedParens(sql, openParenIdx);
       if (!block || !tableName) continue;
       if (!tables.has(tableName)) tables.set(tableName, new Set());
+      if (!columnTypes.has(tableName)) columnTypes.set(tableName, new Map());
       const cols = tables.get(tableName);
+      const typesMap = columnTypes.get(tableName);
       for (const item of splitTopLevelCommas(block.inner)) {
         const trimmed = item.trim();
         if (!trimmed || TABLE_CONSTRAINT_PREFIX_RE.test(trimmed)) continue;
-        const colMatch = trimmed.match(/^("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+/);
-        if (colMatch) {
-          cols.add(normalizeIdentifier(colMatch[1]));
+        const meta = extractColDefMeta(trimmed);
+        if (meta) {
+          cols.add(meta.colName);
+          typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable });
         }
       }
     }
@@ -265,7 +284,10 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
     const dropRe = /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_."]+)/gi;
     while ((m = dropRe.exec(sql)) !== null) {
       const tableName = normalizeTableName(m[1]);
-      if (tableName) tables.delete(tableName);
+      if (tableName) {
+        tables.delete(tableName);
+        columnTypes.delete(tableName);
+      }
     }
 
     // 4. ALTER TABLE [IF EXISTS] [ONLY] [schema.]name ...;
@@ -275,21 +297,29 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
       const stmt = readUntilSemicolon(sql, m.index + m[0].length);
       if (!tableName) continue;
       if (!tables.has(tableName)) tables.set(tableName, new Set());
+      if (!columnTypes.has(tableName)) columnTypes.set(tableName, new Map());
       const cols = tables.get(tableName);
+      const typesMap = columnTypes.get(tableName);
 
       for (const clauseRaw of splitTopLevelCommas(stmt.text)) {
         const clause = clauseRaw.trim();
         if (!clause) continue;
 
-        const addColM = clause.match(/^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|PRIMARY\b|UNIQUE\b|FOREIGN\b|CHECK\b|EXCLUDE\b)("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+/i);
+        const addColM = clause.match(/^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|PRIMARY\b|UNIQUE\b|FOREIGN\b|CHECK\b|EXCLUDE\b)(.+)$/is);
         if (addColM) {
-          cols.add(normalizeIdentifier(addColM[1]));
+          const meta = extractColDefMeta(addColM[1]);
+          if (meta) {
+            cols.add(meta.colName);
+            typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable });
+          }
           continue;
         }
 
         const dropColM = clause.match(/^DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?!CONSTRAINT\b)("?[a-zA-Z_][a-zA-Z0-9_]*"?)(?:\s|$)/i);
         if (dropColM) {
-          cols.delete(normalizeIdentifier(dropColM[1]));
+          const colName = normalizeIdentifier(dropColM[1]);
+          cols.delete(colName);
+          typesMap.delete(colName);
           continue;
         }
 
@@ -299,6 +329,36 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
           const newName = normalizeIdentifier(renameColM[2]);
           cols.delete(oldName);
           cols.add(newName);
+          const prevMeta = typesMap.get(oldName);
+          typesMap.delete(oldName);
+          if (prevMeta) typesMap.set(newName, prevMeta);
+          continue;
+        }
+
+        const alterTypeM = clause.match(
+          /^ALTER\s+(?:COLUMN\s+)?("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+(?:SET\s+DATA\s+)?TYPE\s+([a-zA-Z][a-zA-Z0-9_]*(?:\s+precision|\s+with(?:out)?\s+time\s+zone|\s+varying)?(?:\s*\([^)]*\))?(?:\s*\[\s*\])*)/i
+        );
+        if (alterTypeM) {
+          const colName = normalizeIdentifier(alterTypeM[1]);
+          const nextType = alterTypeM[2].replace(/\s+/g, " ").trim();
+          const prev = typesMap.get(colName) || { sqlType: nextType, nullable: true };
+          typesMap.set(colName, { sqlType: nextType, nullable: prev.nullable });
+          continue;
+        }
+
+        const setNotNullM = clause.match(/^ALTER\s+(?:COLUMN\s+)?("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+SET\s+NOT\s+NULL\b/i);
+        if (setNotNullM) {
+          const colName = normalizeIdentifier(setNotNullM[1]);
+          const prev = typesMap.get(colName);
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: false });
+          continue;
+        }
+
+        const dropNotNullM = clause.match(/^ALTER\s+(?:COLUMN\s+)?("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+DROP\s+NOT\s+NULL\b/i);
+        if (dropNotNullM) {
+          const colName = normalizeIdentifier(dropNotNullM[1]);
+          const prev = typesMap.get(colName);
+          if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: true });
         }
       }
     }
@@ -308,6 +368,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
     migrationsDir: resolvedDir,
     migrationCount: files.length,
     tables,
+    columnTypes,
     views,
   };
 }

@@ -25,6 +25,8 @@ import {
   WIDE_JSONB_TABLES,
 } from "./lib/supabaseSchemaParser.mjs";
 import { scanAstCallAndReturnShapes } from "./lib/astCallSignatureGuards.mjs";
+import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
+import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
 
 const FILTER_ORDER_METHODS = new Set([
   "eq",
@@ -1562,6 +1564,22 @@ export function runStaticStageGuards() {
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
   const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache });
   violations.push(...astRes.violations);
+
+  // Verify auto-generated Supabase DB row types match migrations verbatim
+  const dbTypesPath = path.join(appRoot, "types", "database.gen.d.ts");
+  const expectedDbTypes = buildDatabaseDtsContent(schema);
+  const actualDbTypes = fs.existsSync(dbTypesPath) ? fs.readFileSync(dbTypesPath, "utf8") : "";
+  if (actualDbTypes.replace(/\r\n/g, "\n") !== expectedDbTypes.replace(/\r\n/g, "\n")) {
+    violations.push({
+      rule: "STALE_GENERATED_DB_TYPES",
+      file: "types/database.gen.d.ts",
+      line: 1,
+      message: "types/database.gen.d.ts is missing or out of sync with supabase/migrations/*.sql. Run `npm run gen:types`.",
+    });
+  }
+
+  const checkJsRes = runCheckJsTypeGuards(appRoot);
+  violations.push(...checkJsRes.violations);
 
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;

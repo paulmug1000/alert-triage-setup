@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "maxNodeModuleJsDepth": 0,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "types": [],
+    "baseUrl": "..",
+    "paths": {
+      "googleapis": ["types/ambient-node-and-shims.d.ts"],
+      "@supabase/supabase-js": ["types/ambient-node-and-shims.d.ts"]
+    },
+    "incremental": true,
+    "tsBuildInfoFile": "../.next/cache/checkjs.tsbuildinfo"
+  },
+  "include": [
+    "./ambient-node-and-shims.d.ts",
+    "./database.gen.d.ts",
+    "./pulse-domain.d.ts"
+  ]
+}

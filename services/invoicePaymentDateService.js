@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * INVOICE PAYMENT DATE SERVICE (`services/invoicePaymentDateService.js`)
@@ -744,6 +745,7 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
       }
     );
 
+    /** @type {Record<string, any>} */
     const payload = { ...timingPatch };
     if (daysChanged) {
       payload.days_to_pay = resolved.effectiveDaysToPay;

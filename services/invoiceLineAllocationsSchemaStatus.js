@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * INVOICE LINE ALLOCATIONS SCHEMA STATUS & PRE-MIGRATION FALLBACK HELPERS
@@ -297,6 +298,11 @@ function parseMoneyVal_(raw) {
  * partially-placed accounting invoice so it can still appear in Unassigned and
  * be placed on a second job instead of returning HTTP 409.
  */
+/**
+ * @param {number | string | null | undefined} acctAmount
+ * @param {import("../types/pulse-domain.js").InvoiceSlotPlacement[]} [placements]
+ * @param {import("../types/pulse-domain.js").CompactInvoiceLineItem[]} [lineItems]
+ */
 export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], lineItems = []) {
   const total = Math.round(parseMoneyVal_(acctAmount) * 100) / 100;
   const placedSum = Math.round(
@@ -322,6 +328,12 @@ export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], 
   return { hasRemainder, placedSum, remainingAmount, unallocatedLineIds };
 }
 
+/**
+ * @param {object} params
+ * @param {any} params.authItem
+ * @param {any} params.reqItem
+ * @param {import("../types/pulse-domain.js").InvoiceSlotPlacement[]} params.otherPlacements
+ */
 export function resolvePartialInvoiceAssignmentWrite({ authItem, reqItem, otherPlacements }) {
   const lineList = Array.isArray(authItem?.rawLineItems) && authItem.rawLineItems.length > 0
     ? authItem.rawLineItems
@@ -384,6 +396,10 @@ export function lookupPlacementsByInvoiceAliases(slotMap, key, authItem) {
   return out;
 }
 
+/**
+ * @param {import("../types/pulse-domain.js").InvoiceSlotPlacement[]} [otherPlacements]
+ * @param {(v: any) => number} [parseAmt]
+ */
 export function groupOtherPlacementsByJob(otherPlacements = [], parseAmt = parseMoneyVal_) {
   const byJobKey = new Map();
   for (const p of Array.isArray(otherPlacements) ? otherPlacements : []) {

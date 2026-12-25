@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * PULSE PHASE 9.0: CANONICAL TYPED TENANT KEYINFO SERVICE
@@ -2358,7 +2359,7 @@ async function resolveMasterSyncConfigRow_(sb, clientId) {
  */
 export async function persistMasterAccountingOrgIdDirect(
   ctx,
-  { xeroTenantId, qbRealmId } = {},
+  { xeroTenantId = undefined, qbRealmId = undefined } = {},
   { supabase = null } = {}
 ) {
   if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };
@@ -2455,7 +2456,7 @@ export async function readSpreadsheetCrmConfigDirect(ctx, { supabase = null } = 
  */
 export async function saveSpreadsheetCrmIntegrationDirect(
   ctx,
-  { crmTool, googleSheet = null, excel = null, setDefaultAd2 = false } = {},
+  { crmTool = "", googleSheet = null, excel = null, setDefaultAd2 = false } = {},
   { supabase = null } = {}
 ) {
   if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };

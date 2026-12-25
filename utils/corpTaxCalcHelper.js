@@ -907,7 +907,7 @@ function matchCorpTaxBillForFy_(bills = [], fyStartYm = "", fyEndYm = "") {
  * `fyId` (`year0`, `fy1`, `fy2`, ...) and `fyStartYm` from a loaded continuous metric series.
  */
 export function buildUnifiedCorpTaxByFyFromSeries({
-  series,
+  series = null,
   tenantKeyInfo = null,
   corpTaxBills = [],
 } = {}) {

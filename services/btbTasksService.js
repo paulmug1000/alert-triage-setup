@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * BEYOND THE BLUEPRINT (BTB) ADMIN TASKS SERVICE (`services/btbTasksService.js`)
@@ -523,6 +524,7 @@ export function parseBdFeesSheetGrid(formattedValues = [], formulaValues = []) {
         columnHeaderRow1: null,
         rows: [],
         totalRow1: null,
+        totals: null,
       };
       blocks.push(currentBlock);
       continue;
@@ -579,6 +581,7 @@ export function parseBdFeesSheetGrid(formattedValues = [], formulaValues = []) {
           columnHeaderRow1: null,
           rows: [rowObj],
           totalRow1: null,
+          totals: null,
         };
         blocks.push(currentBlock);
       }
@@ -794,10 +797,12 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
   const currentD174 = parseReportNumber(numberFmt[9]?.[3]);
   const currentD173Note = sheetData.notesByTabCell?.Number?.D173 || "";
 
-  const bsOk = xeroBs && !xeroBs.error;
+  const bsError = xeroBs && "error" in xeroBs ? xeroBs.error : null;
+  const bsData = xeroBs && !bsError ? /** @type {any} */ (xeroBs) : null;
+  const bsOk = Boolean(bsData);
   const step2 = {
     completedAt: savedState.step2?.completedAt || null,
-    xeroError: xeroBs?.error || null,
+    xeroError: bsError || null,
     currentSheet: {
       cashInBank: currentD167,
       cashInBankFormula: String(numberForm[2]?.[3] ?? ""),
@@ -810,17 +815,17 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
       overheadsForFy: currentD174,
     },
     proposed: {
-      cashParts: bsOk ? xeroBs.bankAccounts : [],
-      cashTotal: bsOk ? xeroBs.bankTotal : currentD167,
-      xeroIntercompanyLoan: bsOk ? xeroBs.intercompanyLoan : null,
-      xeroDirectorsLoanAccount: bsOk ? xeroBs.directorsLoanAccount : null,
-      directorsLoan: bsOk ? xeroBs.intercompanyLoan : currentE168,
-      accountsReceivable: bsOk ? xeroBs.arTotal : currentD169,
-      accountsPayable: bsOk ? round2(-Math.abs(xeroBs.apTotal)) : currentD172,
+      cashParts: bsOk ? bsData.bankAccounts : [],
+      cashTotal: bsOk ? bsData.bankTotal : currentD167,
+      xeroIntercompanyLoan: bsOk ? bsData.intercompanyLoan : null,
+      xeroDirectorsLoanAccount: bsOk ? bsData.directorsLoanAccount : null,
+      directorsLoan: bsOk ? bsData.intercompanyLoan : currentE168,
+      accountsReceivable: bsOk ? bsData.arTotal : currentD169,
+      accountsPayable: bsOk ? round2(-Math.abs(bsData.apTotal)) : currentD172,
       taxAccrualItems: pulseTax.items || [],
       taxAccrualNote: currentD173Note || "Est corp tax plus accrued VAT",
-      xeroVatLiability: bsOk ? xeroBs.vatLiability : null,
-      xeroCorpTaxLiability: bsOk ? xeroBs.corpTaxLiability : null,
+      xeroVatLiability: bsOk ? bsData.vatLiability : null,
+      xeroCorpTaxLiability: bsOk ? bsData.corpTaxLiability : null,
       pulseTaxReference: pulseTax.reference || {},
     },
   };
@@ -1066,7 +1071,6 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
     completedAt: savedState.step5?.completedAt || null,
     deadlineText: defaultDeadline,
     emailText: buildWinFeesEmailText({
-      monthYm: targetMonthYm,
       rows: step3RowsForTotals,
       deadlineText: defaultDeadline,
     }),

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * COMMISSIONS SCHEDULE & CALCULATION ENGINE (`services/commissionsScheduleEngine.js`)
@@ -300,8 +301,20 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
  * rules verbatim: ongoing/capped retainer periods, `one_off` retainer periods,
  * `[Split]` tags, `EvenByMonth`, `EvenByDay`, and `EvenByDayFlatMonths`).
  */
+/**
+ * @param {object} [params]
+ * @param {import("../types/pulse-domain.js").CommissionAgreementInput | null} [params.agreement]
+ * @param {any[]} [params.instalments]
+ * @param {any} [params.job]
+ * @param {any} [params.retainerSeries]
+ * @param {any[]} [params.retainerPeriods]
+ * @param {any[]} [params.seriesJobs]
+ * @param {import("../types/pulse-domain.js").TenantKeyInfoHydrated | null} [params.tenantKeyInfo]
+ * @param {string} [params.todayYmd]
+ * @param {number} [params.scaleFactor]
+ */
 export function computeAgreementJobDurationPnlSpread({
-  agreement,
+  agreement = null,
   instalments = [],
   job = null,
   retainerSeries = null,
@@ -1218,8 +1231,24 @@ function buildStandaloneTriggerSlices({
  * Preserves locked (`invoiced`/`paid`) instalments verbatim and reconciles
  * unpaid slices, manual overrides, retainer duration caps, and pipeline weights.
  */
+/**
+ * @param {object} [params]
+ * @param {import("../types/pulse-domain.js").CommissionAgreementInput | null} [params.agreement]
+ * @param {any} [params.job]
+ * @param {any} [params.retainerSeries]
+ * @param {any[]} [params.retainerPeriods]
+ * @param {any[]} [params.seriesJobs]
+ * @param {any[]} [params.invoices]
+ * @param {Map<string, any[]> | null} [params.invoicesByJobId]
+ * @param {Map<string, any>} [params.accountingInvoicesById]
+ * @param {any[]} [params.existingInstalments]
+ * @param {any} [params.clientConfig]
+ * @param {any} [params.contractorItem]
+ * @param {import("../types/pulse-domain.js").TenantKeyInfoHydrated} [params.tenantKeyInfo]
+ * @param {string} [params.todayYmd]
+ */
 export function generateCommissionInstalments({
-  agreement,
+  agreement = null,
   job = null,
   retainerSeries = null,
   retainerPeriods = [],
@@ -1812,29 +1841,32 @@ export function parseCrmCommissionRateOrAmount(rawRateOrAmount, { headerHint = "
 
 /**
  * Parses optional CRM commission terms strings into schedule trigger + spread + retainer duration settings.
+ * @param {string} [rawTerms]
+ * @param {string | Record<string, any>} [defaultsOrTrigger]
  */
 export function parseCrmCommissionTerms(rawTerms = "", defaultsOrTrigger = "on_client_payment") {
   const t = String(rawTerms || "").trim();
-  const isObj = defaultsOrTrigger && typeof defaultsOrTrigger === "object" && !Array.isArray(defaultsOrTrigger);
-  const rawTrig = isObj
-    ? String(defaultsOrTrigger.defaultPaymentTrigger || "on_client_payment").trim()
+  const isObj = defaultsOrTrigger !== null && typeof defaultsOrTrigger === "object" && !Array.isArray(defaultsOrTrigger);
+  const defObj = isObj ? /** @type {Record<string, any>} */ (defaultsOrTrigger) : null;
+  const rawTrig = defObj
+    ? String(defObj.defaultPaymentTrigger || "on_client_payment").trim()
     : String(defaultsOrTrigger || "on_client_payment").trim();
   const fallbackTrigger =
     VALID_PAYMENT_TRIGGERS.has(rawTrig) && rawTrig !== "custom_split"
       ? rawTrig
       : "on_client_payment";
-  const fallbackSpreadMonths = isObj
-    ? Math.max(1, Math.min(120, Math.trunc(toNum(defaultsOrTrigger.defaultSpreadMonths, 3)) || 3))
+  const fallbackSpreadMonths = defObj
+    ? Math.max(1, Math.min(120, Math.trunc(toNum(defObj.defaultSpreadMonths, 3)) || 3))
     : fallbackTrigger === "monthly_spread"
       ? 3
       : 1;
-  const rawAnchor = isObj ? String(defaultsOrTrigger.defaultSpreadAnchor || "confirmation").trim() : "confirmation";
+  const rawAnchor = defObj ? String(defObj.defaultSpreadAnchor || "confirmation").trim() : "confirmation";
   const fallbackSpreadAnchor = VALID_SPREAD_ANCHORS.has(rawAnchor) ? rawAnchor : "confirmation";
-  const rawRetMode = isObj ? String(defaultsOrTrigger.defaultRetainerDurationMode || "ongoing").trim() : "ongoing";
+  const rawRetMode = defObj ? String(defObj.defaultRetainerDurationMode || "ongoing").trim() : "ongoing";
   const fallbackRetMode = VALID_RETAINER_DURATION_MODES.has(rawRetMode) ? rawRetMode : "ongoing";
   const fallbackRetMonths =
     fallbackRetMode === "first_x_months"
-      ? Math.max(1, Math.min(120, Math.trunc(toNum(isObj ? defaultsOrTrigger.defaultRetainerDurationMonths : 12, 12)) || 12))
+      ? Math.max(1, Math.min(120, Math.trunc(toNum(defObj ? defObj.defaultRetainerDurationMonths : 12, 12)) || 12))
       : null;
 
   let paymentTrigger = fallbackTrigger;

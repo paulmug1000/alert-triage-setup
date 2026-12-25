@@ -13,6 +13,8 @@
     "lint": "eslint --cache --cache-location .next/cache/eslint/.eslintcache --max-warnings 0 pages components hooks contexts services utils config",
     "test": "node scripts/run-tests.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
+    "gen:types": "node scripts/generate-supabase-types.mjs",
+    "check:types": "node scripts/lib/checkJsTypeGuards.mjs",
     "verify:audit:contracts": "node scripts/audit-track5-ui-api-contracts.mjs",
     "verify:audit:live-forensic": "node --env-file=.env.local scripts/audit-track3-live-forensic.mjs",
     "verify:audit:shadow": "node --env-file=.env.local scripts/audit-track4-shadow-dry-run.mjs",

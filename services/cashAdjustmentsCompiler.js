@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * COMPOSABLE CASH ADJUSTMENTS COMPILER (`services/cashAdjustmentsCompiler.js`)
@@ -265,17 +266,26 @@ const CATEGORY_KEY_ALIASES = new Map([
  * Resolves a canonical category metadata object from target_row_key, alias,
  * `deepDiveHelper` categoryKey, or 1-indexed Cash row number (`7..30` / `49..72`).
  */
+/**
+ * Resolves a canonical category metadata object from target_row_key, alias,
+ * `deepDiveHelper` categoryKey, or 1-indexed Cash row number (`7..30` / `49..72`).
+ * @param {string | number | null | undefined} keyOrRowNum
+ * @returns {Record<string, any> | null}
+ */
 export function resolveComposableCategoryMeta(keyOrRowNum) {
   if (typeof keyOrRowNum === "number" || /^\d+$/.test(String(keyOrRowNum ?? "").trim())) {
     const rn = Number(keyOrRowNum);
-    return COMPOSABLE_BY_PRIMARY_ROW.get(rn) || COMPOSABLE_BY_SECONDARY_ROW.get(rn) || null;
+    return /** @type {Map<number, Record<string, any>>} */ (COMPOSABLE_BY_PRIMARY_ROW).get(rn) ||
+      /** @type {Map<number, Record<string, any>>} */ (COMPOSABLE_BY_SECONDARY_ROW).get(rn) ||
+      null;
   }
   const clean = String(keyOrRowNum || "").trim();
   if (!clean) return null;
-  if (COMPOSABLE_BY_TARGET_KEY.has(clean)) return COMPOSABLE_BY_TARGET_KEY.get(clean);
-  const aliased = CATEGORY_KEY_ALIASES.get(clean.toLowerCase());
-  if (aliased && COMPOSABLE_BY_TARGET_KEY.has(aliased)) {
-    return COMPOSABLE_BY_TARGET_KEY.get(aliased);
+  const byKey = /** @type {Map<string, Record<string, any>>} */ (COMPOSABLE_BY_TARGET_KEY);
+  if (byKey.has(clean)) return byKey.get(clean) || null;
+  const aliased = /** @type {Map<string, string>} */ (CATEGORY_KEY_ALIASES).get(clean.toLowerCase());
+  if (aliased && byKey.has(aliased)) {
+    return byKey.get(aliased) || null;
   }
   return null;
 }
@@ -642,9 +652,19 @@ export function resolveEffectiveScenarioScope(item) {
  * Items scoped to `'nb_only'` are excluded from both persisted projections so
  * they apply strictly in the synthetic "Including new business" overlays.
  */
+/**
+ * @param {object} [params]
+ * @param {string} [params.targetRowKey]
+ * @param {string} [params.periodYm]
+ * @param {any[]} [params.activeItems]
+ * @param {any} [params.taxBillDesired]
+ * @param {number | null} [params.bridgeColIdx]
+ * @param {number | null} [params.pulseColIdx]
+ * @param {string} [params.currencySymbol]
+ */
 export function compileCategoryMonthProjection({
-  targetRowKey,
-  periodYm,
+  targetRowKey = "",
+  periodYm = "",
   activeItems = [],
   taxBillDesired = null,
   bridgeColIdx = null,
@@ -717,7 +737,7 @@ export function compileCategoryMonthProjection({
  * instalment schedules (`maxOccurrences` bounded to prevent runaway rows).
  */
 export function generateScheduleMonths({
-  startYm,
+  startYm = "",
   endYm = "",
   frequency = "monthly",
   maxOccurrences = 60,

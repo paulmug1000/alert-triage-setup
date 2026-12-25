@@ -270,7 +270,7 @@ export function aggregateCustomerPaymentStats(
  */
 export async function loadClientCustomerPaymentStats(
   supabase,
-  { clientId, bypassCache = false, referenceDate = new Date(), lookbackMonths = 18 } = {}
+  { clientId = "", bypassCache = false, referenceDate = new Date(), lookbackMonths = 18 } = {}
 ) {
   const cid = String(clientId || "").trim();
   if (!supabase || !cid) return Object.create(null);

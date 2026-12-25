@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * 13-WEEK WEEKLY TREASURY ENGINE (`services/weeklyCashflowEngine.js`)
@@ -675,13 +676,16 @@ export function compileWeeklyCashflowModel({
   const startMs = parseYmdUtcMs(startYmd);
   const endMs = startMs + 90 * MS_PER_DAY;
 
+  /** @type {import("../types/pulse-domain.js").PaymentDayProfile} */
+  const payProfile = paymentDayProfile;
+  /** @type {Required<import("../types/pulse-domain.js").PaymentDayProfile>} */
   const profile = {
-    netPayDay: Number.isInteger(Number(paymentDayProfile?.netPayDay)) ? Number(paymentDayProfile.netPayDay) : DEFAULT_PAYMENT_DAY_PROFILE.netPayDay,
-    payeNicDay: Number.isInteger(Number(paymentDayProfile?.payeNicDay)) ? Number(paymentDayProfile.payeNicDay) : DEFAULT_PAYMENT_DAY_PROFILE.payeNicDay,
-    pensionDay: Number.isInteger(Number(paymentDayProfile?.pensionDay)) ? Number(paymentDayProfile.pensionDay) : DEFAULT_PAYMENT_DAY_PROFILE.pensionDay,
-    vatDdDay: Number.isInteger(Number(paymentDayProfile?.vatDdDay)) ? Number(paymentDayProfile.vatDdDay) : DEFAULT_PAYMENT_DAY_PROFILE.vatDdDay,
-    corpTaxDay: Number.isInteger(Number(paymentDayProfile?.corpTaxDay)) ? Number(paymentDayProfile.corpTaxDay) : DEFAULT_PAYMENT_DAY_PROFILE.corpTaxDay,
-    dividendsDay: Number.isInteger(Number(paymentDayProfile?.dividendsDay)) ? Number(paymentDayProfile.dividendsDay) : DEFAULT_PAYMENT_DAY_PROFILE.dividendsDay,
+    netPayDay: Number.isInteger(Number(payProfile?.netPayDay)) ? Number(payProfile.netPayDay) : DEFAULT_PAYMENT_DAY_PROFILE.netPayDay,
+    payeNicDay: Number.isInteger(Number(payProfile?.payeNicDay)) ? Number(payProfile.payeNicDay) : DEFAULT_PAYMENT_DAY_PROFILE.payeNicDay,
+    pensionDay: Number.isInteger(Number(payProfile?.pensionDay)) ? Number(payProfile.pensionDay) : DEFAULT_PAYMENT_DAY_PROFILE.pensionDay,
+    vatDdDay: Number.isInteger(Number(payProfile?.vatDdDay)) ? Number(payProfile.vatDdDay) : DEFAULT_PAYMENT_DAY_PROFILE.vatDdDay,
+    corpTaxDay: Number.isInteger(Number(payProfile?.corpTaxDay)) ? Number(payProfile.corpTaxDay) : DEFAULT_PAYMENT_DAY_PROFILE.corpTaxDay,
+    dividendsDay: Number.isInteger(Number(payProfile?.dividendsDay)) ? Number(payProfile.dividendsDay) : DEFAULT_PAYMENT_DAY_PROFILE.dividendsDay,
   };
 
   // Distinct YYYY-MM months overlapping the 91-day window
@@ -1694,10 +1698,12 @@ export function compileWeeklyCashflowModel({
 
 /**
  * Loads live Supabase rows for a client and compiles the 13-week treasury view.
+ * @param {any} supabase
+ * @param {{ clientId?: string, clientName?: string, todayYmd?: string, isSeniorUser?: boolean }} [params]
  */
 export async function buildClientWeeklyCashflow(
   supabase,
-  { clientId, clientName = "", todayYmd = "", isSeniorUser = false } = {}
+  { clientId = "", clientName = "", todayYmd = "", isSeniorUser = false } = {}
 ) {
   const cid = String(clientId || "").trim();
   if (!supabase || !cid) return null;
@@ -1719,7 +1725,6 @@ export async function buildClientWeeklyCashflow(
     adjItemsRes,
     seriesRes,
     reconRes,
-    continuousSeries,
   ] = await Promise.all([
     loadTenantKeyInfo(cid, { supabase }).catch(() => null),
     clientName

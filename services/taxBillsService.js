@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ============================================================================
  * ACTUAL TAX BILLS SERVICE (`services/taxBillsService.js`)
@@ -240,8 +241,19 @@ function hasNonEmptyManualAdjustment_(ex) {
  * Computes the desired `pulse_cash_adjustments` state across all months affected by
  * confirmed bills and identifies any previously managed months that should be cleared.
  */
+/**
+ * @param {object} [params]
+ * @param {string} [params.taxType]
+ * @param {any[]} [params.bills]
+ * @param {boolean} [params.isTransfersMode]
+ * @param {import("../types/pulse-domain.js").FyCalendar | null} [params.fyCalendar]
+ * @param {import("../types/pulse-domain.js").FyCalendar | null} [params.bridgeFyCalendar]
+ * @param {any[]} [params.existingAdjustments]
+ * @param {boolean} [params.y0BaseIsPlaceholder]
+ * @param {Set<string>} [params.initialVatPlaceholderYms]
+ */
 export function computeExpectedCashAdjustmentsForTaxType({
-  taxType,
+  taxType = "",
   bills = [],
   isTransfersMode = false,
   fyCalendar = null,
@@ -322,7 +334,9 @@ export function computeExpectedCashAdjustmentsForTaxType({
 
     let formula = "";
     let semanticFormula = "";
+    /** @type {number | null} */
     let numericValue = round2(cashVal);
+    /** @type {number | string} */
     let rawValue = round2(cashVal);
 
     if (suppressBase) {
@@ -379,6 +393,21 @@ export function computeExpectedCashAdjustmentsForTaxType({
  * Builds the unified VAT & Corporation Tax obligation schedule across all
  * financial years in the client's horizon, combining live modelled figures
  * with persisted `pulse_tax_bills` records and Cash sync status.
+ */
+/**
+ * @param {object} [params]
+ * @param {import("../types/pulse-domain.js").TenantKeyInfoHydrated} [params.tenantKeyInfo]
+ * @param {import("../types/pulse-domain.js").FyCalendar | null} [params.fyCalendar]
+ * @param {import("../types/pulse-domain.js").FyCalendar | null} [params.bridgeFyCalendar]
+ * @param {any[]} [params.vatValues]
+ * @param {any[]} [params.perfValues]
+ * @param {any[]} [params.cashValues]
+ * @param {any} [params.finBundle]
+ * @param {any} [params.series]
+ * @param {any[]} [params.cashAdjustments]
+ * @param {any[]} [params.composableItems]
+ * @param {any[]} [params.taxBills]
+ * @param {Record<string, any> | null} [params.unifiedCorpTaxByFy]
  */
 export function buildClientTaxObligationPeriods({
   tenantKeyInfo = {},
@@ -1696,7 +1725,9 @@ async function syncTaxBillsToCashAdjustments_(
     initialVatPlaceholderYms,
   });
 
+  /** @type {Record<string, any>[]} */
   const toUpsert = [...extraUpserts];
+  /** @type {Record<string, any>[]} */
   const toInsert = [...extraInserts];
   const toDeleteIds = [];
   const skippedMonths = [];
@@ -1785,6 +1816,7 @@ async function syncTaxBillsToCashAdjustments_(
       lineKey,
       periodYm: ym,
     });
+    /** @type {Record<string, any>} */
     const rec = {
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || "",
@@ -1877,6 +1909,15 @@ async function syncTaxBillsToCashAdjustments_(
  * Confirms or updates an actual VAT or Corporation Tax bill, projects its
  * self-adjusting Cash offsets, triggers pure-relational recalculation +
  * Sheet Bridge outbound sync, and invalidates PMA + Portal caches.
+ */
+/**
+ * @param {object} [params]
+ * @param {string} [params.clientId]
+ * @param {string} [params.clientName]
+ * @param {string} [params.clientSheetId]
+ * @param {Record<string, any>} [params.payload]
+ * @param {string} [params.userEmail]
+ * @param {boolean} [params.forceReapply]
  */
 export async function upsertClientTaxBill({
   clientId = "",
@@ -2325,7 +2366,12 @@ export async function loadTaxBillsForReconMonth(supabase, clientId, targetYm) {
  * Marks any matching tax-bill instalments landing in `periodYm` as paid when
  * Bank Recon reconciles Cash row 20 (Corp Tax) or row 22 (VAT). Best-effort.
  */
-export async function markTaxBillInstallmentsPaidForReconMonth(supabase, clientId, { taxType, periodYm } = {}) {
+/**
+ * @param {any} supabase
+ * @param {string} clientId
+ * @param {{ taxType?: string, periodYm?: string }} [params]
+ */
+export async function markTaxBillInstallmentsPaidForReconMonth(supabase, clientId, { taxType = "", periodYm = "" } = {}) {
   if (!supabase || !clientId || !VALID_TAX_TYPES.has(taxType) || !YM_RE.test(String(periodYm || ""))) {
     return 0;
   }

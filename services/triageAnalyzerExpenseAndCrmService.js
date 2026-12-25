@@ -1544,9 +1544,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             pipelineInfoExpOptions = findPipelineExpenseInfoMatches_({
               pipelineData,
               expenseDescription,
-              expenseRef,
               expenseAmount,
-              expDateParsed,
               expAmtTolFn,
               dateWithinToleranceExp,
               normExpWords,

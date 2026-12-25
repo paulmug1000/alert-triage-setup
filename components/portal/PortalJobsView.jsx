@@ -754,7 +754,13 @@ export default function PortalJobsView({
     let targetSaved = false;
     try {
       const inv = promptInfo.inv;
-      const isSyncedReal = Boolean(hasAccounting && inv?.ref && !isPlaceholderInvoice(inv.ref, inv.status));
+      const isSyncedReal = Boolean(
+        hasAccounting &&
+        inv?.ref &&
+        !isPlaceholderInvoice(inv.ref, inv.status) &&
+        editingJob?.type !== "Pipeline" &&
+        targetJob?.type !== "Pipeline"
+      );
       if (isSyncedReal) {
         const res = await fetch("/api/portal/assign-job-items", {
           method: "POST",
@@ -987,7 +993,13 @@ export default function PortalJobsView({
     let movedOk = false;
     try {
       const exp = promptInfo.exp;
-      const isSyncedReal = Boolean(hasAccounting && exp?.appId && !isPlaceholderExpense(exp.appId, exp.desc, exp.status));
+      const isSyncedReal = Boolean(
+        hasAccounting &&
+        exp?.appId &&
+        !isPlaceholderExpense(exp.appId, exp.desc, exp.status) &&
+        editingJob?.type !== "Pipeline" &&
+        targetJob?.type !== "Pipeline"
+      );
       if (isSyncedReal) {
         const res = await fetch("/api/portal/assign-job-items", {
           method: "POST",
@@ -1897,9 +1909,8 @@ export default function PortalJobsView({
     pendingPreserveAnchorRef.current = { key: pickedKey };
   }, []);
 
-  const jobsViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${jobTypeFilter}|${showCompletedJobs ? 1 : 0}`;
   const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight, outsideScrollbarWidth } =
-    usePortalTableViewportMaxHeight(tableScrollRef, jobsViewportLayoutKey);
+    usePortalTableViewportMaxHeight();
 
   useIsomorphicLayoutEffect(() => {
     measureAndApplyMaxHeight();
@@ -3582,9 +3593,19 @@ export default function PortalJobsView({
     setIsDeleting(true);
     setSaveError(null);
     try {
-      const activeRealInvoices = (targetJob.invoices || []).filter(
-        (inv) => Boolean(inv.ref && String(inv.ref).trim() !== "" && !isPlaceholderInvoice(inv.ref, inv.status))
-      );
+      const activeRealInvoices = (() => {
+        const seen = new Set();
+        const out = [];
+        for (const inv of targetJob.invoices || []) {
+          const ref = String(inv?.ref || "").trim();
+          if (!ref || isPlaceholderInvoice(ref, inv?.status)) continue;
+          const rk = ref.toLowerCase();
+          if (seen.has(rk)) continue;
+          seen.add(rk);
+          out.push(inv);
+        }
+        return out;
+      })();
       if (bulkMoveTargetJob && activeRealInvoices.length > 0) {
         for (const inv of activeRealInvoices) {
           const moveRes = await fetch("/api/portal/assign-job-items", {

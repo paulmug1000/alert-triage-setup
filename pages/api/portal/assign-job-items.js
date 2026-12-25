@@ -204,6 +204,8 @@ export default async function handler(req, res) {
         retainerFeeMode: String(retainerFeeMode || ""),
         newPeriodRevenue,
         newRetainerMonthlyFee,
+        replacePlaceholderSlot: req.body?.replacePlaceholderSlot || null,
+        keepManualPlaceholders: Boolean(req.body?.keepManualPlaceholders),
         userEmail: sessionUser.email || "Portal User",
         automationCommanderSheetId,
         isSysAdmin,

@@ -1427,7 +1427,6 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
   });
 
   const detectedRetainers = detectRetainerSuggestions(annotatedInvoices, {
-    startDate,
     cutoff3m,
   });
 
@@ -1917,7 +1916,7 @@ export async function createInitialProjectJobs({
       });
 
       if (!res?.handled || !res?.success) {
-        throw new Error(`Failed to create project job for invoice "${inv.resolvedRef}": ${res?.error || "Unknown error"}`);
+        throw new Error(`Failed to create project job for invoice "${inv.resolvedRef}": Direct relational job write was not handled`);
       }
       createdRefs.push(inv.resolvedRef);
     }

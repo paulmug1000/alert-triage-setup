@@ -2460,31 +2460,46 @@ export async function reconcileClientContractorCommissionBills({
   }
 
   const [instRes, outgRes, entriesRes, accCostRes, periodTxnRes, aliasRes, tenantKeyInfo] = await Promise.all([
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("*")
         .eq("client_id", clientId)
         .order("instalment_index", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
-    supabase.from("pulse_outgoing_items").select("id, name, section, sheet_row_num").eq("client_id", clientId),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, name, section, sheet_row_num")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_contractor_entries")
         .select("id, outgoing_item_id, period_ym, external_app_id, amount, status, received_date, payment_date, managed_by_commissions, commission_instalment_id")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_direct_costs")
         .select("id, external_id, status, net_amount, txn_date, paid_date, supplier_name, description")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_outgoing_period_transactions")
         .select("id, period_ym, txn_date, category, supplier_desc, reference, net_amount, paid_date")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase
       .from("pulse_commission_payee_aliases")
@@ -3400,13 +3415,15 @@ export async function reconcileClientCrmCommissions({
   }
 
   const [jobsRes, seriesRes, aliasRes, empRes, outgRes, crmDealsRes, lockedInstRes] = await Promise.all([
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_jobs")
         .select(
           "id, tab_type, customer_name, job_name, project_code, lead_source, job_type, uneven_split, retainer_series_id, copied_to_confirmed, likelihood_pct, is_job_costing, jc_prop_succ_fee_pct, extra_fields"
         )
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase
       .from("pulse_retainer_series")
@@ -3417,24 +3434,32 @@ export async function reconcileClientCrmCommissions({
       .select("id, alias_normalized, alias_raw, payee_type, employee_id, outgoing_item_id")
       .eq("client_id", clientId),
     supabase.from("pulse_employees").select("id, employee_name, end_date, raw_scalars").eq("client_id", clientId),
-    supabase
-      .from("pulse_outgoing_items")
-      .select("id, name, section, row_type, sheet_row_num, vat_applicable, delivery_pct")
-      .eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, name, section, row_type, sheet_row_num, vat_applicable, delivery_pct")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
     hasCrmMappings
-      ? fetchAllPagedRows(() =>
+      ? fetchAllPagedRows((from, to) =>
           supabase
             .from("crm_deals_raw")
             .select("id, external_id, deal_name, company_name, project_code, lead_source, matched_job_id, raw_payload")
             .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to)
         )
       : Promise.resolve({ data: [] }),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("commission_id, status")
         .eq("client_id", clientId)
         .in("status", ["paid", "invoiced"])
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
   ]);
 

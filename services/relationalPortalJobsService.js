@@ -1363,7 +1363,7 @@ export async function savePortalJobDirect({
           clientId: sbCtx.clientId,
           fromJobId: sourceJob.id,
           toJobId: targetNoteJobId,
-          toRetainerSeriesId: varRes.retainerSeriesId || null,
+          toRetainerSeriesId: varRes.seriesId || null,
           toTabType: workingJob.tabName === "Pipeline" ? "pipeline" : "confirmed",
         }).catch(() => { });
       }
@@ -2344,12 +2344,45 @@ export async function savePortalJobDirect({
         handled: true,
         statusCode: 400,
         success: false,
-        error: provRes.error || "Failed to provision retainer schedule.",
+        error: "Failed to provision retainer schedule.",
       };
     }
     if (provRes?.handled && provRes.success && Number(provRes.childRowCount) > 0) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
       actualChildRows = Array.from({ length: Number(provRes.childRowCount) || 0 }, (_, idx) => finalParentRow + 1 + idx);
+      if (isSheetChange) {
+        const { data: postProvJob } = await supabase
+          .from("pulse_jobs")
+          .select("retainer_series_id")
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", savedJobId)
+          .maybeSingle();
+        if (postProvJob?.retainer_series_id && postProvJob.retainer_series_id !== persistRes.savedJob?.retainer_series_id) {
+          const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+          await relinkCommissionsForJobTransition({
+            supabase,
+            clientId: sbCtx.clientId,
+            fromJobId: savedJobId,
+            fromRetainerSeriesId: persistRes.savedJob?.retainer_series_id || null,
+            toJobId: savedJobId,
+            toRetainerSeriesId: postProvJob.retainer_series_id,
+            toTabType: "confirmed",
+          }).catch(() => { });
+        }
+      }
+      const provInvMeta = (validInvoices || [])
+        .map((inv, idx) => ({
+          rowOffset: Math.floor(idx / 3),
+          slotIndex: idx % 3,
+          invoiceRef: inv.ref || inv.invoice_ref || "",
+          accountingInvoiceId: inv.accounting_invoice_id || null,
+          accountingLineIds: extractJobInvoiceLineIds(inv),
+        }))
+        .filter((m) => m.invoiceRef && (m.accountingInvoiceId || m.accountingLineIds.length > 0));
+      if (provInvMeta.length > 0) {
+        const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, savedJobId, provInvMeta, []);
+      }
       if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
         await repackClientBridgeLayoutMap(sbCtx, {
           tabNames: isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"],
@@ -2943,7 +2976,7 @@ export async function confirmPortalJobDirect({
         fromJobId: pipeJob.id,
         fromRetainerSeriesId: pipeJob.retainer_series_id || null,
         toJobId: targetVarNoteJobId,
-        toRetainerSeriesId: varRes.retainerSeriesId || null,
+        toRetainerSeriesId: varRes.seriesId || null,
         toTabType: "confirmed",
         clearRetainerSeriesIfAbsent: true,
       }).catch(() => { });
@@ -3030,6 +3063,7 @@ export async function confirmPortalJobDirect({
   parentA_AM = sanitizeJobSlice(parentA_AM, { isJobCosting, isPrimaryRange: true });
 
   const initialRetainerInvoices = [];
+  const initialRetainerExpenses = [];
   let hasQuarterlyPlaceholderOnPipe = false;
   if (shouldProvisionRetainer) {
     for (const inv of pipeInvs) {
@@ -3047,8 +3081,32 @@ export async function confirmPortalJobDirect({
           status: st,
           ofWhichRechgd: inv.of_which_recharged,
           costMonth: inv.cost_month,
+          accounting_invoice_id: inv.accounting_invoice_id || null,
+          accounting_line_ids: extractJobInvoiceLineIds(inv),
+          field_notes: inv.field_notes && typeof inv.field_notes === "object" ? inv.field_notes : undefined,
         });
       }
+    }
+    const { data: pipeExps } = await supabase
+      .from("pulse_job_expenses")
+      .select("description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, row_offset, is_placeholder")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", pipeJob.id)
+      .gte("row_offset", 1)
+      .limit(500);
+    for (const exp of pipeExps || []) {
+      if (exp?.is_placeholder) continue;
+      if (!exp.description && !exp.external_app_id && !(Math.abs(Number(exp.amount) || 0) > 0.005)) continue;
+      initialRetainerExpenses.push({
+        desc: exp.description || "",
+        description: exp.description || "",
+        amount: exp.amount || 0,
+        vat: exp.vat_applicable || "Yes",
+        recDate: exp.received_date || "",
+        daysToPay: exp.days_to_pay ?? 30,
+        status: exp.status || "",
+        appId: exp.external_app_id || "",
+      });
     }
   }
 
@@ -3133,6 +3191,7 @@ export async function confirmPortalJobDirect({
           : persistConf.savedJob.end_date || NO_END_DATE_SHEET_VALUE,
       invoiceFrequency: hasQuarterlyPlaceholderOnPipe ? "quarterly" : "monthly",
       initialInvoices: initialRetainerInvoices,
+      ...(initialRetainerExpenses.length > 0 ? { initialExpenses: initialRetainerExpenses } : {}),
       preserveParentPlaceholderExpenses: true,
       skipCommit: true,
     });
@@ -3141,12 +3200,25 @@ export async function confirmPortalJobDirect({
         handled: true,
         statusCode: 400,
         success: false,
-        error: provRes.error || "Failed to provision retainer child rows",
+        error: "Failed to provision retainer child rows",
       };
     }
     if (provRes?.handled && provRes.success) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
       confirmedChildRows = Array.from({ length: Number(provRes.childRowCount) || 0 }, (_, idx) => finalParentRow + 1 + idx);
+      const provInvMeta = initialRetainerInvoices
+        .map((inv, idx) => ({
+          rowOffset: Math.floor(idx / 3),
+          slotIndex: idx % 3,
+          invoiceRef: inv.ref,
+          accountingInvoiceId: inv.accounting_invoice_id || null,
+          accountingLineIds: Array.isArray(inv.accounting_line_ids) ? inv.accounting_line_ids : [],
+        }))
+        .filter((m) => m.invoiceRef && (m.accountingInvoiceId || m.accountingLineIds.length > 0));
+      if (provInvMeta.length > 0) {
+        const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, persistConf.savedJob.id, provInvMeta, []);
+      }
     }
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {

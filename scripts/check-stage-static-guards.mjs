@@ -24,6 +24,7 @@ import {
   HIGH_VOLUME_TABLES,
   WIDE_JSONB_TABLES,
 } from "./lib/supabaseSchemaParser.mjs";
+import { scanAstCallAndReturnShapes } from "./lib/astCallSignatureGuards.mjs";
 
 const FILTER_ORDER_METHODS = new Set([
   "eq",
@@ -184,6 +185,55 @@ function walkFiles(dir, exts) {
     }
   }
   return out;
+}
+
+function isInsideEnclosingPaginationCall(src, matchIndex) {
+  const helperRe =
+    /\b(?:fetchAll[A-Za-z0-9_]*Paged[A-Za-z0-9_]*|fetchAllPages_|fetchPagedList_|fetchPagedWatchdogRows_|fetchPagedByClient_|fetchPaginatedByClientId_|fetchAllRowsForClient_|fetchAllSupabaseRows_|fetchAllPagedRows|fetchPaginated[A-Za-z0-9_]*)\s*\(/gi;
+  const searchStart = Math.max(0, matchIndex - 600);
+  const prefix = src.slice(searchStart, matchIndex);
+  helperRe.lastIndex = 0;
+  let hm;
+  while ((hm = helperRe.exec(prefix)) !== null) {
+    const openParenIdx = searchStart + hm.index + hm[0].length - 1;
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let inTemplate = false;
+    for (let i = openParenIdx; i < matchIndex; i++) {
+      const ch = src[i];
+      if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
+        i++;
+        continue;
+      }
+      if (!inDouble && !inTemplate && ch === "'") inSingle = !inSingle;
+      else if (!inSingle && !inTemplate && ch === '"') inDouble = !inDouble;
+      else if (!inSingle && !inDouble && ch === "`") inTemplate = !inTemplate;
+      else if (!inSingle && !inDouble && !inTemplate) {
+        if (ch === "(") depth++;
+        else if (ch === ")") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+    }
+    if (depth > 0) return true;
+  }
+  // Also allow explicit `for (let from = 0; ...)` pagination loops enclosing this line
+  const loopPrefix = src.slice(Math.max(0, matchIndex - 500), matchIndex);
+  const loopIdx = loopPrefix.search(/for\s*\(\s*let\s+from\s*=\s*0/i);
+  if (loopIdx >= 0) {
+    const braceStart = loopPrefix.indexOf("{", loopIdx);
+    if (braceStart >= 0) {
+      let depth = 0;
+      for (let i = braceStart; i < loopPrefix.length; i++) {
+        if (loopPrefix[i] === "{") depth++;
+        else if (loopPrefix[i] === "}") depth--;
+      }
+      if (depth > 0) return true;
+    }
+  }
+  return false;
 }
 
 function getLineNumber(src, idx) {
@@ -653,8 +703,19 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
     }
 
     // Check 4: Unpaginated high-volume .select() and wide JSONB .select("*")
-    const lineWindow = src.slice(Math.max(0, m.index - 420), Math.min(src.length, cursor + 160));
-    const hasInlineOk = /bounded-select-ok:|fetchAll.*Paged|fetchAllPages_|fetchPagedList_|fetchPagedWatchdogRows_|fetchPagedByClient_|fetchPaginatedByClientId_|fetchAllRowsForClient_|fetchAllSupabaseRows_|fetchAllPagedRows|fetchPaginated|for\s*\(\s*let\s+from\s*=\s*0/i.test(lineWindow);
+    let prevLinePos = m.index;
+    for (let k = 0; k < 7 && prevLinePos > 0; k++) {
+      prevLinePos = src.lastIndexOf("\n", prevLinePos - 1);
+      if (prevLinePos < 0) {
+        prevLinePos = 0;
+        break;
+      }
+    }
+    const prevLineStart = prevLinePos > 0 ? prevLinePos + 1 : 0;
+    const stmtEndNl = src.indexOf("\n", cursor);
+    const commentWindow = src.slice(prevLineStart, stmtEndNl === -1 ? src.length : stmtEndNl);
+    const hasInlineOk =
+      /bounded-select-ok:/i.test(commentWindow) || isInsideEnclosingPaginationCall(src, m.index);
 
     if (isSelectOp && !isWriteOp && HIGH_VOLUME_TABLES.has(tableName) && !isBounded && !hasRangeCall && !hasInlineOk) {
       violations.push({
@@ -665,7 +726,7 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
       });
     }
 
-    if (hasSelectStar && WIDE_JSONB_TABLES.has(tableName) && !/wide-select-ok:/i.test(lineWindow)) {
+    if (hasSelectStar && WIDE_JSONB_TABLES.has(tableName) && !/wide-select-ok:/i.test(commentWindow)) {
       violations.push({
         rule: "WIDE_JSONB_SELECT_STAR",
         file: relPath,
@@ -1499,6 +1560,8 @@ export function runStaticStageGuards() {
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
+  const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache });
+  violations.push(...astRes.violations);
 
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;

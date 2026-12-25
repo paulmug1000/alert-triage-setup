@@ -480,6 +480,8 @@ export async function refreshMobileDeviceSession({
     return {
       success: false,
       unauthorized: Boolean(authResult?.unauthorized),
+      transient: Boolean(authResult?.transient),
+      adminOtpBlocked: Boolean(authResult?.adminOtpBlocked),
       message: authResult?.message || "Account is no longer authorized.",
     };
   }

@@ -793,7 +793,7 @@ export function reconstructHeaderArrayFromSparse_(sparseObj = {}) {
  */
 export async function preloadClientRelationalJobsBundle(
   ctxOrClientName,
-  { includeConfirmed = true, includePipeline = true } = {}
+  { includeConfirmed = true, includePipeline = true, source: _source = "" } = {}
 ) {
   if (!isSupabaseConfigured()) return null;
   const ctx =

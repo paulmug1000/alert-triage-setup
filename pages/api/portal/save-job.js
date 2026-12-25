@@ -2234,7 +2234,6 @@ export default async function handler(req, res) {
           isJobCosting,
           sheetName,
           rowNum: childRowNum,
-          canEnterFormulas,
           commissionsEnabled: legacyCommissionsEnabled,
         }
       );

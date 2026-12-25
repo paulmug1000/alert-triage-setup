@@ -1158,9 +1158,6 @@ export async function handleResolveTask(req, res, sheets) {
       if (!isTaskOwnedByUser_(taskMeta, sessionUser)) {
         continue;
       }
-      if (!sessionUser.isAdmin && !isTaskOwnedByUser_(taskMeta, sessionUser)) {
-        continue;
-      }
       const resolvedIso = new Date().toISOString();
       const updatedSnapshot = mergeActionedSnapshotJson_(
         taskMeta,

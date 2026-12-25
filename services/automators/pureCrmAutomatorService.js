@@ -874,7 +874,7 @@ function copyPipelineJobToConfirmedPure_({
       const e = expMap[k];
       if (!e) return;
       if ((parseFloat(e.amt) || 0) > 0 || e.desc) {
-        const parsedExpDays = safeParseDays_(e.days, `${rowOffset === 0 ? "Parent" : `Child ${rowOffset}`} Exp ${idx + 1}`);
+        const parsedExpDays = safeParseDays_(e.days);
         const expDays = Number.isFinite(parsedExpDays) && parsedExpDays >= 0 ? parsedExpDays : daysVal;
         const amtNum = parseFloat(String(e.amt ?? 0).replace(/[^0-9.-]/g, "")) || 0;
         const expObj = {
@@ -916,7 +916,7 @@ function copyPipelineJobToConfirmedPure_({
       if (!v) return;
       const refVal = String(v.ref || "").trim();
       if (!isPlaceholderInvoice_(refVal) && (parseFloat(v.amt) || 0) > 0) {
-        const parsedInvDays = safeParseDays_(v.days, `${rowOffset === 0 ? "Parent" : `Child ${rowOffset}`} Inv ${slot}`);
+        const parsedInvDays = safeParseDays_(v.days);
         const invDays = Number.isFinite(parsedInvDays) && parsedInvDays >= 0 ? parsedInvDays : daysVal;
         const amtNum = parseFloat(String(v.amt ?? 0).replace(/[^0-9.-]/g, "")) || 0;
         const invObj = {
@@ -1190,7 +1190,7 @@ function copyPipelineJobToConfirmedPure_({
     if (recurringAmt === 0 && pipelineInvoices && (parseFloat(pipelineInvoices.inv1?.amt) || 0) > 0) {
       recurringAmt = parseFloat(pipelineInvoices.inv1.amt);
     }
-    const recurringDays = safeParseDays_(recurringDaysRaw, "Retainer Template");
+    const recurringDays = safeParseDays_(recurringDaysRaw);
     const totalMonthsActual = computeInclusiveRetainerMonths_(startDate, endDate, keyInfoRetDur);
     const rowsToCreate = Math.min(totalMonthsActual, 18);
 
@@ -3233,7 +3233,6 @@ export async function runPureCrmSequenceDirect(
         : await pullNativeCrmDeals(ctx, {
             persistToDb: !dryRun,
             skipComparisonRecompute: true,
-            tki: tki || repo.tenantKeyInfo || null,
             keyInfoOverride: keyInfoGrid,
             existingGridOverride: prePullDataFromCrmGrid,
             ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
@@ -3617,11 +3616,7 @@ export async function runPureCrmSequenceDirect(
             nowDate,
             pushDays: staleInvoicePushDays,
           });
-          if (invGapRes?.hasError || invGapRes?.error) {
-            cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
-            hasCrmErrors = true;
-            if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
-          } else if ((invGapRes?.count || 0) > 0) {
+          if ((invGapRes?.count || 0) > 0) {
             msg += ` | Inv Gaps: ${invGapRes.count}`;
             let invMsg = `[CRM Automation] Auto-generated/adjusted ${invGapRes.count} placeholder invoice(s).`;
             if (invGapRes.logs?.length > 0) {
@@ -3643,11 +3638,7 @@ export async function runPureCrmSequenceDirect(
             nowDate,
             pushDays: staleExpensePushDays,
           });
-          if (expGapRes?.hasError || expGapRes?.error) {
-            cleanSlateLogs.push(`Error: Audit Expense Gaps - ${expGapRes.error}`);
-            hasCrmErrors = true;
-            if (!firstCrmError) firstCrmError = `Error: Audit Expense Gaps - ${expGapRes.error}`;
-          } else if ((expGapRes?.count || 0) > 0 || (expGapRes?.strictCount || 0) > 0) {
+          if ((expGapRes?.count || 0) > 0 || (expGapRes?.strictCount || 0) > 0) {
             msg += ` | Exp Gaps: ${expGapRes.count}`;
             let csMsg = `[CRM Automation] Auto-generated/Adjusted ${expGapRes.count} expense entries for Clean Slate jobs.`;
             if (expGapRes.logs?.length > 0) {

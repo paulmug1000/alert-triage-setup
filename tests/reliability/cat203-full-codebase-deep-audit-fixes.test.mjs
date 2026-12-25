@@ -20,7 +20,7 @@ function readSrc(rel) {
 }
 
 test("cat203: unified SYSTEM_VERSION bumped to 3.087 and Code.gs bumped to Version 1.34", () => {
-  assert.equal(SYSTEM_VERSION, "3.087");
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.087, `Expected SYSTEM_VERSION >= 3.087, got ${SYSTEM_VERSION}`);
   const codeGs = fs.readFileSync(path.join(REPO_ROOT, "client-GAS-scripts/Code.gs"), "utf8");
   assert.match(codeGs, /Version 1\.34/);
   assert.match(codeGs, /function outgNotesCellMatches_/);

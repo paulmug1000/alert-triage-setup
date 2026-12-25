@@ -1103,7 +1103,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                     reason: li.reason,
                   })),
                   isCreditNote: Boolean(detail?.isCreditNote),
-                  invoiceType: detail?.invoiceType || "",
+                  invoiceType: detail?.type || "",
                   allocatedInvoiceNumbers: Array.isArray(detail?.allocatedInvoiceNumbers) ? detail.allocatedInvoiceNumbers : [],
                   hasCashRefund: Boolean(detail?.hasCashRefund),
                   remainingCredit: Number(detail?.remainingCredit) || 0,

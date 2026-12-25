@@ -454,7 +454,7 @@ export default function PortalCommissionsView({
       ];
     });
     const safeClient = String(clientName || "client").replace(/[^a-zA-Z0-9_-]+/g, "_");
-    downloadCsv(`commissions_${safeClient}.csv`, headers, items);
+    downloadCsv(`commissions_${safeClient}.csv`, [headers, ...items]);
   };
 
   if (isSeniorRestricted) {

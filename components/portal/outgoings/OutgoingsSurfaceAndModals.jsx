@@ -1910,7 +1910,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
               if (sum.metadataUpdated > 0) parts.push(`${sum.metadataUpdated} VAT/delivery updated`);
               if (sum.clearedUnlisted > 0) parts.push(`${sum.clearedUnlisted} unlisted zeroed`);
               const detailText = parts.length > 0 ? parts.join(", ") : "expenses saved";
-              toast(`Imported into ${fyLabels[selectedYear] || "selected financial year"}: ${detailText}.`, "success", 3600);
+              toast.success(`Imported into ${fyLabels[selectedYear] || "selected financial year"}: ${detailText}.`, { duration: 3600 });
               loadPmaExpenses(true);
               if (onRefresh) onRefresh();
             }}

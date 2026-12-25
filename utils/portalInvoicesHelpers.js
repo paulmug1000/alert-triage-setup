@@ -1679,8 +1679,11 @@ export function computePortalInvoicesKpis(
       overdueToSendNet = round2(overdueToSendNet + (Number(inv.netAmount) || 0));
       overdueToSendCount++;
     }
-    if (inv.isUnassigned && !inv.isPrePulse) {
-      unassignedNet = round2(unassignedNet + (Number(inv.netAmount) || 0));
+    if ((inv.isUnassigned || inv.hasUnallocatedRemainder) && !inv.isPrePulse) {
+      const remNet = inv.hasUnallocatedRemainder && !inv.isUnassigned
+        ? (Number(inv.unallocatedNetAmount) || 0)
+        : (Number(inv.netAmount) || 0);
+      unassignedNet = round2(unassignedNet + remNet);
       unassignedCount++;
     }
   }
@@ -1742,7 +1745,7 @@ export function matchesPortalInvoiceFilter(inv, filter = "all") {
     case "awaiting":
       return Boolean(!inv.isCreditNote && (inv.status === "Sent" || inv.status === "Part-paid"));
     case "attention":
-      return Boolean(inv.isOverdueToSend || (inv.isUnassigned && !inv.isPrePulse));
+      return Boolean(inv.isOverdueToSend || ((inv.isUnassigned || inv.hasUnallocatedRemainder) && !inv.isPrePulse));
     case "all":
     default:
       return true;

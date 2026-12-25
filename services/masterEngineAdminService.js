@@ -403,6 +403,9 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
       existingInvQueueByExt.get(extKey).push(er);
     }
   }
+  const hasOverrideCols = existingInvRows.some(
+    (r) => r && Object.prototype.hasOwnProperty.call(r, "override_payment_date")
+  );
   const invToUpdate = [];
   const invToInsert = [];
   const keepInvIds = new Set();
@@ -427,13 +430,15 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
       invToUpdate.push({
         id: prev.id,
         ...row,
-        ...(prev.override_payment_date ? {
-          override_payment_date: prev.override_payment_date,
-          ...(prev.override_note !== undefined ? { override_note: prev.override_note } : {}),
-          ...(prev.override_status !== undefined ? { override_status: prev.override_status } : {}),
-          ...(prev.override_set_by !== undefined ? { override_set_by: prev.override_set_by } : {}),
-          ...(prev.override_set_at !== undefined ? { override_set_at: prev.override_set_at } : {}),
-        } : {}),
+        ...(hasOverrideCols
+          ? {
+              override_payment_date: prev.override_payment_date ?? "",
+              override_note: prev.override_note ?? "",
+              override_status: prev.override_status ?? "",
+              override_set_by: prev.override_set_by ?? "",
+              override_set_at: prev.override_set_at ?? null,
+            }
+          : {}),
       });
     } else {
       invToInsert.push(row);
@@ -442,7 +447,7 @@ async function syncInvoicesTableFromGrid_(ctx, grid) {
   for (let i = 0; i < invToUpdate.length; i += 200) {
     const { error: upInvErr } = await supabase
       .from("accounting_invoices")
-      .upsert(invToUpdate.slice(i, i + 200), { onConflict: "id" });
+      .upsert(invToUpdate.slice(i, i + 200), { onConflict: "id", defaultToNull: false });
     if (upInvErr) throw new Error(`Failed updating accounting_invoices: ${upInvErr.message}`);
   }
   for (let i = 0; i < invToInsert.length; i += 200) {
@@ -545,6 +550,9 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
       existingDcQueueByExt.get(extKey).push(er);
     }
   }
+  const hasBillDetailsCol = (existingDcRows || []).some(
+    (r) => r && Object.prototype.hasOwnProperty.call(r, "bill_details")
+  );
   const dcToUpdate = [];
   const dcToInsert = [];
   const keepDcIds = new Set();
@@ -566,12 +574,17 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
     }
     if (prev?.id) {
       keepDcIds.add(prev.id);
-      const hasBillDetails =
-        prev.bill_details && typeof prev.bill_details === "object" && Object.keys(prev.bill_details).length > 0;
       dcToUpdate.push({
         id: prev.id,
         ...row,
-        ...(hasBillDetails ? { bill_details: prev.bill_details } : {}),
+        ...(hasBillDetailsCol
+          ? {
+              bill_details:
+                prev.bill_details && typeof prev.bill_details === "object"
+                  ? prev.bill_details
+                  : {},
+            }
+          : {}),
       });
     } else {
       dcToInsert.push(row);
@@ -580,7 +593,7 @@ async function syncDirectCostsTableFromGrid_(ctx, grid) {
   for (let i = 0; i < dcToUpdate.length; i += 200) {
     const { error: upDcErr } = await supabase
       .from("accounting_direct_costs")
-      .upsert(dcToUpdate.slice(i, i + 200), { onConflict: "id" });
+      .upsert(dcToUpdate.slice(i, i + 200), { onConflict: "id", defaultToNull: false });
     if (upDcErr) throw new Error(`Failed updating accounting_direct_costs: ${upDcErr.message}`);
   }
   for (let i = 0; i < dcToInsert.length; i += 200) {

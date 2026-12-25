@@ -767,7 +767,7 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
 
     const dual = computeDualFyCalendars(keyInfo || {}, { now: nowDate });
     const fyCalendar = dual.pulseFyCalendar;
-    const windowOffsetMonths = dual.windowOffsetMonths || 0;
+    const windowOffsetMonths = (Number(dual.bridgeOffsetYears) || 0) * 12;
     const months = fyCalendar?.months || [];
     const fyRollover = evaluateFyRolloverWarning({ tenantKeyInfo: keyInfo || {}, nowDate });
     const currentFy0 = fyRollover.currentFy0;
@@ -982,7 +982,7 @@ export async function runDemoClientClosingBalanceUpdate({
   const inputs = await loadPureRelationalInputs(sb, ctx.clientId);
   const dual = computeDualFyCalendars(inputs.tenantKeyInfo || {}, { now: nowDate });
   const fyCalendar = dual.pulseFyCalendar;
-  const windowOffsetMonths = dual.windowOffsetMonths || 0;
+  const windowOffsetMonths = (Number(dual.bridgeOffsetYears) || 0) * 12;
   const currentYm = getYmFromDate(nowDate);
   const prevYm = addMonthsYm(currentYm, -1);
   const prevIdx = fyCalendar.months.findIndex((m) => m.ym === prevYm);

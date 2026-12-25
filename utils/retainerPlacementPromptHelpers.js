@@ -641,7 +641,15 @@ export function evaluateRetainerDirectCostPlacementPrompt({
     const isOverrun = currentBudget >= 0 && delta > 0.01;
     const isUnderrun = currentBudget > 0.01 && delta < -0.01;
     if (!isOverrun && !isUnderrun) {
-      return { shouldPrompt: false };
+      return {
+        shouldPrompt: false,
+        retainerKind: "fixed",
+        periodIndex: period.periodIndex,
+        rowOffset: period.rowOffset,
+        rowNum: period.rowNum || null,
+        periodYm: period.periodYm || "",
+        retainerPeriodId: period.retainerPeriodId || null,
+      };
     }
     return {
       shouldPrompt: true,

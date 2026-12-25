@@ -1379,7 +1379,8 @@ export async function repackClientBridgeLayoutMap(
   const targetTabs = [...new Set((Array.isArray(tabNames) ? tabNames : [tabNames]).map((t) => (t === "Pipeline" ? "Pipeline" : "Confirmed")))];
 
   if (targetJobId && targetTabs.length === 1) {
-    const fast = await syncJobBridgeLayoutAfterDirectWrite(supabase, ctx, {
+    const syncCtx = autoRecordInsertOps === false ? { ...ctx, _suppressBridgeOutbound: true } : ctx;
+    const fast = await syncJobBridgeLayoutAfterDirectWrite(supabase, syncCtx, {
       tabName: targetTabs[0],
       jobId: targetJobId,
       repackSlots: true,
@@ -2160,7 +2161,7 @@ async function runDeterministicPhase8cSuites_() {
       jobs,
       invoicesByJobId,
       expensesByJobId,
-      bridgeLayoutMap: new Map(),
+      bridgeLayoutByEntityKey: new Map(),
       honorPinnedBridgeLayout: false,
       startRowNum: 2,
     })[0];
@@ -2893,7 +2894,6 @@ export async function verifyPhase8cBridgeAndProactiveParity({ clientName = null,
           baseValuesGrid: headerRow.length ? [headerRow] : [],
           baseFormulasGrid: headerRow.length ? [headerRow] : [],
           baseNotesGrid: {},
-          tabHeaderRow: headerRow,
         });
         const phase8Proj = projectPhase8ModelToTabGrid({
           tabName,
@@ -2905,7 +2905,6 @@ export async function verifyPhase8cBridgeAndProactiveParity({ clientName = null,
           baseValuesGrid: headerRow.length ? [headerRow] : [],
           baseFormulasGrid: headerRow.length ? [headerRow] : [],
           baseNotesGrid: {},
-          tabHeaderRow: headerRow,
         });
         const lv = legacyProj?.valuesGrid || [];
         const pv = phase8Proj?.valuesGrid || [];

@@ -695,6 +695,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
         const isPh = isPlaceholderInvoice(ref, st);
         const rec = {
           accounting_invoice_id: inv.accounting_invoice_id || (!isPh && ref ? (invFkByRef.get(ref.toLowerCase()) || null) : null),
+          accounting_line_ids: extractJobInvoiceLineIds(inv),
           row_offset: Math.floor(sIdx / 3),
           slot_index: sIdx % 3,
           slot_order: sIdx,
@@ -909,11 +910,23 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   const jobIdByRow = new Map((insertedJobs || []).map((j) => [Number(j.sheet_row_num), j.id]));
   const allInvInserts = [];
   const allExpInserts = [];
+  const createLineAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+    lineAllocationsReady: false,
+  }));
   for (let idx = 0; idx < createdRowNums.length; idx++) {
     const jId = jobIdByRow.get(createdRowNums[idx]);
     if (!jId) continue;
     for (const inv of invRowsPlan[idx]) {
-      allInvInserts.push({ ...inv, job_id: jId, client_id: sbCtx.clientId, client_name: sbCtx.clientName });
+      const invLineIds = extractJobInvoiceLineIds(inv);
+      const { accounting_line_ids: _ignoredLineIds, ...invBase } = inv;
+      const lineIdPatch =
+        invLineIds.length > 0
+          ? buildJobInvoiceLineIdsDbPatch(
+              { accounting_line_ids: invLineIds, field_notes: invBase.field_notes },
+              { typedReady: Boolean(createLineAllocStatus?.lineAllocationsReady), existingFieldNotes: invBase.field_notes }
+            )
+          : {};
+      allInvInserts.push({ ...invBase, ...lineIdPatch, job_id: jId, client_id: sbCtx.clientId, client_name: sbCtx.clientName });
     }
     for (const exp of expRowsPlan[idx]) {
       allExpInserts.push({ ...exp, job_id: jId, client_id: sbCtx.clientId, client_name: sbCtx.clientName });
@@ -1468,7 +1481,6 @@ export async function updateVariableRetainerMonthDirect({
     supabase,
     tabName: "Confirmed",
     jobUuid: jobUuid || null,
-    retainerPeriodId: retainerPeriodId || null,
     rowNum: parseInt(rowNum, 10) || null,
     allowFallbackByNames: false,
   });
@@ -2081,6 +2093,9 @@ export async function saveVariableRetainerSeriesDirect({
     invoiceRefs: allMonthInvs.map((r) => stripSheetTextEscape(r)).filter(Boolean),
     expenseIds: allMonthExps.filter(Boolean),
   });
+  const saveLineAllocStatusVar = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+    lineAllocationsReady: false,
+  }));
 
   for (let idx = 0; idx < monthPlans.length; idx++) {
     const plan = monthPlans[idx];
@@ -2377,9 +2392,7 @@ export async function saveVariableRetainerSeriesDirect({
             String(matchedInv.invoice_ref || "").trim().toLowerCase() === refLow
         );
         const preservedLineIdsVar = sameRefMatchedInv ? extractJobInvoiceLineIds(matchedInv) : [];
-        const lineAllocStatusVar = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
-          lineAllocationsReady: false,
-        }));
+        const lineAllocStatusVar = saveLineAllocStatusVar;
 
         const rec = {
           accounting_invoice_id: resolvedAccInvId,
@@ -2406,6 +2419,9 @@ export async function saveVariableRetainerSeriesDirect({
           ],
           custom_formulas: preservedFormulas,
           cell_notes: preservedNotes,
+          ...(sameRefMatchedInv && matchedInv?.field_notes && typeof matchedInv.field_notes === "object" && matchedInv.field_notes._paymentTiming !== undefined
+            ? { field_notes: { _paymentTiming: JSON.parse(JSON.stringify(matchedInv.field_notes._paymentTiming)) } }
+            : {}),
         };
         const sp = splitEntityFormulasAndNotes({ entityType: "job_invoice", record: rec, tabName: "Confirmed" });
         const lineIdPatchVar = buildJobInvoiceLineIdsDbPatch(
@@ -3155,6 +3171,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
 
     const nextInvs = elig.realInvoices.map((inv) => ({
       accounting_invoice_id: inv.accounting_invoice_id || null,
+      accounting_line_ids: extractJobInvoiceLineIds(inv),
       amount: inv.amount,
       of_which_recharged: inv.ofWhichRechgd || 0,
       invoice_ref: stripSheetTextEscape(inv.ref || ""),
@@ -3532,7 +3549,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       fromJobId: job.id,
       fromRetainerSeriesId: job.retainer_series_id || null,
       toJobId: firstCreatedJobId,
-      toRetainerSeriesId: varRes.retainerSeriesId || null,
+      toRetainerSeriesId: varRes.seriesId || null,
       toTabType: "confirmed",
       clearRetainerSeriesIfAbsent: true,
     }).catch(() => { });

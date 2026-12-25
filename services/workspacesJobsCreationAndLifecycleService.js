@@ -2299,13 +2299,14 @@ export async function handleTidyJobLayout(req, res, sheets) {
           .maybeSingle();
         if (fullMatchedJob?.id) {
           const slotReconc = await reconcileAndPersistJobSlotsDirect_({
-            sbCtx: tidySbCtx.sheetBridgeMode === "live" ? { ...tidySbCtx, _suppressBridgeOutbound: true } : tidySbCtx,
+            sbCtx: tidySbCtx,
             supabase,
             tabName: targetTab,
             job: fullMatchedJob,
             normalizeKind: "both",
             repackSlots: true,
             skipCommit: true,
+            skipBridgeSync: true,
             mutateProjectedGridFn: async () => ({ pruneEmptyChildRows: true }),
           }).catch(() => null);
           if (slotReconc?.handled) {
@@ -2341,6 +2342,12 @@ export async function handleTidyJobLayout(req, res, sheets) {
           autoRecordInsertOps: tidySbCtx.sheetBridgeMode === "live",
         }
       );
+      if (didSlotNormChange && Number(repackRes?.repackedJobs || 0) === 0) {
+        const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
+        await commitDirectRelationalProjectionToEngine_(tidySbCtx, [targetTab], {
+          deferComparisonRecompute: true,
+        }).catch(() => { });
+      }
       const changed = Number(repackRes?.repackedJobs || 0) > 0 || didSlotNormChange;
       if (tidySbCtx.sheetBridgeMode === "live" && changed) {
         const bgPush = pushSupabaseClientToSheet(tidySbCtx.clientName, {

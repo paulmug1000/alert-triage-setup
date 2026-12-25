@@ -18,6 +18,7 @@ import { unwrapSheetId, sanitizeFormulaInput } from "./userPermissions.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
 import { loadAccountingCatalogDirect } from "./relationalJobReadService.js";
+import { computeUnallocatedInvoiceRemainder, groupOtherPlacementsByJob } from "./invoiceLineAllocationsSchemaStatus.js";
 import { runNativeMasterAmdAction } from "./masterSyncEngine.js";
 import {
   probeExternalAccountingFingerprint,
@@ -1007,28 +1008,42 @@ export async function getAccountingCatalog({
 
       const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, targetJob, "invoice");
       if (otherPlacements.length > 0) {
-        const primaryJob = otherPlacements[0].job;
-        const primaryPlacements = otherPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
-        const amountOnPrimaryJob = round2_(
-          primaryPlacements.reduce((s, p) => s + parseMoney_(p.slot.amount), 0)
-        );
-        assignedToOtherJobs.push({
-          ...item,
-          amountOnJob: amountOnPrimaryJob || item.amount,
-          matchScore: score,
-          isLikelyMatch,
-          ...(matchReason ? { matchReason } : {}),
-          sourceType: "job",
-          trancheCount: primaryPlacements.length,
-          isPartPaidSplit: primaryPlacements.length > 1,
-          assignedJob: {
-            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
-            client: primaryJob.client,
-            jobName: primaryJob.jobName,
-            projectCode: primaryJob.projectCode,
-            isRetainer: primaryJob.isRetainer,
-          },
-        });
+        const groupedOthers = groupOtherPlacementsByJob(otherPlacements, parseMoney_);
+        for (const og of groupedOthers) {
+          const otherJob = og.job;
+          assignedToOtherJobs.push({
+            ...item,
+            placementKey: `${item.key}::${og.jobKey}`,
+            amountOnJob: og.amountOnJob || item.amount,
+            matchScore: score,
+            isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
+            sourceType: "job",
+            trancheCount: og.placements.length,
+            isPartPaidSplit: og.placements.length > 1,
+            assignedJob: {
+              jobUuid: otherJob.jobUuid || otherJob.id || null,
+              rowNum: otherJob.parentRowNum ?? null,
+              client: otherJob.client,
+              jobName: otherJob.jobName,
+              projectCode: otherJob.projectCode,
+              isRetainer: otherJob.isRetainer,
+            },
+          });
+        }
+        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, item.lineItems || item.line_items || []);
+        if (remInfo.hasRemainder) {
+          unassigned.push({
+            ...item,
+            amount: remInfo.remainingAmount,
+            isPartiallyAllocatedRemainder: true,
+            alreadyAllocatedAmount: remInfo.placedSum,
+            unallocatedLineIds: remInfo.unallocatedLineIds,
+            matchScore: score,
+            isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
+          });
+        }
       } else {
         unassigned.push({
           ...item,
@@ -1111,27 +1126,28 @@ export async function getAccountingCatalog({
 
       const { score, isLikelyMatch } = scoreAccountingItemMatch(item, targetJob, "directCost");
       if (otherJobPlacements.length > 0) {
-        const primaryJob = otherJobPlacements[0].job;
-        const primaryPlacements = otherJobPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
-        const amountOnPrimaryJob = round2_(
-          primaryPlacements.reduce((s, p) => s + parseMoney_(p.slot.amount), 0)
-        );
-        assignedToOtherJobs.push({
-          ...item,
-          amountOnJob: amountOnPrimaryJob || item.amount,
-          matchScore: score,
-          isLikelyMatch,
-          sourceType: "job",
-          trancheCount: primaryPlacements.length,
-          isPartPaidSplit: primaryPlacements.length > 1,
-          assignedJob: {
-            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
-            client: primaryJob.client,
-            jobName: primaryJob.jobName,
-            projectCode: primaryJob.projectCode,
-            isRetainer: primaryJob.isRetainer,
-          },
-        });
+        const groupedOthers = groupOtherPlacementsByJob(otherJobPlacements, parseMoney_);
+        for (const og of groupedOthers) {
+          const otherJob = og.job;
+          assignedToOtherJobs.push({
+            ...item,
+            placementKey: `${item.key}::${og.jobKey}`,
+            amountOnJob: og.amountOnJob || item.amount,
+            matchScore: score,
+            isLikelyMatch,
+            sourceType: "job",
+            trancheCount: og.placements.length,
+            isPartPaidSplit: og.placements.length > 1,
+            assignedJob: {
+              jobUuid: otherJob.jobUuid || otherJob.id || null,
+              rowNum: otherJob.parentRowNum ?? null,
+              client: otherJob.client,
+              jobName: otherJob.jobName,
+              projectCode: otherJob.projectCode,
+              isRetainer: otherJob.isRetainer,
+            },
+          });
+        }
       } else if (outgoingsMatches.length > 0) {
         const uniqueContractors = [...new Set(outgoingsMatches.map((m) => m.contractorName).filter(Boolean))];
         const uniqueMonths = [...new Set(outgoingsMatches.map((m) => m.monthLabel).filter(Boolean))];
@@ -2093,7 +2109,6 @@ export async function batchAssignOrUnassignJobItems({
           },
         }).catch(() => { }),
         logPulseActivity(sheets, {
-          automationCommanderSheetId,
           clientName: tenantClient,
           category: "JOBS",
           action: itemType === "invoice" ? "INVOICES_ASSIGNED" : "DIRECT_COSTS_ASSIGNED",
@@ -2473,7 +2488,6 @@ export async function batchAssignOrUnassignJobItems({
         },
       }).catch(() => { }),
       logPulseActivity(sheets, {
-        automationCommanderSheetId,
         clientName: tenantClient,
         category: "JOBS",
         action: itemType === "invoice" ? "INVOICES_ASSIGNED" : "DIRECT_COSTS_ASSIGNED",
@@ -2633,7 +2647,6 @@ export async function moveAccountingItemToJob({
             },
           }).catch(() => { }),
           logPulseActivity(sheets, {
-            automationCommanderSheetId,
             clientName: tenantClient,
             category: "JOBS",
             action: "DIRECT_COST_MOVED_FROM_CONTRACTORS",
@@ -2659,7 +2672,6 @@ export async function moveAccountingItemToJob({
             },
           }).catch(() => { }),
           logPulseActivity(sheets, {
-            automationCommanderSheetId,
             clientName: tenantClient,
             category: "JOBS",
             action: itemType === "invoice" ? "INVOICE_MOVED" : "DIRECT_COST_MOVED",
@@ -2754,7 +2766,10 @@ export async function moveAccountingItemToJob({
         ? otherJobPlacements.find((p) => p.job.parentRowNum === srcRowNum || p.rowNum === srcRowNum)
         : null) ||
       (srcJobUuid ? otherJobPlacements.find((p) => p.job.jobUuid === srcJobUuid) : null) ||
-      otherJobPlacements[0];
+      (!srcRowNum && !srcJobUuid ? otherJobPlacements[0] : null);
+    if (!matchedSrcPlacement) {
+      throw Object.assign(new Error("The specified source job no longer holds this item."), { statusCode: 409 });
+    }
     const primarySourceJob = matchedSrcPlacement.job;
     const scopedSourcePlacements = otherJobPlacements.filter(
       (p) => p.job.parentRowNum === primarySourceJob.parentRowNum
@@ -2992,7 +3007,6 @@ export async function moveAccountingItemToJob({
           },
         }).catch(() => { }),
         logPulseActivity(sheets, {
-          automationCommanderSheetId,
           clientName: tenantClient,
           category: "JOBS",
           action: itemType === "invoice" ? "INVOICE_MOVED" : "DIRECT_COST_MOVED",
@@ -3304,7 +3318,6 @@ export async function moveAccountingItemToJob({
           },
         }).catch(() => { }),
         logPulseActivity(sheets, {
-          automationCommanderSheetId,
           clientName: tenantClient,
           category: "JOBS",
           action: "DIRECT_COST_MOVED_FROM_CONTRACTORS",

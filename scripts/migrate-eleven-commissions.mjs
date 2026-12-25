@@ -344,12 +344,12 @@ async function fetchElevenLiveSnapshot(liveSb) {
     fetchAllPagedRows(() => liveSb.from("accounting_invoices").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("accounting_direct_costs").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     liveSb.from("pulse_employees").select("*").eq("client_id", ELEVEN_CLIENT_ID),
-    liveSb.from("pulse_outgoing_items").select("*").eq("client_id", ELEVEN_CLIENT_ID),
+    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_items").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("pulse_contractor_entries").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     liveSb.from("pulse_vat_period_actuals").select("*").eq("client_id", ELEVEN_CLIENT_ID),
     fetchAllPagedRows(() => liveSb.from("pulse_outgoing_period_transactions").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("crm_deals_raw").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
-    liveSb.from("pulse_job_commissions").select("*").eq("client_id", ELEVEN_CLIENT_ID),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_commissions").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", ELEVEN_CLIENT_ID)),
     liveSb.from("pulse_commission_payee_aliases").select("*").eq("client_id", ELEVEN_CLIENT_ID),
     liveSb.from("pulse_nb_to_find").select("*").eq("client_id", ELEVEN_CLIENT_ID),
@@ -424,14 +424,12 @@ async function main() {
       loadTenantConnectorConfig({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }, { supabase: liveSb }),
       loadConnectorContextState({ clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME }),
     ]);
-    const fyStart = snapshot.tenant_key_info?.[0]?.fy_start_date || "2026-04-01";
     const accTxns = await fetchNativeAllCostTransactions(
-      { clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME, ...(syncCfg || {}), ...(connCtx || {}) },
-      fyStart
+      { clientId: ELEVEN_CLIENT_ID, clientName: ELEVEN_CLIENT_NAME, ...(syncCfg || {}), ...(connCtx || {}) }
     );
-    if (Array.isArray(accTxns) && accTxns.length > 0) {
-      liveExpenseTransactions = accTxns;
-      xeroSourceNote = `live Xero fetch (${accTxns.length} cost lines) + pulse_outgoing_period_transactions (${(snapshot.pulse_outgoing_period_transactions || []).length} lines)`;
+    if (accTxns?.success && Array.isArray(accTxns.rows) && accTxns.rows.length > 0) {
+      liveExpenseTransactions = accTxns.rows;
+      xeroSourceNote = `live Xero fetch (${accTxns.rows.length} cost lines) + pulse_outgoing_period_transactions (${(snapshot.pulse_outgoing_period_transactions || []).length} lines)`;
     }
   } catch (xErr) {
     xeroSourceNote = `pulse_outgoing_period_transactions fallback (${(snapshot.pulse_outgoing_period_transactions || []).length} lines; Xero skipped: ${xErr?.message || xErr})`;

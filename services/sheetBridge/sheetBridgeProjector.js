@@ -841,7 +841,7 @@ export async function projectRelationalTabsForBridge(
             for (let c0 = 21; c0 <= 47; c0++) {
               if (c0 > 32 && c0 < 36) continue;
               const f = fRow[c0];
-              if (typeof f !== "string" || !isBudgetSalaryTemplateFormula(f, rNum)) continue;
+              if (typeof f !== "string" || !isBudgetSalaryTemplateFormula(f)) continue;
               const colMap = c0 >= 36
                 ? { B: "BU", C: "BV", D: "BW", E: "BX", F: "BY" }
                 : { B: "BP", C: "BQ", D: "BR", E: "BS", F: "BT" };

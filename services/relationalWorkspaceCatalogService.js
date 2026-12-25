@@ -3,10 +3,11 @@ import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
   applyMovedInvoiceSlotMetadataDirect,
-  computeUnallocatedInvoiceRemainder,
   computeVarRetainerDcAutoBump,
   extractJobInvoiceLineIds,
+  lookupPlacementsByInvoiceAliases,
   resolveExpenseFreeSlotSkippingParent,
+  resolvePartialInvoiceAssignmentWrite,
 } from "./invoiceLineAllocationsSchemaStatus.js";
 import {
   isJobCostingStyle,
@@ -616,7 +617,7 @@ export async function assignExpenseToJobDirect({
             currSlot,
             exp,
             {
-              preferRequestedIfValid: Boolean(!fromTriage && expenseList.length === 1),
+              preferRequestedIfValid: Boolean((!fromTriage || replacePlaceholderSlot) && expenseList.length === 1),
               allowReplaceBlankStatusRequestedSlot: Boolean(replacePlaceholderSlot?.allowReplaceBlankStatusRef),
               cachedAllRows: valuesGrid,
               jobClient: jobClient || job.customer_name || "",
@@ -2082,7 +2083,7 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from("accounting_invoices")
-      .select("external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, sent_to_contact, recharged_amount, line_items")
+      .select("id, external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, sent_to_contact, recharged_amount, line_items")
       .eq("client_id", sbCtx.clientId)
       .eq("record_kind", "invoice")
       .order("sort_order", { ascending: true })
@@ -2164,9 +2165,15 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
     const meta = lookupInvFromAppMeta(metaIndex, rawInvNo) || lookupInvFromAppMeta(metaIndex, displayRef);
     const key = rawInvNo.toLowerCase();
 
+    let rawLineItems = [];
+    if (Array.isArray(r.line_items)) rawLineItems = r.line_items;
+    else if (typeof r.line_items === "string" && r.line_items.trim().startsWith("[")) {
+      try { rawLineItems = JSON.parse(r.line_items); } catch { rawLineItems = []; }
+    }
     const item = {
       key,
       itemType: "invoice",
+      accountingInvoiceId: r.id || null,
       invoiceNo: rawInvNo,
       rawInvoiceNo: rawInvNo,
       displayRef,
@@ -2187,7 +2194,8 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
       dateTs: sentDateObj ? sentDateObj.getTime() : 0,
       monthKey: sentDateObj ? `${sentDateObj.getFullYear()}-${String(sentDateObj.getMonth() + 1).padStart(2, "0")}` : "",
       detectedRechargedAmount: round2(meta?.rechargedAmountGbp ?? conv(r.recharged_amount)),
-      lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : (Array.isArray(r.line_items) ? r.line_items : []),
+      lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : rawLineItems,
+      rawLineItems,
     };
     if (!byKey.has(key)) {
       byKey.set(key, item);
@@ -2606,6 +2614,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
       // Step B: Assign selected accounting items into available slots
       let usedExplicitPlaceholderSlot = false;
+      const assignedSlotMeta = [];
       for (const reqItem of assignItems) {
         const rawKey = typeof reqItem === "string" ? reqItem : (reqItem?.key || reqItem?.invoiceNo || reqItem?.appId);
         const key = String(rawKey || "").trim().toLowerCase();
@@ -2617,15 +2626,16 @@ export async function batchAssignOrUnassignJobItemsDirect({
         }
         if (initialTargetKeys.has(key) || targetPlacementsByKey.has(key)) continue;
 
-        const otherPlacements = (slotMap.get(key) || []).filter((p) => p.job.id !== matchedJob.id);
+        const matchedAllPlacements = itemType === "invoice" ? lookupPlacementsByInvoiceAliases(slotMap, key, authItem) : (slotMap.get(key) || []);
+        const otherPlacements = matchedAllPlacements.filter((p) => p.job.id !== matchedJob.id);
         const inOutgoings = itemType === "directCost" && (outgoingsScan.outgoingsByAppId.get(key) || []).length > 0;
+        let partialWrite = null;
         if (otherPlacements.length > 0 || inOutgoings) {
-          let allowPartialRemainder = false;
           if (itemType === "invoice" && otherPlacements.length > 0) {
-            const rem = computeUnallocatedInvoiceRemainder(authItem.amount, otherPlacements, authItem.lineItems || authItem.line_items || []);
-            if (rem.hasRemainder) allowPartialRemainder = true;
+            const pRes = resolvePartialInvoiceAssignmentWrite({ authItem, reqItem, otherPlacements });
+            if (pRes.allowed) partialWrite = pRes;
           }
-          if (!allowPartialRemainder) {
+          if (!partialWrite) {
             throw Object.assign(
               new Error(`"${itemType === "invoice" ? `#${authItem.invoiceNo}` : authItem.displayDescription}" is already assigned elsewhere. Use Reassign to move it.`),
               { statusCode: 409 }
@@ -2678,6 +2688,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
         const values = itemType === "invoice"
           ? buildInvoiceWriteValues_({
             ...authItem,
+            ...(partialWrite ? { amount: partialWrite.amount, detectedRechargedAmount: partialWrite.detectedRechargedAmount } : {}),
             ...(typeof reqItem === "object" && reqItem?.ofWhichRechgd !== undefined
               ? { ofWhichRechgd: reqItem.ofWhichRechgd, costMonth: reqItem.costMonth || "" }
               : {}),
@@ -2686,6 +2697,9 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
         const w = applySlotWriteToGroup_(group, itemType, targetVRow, targetVSlot, values);
         if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
+        if (itemType === "invoice" && (partialWrite?.lineIds?.length > 0 || authItem.accountingInvoiceId)) {
+          assignedSlotMeta.push({ rowOffset: Math.max(0, targetVRow - 2), slotIndex: Math.max(0, targetVSlot - 1), invoiceRef: authItem.invoiceNo, accountingInvoiceId: authItem.accountingInvoiceId || null, accountingLineIds: partialWrite?.lineIds || [] });
+        }
 
         assignedCount++;
         resolvedAlertKeys.push(itemType === "invoice" ? authItem.invoiceNo : authItem.appId);
@@ -2760,11 +2774,15 @@ export async function batchAssignOrUnassignJobItemsDirect({
         // Capture post-norm grid right after normalize runs via updatedArrays built below
         valuesGridRef: valuesGrid,
         groupRef: group,
+        assignedSlotMeta,
       };
     },
   });
 
   if (!reconcRes?.handled) return { handled: false };
+  if (itemType === "invoice" && reconcRes.mutRes?.assignedSlotMeta?.length > 0) {
+    await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, reconcRes.job.id, reconcRes.mutRes.assignedSlotMeta, reconcRes.normRes?.relocations || []);
+  }
 
   const realParent = parseValidSheetRow_(reconcRes.job.sheet_row_num) ?? 2;
   const virtualRowsGrid = reconcRes.mutRes?.valuesGridRef || [];
@@ -2959,7 +2977,10 @@ export async function moveAccountingItemToJobDirect({
       (reqSrcInvUuid ? otherJobPlacements.find((p) => p.slotRow?.id === reqSrcInvUuid) : null) ||
       (reqSrcJobUuid ? otherJobPlacements.find((p) => p.job?.id === reqSrcJobUuid) : null) ||
       (reqSrcRowNum > 0 ? otherJobPlacements.find((p) => Number(p.job?.sheet_row_num) === reqSrcRowNum) : null) ||
-      otherJobPlacements[0];
+      (!reqSrcInvUuid && !reqSrcJobUuid && !(reqSrcRowNum > 0) ? otherJobPlacements[0] : null);
+    if (!matchedSourcePlacement) {
+      throw Object.assign(new Error("The specified source job no longer holds this item."), { statusCode: 409 });
+    }
     const partialSourceJobRow = matchedSourcePlacement.job;
     const { data: primarySourceJobRow, error: srcJobLoadErr } = await supabase
       .from("pulse_jobs")
@@ -3058,11 +3079,11 @@ export async function moveAccountingItemToJobDirect({
       skipCommit: true,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow }) => {
         const movedSlotMeta = [];
+        let usedMovePhSlot = false;
         for (const entry of preparedPlacements) {
-          const slotMatch = findAvailableSlotInGroup_(group, itemType, entry.targetMonthKey, {
-            isCreditNote: entry.isCreditNote,
-            allocatedInvoiceNumbers: entry.allocatedInvoiceNumbers,
-          });
+          let slotMatch = null;
+          if (!usedMovePhSlot && replacePlaceholderSlot) { slotMatch = resolveExplicitPlaceholderSlotInGroup_(group, itemType, replacePlaceholderSlot); if (slotMatch) usedMovePhSlot = true; }
+          if (!slotMatch) slotMatch = findAvailableSlotInGroup_(group, itemType, entry.targetMonthKey, { keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot), isCreditNote: entry.isCreditNote, allocatedInvoiceNumbers: entry.allocatedInvoiceNumbers });
           const vRow = slotMatch ? slotMatch.rowNum : appendVirtualChildRow();
           const vSlot = slotMatch ? slotMatch.slotNum : 1;
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);
@@ -3233,7 +3254,9 @@ export async function moveAccountingItemToJobDirect({
       repackSlots: true,
       skipCommit: true,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, headerRow, appendVirtualChildRow }) => {
-        const slotMatch = findAvailableSlotInGroup_(group, "directCost", targetMonthKey);
+        const slotMatch =
+          (replacePlaceholderSlot ? resolveExplicitPlaceholderSlotInGroup_(group, "directCost", replacePlaceholderSlot) : null) ||
+          findAvailableSlotInGroup_(group, "directCost", targetMonthKey, { keepManualPlaceholders: Boolean(keepManualPlaceholders || replacePlaceholderSlot) });
         const vRow = slotMatch ? slotMatch.rowNum : appendVirtualChildRow();
         const vSlot = slotMatch ? slotMatch.slotNum : 1;
         const slotVals = buildExpenseWriteValues_(expPayload);

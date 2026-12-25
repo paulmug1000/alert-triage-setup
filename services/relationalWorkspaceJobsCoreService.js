@@ -2,6 +2,7 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
   checkInvoiceLineAllocationsSchemaStatus,
+  computeVarRetainerDcAutoBump,
   extractJobInvoiceLineIds,
 } from "./invoiceLineAllocationsSchemaStatus.js";
 import { colLetterToNum } from "./sheetUtils.js";
@@ -10,6 +11,7 @@ import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {
   isJobCostingStyle,
   isJobCostingColJLikelihoodFormula,
+  isDraftExpense,
   toSheetDateFormat,
   isNoEndDateSentinel,
   NO_END_DATE_SHEET_VALUE,
@@ -41,6 +43,7 @@ import {
   reconcileIncreasedJobBillableTarget,
   sumRealExpensesFromGridRows,
   reconcileIncreasedJobDirectCostsTarget,
+  computeJobCostingContractorFromBills,
 } from "../utils/jobItemsHelpers.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
@@ -2901,10 +2904,19 @@ export async function reconcileAndPersistJobSlotsDirect_({
             Number(e.slot_index) === Number(pInv.slot_index) &&
             String(e.invoice_ref || "").trim().toLowerCase() === refLow
         ) ||
-        existingInvs.find(
-          (e) => !usedInvIds.has(e.id) && !e.is_placeholder && String(e.invoice_ref || "").trim().toLowerCase() === refLow
-        ) ||
         null;
+      if (!matchedPre && invRelocMap.has(coordKey)) {
+        const candidate = invByCoord.get(invRelocMap.get(coordKey));
+        if (candidate && !usedInvIds.has(candidate.id) && String(candidate.invoice_ref || "").trim().toLowerCase() === refLow) {
+          matchedPre = candidate;
+        }
+      }
+      if (!matchedPre) {
+        matchedPre =
+          existingInvs.find(
+            (e) => !usedInvIds.has(e.id) && !e.is_placeholder && String(e.invoice_ref || "").trim().toLowerCase() === refLow
+          ) || null;
+      }
     }
     if (!matchedPre && invRelocMap.has(coordKey)) {
       const candidate = invByCoord.get(invRelocMap.get(coordKey));
@@ -4039,9 +4051,7 @@ export async function updateInvoiceSlotDirect({
       }
     }
     const hasExplicitJobTarget = Boolean(
-      job?.id ||
-        String(jobUuid || "").trim() ||
-        (!Number.isNaN(parsedRow) && parsedRow >= 2)
+      job?.id || String(jobUuid || "").trim()
     );
     if (!matchingInv && !hasExplicitJobTarget && hasParsedRow) {
       matchingInv = refMatches.find((r) => rowOfInv(r) === parsedRow) || null;
@@ -4453,9 +4463,7 @@ export async function updateExpenseSlotDirect({
         (r) => String(r.external_app_id || "").trim().toLowerCase() === cleanTargetRef
       );
       const hasExplicitExpJobTarget = Boolean(
-        job?.id ||
-          String(jobUuid || "").trim() ||
-          (!Number.isNaN(parsedRow) && parsedRow >= 2)
+        job?.id || String(jobUuid || "").trim()
       );
       const preferredExp = job?.id
         ? (matchingExps.find((r) => r.job_id === job.id) || null)
@@ -4633,25 +4641,21 @@ export async function updateExpenseSlotDirect({
             if (isJC) valuesGrid[1][33] = varRetAutoBumpedDc;
           }
         } else if (!keepJobBudget && isVarRet) {
-          let realBillsTotal = 0;
-          for (const rn of group.allRowNums) {
-            const rArr = valuesGrid[rn - 1] || [];
-            for (const bCol of [75, 82, 89]) {
-              const dStr = String(rArr[bCol] ?? "").trim();
-              const aNum = parseFloat(String(rArr[bCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-              const stStr = String(rArr[bCol + 5] ?? "").trim().toLowerCase();
-              const idStr = String(rArr[bCol + 6] ?? "").trim();
-              if (aNum > 0 && ((!isPlaceholderExpense(idStr, dStr, stStr)) || stStr === "paid" || stStr === "received")) {
-                realBillsTotal += aNum;
-              }
-            }
-          }
-          realBillsTotal = Math.round(realBillsTotal * 100) / 100;
-          const curDC = parseFloat(String(valuesGrid[1]?.[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-          if (realBillsTotal > curDC + 0.01 && !existingF.startsWith("=")) {
-            varRetAutoBumpedDc = realBillsTotal;
-            writeCell(1, dcCol, varRetAutoBumpedDc);
-            if (isJC) valuesGrid[1][33] = varRetAutoBumpedDc;
+          const bumpRes = computeVarRetainerDcAutoBump({
+            allRowNums: group.allRowNums,
+            valuesGrid,
+            formulasGrid,
+            headerRow: valuesGrid[0] || [],
+            isJC,
+            isDraftExpenseFn: isDraftExpense,
+            isAutoExpensePhFn: (id) => /^PLACE-EXP/i.test(String(id || "").trim()),
+            isPlaceholderExpenseFn: isPlaceholderExpense,
+            computeJcContractorFn: computeJobCostingContractorFromBills,
+          });
+          if (bumpRes) {
+            varRetAutoBumpedDc = bumpRes.value;
+            writeCell(1, bumpRes.dcCol, bumpRes.value);
+            if (bumpRes.syncCol33 !== null) valuesGrid[1][33] = bumpRes.syncCol33;
           }
         }
       }

@@ -261,7 +261,7 @@ async function main() {
       const baseInputs = await loadPureRelationalInputs(supabase, client.id);
       const baseRes = runPureRelationalCalculation(baseInputs);
       const ymToIdx = new Map(
-        (baseInputs.fyCalendar?.months || []).map((m, idx) => [m.ym, idx])
+        (baseRes.fyCalendar?.months || []).map((m, idx) => [m.ym, idx])
       );
       for (const it of inserts) {
         if (/^\[Auto Commission Cash:/i.test(String(it.title || ""))) {
@@ -277,7 +277,7 @@ async function main() {
           const mIdx = ymToIdx.get(it.period_ym);
           const evalVal =
             rn !== null && mIdx !== undefined
-              ? baseRes?.cash?.rows?.[`R${rn}`]?.[mIdx]
+              ? baseRes?.cashResult?.rows?.[`R${rn}`]?.[mIdx]
               : undefined;
           if (typeof evalVal === "number" && Number.isFinite(evalVal)) {
             it.amount = Math.round(evalVal * 100) / 100;
@@ -317,8 +317,8 @@ async function main() {
         ...baseInputs,
         cashAdjustments: nextAdjs,
       });
-      const baseCash = baseRes?.cash?.rows || {};
-      const testCash = testRes?.cash?.rows || {};
+      const baseCash = baseRes?.cashResult?.rows || {};
+      const testCash = testRes?.cashResult?.rows || {};
       for (const rKey of Object.keys(baseCash)) {
         const bArr = baseCash[rKey] || [];
         const tArr = testCash[rKey] || [];

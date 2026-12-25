@@ -814,12 +814,18 @@ export function parseLegacyCashAdjustmentRowToVirtualItem(adjRow, { pipelineScop
       }
       return false;
     };
-    const negPin = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(expr);
-    const valPin = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(expr);
-    if (negPin && meta.primaryBaseRow && matchesOwnBaseRef_(negPin[1])) {
+    const pinAtom = "(\\([^)]+\\)|@\\{cash\\.[^}]+\\}|\\$?[A-Z]{1,3}\\$?\\d+)";
+    const negPin = new RegExp(`^=\\s*-\\s*${pinAtom}$`, "i").exec(expr);
+    const valPin = new RegExp(`^=\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*-\\s*${pinAtom}$`, "i").exec(expr);
+    const isSecIncomingCombo = (tok) =>
+      Number(meta?.secondaryIncludesPipelineRow) === 48 &&
+      (/^\(\s*@\{cash\.secondary\.confirmed_cash_incoming(?::[^}]+)?\}\s*\+\s*@\{cash\.secondary\.pipeline_cash_incoming(?::[^}]+)?\}\s*\)$/i.test(tok) ||
+        /^\(\s*\$?[A-Z]{1,3}\$?47\s*\+\s*\$?[A-Z]{1,3}\$?48\s*\)$/i.test(tok));
+    const matchesPinRef = (tok) => isSecIncomingCombo(tok) || matchesOwnBaseRef_(tok);
+    if (negPin && meta.primaryBaseRow && matchesPinRef(negPin[1])) {
       effectMode = "pin_total";
       amount = 0;
-    } else if (valPin && meta.primaryBaseRow && matchesOwnBaseRef_(valPin[2])) {
+    } else if (valPin && meta.primaryBaseRow && matchesPinRef(valPin[2])) {
       effectMode = "pin_total";
       amount = round2(parseFloat(valPin[1]));
     } else {

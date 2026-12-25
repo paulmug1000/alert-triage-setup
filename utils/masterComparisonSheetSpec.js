@@ -740,7 +740,7 @@ export function getCellPresentation({ tabName, r, c, rawValue, displayValue, gri
   }
 
   if (tabName === "InvComp") {
-    return applyInvCompConditionalFormatting(base, { r, c, rawValue, displayValue, grid, bhCounts });
+    return applyInvCompConditionalFormatting(base, { r, c, rawValue, displayValue, bhCounts });
   }
   if (tabName === "DirComp") {
     return applyDirCompConditionalFormatting(base, { r, c, rawValue, displayValue, grid });

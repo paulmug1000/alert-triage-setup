@@ -72,7 +72,7 @@ function fmtMoney(n) {
 
 async function readSheetRow151State() {
   const gClients = getPrimaryRawGoogleClients();
-  const sheetsApi = gClients.rawSheets || gClients.sheets;
+  const sheetsApi = gClients.rawSheets;
   const [valRes, formRes] = await Promise.all([
     sheetsApi.spreadsheets.values.batchGet({
       spreadsheetId: ELEVEN_CLIENT_SHEET_ID,

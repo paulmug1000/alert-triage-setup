@@ -315,8 +315,10 @@ function resolveEntityFks_(src, entityLookups = null, alertType = "") {
   const invNo = normRef_(
     src.summary?.invoiceNo ||
     src.invoiceNo ||
+    src.invoiceRef ||
     src.creditNoteNumber ||
     meta.invoiceNo ||
+    meta.invoiceRef ||
     meta.creditNoteNumber ||
     (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "")
   );
@@ -681,7 +683,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
 
     case "deleted_invoice": {
       if (fks.job_invoice_id) return `del_inv:${fks.job_invoice_id}`;
-      const invRef = normRef_(meta.invoiceNo || src.invoiceNo || "");
+      const invRef = normRef_(meta.invoiceNo || src.invoiceNo || meta.invoiceRef || src.invoiceRef || "");
       if (fks.job_id && invRef) return `del_inv:${fks.job_id}:${invRef}`;
       if (invRef) return `del_inv_ref:${invRef}`;
       return `del_inv_key:${sha16_(stripClientNameSegment_(src.alertKey || summaryText, effectiveClientName))}`;
@@ -715,7 +717,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
       const kind = normStr_(meta.kind || src.kind || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
       const entityId = fks.job_invoice_id || fks.job_expense_id || fks.contractor_entry_id || fks.accounting_invoice_id || fks.accounting_direct_cost_id;
       if (entityId) return `part_paid:${kind}:${entityId}`;
-      const ref = normRef_(meta.invoiceNo || src.invoiceNo || meta.appId || src.appId || "");
+      const ref = normRef_(meta.invoiceNo || src.invoiceNo || meta.invoiceRef || src.invoiceRef || meta.appId || src.appId || "");
       if (ref) return `part_paid:${kind}:${ref}`;
       return `part_paid_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
@@ -893,7 +895,9 @@ function sanitizeAndRelinkEntityFks_(rawFks, src, entityLookups, alertType = "")
     const invNo = normRef_(
       src.summary?.invoiceNo ||
       src.invoiceNo ||
+      src.invoiceRef ||
       meta.invoiceNo ||
+      meta.invoiceRef ||
       (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "")
     );
     if (invNo) {

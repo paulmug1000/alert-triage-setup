@@ -64,11 +64,15 @@ function round2_(n) {
 }
 
 function getCurrentLocalYm_() {
-  return new Intl.DateTimeFormat("en-CA", {
+  const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/London",
     year: "numeric",
     month: "2-digit",
-  }).format(new Date());
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === "year")?.value || "";
+  const m = parts.find((p) => p.type === "month")?.value || "";
+  if (/^\d{4}$/.test(y) && /^\d{2}$/.test(m)) return `${y}-${m}`;
+  return new Date().toISOString().slice(0, 7);
 }
 
 function parseYm_(ym) {

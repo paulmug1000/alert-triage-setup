@@ -609,7 +609,7 @@ export async function syncEomTaskStatusToSupabase_(clientName, monthKey, taskId,
   } catch (_) { }
 }
 
-export function mirrorEomStatusSheetUpdate_() {
+export function mirrorEomStatusSheetUpdate_(..._retiredArgs) {
   return Promise.resolve();
 }
 

@@ -703,7 +703,6 @@ export async function runNativeCrmSequenceDirect(
 ) {
   const { runPureCrmSequenceDirect } = await import("./automators/pureCrmAutomatorService.js");
   return runPureCrmSequenceDirect(ctx, {
-    sheets,
     dryRun,
     userEmail,
     onProgress,

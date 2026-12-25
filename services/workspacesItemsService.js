@@ -123,6 +123,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       expenseUuid: expenseUuid || null,
       jobBudget: req.body.jobBudget,
       fromTriage: Boolean(req.body.fromTriage),
+      replacePlaceholderSlot: req.body.replacePlaceholderSlot || null,
     });
     if (directAssignExp?.handled) {
       const placed = directAssignExp.placed || [];
@@ -287,7 +288,8 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           currSlotNum,
           exp,
           {
-            preferRequestedIfValid: Boolean(!req.body.fromTriage && expenseList.length === 1),
+            preferRequestedIfValid: Boolean((!req.body.fromTriage || req.body.replacePlaceholderSlot) && expenseList.length === 1),
+            allowReplaceBlankStatusRequestedSlot: Boolean(req.body.replacePlaceholderSlot?.allowReplaceBlankStatusRef),
             cachedAllRows: liveGroup.allRows,
             jobClient,
             jobName
@@ -920,15 +922,16 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           const aNum = parseFloat(String(rArr[baseCol + 1] ?? "").replace(/[£$€,\s]/g, "")) || 0;
           const stStr = String(rArr[baseCol + 5] ?? "").trim().toLowerCase();
           const idStr = String(rArr[baseCol + 6] ?? "").trim();
-          if (aNum > 0 && ((!isPlaceholderExpense(idStr, dStr, stStr)) || stStr === "paid" || stStr === "received")) {
+          if (Math.abs(aNum) > 0.005 && !isDraftExpense(stStr) && (!isAutoExpensePlaceholderId_(idStr) && (!isPlaceholderExpense(idStr, dStr, stStr) || stStr === "paid" || stStr === "received"))) {
             realBillsTotal += aNum;
           }
         }
       }
       realBillsTotal = Math.round(realBillsTotal * 100) / 100;
-      const curDC = parseFloat(String(pRowArr[33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
-      if (realBillsTotal > curDC + 0.01) {
-        const isJC = isJobCostingStyle({ headers: liveGroup.allRows?.[0] || [] });
+      const isJC = isJobCostingStyle({ headers: liveGroup.allRows?.[0] || [] });
+      const curDC = parseFloat(String(pRowArr[isJC ? 10 : 33] ?? "").replace(/[£$€,\s]/g, "")) || 0;
+      const needsBump = realBillsTotal > curDC + 0.01 || (isJC && realBillsTotal < 0 && realBillsTotal < curDC - 0.01);
+      if (needsBump) {
         const fResp = await sheets.spreadsheets.values.get({
           spreadsheetId: sheetIdClean,
           range: `Confirmed!${isJC ? "K" : "AH"}${pRowNum}`,
@@ -939,7 +942,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           varRetAutoBumpedDc = realBillsTotal;
           allWriteData.push({ range: `Confirmed!${isJC ? "K" : "AH"}${pRowNum}`, values: [[varRetAutoBumpedDc]] });
           pRowArr[isJC ? 10 : 33] = varRetAutoBumpedDc;
-          pRowArr[33] = varRetAutoBumpedDc;
+          if (!isJC) pRowArr[33] = varRetAutoBumpedDc;
         }
       }
     }
@@ -1805,7 +1808,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
           const st = String(rArr[base + 4] || "").trim();
           const rech = parseFloat(String(rArr[base + 5] || "0").replace(/[£$€,\s]/g, "")) || 0;
           if (ref && !isAutoInvoicePlaceholderRef_(ref) && !isPlaceholderInvoice(ref, st)) {
-            realFeeTotal += Math.max(0, amt - rech);
+            realFeeTotal += amt < 0 ? amt - rech : Math.max(0, amt - rech);
             realInvCount++;
           }
         }
@@ -3990,7 +3993,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
             const stStr = String(rArr[baseCol + 4] ?? "").trim().toLowerCase();
             const rechAmt = parseFloat(String(rArr[baseCol + 5] ?? "").replace(/[£$€,\s]/g, "")) || 0;
             if (amt !== 0 && !isPlaceholderInvoice(refStr, stStr) && stStr !== "draft") {
-              realFeeTotal += Math.max(0, amt - rechAmt);
+              realFeeTotal += amt < 0 ? amt - rechAmt : Math.max(0, amt - rechAmt);
             }
           }
         }

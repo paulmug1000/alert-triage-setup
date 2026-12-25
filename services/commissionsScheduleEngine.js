@@ -903,11 +903,16 @@ function getInvoicePaymentBreakdown(inv, accInv, invFee, defaultPayDate) {
   // Evaluate slot-level split statuses BEFORE checking whole-invoice accInv paidRatio
   const slotSt = String(inv?.status || "").trim().toLowerCase();
   const isPartPaidSlot = slotSt.includes("part-paid") || slotSt.includes("part paid");
+  const hasExplicitSlotDays =
+    inv?.days_to_pay !== null &&
+    inv?.days_to_pay !== undefined &&
+    String(inv.days_to_pay).trim() !== "" &&
+    Number.isFinite(Number(inv.days_to_pay));
   if (isPartPaidSlot && !slotSt.includes("balance") && (slotSt.includes("received") || /\(\s*paid\s*\)/.test(slotSt))) {
     return {
       mode: "paid",
       paidRatio: 1,
-      paidDate: Number.isFinite(Number(inv?.days_to_pay))
+      paidDate: hasExplicitSlotDays
         ? defaultPayDate
         : toIsoYmdFromAny(accInv?.fully_paid_date || accInv?.paid_date, defaultPayDate),
     };
@@ -916,7 +921,9 @@ function getInvoicePaymentBreakdown(inv, accInv, invFee, defaultPayDate) {
     return {
       mode: "unpaid",
       paidRatio: 0,
-      dueDate: toIsoYmdFromAny(accInv?.due_date, defaultPayDate),
+      dueDate: hasExplicitSlotDays
+        ? defaultPayDate
+        : toIsoYmdFromAny(accInv?.due_date, defaultPayDate),
     };
   }
 

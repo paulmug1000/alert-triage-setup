@@ -134,7 +134,7 @@ export default async function handler(req, res) {
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
       payload: safePayload && auth.clientId ? { ...safePayload, clientId: auth.clientId } : safePayload,
-      ...(isSysAdmin ? { meta: { sheetBridgeMode: result.sheetBridgeMode || auth.sheetBridgeMode || "live" } } : {}),
+      ...(isSysAdmin ? { meta: { sheetBridgeMode: result.data?.sheetBridgeMode || auth.sheetBridgeMode || "live" } } : {}),
       ...(safePerformanceData
         ? {
             performanceData: auth.clientId

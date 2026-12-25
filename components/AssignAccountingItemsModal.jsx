@@ -738,7 +738,11 @@ export default function AssignAccountingItemsModal({
 
   const handleOpenMoveConfirm = (item) => {
     setActionError("");
-    const amt = parseMoney(item.amount);
+    const amt = parseMoney(
+      item.amountOnJob !== undefined && item.amountOnJob !== null
+        ? item.amountOnJob
+        : (item.allocatedAmount !== undefined && item.allocatedAmount !== null ? item.allocatedAmount : item.amount)
+    );
     const currentBase = isInvoice ? jobBudgets.baseRealInv : jobBudgets.baseRealDc;
     const currentLimit = isInvoice ? jobBudgets.billable : jobBudgets.dcBudget;
     const willExceed =
@@ -746,11 +750,11 @@ export default function AssignAccountingItemsModal({
       currentLimit > 0 &&
       round2(currentBase + amt) > currentLimit + 0.01;
     setIncreaseBudgetOnMove(willExceed);
-    setConfirmMoveKey(item.key);
+    setConfirmMoveKey(item.placementKey || item.key);
   };
 
   const handleConfirmMove = async (item) => {
-    setMovingKey(item.key);
+    setMovingKey(item.placementKey || item.key);
     setActionError("");
     try {
       const amt = parseMoney(
@@ -1554,8 +1558,9 @@ export default function AssignAccountingItemsModal({
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   {filteredReassignItems.map((item) => {
-                    const isConfirming = confirmMoveKey === item.key;
-                    const isMovingThis = movingKey === item.key;
+                    const itemMoveKey = item.placementKey || item.key;
+                    const isConfirming = confirmMoveKey === itemMoveKey;
+                    const isMovingThis = movingKey === itemMoveKey;
                     const sourceDesc =
                       item.sourceType === "outgoings"
                         ? `Contractors · ${item.assignedContractor?.name || "Contractor"}${item.assignedContractor?.monthLabel ? ` (${item.assignedContractor.monthLabel})` : ""}`
@@ -1576,7 +1581,7 @@ export default function AssignAccountingItemsModal({
 
                     return (
                       <div
-                        key={`rea_${item.key}`}
+                        key={`rea_${itemMoveKey}`}
                         style={{
                           background: isConfirming ? "#fffbeb" : "#ffffff",
                           border: `1px solid ${isConfirming ? "#fcd34d" : "#e2e8f0"}`,
@@ -1606,7 +1611,7 @@ export default function AssignAccountingItemsModal({
                           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexShrink: 0 }}>
                             <div style={{ textAlign: "right" }}>
                               <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
-                                {fmtMoney(item.amount, currencySymbol)}
+                                {fmtMoney(amt, currencySymbol)}
                               </div>
                               <div style={{ fontSize: "10px", color: "#64748b" }}>excl. VAT</div>
                             </div>
@@ -1645,7 +1650,7 @@ export default function AssignAccountingItemsModal({
                             }}
                           >
                             <div style={{ fontSize: "12.5px", color: "#78350f", lineHeight: 1.45 }}>
-                              Move {isInvoice ? `invoice ${String(item.displayRef || item.invoiceNo || "").replace(/^#/, "")}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(item.amount, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
+                              Move {isInvoice ? `invoice ${String(item.displayRef || item.invoiceNo || "").replace(/^#/, "")}` : `"${item.displayDescription || item.description}"`} ({fmtMoney(amt, currencySymbol)}) from <strong>{sourceDesc}</strong> to <strong>{targetJob?.jobName}</strong>?
                             </div>
                             {moveOverruns && (
                               <label style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", color: "#1e293b", cursor: "pointer" }}>

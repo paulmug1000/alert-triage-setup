@@ -718,7 +718,7 @@ export default function VATView({
 
     const safeClient = String(effectiveClient?.clientName || "client").replace(/[^a-z0-9_-]/gi, "_");
     const safeFy = String(currentFy.label || "fy").replace(/[^a-z0-9_-]/gi, "_");
-    downloadCsv(`${safeClient}_taxes_${safeFy}.csv`, headers, csvRows);
+    downloadCsv(`${safeClient}_taxes_${safeFy}.csv`, [headers, ...csvRows]);
   }, [vatData, currentFy, visibleVatSections, effectiveClient?.clientName]);
 
   const handleSaveCorpTaxRate = async (section, confirmFormulaOverride = false) => {

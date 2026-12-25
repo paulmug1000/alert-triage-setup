@@ -172,7 +172,7 @@ async function main() {
         const bridgeRes = await checkAndSyncClientSheetBridge(c.client_name, {
           direction: "both",
           force: true,
-          dirtyTabs: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
+          dirtyTabsHint: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
         });
         await waitForPendingOutboundSheetBridge(c.client_name);
         if (bridgeRes?.inboundChanged) {
@@ -185,7 +185,7 @@ async function main() {
           await checkAndSyncClientSheetBridge(c.client_name, {
             direction: "outbound",
             force: true,
-            dirtyTabs: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
+            dirtyTabsHint: ["Outgoings", "OutgNotes", "Cash", "Performance", "Dashboard", "GPbyPL", "VAT"],
           });
           await waitForPendingOutboundSheetBridge(c.client_name);
         }

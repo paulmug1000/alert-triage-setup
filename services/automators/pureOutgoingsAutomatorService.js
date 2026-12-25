@@ -874,9 +874,9 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     });
     if (fetchAllRes?.success && Array.isArray(fetchAllRes.rows)) {
       expenseRows = fetchAllRes.rows;
-    } else if (fetchAllRes?.success === false && !fetchAllRes?.noTool) {
-      const toolErrMsg = String(fetchAllRes?.lastError || fetchAllRes?.error || "Cost transaction pull failed");
-      const isNoConnectionCfg = /no active .* connection|not configured|no accounting tool|missing .* token/i.test(toolErrMsg);
+    } else if (fetchAllRes?.success === false) {
+      const toolErrMsg = String(fetchAllRes?.error || "Cost transaction pull failed");
+      const isNoConnectionCfg = /no active .* connection|not configured|no accounting tool|unsupported accounting tool|missing .* token/i.test(toolErrMsg);
       if (!isNoConnectionCfg) {
         console.warn(`[Stage3A Breakdown] Aborting expense breakdown overwrite for ${ctx.clientName} (preserving existing Row 300/304/305 actuals): ${toolErrMsg}`);
         return {

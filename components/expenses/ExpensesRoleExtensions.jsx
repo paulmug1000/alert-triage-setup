@@ -1595,7 +1595,7 @@ export function EditExpenseCategoryModal({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to update expense category.");
       }
-      toast(`Updated expense category "${cleanName}".`, "success", 3200);
+      toast.success(`Updated expense category "${cleanName}".`, { duration: 3200 });
       onSaved?.({
         outgoingItemUuid: item.outgoingItemUuid || null,
         sheetRow: item.sheetRow ?? null,

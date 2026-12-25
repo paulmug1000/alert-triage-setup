@@ -1609,7 +1609,6 @@ export async function verifyRelationalFinancialsReadParity({
           year0Math,
           thresholdsRaw,
           featureFlags,
-          clientName: cl.client_name,
         });
         return { payload, perf };
       };

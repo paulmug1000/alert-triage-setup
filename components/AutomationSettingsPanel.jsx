@@ -186,7 +186,7 @@ export default function AutomationSettingsPanel({
 
   const expDetection = detectActiveExpensePreset(automation?.expenses || {});
   const expRec = recommendExpensePreset(presetContext);
-  const expBehaviour = describeExpenseAutomationBehaviour(automation?.expenses || {}, presetContext);
+  const expBehaviour = describeExpenseAutomationBehaviour(automation?.expenses || {});
 
   const availableCrmPresets = getAvailableCrmPresets(presetContext);
   const crmDetection = crmConnected

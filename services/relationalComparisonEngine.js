@@ -1584,7 +1584,7 @@ export function evaluateRelationalInvDomain({
       if (S === 1) return "";
       const gInt = Math.floor(gsN(toSerialOrNull(G) ?? G));
       if (isMultiMatched) {
-        const nonBalDates = matchedRightObjs.filter((ro) => !/balance/i.test(String(ro?.mapped?.[5] || "")));
+        const nonBalDates = matchedRightObjs.filter((ro) => !/balance/i.test(String(ro?.mapped?.[8] || "")));
         const pool = nonBalDates.length > 0 ? nonBalDates : matchedRightObjs;
         return pool.every((ro) => Math.floor(gsN(toSerialOrNull(ro?.mapped?.[6]) ?? ro?.mapped?.[6])) === gInt) ? "" : 1;
       }
@@ -1789,7 +1789,8 @@ export function evaluateRelationalInvDomain({
 
     const BO = !isBlankCell(AT) && isBlankCell(BH) ? 1 : "";
     const rightSiblingSum = (() => {
-      const byId = rObj?.accountingInvoiceId ? (rightAllByAcctId.get(rObj.accountingInvoiceId) || []) : [];
+      const effAcctId = rObj?.accountingInvoiceId || matchedLeftObj?.accountingId || null;
+      const byId = effAcctId ? (rightAllByAcctId.get(effAcctId) || []) : [];
       const byRef =
         (ayKey && rightAllObjsByInvNo.get(ayKey)) ||
         (strippedAyKey && rightAllObjsByInvNo.get(strippedAyKey)) ||

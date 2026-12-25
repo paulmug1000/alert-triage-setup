@@ -149,6 +149,8 @@ export async function checkDeletedInvoicesFromEntities_(
         ...(found.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}),
         ...(isCreditNote ? { isCreditNote: true } : {}),
         metadata: {
+          ...(found.jobUuid ? { jobUuid: found.jobUuid } : {}),
+          ...(found.jobInvoiceId ? { jobInvoiceId: found.jobInvoiceId } : {}),
           jobName: found.jobName,
           endClientName: found.foundClientName,
           projectCode: found.projectCode,

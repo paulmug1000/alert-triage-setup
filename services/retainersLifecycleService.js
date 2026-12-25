@@ -1227,7 +1227,6 @@ export async function handleComputeRetainerAlertResolution(req, res, sheets) {
       const sheetPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
       const directAlertRes = await computeRetainerAlertResolutionDirect({
         clientSheetId: sheetPre,
-        masterSheetId: masterSheetId || "",
         client: client || "",
         clientName: clientName || "",
         jobName: jobName || "",
@@ -1459,7 +1458,6 @@ export async function handleComputeRetainerSplitInvoicePreview(req, res, sheets)
       const sheetPre = clientSheetId ? (extractSheetIdFromUrl(clientSheetId) || clientSheetId) : "";
       const directPreview = await computeRetainerSplitInvoicePreviewDirect({
         clientSheetId: sheetPre,
-        masterSheetId: masterSheetId || "",
         client: client || "",
         clientName: clientName || "",
         jobName: jobName || "",

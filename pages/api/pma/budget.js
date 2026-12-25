@@ -309,7 +309,6 @@ export default async function handler(req, res) {
         fyStartYm: body.fyStartYm || "",
         category: body.category,
         deliveryPct: body.deliveryPct,
-        isSysAdmin,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
@@ -701,7 +700,6 @@ export default async function handler(req, res) {
         monthlyTargetsByYm,
         spreadAnnualTotal,
         userEmail: sessionUser.email || "",
-        isSysAdmin,
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }

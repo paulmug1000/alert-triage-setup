@@ -601,7 +601,6 @@ export default async function handler(req, res) {
       const sheets = await loadSheetsClient_();
       const result = await createOrUpdateUser(sheets, {
         ...userPayload,
-        actorEmail: sessionUser.email || "Admin",
       });
       await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId,

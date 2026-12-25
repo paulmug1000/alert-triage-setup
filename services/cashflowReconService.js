@@ -1664,7 +1664,7 @@ export async function getCashflowReconData({
       if (!item || item.is_hidden || item.is_system_row || item.row_type === "header") return false;
       if (isSystemManagedCommissionOutgoingRow(item)) return false;
       const name = String(item?.name || item?.item_name || "").trim();
-      if (!name || /depreciation/i.test(name)) return false;
+      if (!name || /depreciation/i.test(name) || /^recharged expenses recovery$/i.test(name)) return false;
       const rowNum = Number(item?.sheet_row_num);
       if (rowNum === 125 || rowNum === 225 || rowNum === 226) return false;
       return (

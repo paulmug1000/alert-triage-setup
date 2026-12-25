@@ -15,7 +15,7 @@
  */
 
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
-import { computeUnallocatedInvoiceRemainder } from "./invoiceLineAllocationsSchemaStatus.js";
+import { computeUnallocatedInvoiceRemainder, groupOtherPlacementsByJob } from "./invoiceLineAllocationsSchemaStatus.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
   preloadClientRelationalJobsBundle,
@@ -2513,7 +2513,13 @@ export async function loadAccountingCatalogDirect({
     jobs.push(jobObj);
 
     for (const rNum of rowNums) {
-      const r = rowsByNum.get(rNum)?.cells || {};
+      const recRow = rowsByNum.get(rNum);
+      const r = recRow?.cells || {};
+      const relInvsOnRow = Array.isArray(recRow?.relInvoices)
+        ? recRow.relInvoices
+        : (rec.relJob?.id && Array.isArray(relBundle?.invoicesByJobId?.get(rec.relJob.id))
+            ? relBundle.invoicesByJobId.get(rec.relJob.id).filter((ji) => Number(ji?.row_offset || 0) === rNum - parentRowNum)
+            : []);
       for (const { slotNum: s, base } of INV_SLOT_COLS) {
         const invAmt = r[base];
         const invRef = normalizeStr_(r[base + 1]);
@@ -2523,12 +2529,16 @@ export async function loadAccountingCatalogDirect({
         const invRech = r[base + 5] ?? "";
         const invCm = normalizeStr_(r[base + 6]);
         if (invRef && !isPlaceholderInvoice(invRef, invStatus)) {
+          const matchedRelInv = relInvsOnRow.find(
+            (ji) => Number(ji?.slot_index ?? -1) === s - 1 && String(ji?.invoice_ref || "").trim().toLowerCase() === invRef.toLowerCase()
+          ) || relInvsOnRow.find((ji) => String(ji?.invoice_ref || "").trim().toLowerCase() === invRef.toLowerCase()) || null;
           const key = invRef.toLowerCase();
           if (!invoiceSlotMap.has(key)) invoiceSlotMap.set(key, []);
           invoiceSlotMap.get(key).push({
             job: jobObj,
             rowNum: rNum,
             slotNum: s,
+            slotRow: matchedRelInv,
             slot: {
               ref: invRef,
               amount: invAmt,
@@ -2764,29 +2774,30 @@ export async function loadAccountingCatalogDirect({
       if (item.dateTs && item.dateTs < cutoffMs) continue;
       const { score, isLikelyMatch, matchReason } = scoreAccountingItemMatch(item, scoringTargetJob, "invoice");
       if (otherPlacements.length > 0) {
-        const primaryJob = otherPlacements[0].job;
-        const primaryPlacements = otherPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
-        const amountOnPrimaryJob = round2_(
-          primaryPlacements.reduce((s, p) => s + parseMoneySimple_(p.slot.amount), 0)
-        );
-        assignedToOtherJobs.push({
-          ...item,
-          amountOnJob: amountOnPrimaryJob || item.amount,
-          matchScore: score,
-          isLikelyMatch,
-          ...(matchReason ? { matchReason } : {}),
-          sourceType: "job",
-          trancheCount: primaryPlacements.length,
-          isPartPaidSplit: primaryPlacements.length > 1,
-          assignedJob: {
-            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
-            client: primaryJob.client,
-            jobName: primaryJob.jobName,
-            projectCode: primaryJob.projectCode,
-            isRetainer: primaryJob.isRetainer,
-          },
-        });
-        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, item.lineItems || item.line_items || []);
+        const groupedOthers = groupOtherPlacementsByJob(otherPlacements, parseMoneySimple_);
+        for (const og of groupedOthers) {
+          const otherJob = og.job;
+          assignedToOtherJobs.push({
+            ...item,
+            placementKey: `${item.key}::${og.jobKey}`,
+            amountOnJob: og.amountOnJob || item.amount,
+            matchScore: score,
+            isLikelyMatch,
+            ...(matchReason ? { matchReason } : {}),
+            sourceType: "job",
+            trancheCount: og.placements.length,
+            isPartPaidSplit: og.placements.length > 1,
+            assignedJob: {
+              jobUuid: otherJob.jobUuid || otherJob.id || null,
+              rowNum: otherJob.parentRowNum ?? null,
+              client: otherJob.client,
+              jobName: otherJob.jobName,
+              projectCode: otherJob.projectCode,
+              isRetainer: otherJob.isRetainer,
+            },
+          });
+        }
+        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, item.rawLineItems || item.lineItems || item.line_items || []);
         if (remInfo.hasRemainder) {
           unassigned.push({
             ...item,
@@ -3063,27 +3074,28 @@ export async function loadAccountingCatalogDirect({
       if (item.dateTs && item.dateTs < cutoffMs) continue;
       const { score, isLikelyMatch } = scoreAccountingItemMatch(item, resolvedTargetJob, "directCost");
       if (otherJobPlacements.length > 0) {
-        const primaryJob = otherJobPlacements[0].job;
-        const primaryPlacements = otherJobPlacements.filter((p) => p.job.parentRowNum === primaryJob.parentRowNum);
-        const amountOnPrimaryJob = round2_(
-          primaryPlacements.reduce((s, p) => s + parseMoneySimple_(p.slot.amount), 0)
-        );
-        assignedToOtherJobs.push({
-          ...item,
-          amountOnJob: amountOnPrimaryJob || item.amount,
-          matchScore: score,
-          isLikelyMatch,
-          sourceType: "job",
-          trancheCount: primaryPlacements.length,
-          isPartPaidSplit: primaryPlacements.length > 1,
-          assignedJob: {
-            jobUuid: primaryJob.jobUuid || primaryJob.id || null,
-            client: primaryJob.client,
-            jobName: primaryJob.jobName,
-            projectCode: primaryJob.projectCode,
-            isRetainer: primaryJob.isRetainer,
-          },
-        });
+        const groupedOthers = groupOtherPlacementsByJob(otherJobPlacements, parseMoneySimple_);
+        for (const og of groupedOthers) {
+          const otherJob = og.job;
+          assignedToOtherJobs.push({
+            ...item,
+            placementKey: `${item.key}::${og.jobKey}`,
+            amountOnJob: og.amountOnJob || item.amount,
+            matchScore: score,
+            isLikelyMatch,
+            sourceType: "job",
+            trancheCount: og.placements.length,
+            isPartPaidSplit: og.placements.length > 1,
+            assignedJob: {
+              jobUuid: otherJob.jobUuid || otherJob.id || null,
+              rowNum: otherJob.parentRowNum ?? null,
+              client: otherJob.client,
+              jobName: otherJob.jobName,
+              projectCode: otherJob.projectCode,
+              isRetainer: otherJob.isRetainer,
+            },
+          });
+        }
       } else if (outgoingsMatches.length > 0) {
         const uniqueContractors = [...new Set(outgoingsMatches.map((m) => m.contractorName).filter(Boolean))];
         const uniqueMonths = [...new Set(outgoingsMatches.map((m) => m.monthLabel).filter(Boolean))];

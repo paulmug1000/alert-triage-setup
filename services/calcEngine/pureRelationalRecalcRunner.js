@@ -522,10 +522,10 @@ async function persistStage5ContinuousArtifacts_({
   if (closure.isFull || closure.runNb) scopes.add("nb_to_find");
   if (closure.isFull || closure.runYear0) scopes.add("year0");
 
-  if (closure.isFull || closure.runOutgoings || closure.runSalaries) {
+  if (closure.isFull || closure.runOutgoings || closure.runSalaries || closure.runVat) {
     const p12Status = await checkPhase12Stage2SchemaStatus({ supabase });
     if (p12Status?.metricSeriesOutgoingsSalariesReady) {
-      if (closure.isFull || closure.runOutgoings) scopes.add("outgoings");
+      if (closure.isFull || closure.runOutgoings || closure.runVat) scopes.add("outgoings");
       if (closure.isFull || closure.runSalaries) scopes.add("salaries");
     }
   }
@@ -890,8 +890,10 @@ async function executeRecalculateClientPureRelational_({
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
   const lockHandle = persist ? await acquireClientRecalcRedisLock_(clientId) : null;
-  try {
   let effectiveDirtyDomains = dirtyDomains;
+  let pendingConsumed = false;
+  let reachedCleanMark = false;
+  try {
   let observedDirtySeq = 0;
   if (persist) {
     const seqs = await readCurrentRecalcSeqs_(clientId);
@@ -902,6 +904,7 @@ async function executeRecalculateClientPureRelational_({
     }
     const pendingCrossLambda = await consumePendingDirtyDomains_(clientId).catch(() => ({ hasPending: false, domains: null }));
     if (pendingCrossLambda?.hasPending) {
+      pendingConsumed = true;
       effectiveDirtyDomains = mergeDirtyDomains_(effectiveDirtyDomains, pendingCrossLambda.domains);
     }
   }
@@ -1532,9 +1535,10 @@ async function executeRecalculateClientPureRelational_({
   const fyMonths = result.fyCalendar?.months || [];
   const needSalRollup = closure.isFull || closure.runSalaries;
   const needOutgRollup = closure.isFull || closure.runOutgoings;
+  const needOutgVatRowsOnly = !needOutgRollup && Boolean(closure.runVat);
   const needBudRollup = closure.isFull || closure.runBudget;
   const needNbRollup = closure.isFull || closure.runNb;
-  const needNbTableWrite = needSalRollup || needOutgRollup || needBudRollup || needNbRollup;
+  const needNbTableWrite = needSalRollup || needOutgRollup || needOutgVatRowsOnly || needBudRollup || needNbRollup;
 
   const allowHeaderRefresh = Boolean(forceRefreshHeaders || wStart > 0);
   const fyTotalLabelForBridge_ = (monthsArr, fyIdx0) => {
@@ -1634,14 +1638,14 @@ async function executeRecalculateClientPureRelational_({
   }
 
   let outgRollupPatch = nbPrev?.outgoings_rollups ?? { rowCount: 305, rows: {} };
-  if (needOutgRollup) {
+  if (needOutgRollup || needOutgVatRowsOnly) {
     outgRollupPatch =
       nbPrev?.outgoings_rollups && typeof nbPrev.outgoings_rollups === "object"
         ? JSON.parse(JSON.stringify(nbPrev.outgoings_rollups))
         : { rowCount: 305, rows: {} };
     if (!outgRollupPatch.rows || typeof outgRollupPatch.rows !== "object") outgRollupPatch.rows = {};
     outgRollupPatch.rowCount = Math.max(305, Number(outgRollupPatch.rowCount) || 305);
-    {
+    if (needOutgRollup) {
       const outHdr = outgRollupPatch.rows["0"];
       const outMinCol = Object.keys(outHdr || {}).map(Number).filter((n) => Number.isInteger(n) && n >= 6).sort((a, b) => a - b)[0];
       const outFirstYm = outMinCol !== undefined ? parseRollupHeaderStartYm_(outHdr[String(outMinCol)]) : "";
@@ -1661,7 +1665,9 @@ async function executeRecalculateClientPureRelational_({
       }
     }
     const outgRes = result.outgoingsResult || {};
-    for (const [key, arrN] of Object.entries(outgRes)) {
+    const outgKeys = needOutgVatRowsOnly ? ["R304", "R305"] : Object.keys(outgRes);
+    for (const key of outgKeys) {
+      const arrN = outgRes[key];
       if (!/^R\d+$/.test(key) || !Array.isArray(arrN) || arrN.length < wStart + 36) continue;
       const arr36 = arrN.slice(wStart, wStart + 36);
       const rNum = Number(key.slice(1));
@@ -2797,6 +2803,7 @@ async function executeRecalculateClientPureRelational_({
   }
 
   if (!supersededByNewerRun && stage5Stats?.dagStateUpdated !== false) {
+    reachedCleanMark = true;
     await markClientRelationalInputsClean_(clientId, observedDirtySeq);
   }
 
@@ -2844,6 +2851,11 @@ async function executeRecalculateClientPureRelational_({
     inputs,
     result,
   };
+  } catch (err) {
+    if (persist && !reachedCleanMark && (pendingConsumed || Array.isArray(effectiveDirtyDomains))) {
+      await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
+    }
+    throw err;
   } finally {
     await releaseClientRecalcRedisLock_(lockHandle);
   }

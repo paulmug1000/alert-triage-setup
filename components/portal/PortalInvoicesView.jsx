@@ -273,11 +273,16 @@ export default function PortalInvoicesView({
     [allInvoices]
   );
   const unassignedInboxItems = useMemo(
-    () => (canAssignInvoices ? allInvoices.filter((inv) => Boolean(inv?.isUnassigned && !inv?.isPrePulse)) : []),
+    () => (canAssignInvoices ? allInvoices.filter((inv) => Boolean((inv?.isUnassigned || inv?.hasUnallocatedRemainder) && !inv?.isPrePulse)) : []),
     [canAssignInvoices, allInvoices]
   );
   const unassignedInboxNetTotal = useMemo(
-    () => unassignedInboxItems.reduce((sum, inv) => sum + (Number(inv.netAmount ?? inv.amount) || 0), 0),
+    () => unassignedInboxItems.reduce((sum, inv) => {
+      const amt = inv?.hasUnallocatedRemainder && !inv?.isUnassigned
+        ? (Number(inv.unallocatedNetAmount) || 0)
+        : (Number(inv.netAmount ?? inv.amount) || 0);
+      return sum + amt;
+    }, 0),
     [unassignedInboxItems]
   );
   const ignoredInvoices = useMemo(
@@ -390,7 +395,7 @@ export default function PortalInvoicesView({
     for (const inv of searchFiltered) {
       if (inv.isOverdue) counts.overdue++;
       if (inv.isOverdueToSend) counts.overdueToSend++;
-      if (inv.isUnassigned && !inv.isPrePulse) counts.unassigned++;
+      if ((inv.isUnassigned || inv.hasUnallocatedRemainder) && !inv.isPrePulse) counts.unassigned++;
     }
 
     return counts;
@@ -575,11 +580,8 @@ export default function PortalInvoicesView({
     pendingPreserveAnchorRef.current = { key: pickedKey };
   }, []);
 
-  const invoicesViewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${
-    showPaidInvoices ? 1 : 0
-  }|${Boolean(hasAccountingIntegration)}`;
   const { maxHeightStyle: tableMaxHeightStyle, measureAndApplyMaxHeight, outsideScrollbarWidth } =
-    usePortalTableViewportMaxHeight(tableScrollRef, invoicesViewportLayoutKey, { useViewportTop });
+    usePortalTableViewportMaxHeight();
 
   useIsomorphicLayoutEffect(() => {
     measureAndApplyMaxHeight();

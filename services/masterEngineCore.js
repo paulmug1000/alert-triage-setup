@@ -445,7 +445,14 @@ export function patchGridCell_(grid, r0, c0, val) {
  * Resolves whether a given spreadsheetId or clientName belongs to a client in Supabase
  * and returns its master_mode ('sheet' | 'supabase'), sheetRole ('master' | 'recon' | 'client'), etc.
  */
-export async function resolveSupabaseSheetContext({ clientId = "", spreadsheetId = "", clientName = "" } = {}) {
+export async function resolveSupabaseSheetContext({
+  clientId = "",
+  spreadsheetId = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  reconSheetId = "",
+  clientName = "",
+} = {}) {
   if (!isSupabaseConfigured()) return null;
   const now = Date.now();
 
@@ -558,13 +565,14 @@ export async function resolveSupabaseSheetContext({ clientId = "", spreadsheetId
     const matchedById = _sheetContextCache.byClientId?.get(String(clientId).trim().toLowerCase());
     if (matchedById) return matchedById;
   }
-  if (spreadsheetId) {
-    const trimmedSp = String(spreadsheetId).trim();
+  const effectiveSpreadsheetId = spreadsheetId || clientSheetId || masterSheetId || reconSheetId;
+  if (effectiveSpreadsheetId) {
+    const trimmedSp = String(effectiveSpreadsheetId).trim();
     if (UUID_REGEX_CTX.test(trimmedSp)) {
       const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
       if (matchedById) return matchedById;
     }
-    const cleanId = extractSheetIdFromUrl(spreadsheetId) || trimmedSp;
+    const cleanId = extractSheetIdFromUrl(effectiveSpreadsheetId) || trimmedSp;
     const matched = _sheetContextCache.bySheetId.get(cleanId);
     if (matched) return matched;
   }

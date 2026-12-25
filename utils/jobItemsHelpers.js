@@ -905,16 +905,22 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
         const slotsArr = Array.isArray(preferredRow?.invoiceSlots) ? preferredRow.invoiceSlots : [];
         for (const n of [1, 2, 3]) {
           const ex = slotsArr.find((s) => Number(s?.slotNum) === n);
-          if (!ex || !String(ex.ref || "").trim() || isPlaceholderInvoice(ex.ref, ex.status)) {
+          const ref = String(ex?.ref || "").trim();
+          const st = String(ex?.status || "").trim();
+          const amt = Math.abs(parseMoneyLocal(ex?.amount));
+          if (!ex || (!ref && amt < 0.005 && !st) || isPlaceholderInvoice(ref, st)) {
             return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
           }
         }
-        return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+        // All 3 slots on preferredRow occupied — fall through to scan candidateRows
       }
       for (const r of candidateRows) {
         const slotsArr = Array.isArray(r?.invoiceSlots) ? r.invoiceSlots : [];
         const slot1 = slotsArr.find((s) => Number(s?.slotNum) === 1) || slotsArr[0] || null;
-        if (!slot1 || !String(slot1.ref || "").trim() || isPlaceholderInvoice(slot1.ref, slot1.status)) {
+        const ref = String(slot1?.ref || "").trim();
+        const st = String(slot1?.status || "").trim();
+        const amt = Math.abs(parseMoneyLocal(slot1?.amount));
+        if (!slot1 || (!ref && amt < 0.005 && !st) || isPlaceholderInvoice(ref, st)) {
           return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: 1, createNewRow: false };
         }
       }
@@ -958,12 +964,13 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
         const ex = slotsArr.find((s) => Number(s?.slotNum) === n);
         const id = String(ex?.transactionId || ex?.appId || "").trim();
         const desc = String(ex?.description ?? ex?.desc ?? "").trim();
+        const st = String(ex?.status || "").trim();
         const amt = parseMoneyLocal(ex?.amount);
-        if (!ex || (!id && !desc && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, ex?.status)) {
+        if (!ex || (!id && !desc && !st && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, st)) {
           return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
         }
       }
-      return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+      // All 3 slots on preferredRow occupied — fall through to scan candidateRows
     }
     for (const r of candidateRows) {
       const slotsArr = Array.isArray(r?.expenseSlots) ? r.expenseSlots : [];

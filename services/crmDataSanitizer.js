@@ -697,7 +697,7 @@ export function extractClosedMonthsFromPerformance({ perfRow2 = null, fyStartDat
   };
 }
 
-export async function loadClientClosedMonthsMeta(ctx, { keyInfoGrid = [] } = {}) {
+export async function loadClientClosedMonthsMeta(ctx, { tki: passedTki = null, keyInfoGrid = [] } = {}) {
   const empty = {
     closedYmSet: new Set(),
     closedLabelByYm: Object.create(null),
@@ -723,9 +723,11 @@ export async function loadClientClosedMonthsMeta(ctx, { keyInfoGrid = [] } = {})
         .eq("statement_type", "performance")
         .eq("row_index", 2)
         .maybeSingle(),
-      keyInfoGrid?.[1]?.[1]
-        ? Promise.resolve(null)
-        : loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
+      passedTki
+        ? Promise.resolve(passedTki)
+        : keyInfoGrid?.[1]?.[1]
+          ? Promise.resolve(null)
+          : loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
     ]);
 
     if (stmtRes?.error || !stmtRes?.data) return empty;

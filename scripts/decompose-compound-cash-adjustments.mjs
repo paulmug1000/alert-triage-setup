@@ -348,8 +348,8 @@ async function main() {
       ...baseInputs,
       cashAdjustments: nextAdjs,
     });
-    const baseCash = baseRes?.cash?.rows || {};
-    const testCash = testRes?.cash?.rows || {};
+    const baseCash = baseRes?.cashResult?.rows || {};
+    const testCash = testRes?.cashResult?.rows || {};
     const firstDiffSamples = [];
     for (const rKey of Object.keys(baseCash)) {
       const bArr = baseCash[rKey] || [];

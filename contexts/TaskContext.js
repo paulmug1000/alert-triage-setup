@@ -114,7 +114,8 @@ export function TaskProvider({ children, managedClient }) {
   }, []);
 
   const lastFetchedClientRef = useRef("");
-  const reqSeqRef = useRef(0);
+  const countSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   const refreshTaskCount = useCallback(async (bypassCache = false) => {
     const clientKey = `${managedClient?.clientId || ""}::${managedClient?.clientName || ""}`;
@@ -131,7 +132,7 @@ export function TaskProvider({ children, managedClient }) {
     if (inFlightCountRef.current && inFlightCountRef.current._clientKey === clientKey && !bypassCache) {
       return inFlightCountRef.current;
     }
-    const seq = ++reqSeqRef.current;
+    const seq = ++countSeqRef.current;
     const p = (async () => {
       try {
         const res = await fetch("/api/triage", {
@@ -145,7 +146,7 @@ export function TaskProvider({ children, managedClient }) {
           }),
         });
         const data = await res.json();
-        if (seq !== reqSeqRef.current) return;
+        if (seq !== countSeqRef.current) return;
         if (data.success) {
           applyCountsFromResponse_(data);
           lastFetchedAtRef.current = Date.now();
@@ -174,7 +175,9 @@ export function TaskProvider({ children, managedClient }) {
     if (!bypassCache && inFlightLoadRef.current && inFlightLoadRef.current._reqKey === reqKey) {
       return inFlightLoadRef.current;
     }
-    const seq = ++reqSeqRef.current;
+    const seq = ++loadSeqRef.current;
+    // Invalidate any in-flight countsOnly call so it cannot overwrite newer counts from loadTasks
+    ++countSeqRef.current;
     const p = (async () => {
       try {
         setTasksLoading(true);
@@ -189,7 +192,7 @@ export function TaskProvider({ children, managedClient }) {
           }),
         });
         const data = await res.json();
-        if (seq !== reqSeqRef.current) return;
+        if (seq !== loadSeqRef.current) return;
         if (data.success) {
           setTasks(data.snoozedAlerts || []);
           applyCountsFromResponse_(data);
@@ -200,9 +203,9 @@ export function TaskProvider({ children, managedClient }) {
         }
         setTasksLoadedAt(Date.now());
       } catch (e) {
-        if (seq === reqSeqRef.current) setTaskActionError(e.message);
+        if (seq === loadSeqRef.current) setTaskActionError(e.message);
       } finally {
-        if (seq === reqSeqRef.current) setTasksLoading(false);
+        if (seq === loadSeqRef.current) setTasksLoading(false);
         if (inFlightLoadRef.current === p) inFlightLoadRef.current = null;
       }
     })();

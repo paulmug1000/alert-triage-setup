@@ -1374,7 +1374,7 @@ export default function PortalOutgoingsView({
         if (plan.unmatchedExpenseNames?.length > 0) extraParts.push(`${plan.unmatchedExpenseNames.length} unmatched left as-is`);
         if (plan.skippedBudgetOnlyItems?.length > 0) extraParts.push(`${plan.skippedBudgetOnlyItems.length} budget-only skipped`);
         const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
-        toast(`${summaryLabel}${suffix}.`, "success", 3600);
+        toast.success(`${summaryLabel}${suffix}.`, { duration: 3600 });
         await loadPmaExpenses(true);
         if (onRefresh) onRefresh();
         return true;
@@ -1432,7 +1432,7 @@ export default function PortalOutgoingsView({
         }
         setCopyModalState({ isOpen: false, initialOverrides: null });
         const createdCount = Number(dataRes.createdCategoriesCount ?? newCategories.length);
-        toast(`Created ${createdCount} budget ${createdCount === 1 ? "category" : "categories"} in ${targetFyLabel || "selected financial year"}.`, "success", 3600);
+        toast.success(`Created ${createdCount} budget ${createdCount === 1 ? "category" : "categories"} in ${targetFyLabel || "selected financial year"}.`, { duration: 3600 });
         await loadPmaExpenses(true);
         if (onRefresh) onRefresh();
         return true;

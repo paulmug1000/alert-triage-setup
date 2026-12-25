@@ -1983,6 +1983,7 @@ export async function preloadClientRelationalInputsBundle(
     includeBudget = false,
     includeCash = false,
     includeBankBalances = false,
+    source: _source = "",
   } = {}
 ) {
   if (!isSupabaseConfigured()) return null;

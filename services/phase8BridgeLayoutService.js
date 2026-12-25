@@ -735,7 +735,7 @@ export async function setClientPhase8Mode(clientName, targetMode) {
     .eq("id", ctx.clientId);
   if (updErr) throw new Error(`Failed updating phase8_mode: ${updErr.message}`);
 
-  invalidateSheetContextCache(ctx.clientName);
+  invalidateSheetContextCache();
   return { clientName: ctx.clientName, phase8Mode: cleanMode };
 }
 
@@ -830,7 +830,7 @@ export function splitEntityFormulasAndNotes({
       }
     }
     for (const [k, nStr] of Object.entries(rawNotes)) {
-      if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_") || !nStr) continue;
       const colon = k.indexOf(":");
       const rowPart = colon > 0 ? k.slice(0, colon) : "";
       const colPart = colon > 0 ? k.slice(colon + 1) : k;
@@ -859,7 +859,11 @@ export function splitEntityFormulasAndNotes({
     if (existingJobFN) {
       for (const [fName, nVal] of Object.entries(existingJobFN)) {
         if (PROTOTYPE_KEYS.has(fName) || !nVal || Object.prototype.hasOwnProperty.call(fieldNotes, fName)) continue;
-        fieldNotes[fName] = String(nVal);
+        if (fName.startsWith("_") && typeof nVal === "object") {
+          fieldNotes[fName] = typeof structuredClone === "function" ? structuredClone(nVal) : JSON.parse(JSON.stringify(nVal));
+        } else {
+          fieldNotes[fName] = String(nVal);
+        }
       }
     }
     return { fieldFormulas, fieldNotes, sheetCellFormulas, sheetCellNotes };
@@ -868,7 +872,7 @@ export function splitEntityFormulasAndNotes({
   if (entityType === "job_invoice" || entityType === "job_expense") {
     const fieldMap = entityType === "job_invoice" ? INVOICE_REL_TO_FIELD : EXPENSE_REL_TO_FIELD;
     for (const [k, v] of Object.entries(rawFormulas)) {
-      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_")) continue;
       if (k.startsWith("fg:")) {
         sheetCellFormulas[k] = v;
         continue;
@@ -883,7 +887,7 @@ export function splitEntityFormulasAndNotes({
       }
     }
     for (const [k, nStr] of Object.entries(rawNotes)) {
-      if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("_") || !nStr) continue;
       const relIdx = /^\d+$/.test(k) ? parseInt(k, 10) : NaN;
       const fieldName = Number.isInteger(relIdx) ? fieldMap.get(relIdx) : null;
       if (fieldName) fieldNotes[fieldName] = String(nStr);
@@ -3668,7 +3672,7 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
         if (!rec || !Array.isArray(rec.valuesGrid)) return null;
         return {
           values_grid: rec.valuesGrid,
-          formulas_grid: Array.isArray(rec.formulasGrid) ? rec.formulasGrid : rec.valuesGrid,
+          formulas_grid: rec.valuesGrid,
           notes_grid: rec.notesGrid || {},
         };
       };

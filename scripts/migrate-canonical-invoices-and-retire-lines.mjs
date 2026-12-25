@@ -1390,7 +1390,7 @@ async function main() {
 
     const [tki, connectorCfg, acctRes, jobsRes, jobInvRes, periodsRes] = await Promise.all([
       loadTenantKeyInfo(client.id, { supabase: sb }).catch(() => null),
-      loadTenantConnectorConfig(client.id, { supabase: sb, clientName: client.client_name }).catch(() => null),
+      loadTenantConnectorConfig(client.id, { supabase: sb }).catch(() => null),
       fetchAllPagedRows((from, to) =>
         sb
           .from("accounting_invoices")

@@ -526,7 +526,7 @@ async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
   return { sheetRow, colLetter, newValue, prevValue: existingValue, isNewVendor, mode: placementMode, resultingBlocks };
 }
 
-function appendTriageLogBackground_() {
+function appendTriageLogBackground_(..._retiredArgs) {
   // Legacy Automation Commander TriageLog Google Sheet append retired in Phase 11 Stage 1.
 }
 

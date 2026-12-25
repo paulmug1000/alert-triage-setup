@@ -176,7 +176,7 @@ export async function verifyClientCashflowInvariants({
     loadedInputs,
     loadedResult
   );
-  const cashRowsMap = loadedResult?.cashResult?.rows || loadedResult?.cash?.rows || {};
+  const cashRowsMap = loadedResult?.cashResult?.rows || {};
   const months = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
   const totalMonths = Math.max(
     Array.isArray(cashRowsMap.R4) ? cashRowsMap.R4.length : 0,
@@ -372,7 +372,7 @@ export async function verifyClientCashflowInvariants({
           ),
         }
       );
-      const recompiledRows = recompiledResult?.cashResult?.rows || recompiledResult?.cash?.rows || {};
+      const recompiledRows = recompiledResult?.cashResult?.rows || {};
       let compilerDiffCount = 0;
       let firstDiffDesc = "";
       for (let r = 4; r <= 76; r++) {

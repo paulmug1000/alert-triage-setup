@@ -87,8 +87,10 @@ export default async function handler(req, res) {
         clientIp,
       });
       if (!refreshed.success) {
-        return res.status(401).json({
+        const isTransient = Boolean(refreshed.transient || (refreshed.unauthorized === false && !refreshed.adminOtpBlocked));
+        return res.status(isTransient ? 503 : 401).json({
           success: false,
+          ...(isTransient ? { transient: true } : {}),
           error: refreshed.message || "Unable to refresh device session.",
         });
       }

@@ -832,6 +832,7 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
   const jobById = new Map((pulseJobs || []).map((j) => [j.id, j]));
   const invsByRef = new Map();
   for (const ji of pulseJobInvs || []) {
+    if (ji?.is_placeholder || !jobById.has(ji?.job_id)) continue;
     const cleanRef = String(ji.invoice_ref || "").replace(/^INV-/i, "").trim().toLowerCase();
     if (!cleanRef) continue;
     if (!invsByRef.has(cleanRef)) invsByRef.set(cleanRef, []);
@@ -847,64 +848,90 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
   for (const xInv of (xeroSalesInvs || []).sort((a, b) => a.dateYmd.localeCompare(b.dateYmd))) {
     if (xInv.status === "DRAFT") continue;
     const cleanNum = xInv.invoiceNumber.replace(/^INV-/i, "").trim().toLowerCase();
-    const matchedSlices = invsByRef.get(cleanNum) || [];
-    const sliceEntries = matchedSlices.length > 0 ? matchedSlices : [null];
-    for (const matchedJi of sliceEntries) {
-    const matchedJob = matchedJi ? jobById.get(matchedJi.job_id) || null : null;
-    const recharged = round2(Number(matchedJi?.of_which_recharged) || 0);
-    const sliceAmt = matchedSlices.length > 1 && matchedJi ? round2(Number(matchedJi.amount) || 0) : xInv.subTotal;
-    const netFee = round2(Math.max(0, sliceAmt - recharged));
-
-    // Identify partner commissions from CRM-sourced or non-backfilled manual commissions
-    const rawComms = matchedJob ? commsByJobId.get(matchedJob.id) || [] : [];
-    const activeComms = rawComms.filter((c) => !(c.notes || "").toLowerCase().includes("backfilled"));
-    const effectiveComms = activeComms.length > 0 ? activeComms : rawComms;
-
-    const partnerSet = new Set();
-    let totalRatePct = 0;
-    for (const c of effectiveComms) {
-      const pKey = resolvePartnerKeyFromName(c.payee_display_name);
-      if (pKey !== "other") partnerSet.add(pKey);
-      if (c.calc_basis === "pct_gross_margin" || c.calc_basis === "pct_revenue") {
-        const pct = Number(c.rate_pct) || 0;
-        totalRatePct += pct <= 1 ? pct * 100 : pct;
+    const rawSlices = invsByRef.get(cleanNum) || [];
+    // Aggregate part-paid tranches belonging to the same Confirmed job
+    const aggByJob = new Map();
+    for (const ji of rawSlices) {
+      if (!aggByJob.has(ji.job_id)) {
+        aggByJob.set(ji.job_id, {
+          job_id: ji.job_id,
+          amount: round2(Number(ji.amount) || 0),
+          of_which_recharged: round2(Number(ji.of_which_recharged) || 0),
+        });
+      } else {
+        const cur = aggByJob.get(ji.job_id);
+        cur.amount = round2(cur.amount + (Number(ji.amount) || 0));
+        cur.of_which_recharged = round2(cur.of_which_recharged + (Number(ji.of_which_recharged) || 0));
       }
     }
-    const partnerKeys = [...partnerSet];
-    const resolvedRatePct = totalRatePct > 0 ? Math.round(totalRatePct * 100) / 100 : 10;
+    const matchedSlices = Array.from(aggByJob.values());
+    const sliceEntries = matchedSlices.length > 0 ? matchedSlices : [null];
+    const baseInvId = xInv.invoiceId || xInv.invoiceNumber;
+    for (const matchedJi of sliceEntries) {
+      const matchedJob = matchedJi ? jobById.get(matchedJi.job_id) || null : null;
+      const recharged = round2(Number(matchedJi?.of_which_recharged) || 0);
+      const isPartialSingle =
+        matchedSlices.length === 1 &&
+        matchedJi &&
+        xInv.subTotal > 0.02 &&
+        Math.abs(matchedJi.amount - xInv.subTotal) > 0.02;
+      const sliceAmt =
+        (matchedSlices.length > 1 || isPartialSingle) && matchedJi
+          ? round2(Number(matchedJi.amount) || 0)
+          : xInv.subTotal;
+      const sliceRatio = xInv.subTotal > 0.005 ? Math.max(0, Math.min(1, sliceAmt / xInv.subTotal)) : 1;
+      const netFee = round2(sliceAmt < 0 ? sliceAmt - recharged : Math.max(0, sliceAmt - recharged));
 
-    const alreadyInBdBlock = Boolean(
-      existingBdBlock?.rows?.some(
-        (br) =>
-          (xInv.reference && br.reference && br.reference.toLowerCase() === xInv.reference.toLowerCase()) ||
-          (Math.abs(br.amountExclVat - netFee) < 0.05 && br.dateYmd === xInv.dateYmd)
-      )
-    );
+      // Identify partner commissions from CRM-sourced or non-backfilled manual commissions
+      const rawComms = matchedJob ? commsByJobId.get(matchedJob.id) || [] : [];
+      const activeComms = rawComms.filter((c) => !(c.notes || "").toLowerCase().includes("backfilled"));
+      const effectiveComms = activeComms.length > 0 ? activeComms : rawComms;
 
-    const displayClientName = matchedJob?.customer_name || xInv.contactName;
-    const displayJobName = matchedJob?.job_name || xInv.lineItems?.[0]?.description || xInv.reference;
+      const partnerSet = new Set();
+      let totalRatePct = 0;
+      for (const c of effectiveComms) {
+        const pKey = resolvePartnerKeyFromName(c.payee_display_name);
+        if (pKey !== "other") partnerSet.add(pKey);
+        if (c.calc_basis === "pct_gross_margin" || c.calc_basis === "pct_revenue") {
+          const pct = Number(c.rate_pct) || 0;
+          totalRatePct += pct <= 1 ? pct * 100 : pct;
+        }
+      }
+      const partnerKeys = [...partnerSet];
+      const resolvedRatePct = totalRatePct > 0 ? Math.round(totalRatePct * 100) / 100 : 10;
 
-    candidateBdRows.push({
-      id: xInv.invoiceId || xInv.invoiceNumber,
-      invoiceNumber: xInv.invoiceNumber,
-      dateYmd: xInv.dateYmd,
-      dateDisplay: formatBdFeesInvoiceDate(xInv.dateYmd),
-      type: "Receivable Invoice",
-      xeroContactName: xInv.contactName,
-      displayClientName,
-      displayJobName,
-      description: `${displayClientName} - ${displayJobName}`,
-      reference: xInv.reference || xInv.invoiceNumber,
-      invoiceSubTotal: xInv.subTotal,
-      rechargedAmount: recharged,
-      netFeeExclRecharged: netFee,
-      amountInclVat: xInv.total,
-      vatAmount: xInv.totalTax,
-      ratePct: matchedJob && effectiveComms.length === 0 ? 0 : resolvedRatePct,
-      partnerKeys,
-      included: true,
-      alreadyInBdFees: alreadyInBdBlock,
-    });
+      const alreadyInBdBlock = Boolean(
+        existingBdBlock?.rows?.some(
+          (br) =>
+            (xInv.reference && br.reference && br.reference.toLowerCase() === xInv.reference.toLowerCase()) ||
+            (Math.abs(br.amountExclVat - netFee) < 0.05 && br.dateYmd === xInv.dateYmd)
+        )
+      );
+
+      const displayClientName = matchedJob?.customer_name || xInv.contactName;
+      const displayJobName = matchedJob?.job_name || xInv.lineItems?.[0]?.description || xInv.reference;
+
+      candidateBdRows.push({
+        id: sliceEntries.length > 1 && matchedJi ? `${baseInvId}:${matchedJi.job_id}` : baseInvId,
+        invoiceNumber: xInv.invoiceNumber,
+        dateYmd: xInv.dateYmd,
+        dateDisplay: formatBdFeesInvoiceDate(xInv.dateYmd),
+        type: "Receivable Invoice",
+        xeroContactName: xInv.contactName,
+        displayClientName,
+        displayJobName,
+        description: `${displayClientName} - ${displayJobName}`,
+        reference: xInv.reference || xInv.invoiceNumber,
+        invoiceSubTotal: sliceAmt,
+        rechargedAmount: recharged,
+        netFeeExclRecharged: netFee,
+        amountInclVat: round2(xInv.total * sliceRatio),
+        vatAmount: round2(xInv.totalTax * sliceRatio),
+        ratePct: matchedJob && effectiveComms.length === 0 ? 0 : resolvedRatePct,
+        partnerKeys,
+        included: true,
+        alreadyInBdFees: alreadyInBdBlock,
+      });
     }
   }
 

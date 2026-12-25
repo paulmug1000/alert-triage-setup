@@ -879,7 +879,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         .update({ amount: liveInvTotal, raw_cells: targetInv.raw_cells, field_formulas: targetInv.field_formulas, custom_formulas: targetInv.custom_formulas })
         .eq("client_id", sbCtx.clientId)
         .eq("id", targetInv.id);
-      return { success: false, statusCode: 500, error: createRes?.error || "Could not create split ad-hoc project." };
+      return { success: false, statusCode: 500, error: "Could not create split ad-hoc project." };
     }
 
     const newJobId = createRes.jobUuid;
@@ -1780,12 +1780,11 @@ export async function checkUnallocatedCreditNotes_(
       const sbCtxIg = sharedData?.sbCtx || (await resolveSupabaseSheetContext({ clientName, clientSheetId, masterSheetId }).catch(() => null));
       if (sbCtxIg?.clientId) {
         const { loadIgnoredAccountingItemsForClient } = await import("./ignoredAccountingItemsService.js");
-        const igRows = await loadIgnoredAccountingItemsForClient({
-          clientId: sbCtxIg.clientId,
-          clientName,
+        const igItems = await loadIgnoredAccountingItemsForClient(sbCtxIg.clientId, {
           itemType: "invoice",
         }).catch(() => []);
-        for (const ig of igRows || []) {
+        for (const ig of Array.isArray(igItems) ? igItems : []) {
+          if (ig?.itemType !== "invoice") continue;
           if (ig?.itemKey) ignoredCnKeys.add(normalizeCreditNoteRefForMatch_(ig.itemKey));
           if (ig?.externalId) ignoredCnKeys.add(String(ig.externalId).trim().toLowerCase());
         }

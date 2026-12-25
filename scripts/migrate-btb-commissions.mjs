@@ -981,7 +981,7 @@ async function run() {
   console.log(`========================================================================`);
 
   // 1. Pre-flight verification
-  const tki = await loadTenantKeyInfo(BTB_CLIENT_ID, { sb: liveSb });
+  const tki = await loadTenantKeyInfo(BTB_CLIENT_ID, { supabase: liveSb });
   if (!tki) throw new Error("BtB tenant_key_info row not found.");
   const otherCos = tki.accounting_category_mappings?.otherCostOfSale || [];
   const contractorCats = tki.contractor_categories || [];
@@ -1012,8 +1012,8 @@ async function run() {
     fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("pulse_job_invoices").select("*").eq("client_id", BTB_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("accounting_direct_costs").select("*").eq("client_id", BTB_CLIENT_ID)),
-    liveSb.from("pulse_outgoing_items").select("*").eq("client_id", BTB_CLIENT_ID),
-    liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID),
+    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_items").select("*").eq("client_id", BTB_CLIENT_ID)),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID)),
     liveSb.from("pulse_commission_payee_aliases").select("*").eq("client_id", BTB_CLIENT_ID),
     liveSb.from("pulse_employees").select("*").eq("client_id", BTB_CLIENT_ID),
@@ -1406,7 +1406,7 @@ async function run() {
         userEmail: "system@pulsedashboard.co.uk",
         supabase: sb,
       });
-      const agrId = firstRes?.commissionId || firstRes?.agreement?.id || existingMatch?.id;
+      const agrId = firstRes?.commissionId || existingMatch?.id;
       if (!agrId) throw new Error(`Failed creating agreement for ${jobSpec.label} / ${agrSpec.payeeName}`);
 
       // Lock exact paid / invoiced instalments
@@ -1455,7 +1455,9 @@ async function run() {
       (x) => x.tab_type === "confirmed" && Number(x.jc_prop_succ_fee_pct || 0) > 0
     ).length;
 
-    const { data: postAgrs } = await sb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID);
+    const { data: postAgrs } = await fetchAllPagedRows(() =>
+      sb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID)
+    );
     const { data: postInsts } = await fetchAllPagedRows(() =>
       sb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID)
     );
@@ -1564,7 +1566,7 @@ async function run() {
     fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID)),
     fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("id, tab_type, jc_prop_succ_fee_pct, direct_costs").eq("client_id", BTB_CLIENT_ID)),
     liveSb.from("pulse_outgoing_items").select("sheet_row_num, name, monthly_ym_amounts, fy_totals").eq("client_id", BTB_CLIENT_ID).eq("id", BTB_OUTGOING_PROPOSAL_ID).single(),
-    loadClientCommissionsPayload({ clientId: BTB_CLIENT_ID, sb: liveSb }),
+    loadClientCommissionsPayload({ clientId: BTB_CLIENT_ID, supabase: liveSb }),
     evaluateClientAccountingCrossCheck({ clientId: BTB_CLIENT_ID, sb: liveSb }),
   ]);
 

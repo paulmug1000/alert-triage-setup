@@ -21,25 +21,12 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "../services/supabaseClient.js";
 import { redisClient } from "../services/redisClient.js";
 import { resolveComposableCategoryMeta } from "../services/cashAdjustmentsCompiler.js";
+import { recompileClientCashCells } from "../services/cashAdjustmentsService.js";
+import { colIndexToLetter } from "../services/sheetUtils.js";
 
 const APPLY = process.argv.includes("--apply");
 
-function isOwnBasePinExpression(expr, meta, periodYm) {
-  const s = String(expr || "").trim();
-  if (!s.startsWith("=")) return true; // no original formula stored -> leave alone
-  const matchesOwnBase_ = (refToken) => {
-    const tok = String(refToken || "").trim();
-    const semMatch = /^@\{(cash\.[^:}]+)(?::([^}]+))?\}$/i.exec(tok);
-    if (semMatch) {
-      const refKey = semMatch[1].toLowerCase();
-      const refPeriod = semMatch[2] ? String(semMatch[2]).trim() : "";
-      if (periodYm && refPeriod && refPeriod !== periodYm) return false;
-      const allowedKeys = [meta.primaryBaseSemanticKey, meta.secondaryBaseSemanticKey]
-        .filter(Boolean)
-        .map((k) => `cash.${String(k).toLowerCase()}`);
-      return allowedKeys.includes(refKey);
-    }
-function isOwnBasePinExpression(expr, meta, periodYm = "") {
+function isOwnBasePinExpression(expr, meta, periodYm = "", expectedColLetter = "") {
   const s = String(expr || "").trim();
   if (!s.startsWith("=")) return false;
   const matchesOwnBase_ = (rawTok) => {
@@ -64,7 +51,11 @@ function isOwnBasePinExpression(expr, meta, periodYm = "") {
     if (cellMatch) {
       const refRow = Number(cellMatch[2]);
       const allowedRows = [meta.primaryBaseRow, meta.secondaryBaseRow].filter(Boolean).map(Number);
-      return allowedRows.includes(refRow);
+      if (!allowedRows.includes(refRow)) return false;
+      if (expectedColLetter && cellMatch[1].toUpperCase() !== String(expectedColLetter).toUpperCase()) {
+        return false;
+      }
+      return true;
     }
     return false;
   };
@@ -120,15 +111,28 @@ async function main() {
     if (!meta) continue;
     const adjRowNum = it.pipeline_scope === "incl_only" && meta.secondaryAdjRow ? meta.secondaryAdjRow : meta.primaryAdjRow;
     const baseAdj = adjByKey.get(`${it.client_id}::${adjRowNum}::${String(it.period_ym || "").trim()}`);
-    const origFormula = String(
-      it.metadata?.originalFormula || it.formula_expr || baseAdj?.formula || ""
-    ).trim();
-    const origSemFormula = String(
-      it.metadata?.originalSemanticFormula || it.semantic_formula || baseAdj?.semantic_formula || ""
-    ).trim();
+    // Pick formula source by precedence tier as a unit so recompiled baseAdj.semantic_formula
+    // never masks original metadata.originalFormula.
+    const hasMetaTier = Boolean(it.metadata?.originalFormula || it.metadata?.originalSemanticFormula);
+    const hasItemTier = Boolean(it.formula_expr || it.semantic_formula);
+    const origFormula = hasMetaTier
+      ? String(it.metadata?.originalFormula || "").trim()
+      : hasItemTier
+        ? String(it.formula_expr || "").trim()
+        : String(baseAdj?.formula || "").trim();
+    const origSemFormula = hasMetaTier
+      ? String(it.metadata?.originalSemanticFormula || "").trim()
+      : hasItemTier
+        ? String(it.semantic_formula || "").trim()
+        : String(baseAdj?.semantic_formula || "").trim();
     const candidate = origSemFormula.startsWith("=") ? origSemFormula : origFormula;
     if (!candidate.startsWith("=")) continue;
-    if (isOwnBasePinExpression(candidate, meta, String(it.period_ym || "").trim())) continue;
+    const rawColIdx = Number(baseAdj?.sheet_col_idx);
+    const expectedColLetter =
+      Number.isInteger(rawColIdx) && rawColIdx >= 1 && rawColIdx <= 36
+        ? colIndexToLetter(rawColIdx + 1)
+        : "";
+    if (isOwnBasePinExpression(candidate, meta, String(it.period_ym || "").trim(), expectedColLetter)) continue;
 
     flagged.push({
       item: it,
@@ -150,6 +154,7 @@ async function main() {
     return;
   }
 
+  const pairsByClient = new Map();
   for (const f of flagged) {
     const { error: updErr } = await supabase
       .from("pulse_cash_adjustment_items")
@@ -164,7 +169,23 @@ async function main() {
       .eq("client_id", f.item.client_id)
       .eq("id", f.item.id);
     if (updErr) throw new Error(`Failed updating ${f.item.id}: ${updErr.message}`);
+    if (!pairsByClient.has(f.item.client_id)) {
+      pairsByClient.set(f.item.client_id, { clientName: f.item.client_name || "", pairs: new Map() });
+    }
+    const pairKey = `${f.item.target_row_key}::${f.item.period_ym}`;
+    pairsByClient.get(f.item.client_id).pairs.set(pairKey, {
+      targetRowKey: f.item.target_row_key,
+      periodYm: f.item.period_ym,
+    });
     console.log(`  UPDATED id=${f.item.id} -> effect_mode='formula'`);
+  }
+  for (const [clientId, info] of pairsByClient.entries()) {
+    await recompileClientCashCells({
+      supabase,
+      sbCtx: { clientId, clientName: info.clientName },
+      pairs: Array.from(info.pairs.values()),
+    });
+    console.log(`  RECOMPILED ${info.pairs.size} cell(s) for client ${info.clientName || clientId}`);
   }
   console.log(`Applied repairs to ${flagged.length} row(s).`);
   } finally {

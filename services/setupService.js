@@ -611,7 +611,7 @@ export async function saveClientSetupConfig({
             invalidateTenantKeyInfoCache(clientName, existingClient.id)
           ),
           import("./masterEngineService.js").then(({ invalidateSheetContextCache }) => {
-            invalidateSheetContextCache(realMasterSheetId);
+            invalidateSheetContextCache();
           }),
           import("./relationalMasterService.js").then(({ invalidateClientRelationalMasterCache }) =>
             invalidateClientRelationalMasterCache(clientName)
@@ -2330,7 +2330,7 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       await redisClient.del(`pulse:client_settings:${normalizeKey(targetClientName)}`).catch(() => { });
     }
     invalidateTenantKeyInfoCache(targetClientName, supaCtx.clientId);
-    invalidateSheetContextCache(masterSheetId);
+    invalidateSheetContextCache();
 
     if (targetClientName) {
       await updateClientChecklistTask(null, {
@@ -2485,7 +2485,10 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       let clientSheetId = ctx?.clientSheetId || "";
       if (!clientSheetId && masterSheetId) {
         const { resolveClientSheetIdFromMaster } = await import("./masterEngineService.js");
-        clientSheetId = await resolveClientSheetIdFromMaster(activeSheets, masterSheetId, clientName).catch(() => "");
+        clientSheetId = await resolveClientSheetIdFromMaster({
+          masterSheetId,
+          clientName,
+        }).catch(() => "");
       }
       if (
         clientSheetId &&
@@ -2968,7 +2971,6 @@ export async function provisionNewClientSystem({
         crmTool: safeCrmTool,
         crmDrives: safeCrmDrives,
         fyStartDate,
-        clientTemplateId,
       });
 
       await sb.from("client_setup_state").upsert({

@@ -1267,6 +1267,15 @@ export default async function handler(req, res) {
             retainerFeeMode: String(b.retainerFeeMode || ""),
             newPeriodRevenue: b.newPeriodRevenue,
             newRetainerMonthlyFee: b.newRetainerMonthlyFee,
+            replacePlaceholderSlot: b.replacePlaceholderSlot || null,
+            keepManualPlaceholders: Boolean(b.keepManualPlaceholders),
+            ...(b.targetRowNumber !== undefined ? { targetRowNumber: b.targetRowNumber } : {}),
+            ...(b.updateJobRecharged !== undefined ? { updateJobRecharged: Boolean(b.updateJobRecharged) } : {}),
+            ...(b.newJobRecharged !== undefined ? { newJobRecharged: b.newJobRecharged } : {}),
+            ...(b.updateClientName !== undefined ? { updateClientName: Boolean(b.updateClientName) } : {}),
+            ...(b.newClientName !== undefined ? { newClientName: b.newClientName } : {}),
+            ...(b.updateJobName !== undefined ? { updateJobName: Boolean(b.updateJobName) } : {}),
+            ...(b.newJobName !== undefined ? { newJobName: b.newJobName } : {}),
             userEmail: sessionUser?.email || "PMA User",
             automationCommanderSheetId,
             sessionId: b.sessionId || null,
@@ -1300,6 +1309,8 @@ export default async function handler(req, res) {
           retainerFeeMode: String(b.retainerFeeMode || ""),
           newPeriodRevenue: b.newPeriodRevenue,
           newRetainerMonthlyFee: b.newRetainerMonthlyFee,
+          replacePlaceholderSlot: b.replacePlaceholderSlot || null,
+          keepManualPlaceholders: Boolean(b.keepManualPlaceholders),
           userEmail: sessionUser?.email || "PMA User",
           automationCommanderSheetId,
           sessionId: b.sessionId || null,
@@ -3043,7 +3054,7 @@ export default async function handler(req, res) {
     } else if (action === "eom_get_overhead_expenses") {
       return await handleEomGetOverheadExpenses(req, res, sheets);
     } else if (action === "eom_preview_overhead_expenses") {
-      return await handleEomPreviewOverheadExpenses(req, res, sheets);
+      return await handleEomPreviewOverheadExpenses(req, res);
     } else if (action === "eom_add_zero_budget_category") {
       return await handleEomAddZeroBudgetCategory(req, res, sheets);
     } else if (action === "eom_confirm_overhead_expenses") {

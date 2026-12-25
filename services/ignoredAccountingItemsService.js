@@ -53,7 +53,7 @@ const CLIENT_ID_CHUNK = 150;
 export const IGNORED_ITEM_SELECT_COLS =
   "id, client_id, client_name, item_type, item_key, external_id, accounting_record_id, display_ref, party_name, description, txn_date, net_amount, gross_amount, currency_code, is_credit_note, cost_subtype, ignore_reason, ignored_by, ignored_by_name, ignored_at, updated_at";
 
-const INVOICE_ALERT_TYPES = ["invoiceDashboardDiscr", "invoice"];
+const INVOICE_ALERT_TYPES = ["invoiceDashboardDiscr", "invoice", "unallocated_credit_note"];
 const DIRECT_COST_ALERT_TYPES = [
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",
@@ -192,6 +192,8 @@ function doesAlertMatchTarget_(alertRow, targetType, keySet, extSet) {
     const candidates = [
       snap.invoiceNo,
       snap?.summary?.invoiceNo,
+      snap.creditNoteNumber,
+      snap?.metadata?.creditNoteNumber,
       snap?.data?.accounting?.[5],
     ];
     for (const c of candidates) {
@@ -204,7 +206,9 @@ function doesAlertMatchTarget_(alertRow, targetType, keySet, extSet) {
         sumLower.startsWith(`invoice ${k} `) ||
         sumLower.startsWith(`invoice ${k} •`) ||
         sumLower.startsWith(`credit note ${k} `) ||
-        sumLower.startsWith(`credit note ${k} •`)
+        sumLower.startsWith(`credit note ${k} •`) ||
+        sumLower.includes(`unallocated credit note — ${k}`) ||
+        sumLower.includes(`unallocated credit note - ${k}`)
       ) {
         return { matched: true, snap };
       }

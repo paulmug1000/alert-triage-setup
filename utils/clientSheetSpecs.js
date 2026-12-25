@@ -404,7 +404,7 @@ export function getClientCellPresentation({ tabName, r, c, rawValue, displayValu
   if (tabName === "Pipeline") return applyPipelineCf(base, { r, c, rawValue, displayValue, grid, rawGrid });
   if (tabName === "NBtoFind") return applyNbToFindCf(base, { r, c, rawValue, displayValue });
   if (tabName === "Outgoings") return applyOutgoingsCf(base, { r, c, rawValue, displayValue });
-  if (tabName === "Salaries") return applySalariesCf(base, { r, c, rawValue, displayValue });
+  if (tabName === "Salaries") return applySalariesCf(base);
   if (tabName === "Budget") return applyBudgetCf(base, { r, c, rawValue, displayValue });
   return base;
 }

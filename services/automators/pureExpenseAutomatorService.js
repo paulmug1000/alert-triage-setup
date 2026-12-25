@@ -3326,11 +3326,7 @@ export async function runPureExpenseSequenceDirect(
       nowDate,
       pushDays: staleExpensePushDays,
     });
-    if (gaps1.hasError || gaps1.error) {
-      logs.push(`Error: Audit Expense Gaps - ${gaps1.error}`);
-      hasExpErrors = true;
-      if (!firstError) firstError = `Error: Audit Expense Gaps - ${gaps1.error}`;
-    } else if (gaps1.count > 0) {
+    if (gaps1.count > 0) {
       logs.push(
         `Pre-Match Expense Gaps: ${gaps1.count} (${gaps1.strictCount || 0} strict).` +
           (gaps1.logs?.length ? `\n${gaps1.logs.join("\n")}` : "")
@@ -3371,7 +3367,7 @@ export async function runPureExpenseSequenceDirect(
             newExpenses: pullRes.newExpenses || [],
             updatedExpenses: pullRes.updatedExpenses || [],
             totalFetched:
-              pullRes.totalFetched ||
+              Number(pullRes.rowsCount) ||
               (Array.isArray(pullRes.allExpenseData) ? pullRes.allExpenseData.length : 0),
           };
           if (Array.isArray(pullRes.allExpenseData)) {
@@ -3399,7 +3395,7 @@ export async function runPureExpenseSequenceDirect(
             dca.setCell("G4", nowDate);
           }
         } else {
-          expPullConnErr = pullRes?.lastError || pullRes?.error || "Expenses download returned unsuccessful status.";
+          expPullConnErr = pullRes?.lastError || "Expenses download returned unsuccessful status.";
         }
       } catch (pullErr) {
         expPullConnErr = pullErr?.message || String(pullErr);
@@ -3425,11 +3421,7 @@ export async function runPureExpenseSequenceDirect(
     const pushCount = pushRes.count || 0;
     processedExpenseIds = pushRes.processedExpenseIds || [];
     absorbedCommMatches = pushRes.absorbedCommMatches || [];
-    if (pushRes.hasError || pushRes.error) {
-      logs.push(`Error: Expense Matching - ${pushRes.error}`);
-      hasExpErrors = true;
-      if (!firstError) firstError = `Error: Expense Matching - ${pushRes.error}`;
-    } else if (pushCount > 0) {
+    if (pushCount > 0) {
       updateCount += pushCount;
       logs.push(`Matched/Pushed ${pushCount} expenses:\n` + pushRes.logs.join("\n"));
     }

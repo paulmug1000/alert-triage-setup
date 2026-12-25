@@ -388,10 +388,15 @@ function resolveEntitySlotTarget_(items = [], {
   );
   if (atRequested) {
     const rRef = String(atRequested[refField] || "").trim();
+    const rAmt = Math.abs(parseNumericOrDefault_(atRequested.amount, 0));
+    const rHasRealStatusOrDesc = kind === "invoice"
+      ? Boolean(String(atRequested.status || "").trim())
+      : Boolean(String(atRequested.description || "").trim() || String(atRequested.status || "").trim());
+    const isTrulyEmpty = !rRef && rAmt < 0.005 && !rHasRealStatusOrDesc;
     const isPh = kind === "invoice"
       ? isPlaceholderFn(rRef, atRequested.status) || isAutoPlaceholderFn(rRef)
       : isPlaceholderFn(rRef, atRequested.description, atRequested.status) || isAutoPlaceholderFn(rRef);
-    if (!rRef || isPh || (!writesRef && (!targetNorm || normRef(rRef) === targetNorm))) {
+    if (isTrulyEmpty || isPh || (!writesRef && (!targetNorm || normRef(rRef) === targetNorm))) {
       return { item: atRequested, row_offset: effRequestedOffset, slot_index: requestedSlot0, created: false };
     }
   } else if (!writesRef) {
@@ -400,14 +405,16 @@ function resolveEntitySlotTarget_(items = [], {
 
   // Priority: (1) manual placeholder matching amt, (2) auto placeholder, (3) any manual placeholder, (4) free slot
   const tgtAmtNum = Math.abs(parseNumericOrDefault_(targetAmount, 0));
-  const manualMatch = items.find((it) => {
-    if (Number(it.row_offset || 0) < safeMinOff) return false;
+  const isManualPhSlot_ = (it) => {
     const rRef = String(it[refField] || "").trim();
     if (isAutoPlaceholderFn(rRef)) return false;
-    const isMan = kind === "invoice"
-      ? (!rRef || isPlaceholderFn(rRef, it.status))
-      : (!rRef || isPlaceholderFn(rRef, it.description, it.status));
-    return isMan && tgtAmtNum > 0 && Math.abs(Math.abs(parseNumericOrDefault_(it.amount, 0)) - tgtAmtNum) <= amtTol;
+    return kind === "invoice"
+      ? isPlaceholderFn(rRef, it.status)
+      : isPlaceholderFn(rRef, it.description, it.status);
+  };
+  const manualMatch = items.find((it) => {
+    if (Number(it.row_offset || 0) < safeMinOff) return false;
+    return isManualPhSlot_(it) && tgtAmtNum > 0 && Math.abs(Math.abs(parseNumericOrDefault_(it.amount, 0)) - tgtAmtNum) <= amtTol;
   });
   if (manualMatch) return { item: manualMatch, row_offset: Number(manualMatch.row_offset) || 0, slot_index: Number(manualMatch.slot_index) || 0, created: false };
 
@@ -416,11 +423,7 @@ function resolveEntitySlotTarget_(items = [], {
 
   const anyManual = items.find((it) => {
     if (Number(it.row_offset || 0) < safeMinOff) return false;
-    const rRef = String(it[refField] || "").trim();
-    if (isAutoPlaceholderFn(rRef)) return false;
-    return kind === "invoice"
-      ? (!rRef || isPlaceholderFn(rRef, it.status)) && Math.abs(parseNumericOrDefault_(it.amount, 0)) > 0
-      : (!rRef || isPlaceholderFn(rRef, it.description, it.status)) && Math.abs(parseNumericOrDefault_(it.amount, 0)) > 0;
+    return isManualPhSlot_(it) && Math.abs(parseNumericOrDefault_(it.amount, 0)) > 0;
   });
   if (anyManual) return { item: anyManual, row_offset: Number(anyManual.row_offset) || 0, slot_index: Number(anyManual.slot_index) || 0, created: false };
 
@@ -3632,7 +3635,7 @@ export async function applyTriageSplitInvoiceDirect({
             },
           ],
           useJobCostingCols: isJobCostingWriteTab,
-          skipCommit: !isLastNewJob,
+          skipCommit: true,
           deferComparisonRecompute: false,
         });
         if (!directFixedCreate?.handled || !directFixedCreate?.success) {
@@ -3685,7 +3688,7 @@ export async function applyTriageSplitInvoiceDirect({
             ofWhichRechgd: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.ofWhichRechgd : "",
             costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.costMonth : "",
           },
-          skipCommit: !isLastNewJob,
+          skipCommit: true,
           deferComparisonRecompute: false,
         });
         if (!directCreateRes?.handled || !directCreateRes?.success) {
@@ -3713,6 +3716,7 @@ export async function applyTriageSplitInvoiceDirect({
         totalCellsWritten += 8;
       }
     }
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: false });
   }
 
   const isFullSplit = Math.abs(invoiceTotal) > 0.005 ? Math.abs(invoiceTotal - cumulativeAllocated) <= 0.05 : true;

@@ -30,7 +30,7 @@ import { rewriteSheetFormulaForRowAndSlotShift, splitEntityFormulasAndNotes, syn
 import { getToleranceValues } from "./sharedHelpers.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
-import { allocateSheetRowsAtomic, applyA1BatchToVirtualGrid_, applyNormalizedCellWrite_, isDirectRelationalWriteEnabled, reconcileAndPersistJobSlotsDirect_, resolveDirectWriteContext_, resolveSlotFkMapsDirect_, writeVirtualGridCell_ } from "./relationalWorkspaceService.js";
+import { allocateSheetRowsAtomic, applyA1BatchToVirtualGrid_, applyNormalizedCellWrite_, isClientSheetBridgeOff, isDirectRelationalWriteEnabled, reconcileAndPersistJobSlotsDirect_, resolveDirectWriteContext_, resolveSlotFkMapsDirect_, writeVirtualGridCell_ } from "./relationalWorkspaceService.js";
 import { isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE, isPlaceholderInvoice, isPlaceholderExpense, stripSheetTextEscape, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, parseVariableRetainerTag, formatVariableRetainerTag, formatVarRetainerMonthJobName, computeInclusiveRetainerMonths, toSheetDateFormat, ALLOWED_JOB_ADDED_SOURCES, buildJobAddedMeta, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncFixedRetainerPeriodsAndSeriesDirect_, syncPureRetainerJobSemanticFormulasDirect_ } from "./relationalRetainersShared.js";
 
@@ -4054,8 +4054,24 @@ export async function applyRetainerSplitInvoiceDirect({
           }
           writeCell(1, 35, "Retainer");
           writeCell(1, 36, sanitizeFormulaInput(job.product_line || ""));
-          writeCell(1, 41, diffNum);
-          return {};
+          let targetInvCol = 41;
+          let targetInvVRow = 1;
+          let foundSlot = false;
+          const cleanRefLower = String(cleanRef || "").replace(/^#/, "").trim().toLowerCase();
+          for (let r = 1; r < valuesGrid.length && !foundSlot; r++) {
+            const rowArr = valuesGrid[r] || [];
+            for (const baseC of [41, 48, 55]) {
+              const refC = String(rowArr[baseC + 1] ?? "").replace(/^#/, "").trim().toLowerCase();
+              if (cleanRefLower && refC === cleanRefLower) {
+                targetInvCol = baseC;
+                targetInvVRow = r;
+                foundSlot = true;
+                break;
+              }
+            }
+          }
+          writeCell(targetInvVRow, targetInvCol, diffNum);
+          return { targetInvRowOffset: Math.max(0, targetInvVRow - 1), targetInvSlotIndex: targetInvCol === 41 ? 0 : targetInvCol === 48 ? 1 : 2 };
         },
       });
       if (!reconcExRes?.handled) return { handled: false };
@@ -4071,8 +4087,8 @@ export async function applyRetainerSplitInvoiceDirect({
         const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
         await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, exJob.id, [
           {
-            rowOffset: 0,
-            slotIndex: 0,
+            rowOffset: reconcExRes.mutRes?.targetInvRowOffset ?? 0,
+            slotIndex: reconcExRes.mutRes?.targetInvSlotIndex ?? 0,
             invoiceRef: cleanRef,
             accountingLineIds: [`${splitTokenBase}:extra_retainer`],
           },
@@ -4111,8 +4127,10 @@ export async function applyRetainerSplitInvoiceDirect({
   const monthStartStr = retMod.retFmtDate(monthStart);
   const monthEndStr = retMod.retFmtDate(monthEnd);
   const vatYesNo = (parseFloat(vatAmount) || 0) > 0 ? "Yes" : "No";
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 500000);
-  const newRowNum = allocatedRows[0];
+  const bridgeOffMode3 = isClientSheetBridgeOff(sbCtx);
+  const newRowNum = bridgeOffMode3
+    ? null
+    : (await allocateSheetRowsAtomic(sbCtx, "confirmed", 1, 2, 500000))[0];
 
   const vGrid = [ctx.headerRow];
   const fGrid = [ctx.headerRow];
@@ -4127,7 +4145,7 @@ export async function applyRetainerSplitInvoiceDirect({
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 32, diffNum);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 37, monthStartStr);
     writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, 38, monthEndStr);
-    const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", newRowNum, { hasExplicitContractorCosts: false });
+    const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", newRowNum || 2, { hasExplicitContractorCosts: false });
     for (const [fCol, fStr] of Object.entries(jcMap)) {
       writeVirtualGridCell_(vGrid, fGrid, "Confirmed", 1, colLetterToNum(fCol) - 1, fStr);
     }
@@ -4162,7 +4180,7 @@ export async function applyRetainerSplitInvoiceDirect({
       tab_type: "confirmed",
       retainer_series_id: null,
       retainer_period_ym: parseYmKeyFromDateObj_(monthStart),
-      sort_order: newRowNum,
+      sort_order: newRowNum ?? ((Number(job.sort_order ?? job.sheet_row_num) || 1) + 1),
       sheet_row_num: newRowNum,
       sheet_child_row_count: 0,
       customer_name: effClient,

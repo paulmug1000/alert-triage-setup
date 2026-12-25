@@ -38,6 +38,7 @@ export default function YeJournalReviewModal({
   openedFromAlert = false,
   originAlertKey = "",
   sessionId = "",
+  isReadOnly = false,
   onSaved,
 }) {
   const { invalidateCachedClientData } = useAppGlobals() || {};
@@ -67,6 +68,34 @@ export default function YeJournalReviewModal({
       if (clientName) qs.set("clientName", clientName);
       if (scanLive) qs.set("scanLive", "true");
       const res = await fetch(`/api/pma/ye-journals?${qs.toString()}`);
+      if (res.status === 403 && scanLive) {
+        const retryQs = new URLSearchParams();
+        if (clientId) retryQs.set("clientId", clientId);
+        if (clientName) retryQs.set("clientName", clientName);
+        const retryRes = await fetch(`/api/pma/ye-journals?${retryQs.toString()}`);
+        const retryData = await retryRes.json().catch(() => ({}));
+        if (!retryRes.ok || !retryData.success) {
+          throw new Error(retryData.error || "Failed to load year-end journals.");
+        }
+        setJournals(Array.isArray(retryData.journals) ? retryData.journals : []);
+        setFyList(Array.isArray(retryData.fyList) ? retryData.fyList : []);
+        setDepConfig(normalizeDepreciationTreatmentConfig(retryData.depreciationTreatment));
+        setWarning(retryData.warning || "");
+        const nextSelRetry = {};
+        for (const j of retryData.journals || []) {
+          for (const ln of j.lines || []) {
+            if (!ln.isActionable) continue;
+            nextSelRetry[`${j.periodYm}|${ln.lineKey}`] =
+              !ln.treatment || ln.treatment === "pending" ? "apply" : ln.treatment;
+          }
+        }
+        setSelections(nextSelRetry);
+        setDepShortcutByKey({});
+        setDepShortcutFutureByKey({});
+        setExpandedNonOpByJournal({});
+        setHasUnsaved(false);
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load year-end journals.");
@@ -101,8 +130,8 @@ export default function YeJournalReviewModal({
     if (!isOpen) return;
     setActiveTab(initialTab === "depreciation" ? "depreciation" : "journals");
     setShowAllBoundaryMonths(false);
-    loadData(true);
-  }, [isOpen, initialTab, focusPeriodYm, openedFromAlert, loadData]);
+    loadData(!isReadOnly);
+  }, [isOpen, initialTab, focusPeriodYm, openedFromAlert, isReadOnly, loadData]);
 
   useModalEscape(Boolean(isOpen), onClose, {
     isSaving: saving,

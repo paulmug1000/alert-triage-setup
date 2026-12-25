@@ -660,7 +660,9 @@ export default function PortalInvoiceDetailModal({
         hasAccountingIntegration &&
         !invoice.isPlaceholder &&
         invoice.hasAccountingMatch &&
-        (!invoice.isMultiJobSplit || (pickerMode === "move" && pickerSourceJob?.type === "Confirmed" && targetJobObj?.type === "Confirmed")) &&
+        (!invoice.isMultiJobSplit ||
+          (pickerMode === "assign" && invoice.hasUnallocatedRemainder) ||
+          (pickerMode === "move" && pickerSourceJob?.type === "Confirmed" && targetJobObj?.type === "Confirmed")) &&
         invoice.invoiceNo &&
         (pickerMode === "assign" || pickerSourceJob?.type === "Confirmed")
       );
@@ -687,6 +689,8 @@ export default function PortalInvoiceDetailModal({
                     }
                   : {}),
                 targetJob: targetPayload,
+                ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
+                ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
                 ...(keepJobRevenue ? { keepJobRevenue: true } : {}),
                 ...(retainerFeeMode
@@ -726,6 +730,8 @@ export default function PortalInvoiceDetailModal({
                   },
                 ],
                 unassignKeys: [],
+                ...(replacePlaceholderSlot ? { replacePlaceholderSlot } : {}),
+                ...(keepManualPlaceholders ? { keepManualPlaceholders: true } : {}),
                 ...(updateJobRevenue && newJobRevenue !== undefined ? { updateJobRevenue: true, newJobRevenue } : {}),
                 ...(keepJobRevenue ? { keepJobRevenue: true } : {}),
                 ...(retainerFeeMode
@@ -939,7 +945,12 @@ export default function PortalInvoiceDetailModal({
       pickerMode === "move" && pickerSourceJob && Array.isArray(pickerSourceJob.slots) && pickerSourceJob.slots.length > 0
         ? ROUND2(pickerSourceJob.slots.reduce((s, sl) => s + (parseMoney(sl?.amount, thousandsSeparator) || 0), 0))
         : null;
-    const invNet = srcSlotsTotal !== null && srcSlotsTotal > 0 ? srcSlotsTotal : (Number(invoice?.netAmount) || 0);
+    const invNet =
+      srcSlotsTotal !== null && srcSlotsTotal > 0
+        ? srcSlotsTotal
+        : (pickerMode === "assign" && invoice?.hasUnallocatedRemainder && Number(invoice?.unallocatedNetAmount) > 0
+            ? Number(invoice.unallocatedNetAmount)
+            : (Number(invoice?.netAmount) || 0));
     const replacedDeduction = computeReplacedBlankForecastDeduction(replacePlaceholderSlot);
     const effectiveInvoicedSoFar = Math.max(0, ROUND2(candidate.invoicedSoFar - replacedDeduction));
     if (invNet > 0.005) {
@@ -1985,7 +1996,7 @@ export default function PortalInvoiceDetailModal({
           })()}
 
           {/* Unassigned Action Banner (Admin & ClientManager only) */}
-          {invoice.isUnassigned && canAssign && (
+          {(invoice.isUnassigned || invoice.hasUnallocatedRemainder) && canAssign && (
             <div
               style={{
                 padding: "12px 14px",

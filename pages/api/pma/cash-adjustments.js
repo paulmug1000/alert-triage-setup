@@ -278,13 +278,69 @@ export default async function handler(req, res) {
         configuredBankAccounts.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
       let taxPotTransfers = null;
       if (isTransfersMode && hasTaxReserveAccount && taxSchedule) {
-        const effectiveTrackedTaxReserve =
-          trackedTaxReserveAccounts.length > 0
-            ? trackedTaxReserveAccounts
-            : configuredBankAccounts
-                .filter((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve")
-                .map((b) => String(b?.name || b?.accountName || b?.id || "").trim())
-                .filter(Boolean);
+        const effectiveTrackedTaxReserve = (() => {
+          const out = [];
+          const seenIds = new Set();
+          const seenNames = new Set();
+          const pushAcc = (raw) => {
+            if (!raw) return;
+            const isObj = typeof raw === "object";
+            const nm = String(isObj ? raw.name || raw.accountName || "" : raw).trim();
+            const id = isObj ? String(raw.id || raw.accountId || "").trim() : "";
+            const idKey = id.toLowerCase();
+            const nmKey = nm.toLowerCase().replace(/[^a-z0-9]/g, "");
+            if (!idKey && !nmKey) return;
+            if ((idKey && seenIds.has(idKey)) || (nmKey && seenNames.has(nmKey))) return;
+            if (idKey) seenIds.add(idKey);
+            if (nmKey) seenNames.add(nmKey);
+            out.push({ name: nm || id, id });
+          };
+          for (const a of trackedTaxReserveAccounts || []) pushAcc(a);
+          for (const a of configuredBankAccounts || []) {
+            if (String(a?.accountRole || "").toLowerCase() === "tax_reserve") pushAcc(a);
+          }
+          for (const a of latestBdAccounts || []) {
+            if (String(a?.accountRole || "").toLowerCase() === "tax_reserve") pushAcc(a);
+          }
+          return out;
+        })();
+        const currentMonthYm = (() => {
+          const parts = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Europe/London",
+            year: "numeric",
+            month: "2-digit",
+          }).formatToParts(new Date());
+          const y = parts.find((p) => p.type === "year")?.value || "";
+          const m = parts.find((p) => p.type === "month")?.value || "";
+          return /^\d{4}$/.test(y) && /^\d{2}$/.test(m) ? `${y}-${m}` : new Date().toISOString().slice(0, 7);
+        })();
+        let expectedCurrentMonthTransfer = null;
+        const mCols = Array.isArray(cashData?.monthCols) ? cashData.monthCols : [];
+        const curColIdx = mCols.findIndex((mc) => String(mc?.monthKey || "").trim() === currentMonthYm);
+        const t1Rows = Array.isArray(cashData?.table1Rows) ? cashData.table1Rows : [];
+        if (curColIdx >= 0 && t1Rows.length > 0) {
+          const readRowNum = (rn) => {
+            const row = t1Rows.find((r) => Number(r?.sheetRow) === rn);
+            const cell = row?.cells?.[curColIdx];
+            const n = Number(cell?.numericValue);
+            return Number.isFinite(n) ? n : 0;
+          };
+          const r19 = readRowNum(19);
+          const r20 = readRowNum(20);
+          const r21 = readRowNum(21);
+          const r22 = readRowNum(22);
+          const total = Math.round(-(r19 + r20 + r21 + r22) * 100) / 100;
+          if (total > 0.005) {
+            expectedCurrentMonthTransfer = {
+              transferYm: currentMonthYm,
+              sourceYm: latestBdYm,
+              sourceMonthLabel: "",
+              amount: total,
+              vatAmount: Math.round(-(r21 + r22) * 100) / 100,
+              corpTaxAmount: Math.round(-(r19 + r20) * 100) / 100,
+            };
+          }
+        }
         taxPotTransfers = await loadClientTaxPotTransfers({
           clientId: adjRes.clientId || resolvedClientId,
           clientName: adjRes.clientName || resolvedClientName,
@@ -292,6 +348,7 @@ export default async function handler(req, res) {
           asOfYm: latestBdYm,
           configuredTaxReserveAccounts: effectiveTrackedTaxReserve,
           isTransfersMode: true,
+          expectedCurrentMonthTransfer,
         }).catch(() => null);
       }
       const taxPotAdequacy =

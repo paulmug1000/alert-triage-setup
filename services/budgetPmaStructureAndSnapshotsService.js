@@ -1713,6 +1713,7 @@ async function loadBudgetSectionCopySnapshot_({
     allCandidateSlots,
     usedTargetSlotCount,
     targetExistingRuleCount,
+    targetFyHasBudgetCommissions,
     availableSourceFys,
     previewSourceItems,
     previewSourceRules,
@@ -3125,7 +3126,7 @@ async function captureBudgetFyApprovedSnapshot_(supabase, sbCtx, { budRows = [],
   const monthColSet = new Set(monthCols);
   const validMonthYms = (fyCtx.monthYms || []).filter((ym) => ISO_YM_RE.test(String(ym || "").trim()));
   const monthYmSet = new Set(validMonthYms);
-  const totalCol = fyCtx.totalCol;
+  const totalCol = fyCtx.metaCols?.totalCol;
 
   const perFyRows = [];
   const sharedRowsSlice = [];
@@ -3552,7 +3553,7 @@ export async function revertBudgetFyToApprovedSnapshot({
   const monthColSet = new Set(monthCols);
   const validMonthYms = (fyCtx.monthYms || []).filter((ym) => ISO_YM_RE.test(String(ym || "").trim()));
   const monthYmSet = new Set(validMonthYms);
-  const totalCol = fyCtx.totalCol;
+  const totalCol = fyCtx.metaCols?.totalCol;
 
   const sharedUpdates = [];
   for (const sSnap of Array.isArray(snap.sharedRowsSlice) ? snap.sharedRowsSlice : []) {

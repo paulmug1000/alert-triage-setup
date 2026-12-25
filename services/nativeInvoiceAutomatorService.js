@@ -417,7 +417,7 @@ export function calculateRevenueSplit_(amount, mode, start, end, retainerDay, xe
 export function getDiscrepancySettings_(alertTab, rangeAddr = "A40:B45") {
   const settings = { include: [], exclude: [], ignore: [] };
   if (!alertTab) return settings;
-  const p = parseA1RangeLocal_(rangeAddr, "DataChgAlert");
+  const p = parseA1RangeLocal_(rangeAddr);
   const values = alertTab.getValues(p.startRow1, p.startCol1, p.numRows, p.numCols);
   values.forEach((row) => {
     const headerName = (row[0] || "").toString().trim().replace(/\s+/g, " ");

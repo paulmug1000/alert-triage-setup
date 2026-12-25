@@ -1427,7 +1427,7 @@ export default async function handler(req, res) {
           clientName: cleanClient,
           category: "SYSTEM",
           action: `AMD_ACTION_${amdAction.toUpperCase()}`,
-          summary: `Executed AMD action "${amdResult.label}" on ${cleanClient} (${amdResult.durationMs}ms)`,
+          summary: `Executed AMD action "${amdResult.actionLabel || amdResult.amdAction}" on ${cleanClient} (${amdResult.durationMs}ms)`,
           details: amdResult,
           userEmail,
         }).catch(() => { })

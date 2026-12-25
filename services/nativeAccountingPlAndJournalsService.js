@@ -199,6 +199,9 @@ async function fetchMonthlyPLReportData_({
     rowMap: new Map(),
     rowOrder: [],
     failedMonthHeaders: [],
+    expectedMonthHeaders: [...monthStartDates]
+      .reverse()
+      .map((d) => d.toLocaleString("default", { month: "long", year: "numeric" })),
   };
 
   let succeededMonths = 0;
@@ -294,9 +297,14 @@ async function fetchMonthlyPLReportData_({
   return reportData;
 }
 
-async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid, { failedMonthHeaders = [] } = {}) {
+async function persistPlGridToRelationalTable_(
+  ctx,
+  sourceTab,
+  nextGrid,
+  { failedMonthHeaders = [], expectedMonthHeaders = [] } = {}
+) {
   const supabase = getSupabaseAdmin();
-  if (!supabase || !ctx?.clientId) return;
+  if (!supabase || !ctx?.clientId) return nextGrid;
 
   let effectiveGrid = nextGrid;
   if (Array.isArray(failedMonthHeaders) && failedMonthHeaders.length > 0 && Array.isArray(nextGrid) && nextGrid.length > 0) {
@@ -316,36 +324,95 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid, { faile
       if (Array.isArray(priorHeaders) && priorHeaders.length > 1 && priorLines.length > 0) {
         const nextHdrs = [...(nextGrid[0] || ["Description"])];
         const nextHdrNorm = new Set(nextHdrs.map((h) => String(h || "").trim().toLowerCase()));
-        const priorColByFailedHdr = new Map();
+        const nextColByNorm = new Map();
+        for (let c = 1; c < nextHdrs.length; c++) {
+          const k = String(nextHdrs[c] || "").trim().toLowerCase();
+          if (k && !nextColByNorm.has(k)) nextColByNorm.set(k, c);
+        }
+        const priorColByFailedNorm = new Map();
+        const failedLabelByNorm = new Map();
         for (const fh of failedMonthHeaders) {
           const fhNorm = String(fh || "").trim().toLowerCase();
           if (!fhNorm || nextHdrNorm.has(fhNorm)) continue;
           const pIdx = priorHeaders.findIndex((h) => String(h || "").trim().toLowerCase() === fhNorm);
-          if (pIdx >= 1) priorColByFailedHdr.set(fh, pIdx);
-        }
-        if (priorColByFailedHdr.size > 0) {
-          const splicedHeaders = [...nextHdrs];
-          const splicedMeta = [];
-          for (const [fh, pIdx] of priorColByFailedHdr.entries()) {
-            const targetIdx = splicedHeaders.length;
-            splicedHeaders.push(fh);
-            splicedMeta.push({ targetIdx, pIdx });
+          if (pIdx >= 1) {
+            priorColByFailedNorm.set(fhNorm, pIdx);
+            failedLabelByNorm.set(fhNorm, fh);
           }
+        }
+        if (priorColByFailedNorm.size > 0) {
+          // Build splicedHeaders in canonical chronological order matching expectedMonthHeaders
+          const descHeader = nextHdrs[0] || "Description";
+          const splicedHeaders = [descHeader];
+          const seenSplicedNorm = new Set();
+          const pushHeader = (lbl) => {
+            const norm = String(lbl || "").trim().toLowerCase();
+            if (!norm || seenSplicedNorm.has(norm)) return;
+            seenSplicedNorm.add(norm);
+            splicedHeaders.push(lbl);
+          };
+          if (Array.isArray(expectedMonthHeaders) && expectedMonthHeaders.length > 0) {
+            for (const eh of expectedMonthHeaders) {
+              const norm = String(eh || "").trim().toLowerCase();
+              if (nextColByNorm.has(norm)) {
+                pushHeader(nextHdrs[nextColByNorm.get(norm)]);
+              } else if (priorColByFailedNorm.has(norm)) {
+                pushHeader(failedLabelByNorm.get(norm) || eh);
+              }
+            }
+          }
+          // Append any headers present in nextHdrs or priorColByFailedNorm not covered by expectedMonthHeaders
+          for (let c = 1; c < nextHdrs.length; c++) pushHeader(nextHdrs[c]);
+          for (const [norm, lbl] of failedLabelByNorm.entries()) {
+            if (!seenSplicedNorm.has(norm)) pushHeader(lbl);
+          }
+
+          const splicedIdxByNorm = new Map();
+          for (let c = 1; c < splicedHeaders.length; c++) {
+            splicedIdxByNorm.set(String(splicedHeaders[c] || "").trim().toLowerCase(), c);
+          }
+          const splicedMeta = [];
+          for (const [fhNorm, pIdx] of priorColByFailedNorm.entries()) {
+            const targetIdx = splicedIdxByNorm.get(fhNorm);
+            if (targetIdx !== undefined && targetIdx >= 1) splicedMeta.push({ targetIdx, pIdx });
+          }
+
           const rowByLabel = new Map();
           const rowsOut = [];
           for (let r = 1; r < nextGrid.length; r++) {
-            const copy = [...(nextGrid[r] || [])];
-            while (copy.length < splicedHeaders.length) copy.push("");
-            const label = String(copy[0] || "").trim();
-            if (label && !rowByLabel.has(label.toLowerCase())) rowByLabel.set(label.toLowerCase(), copy);
-            rowsOut.push(copy);
+            const srcRow = nextGrid[r] || [];
+            const mapped = new Array(splicedHeaders.length).fill("");
+            mapped[0] = srcRow[0] ?? "";
+            for (let c = 1; c < nextHdrs.length; c++) {
+              const norm = String(nextHdrs[c] || "").trim().toLowerCase();
+              const targetIdx = splicedIdxByNorm.get(norm);
+              if (targetIdx !== undefined && targetIdx >= 1) {
+                mapped[targetIdx] = srcRow[c] !== undefined ? srcRow[c] : "";
+              }
+            }
+            const label = String(mapped[0] || "").trim();
+            if (label && !rowByLabel.has(label.toLowerCase())) rowByLabel.set(label.toLowerCase(), mapped);
+            rowsOut.push(mapped);
           }
           for (const pl of priorLines) {
             const label = String(pl?.account_name || "").trim();
             if (!label) continue;
-            const vals = Array.isArray(pl?.month_values) ? pl.month_values : [];
+            const vals = Array.isArray(pl?.monthly_amounts)
+              ? pl.monthly_amounts
+              : Array.isArray(pl?.raw_row)
+                ? pl.raw_row.slice(1)
+                : [];
             let targetRow = rowByLabel.get(label.toLowerCase());
             if (!targetRow) {
+              if (String(pl?.row_kind || "").toLowerCase() === "section") continue;
+              const hasAnyFailedVal = splicedMeta.some(
+                ({ pIdx }) =>
+                  pIdx - 1 < vals.length &&
+                  vals[pIdx - 1] !== undefined &&
+                  vals[pIdx - 1] !== null &&
+                  String(vals[pIdx - 1]).trim() !== ""
+              );
+              if (!hasAnyFailedVal) continue;
               targetRow = new Array(splicedHeaders.length).fill("");
               targetRow[0] = label;
               rowByLabel.set(label.toLowerCase(), targetRow);
@@ -391,6 +458,7 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid, { faile
     await saveConnectorConfigPatch(ctx, { year0_pl_headers: effectiveGrid[0] || [] });
   }
   invalidateClientRelationalMasterCache(ctx.clientName);
+  return effectiveGrid;
 }
 
 export async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description", logLabel = "syncTenantPlCategoriesFromDb_" } = {}) {
@@ -497,13 +565,16 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
   }
 
   const nextGrid = buildPLMatrixFromReportData_(reportData, "PLFromApp");
+  let persistedGrid = nextGrid;
 
   if (persistToDb) {
-    await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid, {
-      failedMonthHeaders: reportData.failedMonthHeaders || [],
-    });
+    persistedGrid =
+      (await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid, {
+        failedMonthHeaders: reportData.failedMonthHeaders || [],
+        expectedMonthHeaders: reportData.expectedMonthHeaders || [],
+      })) || nextGrid;
     await syncTenantPlCategoriesFromDb_(ctx, {
-      headerLabel: reportData.headers?.[0] || "Description",
+      headerLabel: persistedGrid?.[0]?.[0] || reportData.headers?.[0] || "Description",
       logLabel: "pullNativeProfitAndLoss",
     });
     await stampMasterCompTimestamp(ctx, "PLComp", "C1", nowDate);
@@ -515,9 +586,9 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
   return {
     success: true,
     tool,
-    rowsCount: Math.max(0, nextGrid.length - 1),
-    headers: nextGrid[0] || [],
-    nextGrid,
+    rowsCount: Math.max(0, persistedGrid.length - 1),
+    headers: persistedGrid[0] || [],
+    nextGrid: persistedGrid,
     lastError: "",
   };
 }
@@ -593,13 +664,16 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
   }
 
   const nextGrid = buildPLMatrixFromReportData_(reportData, "Year0PLFromApp");
+  let persistedGrid = nextGrid;
 
   if (persistToDb) {
-    await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid, {
-      failedMonthHeaders: reportData.failedMonthHeaders || [],
-    });
+    persistedGrid =
+      (await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid, {
+        failedMonthHeaders: reportData.failedMonthHeaders || [],
+        expectedMonthHeaders: reportData.expectedMonthHeaders || [],
+      })) || nextGrid;
     await syncTenantPlCategoriesFromDb_(ctx, {
-      headerLabel: reportData.headers?.[0] || "Description",
+      headerLabel: persistedGrid?.[0]?.[0] || reportData.headers?.[0] || "Description",
       logLabel: "pullNativeYear0ProfitAndLoss",
     });
     if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
@@ -610,8 +684,8 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
   return {
     success: true,
     tool,
-    rowsCount: Math.max(0, nextGrid.length - 1),
-    nextGrid,
+    rowsCount: Math.max(0, persistedGrid.length - 1),
+    nextGrid: persistedGrid,
     lastError: "",
   };
 }

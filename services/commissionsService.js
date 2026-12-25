@@ -3535,7 +3535,14 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
         .range(from, to)
     ),
     supabase.from("pulse_employees").select("id, raw_scalars").eq("client_id", clientId),
-    supabase.from("pulse_outgoing_items").select("id, name, section, raw_scalars").eq("client_id", clientId),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, name, section, raw_scalars")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
   if (agrRes.error) {
     if (isMissingCommissionsSchemaError(agrRes.error)) {
@@ -3595,36 +3602,42 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
   ] = await Promise.all([
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
     loadClientYmLookups_({ clientId, clientName }, supabase).catch(() => null),
-    fetchAllPagedRows(() => supabase.from("pulse_jobs").select("*").eq("client_id", clientId)),
-    fetchAllPagedRows(() => supabase.from("pulse_job_invoices").select("*").eq("client_id", clientId)),
+    fetchAllPagedRows((from, to) => supabase.from("pulse_jobs").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
+    fetchAllPagedRows((from, to) => supabase.from("pulse_job_invoices").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
     supabase.from("pulse_retainer_series").select("*").eq("client_id", clientId),
-    fetchAllPagedRows(() => supabase.from("pulse_retainer_periods").select("*").eq("client_id", clientId)),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) => supabase.from("pulse_retainer_periods").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)),
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("accounting_invoices")
         .select("id, status, total, amount_due, amount_paid, issue_date, due_date, fully_paid_date")
         .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     (async () => {
       try {
-        return await fetchAllPagedRows(() =>
-          supabase.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId)
+        return await fetchAllPagedRows((from, to) =>
+          supabase.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)
         );
       } catch {
         return { data: [] };
       }
     })(),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_commission_instalments")
         .select("*")
         .eq("client_id", clientId)
         .order("instalment_index", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
     ),
     supabase.from("pulse_employees").select("*").eq("client_id", clientId),
-    supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId),
-    fetchAllPagedRows(() =>
-      supabase.from("pulse_contractor_entries").select("*").eq("client_id", clientId)
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_outgoing_items").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_contractor_entries").select("*").eq("client_id", clientId).order("id", { ascending: true }).range(from, to)
     ),
     (async () => {
       try {

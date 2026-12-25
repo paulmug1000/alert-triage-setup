@@ -1659,10 +1659,11 @@ export function computeDerivedKeyInfoFields({
   let f2 = null;
   let corpTaxDeadline = existingCorpTaxDeadline || "";
 
-  const calYear = cal?.fyStartYear ?? cal?.startYear;
-  const calMonth1 = cal?.fyStartMonth1 ?? cal?.startMonth1;
+  const calYear = cal?.fyStartYear;
+  const calMonth1 = cal?.fyStartMonth1;
   if (cal && calYear && calMonth1) {
-    const startDay = cal.startDay || 1;
+    const isoDayMatch = /^\d{4}-\d{1,2}-(\d{1,2})/.exec(String(cal.fyStartIso || fy_start_date || "").trim());
+    const startDay = isoDayMatch ? Math.max(1, Math.min(31, parseInt(isoDayMatch[1], 10))) : 1;
     resolvedSerial = ymdToExcelSerial(calYear, calMonth1, startDay);
     const m1 = calMonth1;
     e2 = m1;
@@ -1716,6 +1717,7 @@ export function computeDerivedKeyInfoFields({
     e6,
     f6,
     fyStartSerial: resolvedSerial,
+    fyStartIso: cal?.fyStartIso || "",
     corp_tax_deadline: corpTaxDeadline,
     vat_payment_months: vatPaymentMonths,
     start_month_pattern: {

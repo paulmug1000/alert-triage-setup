@@ -638,14 +638,18 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
       try {
         const parsed = JSON.parse(rawBk);
         if (Array.isArray(parsed)) {
-          lineItems = parsed.map((item) => ({
-            description: String(item?.d || "").trim(),
-            amountGbp: Math.round((((Number(item?.a) || 0) / rate)) * 100) / 100,
-            accountCode: String(item?.ac || "").trim(),
-            accountName: String(item?.an || "").trim(),
-            isRecharged: Boolean(item?.r),
-            reason: String(item?.rr || "").trim(),
-          }));
+          lineItems = parsed.map((item) => {
+            const rawLineId = String(item?.id || item?.lineId || item?.LineItemID || "").trim();
+            return {
+              ...(rawLineId ? { id: rawLineId, lineId: rawLineId } : {}),
+              description: String(item?.d || "").trim(),
+              amountGbp: Math.round((((Number(item?.a) || 0) / rate)) * 100) / 100,
+              accountCode: String(item?.ac || "").trim(),
+              accountName: String(item?.an || "").trim(),
+              isRecharged: Boolean(item?.r),
+              reason: String(item?.rr || "").trim(),
+            };
+          });
         }
       } catch (_) {
         lineItems = [];

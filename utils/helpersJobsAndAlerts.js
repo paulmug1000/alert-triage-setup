@@ -2469,6 +2469,9 @@ export function evaluateVariableRetainerConversionEligibility({
       ofWhichRechgd: rech,
       costMonth,
       ...(rawInv.accounting_invoice_id ? { accounting_invoice_id: rawInv.accounting_invoice_id } : {}),
+      ...(Array.isArray(rawInv.accounting_line_ids) && rawInv.accounting_line_ids.length > 0
+        ? { accounting_line_ids: [...rawInv.accounting_line_ids] }
+        : {}),
       ...(rawInv.cell_notes ? { cell_notes: rawInv.cell_notes } : {}),
       ...(rawInv.field_notes ? { field_notes: rawInv.field_notes } : {}),
     };

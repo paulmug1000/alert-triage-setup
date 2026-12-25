@@ -294,19 +294,86 @@ export async function buildPortalCashPayload({
       Math.abs(potStats.taxReserveCash || 0) > 0.005 ||
       configuredBanks.some((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve");
     if (isTransfersMode && hasTaxReserveAccount) {
-      const effectiveTrackedTaxReserve =
-        trackedTaxReserveAccounts.length > 0
-          ? trackedTaxReserveAccounts
-          : configuredBanks
-              .filter((b) => String(b?.accountRole || "").toLowerCase() === "tax_reserve")
-              .map((b) => String(b?.name || b?.accountName || b?.id || "").trim())
-              .filter(Boolean);
+      const mergeTaxReserveAccounts_ = (tracked, cfgBanks, bdAccounts) => {
+        const out = [];
+        const seenIds = new Set();
+        const seenNames = new Set();
+        const pushAcc = (raw) => {
+          if (!raw) return;
+          const isObj = typeof raw === "object";
+          const nm = String(isObj ? raw.name || raw.accountName || "" : raw).trim();
+          const id = isObj ? String(raw.id || raw.accountId || "").trim() : "";
+          const idKey = id.toLowerCase();
+          const nmKey = nm.toLowerCase().replace(/[^a-z0-9]/g, "");
+          if (!idKey && !nmKey) return;
+          if ((idKey && seenIds.has(idKey)) || (nmKey && seenNames.has(nmKey))) return;
+          if (idKey) seenIds.add(idKey);
+          if (nmKey) seenNames.add(nmKey);
+          out.push({ name: nm || id, id });
+        };
+        for (const a of tracked || []) pushAcc(a);
+        for (const a of cfgBanks || []) {
+          if (String(a?.accountRole || "").toLowerCase() === "tax_reserve") pushAcc(a);
+        }
+        for (const a of bdAccounts || []) {
+          if (String(a?.accountRole || "").toLowerCase() === "tax_reserve") pushAcc(a);
+        }
+        return out;
+      };
+      const effectiveTrackedTaxReserve = mergeTaxReserveAccounts_(
+        trackedTaxReserveAccounts,
+        configuredBanks,
+        latestBdAccounts
+      );
+      const currentMonthYm = (() => {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Europe/London",
+          year: "numeric",
+          month: "2-digit",
+        }).formatToParts(new Date());
+        const y = parts.find((p) => p.type === "year")?.value || "";
+        const m = parts.find((p) => p.type === "month")?.value || "";
+        return /^\d{4}$/.test(y) && /^\d{2}$/.test(m) ? `${y}-${m}` : new Date().toISOString().slice(0, 7);
+      })();
+      let expectedCurrentMonthTransfer = null;
       const taxSchedule = await loadClientTaxBillsSchedule({
         clientId: sbCtx.clientId,
         clientName: sbCtx.clientName,
         clientSheetId: cleanSheetId,
       }).catch(() => null);
       if (taxSchedule) {
+        const computeExpectedFromSeries_ = async () => {
+          try {
+            const s = await loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null);
+            const rowsArr = Array.isArray(s?.rows) ? s.rows : [];
+            const vals = { R19: 0, R20: 0, R21: 0, R22: 0 };
+            let foundAny = false;
+            for (const r of rowsArr) {
+              const mk = String(r?.metric_key || "").trim();
+              if (String(r?.period_ym || "").trim() === currentMonthYm && Object.prototype.hasOwnProperty.call(vals, mk)) {
+                vals[mk] = Number(r?.numeric_value) || 0;
+                foundAny = true;
+              }
+            }
+            if (!foundAny) return null;
+            const ctWithReb = Math.round(-(vals.R19 + vals.R20) * 100) / 100;
+            const vatWithReb = Math.round(-(vals.R21 + vals.R22) * 100) / 100;
+            const total = Math.round(-(vals.R19 + vals.R20 + vals.R21 + vals.R22) * 100) / 100;
+            return total > 0.005
+              ? {
+                  transferYm: currentMonthYm,
+                  sourceYm: latestBdYm,
+                  sourceMonthLabel: "",
+                  amount: total,
+                  vatAmount: vatWithReb,
+                  corpTaxAmount: ctWithReb,
+                }
+              : null;
+          } catch {
+            return null;
+          }
+        };
+        expectedCurrentMonthTransfer = await computeExpectedFromSeries_();
         const potTransfers = await loadClientTaxPotTransfers({
           clientId: sbCtx.clientId,
           clientName: sbCtx.clientName || "",
@@ -314,6 +381,7 @@ export async function buildPortalCashPayload({
           asOfYm: latestBdYm,
           configuredTaxReserveAccounts: effectiveTrackedTaxReserve,
           isTransfersMode: true,
+          expectedCurrentMonthTransfer,
         }).catch(() => null);
         taxPotAdequacy = computeTaxPotAdequacySummary({
           taxSchedule,

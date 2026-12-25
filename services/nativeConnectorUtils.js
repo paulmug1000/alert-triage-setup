@@ -760,8 +760,8 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
   };
 }
 
-export async function saveConnectorConfigPatch(ctx, patch = {}) {
-  const supabase = getSupabaseAdmin();
+export async function saveConnectorConfigPatch(ctx, patch = {}, { supabase: sbOverride = null } = {}) {
+  const supabase = sbOverride || getSupabaseAdmin();
   if (!supabase || !ctx?.clientId) return;
   await patchTenantConnectorConfig(ctx, patch, {
     supabase,

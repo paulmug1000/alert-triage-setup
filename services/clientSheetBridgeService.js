@@ -3386,17 +3386,14 @@ export async function saveBaselineRecord_(
 
     if (finalPendingOps === undefined) {
       finalPendingOps = existingPendingOps;
-    } else if (existingPendingOps.length > 0) {
+    } else {
       const getStructOpId_ = (op) => String(op?.opId || op?.id || "").trim();
-      const seenOpIds = new Set(
-        finalPendingOps.map((op) => getStructOpId_(op)).filter(Boolean)
-      );
-      const mergedPending = [...finalPendingOps];
-      for (const op of existingPendingOps) {
+      const seenOpIds = new Set();
+      const mergedPending = [];
+      for (const op of [...existingPendingOps, ...(Array.isArray(finalPendingOps) ? finalPendingOps : [])]) {
         const opId = getStructOpId_(op);
-        if (!opId) continue;
-        if (seenOpIds.has(opId) || executedSet.has(opId)) continue;
-        seenOpIds.add(opId);
+        if (opId && (seenOpIds.has(opId) || executedSet.has(opId))) continue;
+        if (opId) seenOpIds.add(opId);
         mergedPending.push(op);
       }
       finalPendingOps = mergedPending;

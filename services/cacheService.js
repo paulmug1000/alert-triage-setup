@@ -516,17 +516,38 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       try {
         const sb = getSupabaseAdmin();
         if (sb) {
-          const { data: cRow } = resolvedClientUuid
-            ? await sb
-                .from("clients")
-                .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
-                .eq("id", resolvedClientUuid)
-                .maybeSingle()
-            : await sb
+          let cRow = null;
+          if (resolvedClientUuid) {
+            const res = await sb
+              .from("clients")
+              .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
+              .eq("id", resolvedClientUuid)
+              .maybeSingle();
+            cRow = res?.data || null;
+          } else if (cleanClientId.startsWith("sb-client-")) {
+            const normKey = cleanClientId.slice("sb-client-".length);
+            const res = await sb
+              .from("clients")
+              .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
+              .eq("normalized_key", normKey)
+              .maybeSingle();
+            cRow = res?.data || null;
+            if (!cRow) {
+              const fb = await sb
                 .from("clients")
                 .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
                 .eq("client_sheet_id", cleanClientId)
                 .maybeSingle();
+              cRow = fb?.data || null;
+            }
+          } else {
+            const res = await sb
+              .from("clients")
+              .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
+              .eq("client_sheet_id", cleanClientId)
+              .maybeSingle();
+            cRow = res?.data || null;
+          }
           if (cRow) {
             if (_sheetIdClientMetaCache.size > 500) {
               const oldest = _sheetIdClientMetaCache.keys().next().value;

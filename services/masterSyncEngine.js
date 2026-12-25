@@ -506,7 +506,7 @@ export async function pullLivePLToSupabaseNative(_sheets, clientName) {
   if (res && res.success === false) {
     return {
       success: false,
-      error: res.error || "Failed to pull live P&L",
+      error: res.lastError || "Failed to pull live P&L",
     };
   }
   const plGrid = res?.nextGrid || [];

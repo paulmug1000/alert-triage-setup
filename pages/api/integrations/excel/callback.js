@@ -134,7 +134,6 @@ export default async function handler(req, res) {
           fileId: statePayload?.url ? undefined : existingFileId,
           sheetName: statePayload?.url ? "" : existingSheetName,
           token: tokens.accessToken,
-          clientKey
         });
       } catch (accessErr) {
         console.warn(`⚠️ Excel file access verification failed for ${clientName} (${userEmail}):`, accessErr.message);

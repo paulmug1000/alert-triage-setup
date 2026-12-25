@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
@@ -370,12 +370,14 @@ export function parseMonthlyHeaderColMap_(headerRow = [], allowedColSet = null) 
   return { byMonthKey, byColIdx };
 }
 
-export async function resolveDirectWriteContext_({ spreadsheetId, clientName }) {
+export async function resolveDirectWriteContext_({ clientId = "", spreadsheetId = "", clientName = "" } = {}) {
   if (!isSupabaseConfigured()) return null;
+  const cleanClientId = String(clientId || "").trim();
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(spreadsheetId) || String(spreadsheetId || "").trim());
-  if (!cleanId && !clientName) return null;
+  if (!cleanClientId && !cleanId && !clientName) return null;
   try {
     return await resolveSupabaseSheetContext({
+      clientId: cleanClientId || "",
       spreadsheetId: cleanId || "",
       clientName: String(clientName || "").trim(),
     });
@@ -437,7 +439,7 @@ export async function checkPhase7bDirectWritesSchemaStatus() {
  * @param {object} ctx Supabase context from `resolveSupabaseSheetContext`
  * @param {'jobs'|'inputs'|'discrepancies'} domain
  */
-export function isDirectRelationalWriteEnabled(ctx) {
+export function isDirectRelationalWriteEnabled(ctx, _domain = null) {
   return Boolean(ctx && ctx.clientId);
 }
 
@@ -573,18 +575,28 @@ async function allocateSheetRowsAtomicInner_(ctx, normTab, tabType, count = 1, m
         : normTab === "budget"
           ? "pulse_budget_items"
           : "pulse_outgoing_items";
-    let q = supabase
-      .from(table)
-      .select("sheet_row_num")
-      .eq("client_id", ctx.clientId)
-      .gte("sheet_row_num", minRow)
-      .lte("sheet_row_num", maxRow);
     const fyStartYm = options?.fyStartYm || ctx?.fyStartYm || null;
     if (normTab === "budget" && fyStartYm) {
       const cleanFy = String(fyStartYm).trim();
-      q = q.or(`fy_start_ym.is.null,fy_start_ym.eq.${cleanFy}`);
+      if (!/^\d{4}-\d{2}$/.test(cleanFy)) {
+        throw new Error(`Invalid budget fyStartYm format: "${cleanFy}"`);
+      }
     }
-    const { data: rows, error: qErr } = await q;
+    const { data: rows, error: qErr } = await fetchAllPagedRows((from, to) => {
+      let q = supabase
+        .from(table)
+        .select("sheet_row_num")
+        .eq("client_id", ctx.clientId)
+        .gte("sheet_row_num", minRow)
+        .lte("sheet_row_num", maxRow)
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (normTab === "budget" && fyStartYm) {
+        const cleanFy = String(fyStartYm).trim();
+        q = q.or(`fy_start_ym.is.null,fy_start_ym.eq.${cleanFy}`);
+      }
+      return q;
+    });
     if (qErr) throw new Error(qErr.message);
     for (const r of rows || []) {
       if (Number.isInteger(Number(r.sheet_row_num))) occupied.add(Number(r.sheet_row_num));

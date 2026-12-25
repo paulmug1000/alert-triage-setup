@@ -2166,6 +2166,8 @@ function buildAccountingInvoicePaymentSummary_(repo) {
         ? toHome(hasCell(idxAmtDue) ? row[idxAmtDue] : (rec.amount_due ?? 0))
         : round2_(grossAmt - amtPaid);
     const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim();
+    const statusUpper = status.toUpperCase();
+    if (statusUpper === "VOIDED" || statusUpper === "DELETED") continue;
     const paymentsRaw = hasCell(idxPayments) ? row[idxPayments] : rec.payments || [];
     let payments = parsePaymentArrayLocal_(paymentsRaw).map((p) => ({
       date: parsePaymentDate_(p.Date || p.date || p.PaymentDate),
@@ -2195,7 +2197,10 @@ function buildAccountingInvoicePaymentSummary_(repo) {
     const normalizedLineItems = parsedLineItems
       .map((li) => ({
         lineId: String(li?.LineItemID || li?.lineItemId || li?.lineId || li?.Id || li?.id || "").trim(),
-        netHome: toHome(li?.LineAmount ?? li?.Amount ?? li?.netAmount ?? li?.amount ?? 0),
+        netHome:
+          li?.amountGbp !== undefined && li?.a === undefined
+            ? round2_(parseMoneyLocal_(li.amountGbp))
+            : toHome(li?.a ?? li?.netAmount ?? li?.LineAmount ?? li?.Amount ?? li?.amount ?? 0),
       }))
       .filter((li) => li.lineId);
 
@@ -2301,10 +2306,10 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           if (!sigGroups.has(sig)) sigGroups.set(sig, []);
           sigGroups.get(sig).push(l);
         }
-        const distinctNonEmptySigs = [...sigGroups.keys()].filter(Boolean);
+        const allSigs = [...sigGroups.keys()];
         const groupsToProcess =
-          distinctNonEmptySigs.length > 1
-            ? distinctNonEmptySigs.map((sig) => [
+          allSigs.length > 1
+            ? allSigs.map((sig) => [
                 ...sigGroups.get(sig),
                 ...jobLocsAll.filter((l) => String(l.inv.status || "").toLowerCase().includes("balance") && extractJobInvoiceLineIds(l.inv).slice().sort().join(",") === sig),
               ])
@@ -2339,7 +2344,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         const effectiveTargetNetTotal =
           matchedLineSum > 0.01
             ? matchedLineSum
-            : distinctNonEmptySigs.length > 1 && allJobNonBalSum > 0.01 && groupNonBalSum > 0.01
+            : allSigs.length > 1 && allJobNonBalSum > 0.01 && groupNonBalSum > 0.01
               ? round2_(targetNetTotal * (groupNonBalSum / allJobNonBalSum))
               : targetNetTotal;
         const effectiveShare =
@@ -3965,14 +3970,19 @@ export async function runPureInvoiceSequenceDirect(
         skipComparisonRecompute: true,
       });
       if (pullRes?.success) {
+        const totalFetched = Number(pullRes.rowsCount) || 0;
+        const unchangedCount = Math.max(
+          0,
+          totalFetched - (pullRes.newInvoices?.length || 0) - (pullRes.updatedInvoices?.length || 0)
+        );
         invPullResult = {
           newInvoices: pullRes.newInvoices || [],
           updatedInvoices: pullRes.updatedInvoices || [],
-          unchangedCount: pullRes.unchangedCount || 0,
-          totalFetched: pullRes.totalFetched || 0,
+          unchangedCount,
+          totalFetched,
         };
       } else {
-        pullConnErr = pullRes?.lastError || pullRes?.error || "Invoice pull returned unsuccessful status.";
+        pullConnErr = pullRes?.lastError || "Invoice pull returned unsuccessful status.";
         console.warn(`[Pure 3B] pullNativeAccountingInvoices failed for ${ctx.clientName}:`, pullConnErr);
       }
     } catch (pullErr) {

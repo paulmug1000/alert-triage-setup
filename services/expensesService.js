@@ -1223,15 +1223,15 @@ export async function saveExpenseMetadata({
   const isValidUnpinnedExpense =
     Boolean(anchor?.entityUuid) &&
     anchor?.rowNum === null &&
-    !anchor?.isSystemRow &&
-    (!anchor?.section || anchor.section === "expense");
+    !isSystemManagedCommissionExpenseLabel(anchor?.record?.name) &&
+    (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
       ? parseInt(anchor.rowNum, 10)
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (anchor?.isSystemRow || isSystemManagedCommissionExpenseLabel(category) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
+  if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || isSystemManagedCommissionExpenseLabel(category) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1327,15 +1327,15 @@ export async function toggleExpenseDelivery({
   const isValidUnpinnedExpense =
     Boolean(anchor?.entityUuid) &&
     anchor?.rowNum === null &&
-    !anchor?.isSystemRow &&
-    (!anchor?.section || anchor.section === "expense");
+    !isSystemManagedCommissionExpenseLabel(anchor?.record?.name) &&
+    (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
       ? parseInt(anchor.rowNum, 10)
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (anchor?.isSystemRow || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
+  if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1420,15 +1420,15 @@ export async function saveExpenseAmount({
   const isValidUnpinnedExpense =
     Boolean(anchor?.entityUuid) &&
     anchor?.rowNum === null &&
-    !anchor?.isSystemRow &&
-    (!anchor?.section || anchor.section === "expense");
+    !isSystemManagedCommissionExpenseLabel(anchor?.record?.name) &&
+    (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
       ? parseInt(anchor.rowNum, 10)
       : isValidUnpinnedExpense
         ? null
         : parseInt(sheetRow, 10);
-  if (anchor?.isSystemRow || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
+  if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 

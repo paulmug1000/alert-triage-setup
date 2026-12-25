@@ -90,6 +90,8 @@ export function _resetLocalRecalcSeqsForTest(clientId = null) {
     _localDirtySeqByClient.delete(cid);
     _localCleanSeqByClient.delete(cid);
     _localDirtyTsByClient.delete(cid);
+    _localDagStaleByClient.delete(cid);
+    _localPendingDomainsByClient.delete(cid);
     return;
   }
   _localDirtySeqByClient.clear();
@@ -331,7 +333,7 @@ async function acquireClientRecalcRedisLock_(cid) {
   if (!redisClient?.isOpen) return null;
   const lockKey = `${RECALC_LOCK_PREFIX}${cid}`;
   const token = crypto.randomUUID();
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < 320; attempt++) {
     try {
       const acquired = await redisClient.set(lockKey, token, { NX: true, EX: 45 });
       if (acquired === "OK") return { lockKey, token };

@@ -136,6 +136,7 @@ function normalizeScheduleEntries(rawEntries, { allowEmpty = false, defaultYm = 
       amount: round2(amt),
       note: String(item.note || "").trim().slice(0, 300),
       ...(item.paid_at ? { paid_at: String(item.paid_at) } : {}),
+      ...(item.reconciled_ym ? { reconciled_ym: String(item.reconciled_ym) } : {}),
     });
   }
   if (cleaned.length === 0 && !allowEmpty) {
@@ -1069,10 +1070,29 @@ export function computeTaxPotAdequacySummary({
       if (bill.existingBill) {
         const status = String(bill.existingBill.status || "").trim().toLowerCase();
         if (status === "paid") {
-          const paidAtRaw = String(bill.existingBill.paidAt || "").trim();
-          const paidYm = /^\d{4}-\d{2}/.test(paidAtRaw) ? paidAtRaw.slice(0, 7) : "";
-          if (dueYm && dueYm > effectiveAsOfYm && (!paidYm || paidYm > effectiveAsOfYm)) {
-            paidAfterAsOfOutflow = round2(paidAfterAsOfOutflow + Math.max(0, Number(bill.existingBill.actualAmount) || 0));
+          const sched = Array.isArray(bill.existingBill.paymentSchedule)
+            ? bill.existingBill.paymentSchedule
+            : [];
+          if (sched.length > 0) {
+            for (const leg of sched) {
+              const rawLegYm = String(leg?.payment_ym || "").trim();
+              const legDueYm =
+                isCorpTax && sched.length === 1 && (!rawLegYm || rawLegYm === rawCashDueYm) && statutoryCorpTaxDueYm
+                  ? statutoryCorpTaxDueYm
+                  : rawLegYm || dueYm;
+              const settledYm =
+                String(leg?.reconciled_ym || "").trim() ||
+                (leg?.paid_at && rawLegYm ? rawLegYm : "");
+              if (legDueYm && legDueYm > effectiveAsOfYm && (!settledYm || settledYm > effectiveAsOfYm)) {
+                paidAfterAsOfOutflow = round2(paidAfterAsOfOutflow + Math.max(0, Number(leg?.amount) || 0));
+              }
+            }
+          } else {
+            const paidAtRaw = String(bill.existingBill.paidAt || "").trim();
+            const paidYm = /^\d{4}-\d{2}/.test(paidAtRaw) ? paidAtRaw.slice(0, 7) : "";
+            if (dueYm && dueYm > effectiveAsOfYm && (!paidYm || paidYm > effectiveAsOfYm)) {
+              paidAfterAsOfOutflow = round2(paidAfterAsOfOutflow + Math.max(0, Number(bill.existingBill.actualAmount) || 0));
+            }
           }
           continue;
         }
@@ -2330,7 +2350,7 @@ export async function markTaxBillInstallmentsPaidForReconMonth(supabase, clientI
       const nextSched = sched.map((entry) => {
         if (entry?.payment_ym === periodYm && !entry.paid_at) {
           changed = true;
-          return { ...entry, paid_at: nowIso };
+          return { ...entry, paid_at: nowIso, reconciled_ym: periodYm };
         }
         return entry;
       });

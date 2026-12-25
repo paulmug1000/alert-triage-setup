@@ -161,6 +161,9 @@ export default async function handler(req, res) {
       }
     }
     if (!ctx?.clientId) {
+      if (!isFullAdmin) {
+        return { ok: false, status: 403, error: "Not authorized for this client." };
+      }
       return { ok: false, status: 404, error: "Client not found." };
     }
     if (rawClientId && rawClientName && !matchesClientName(ctx.clientName, rawClientName)) {

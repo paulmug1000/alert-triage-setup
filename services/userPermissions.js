@@ -42,7 +42,7 @@ let _inFlightGetAllUsers = null;
 /**
  * Get all users from Supabase public.users (cached in Redis for 5 minutes and in-memory for 15 seconds)
  */
-export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, bypassCache = false) {
+export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, bypassCache = false, options = {}) {
   const now = Date.now();
 
   if (!bypassCache && _usersMemoryCache && (now - _usersCachedAt < 15000)) {
@@ -77,6 +77,9 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
           .from("users")
           .select("*")
           .order("sheet_row_index", { ascending: true });
+        if (error && options?.throwOnDirectoryError) {
+          throw new Error(error.message || "User directory query failed.");
+        }
         if (!error && Array.isArray(rows) && rows.length > 0) {
           const users = rows.map((r, idx) => {
             const email = String(r.email || "").toLowerCase().trim();
@@ -111,6 +114,7 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase getAllUsers error:", sbErr.message);
+        if (options?.throwOnDirectoryError) throw sbErr;
       }
     }
 
@@ -131,10 +135,10 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
 /**
  * Find user by email
  */
-export async function getUserByEmail(email, sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, bypassCache = false) {
+export async function getUserByEmail(email, sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, bypassCache = false, options = {}) {
   if (!email) return null;
   const normalizedEmail = String(email).toLowerCase().trim();
-  const users = await getAllUsers(sheets, getCanonicalAcSheetId(), bypassCache);
+  const users = await getAllUsers(sheets, getCanonicalAcSheetId(), bypassCache, options);
   return users.find(u => u.email === normalizedEmail) || null;
 }
 

@@ -4454,7 +4454,6 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
             effectiveInvJob,
             invoiceAmtForMatch,
             invSentDateParsed,
-            sentDate,
             amtToleranceFn,
             dateWithinTolerance,
             normInvWords,

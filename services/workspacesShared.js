@@ -2764,7 +2764,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
  *  6. Overflow: insert new child row at end of job group
  */
 export async function resolveLiveExpenseSlot_(sheets, sheetIdClean, targetTab, seedRowNums, requestedRowNum, requestedSlotNum, expense, options = {}) {
-  const { preferRequestedIfValid = false, cachedAllRows = null, jobClient = "", jobName = "", inMemoryOnly = false } = options;
+  const { preferRequestedIfValid = false, allowReplaceBlankStatusRequestedSlot = false, cachedAllRows = null, jobClient = "", jobName = "", inMemoryOnly = false } = options;
   const group = await resolveFullJobRowGroup_(sheets, sheetIdClean, targetTab, seedRowNums, cachedAllRows);
   if (!group) {
     return { rowNum: requestedRowNum, slotNum: requestedSlotNum || 1, createdNewRow: false, allRowNums: seedRowNums };
@@ -2840,7 +2840,7 @@ export async function resolveLiveExpenseSlot_(sheets, sheetIdClean, targetTab, s
 
   if (preferRequestedIfValid) {
     const reqCand = slotCandidates.find(c => c.isRequested);
-    if (reqCand && !reqCand.isRealOccupied) {
+    if (reqCand && (!reqCand.isRealOccupied || (allowReplaceBlankStatusRequestedSlot && !reqCand.st && !reqCand.isAuto))) {
       return { rowNum: reqCand.rowNum, slotNum: reqCand.slotNum, createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, group };
     }
   }

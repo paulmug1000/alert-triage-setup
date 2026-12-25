@@ -14,7 +14,7 @@
  */
 
 import { fetchAllPagedRows } from "./supabaseClient.js";
-import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, computeFyCalendar, computeRollingHorizonFyCount } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
 import {
@@ -1005,8 +1005,10 @@ export function compileWeeklyCashflowModel({
     const startBaseYm = shiftYm(minWindowYm, -12);
     const startBaseYr = Number(startBaseYm.slice(0, 4));
     const startBaseMo = Number(startBaseYm.slice(5, 7));
-    const alignedAprYr = startBaseMo >= 4 ? startBaseYr : startBaseYr - 1;
-    const alignedStartYm = `${alignedAprYr}-04`;
+    const fyStartMoRaw = Number(fyCalendar?.fyStartMonth1);
+    const fyStartMo = Number.isInteger(fyStartMoRaw) && fyStartMoRaw >= 1 && fyStartMoRaw <= 12 ? fyStartMoRaw : 4;
+    const alignedYr = startBaseMo >= fyStartMo ? startBaseYr : startBaseYr - 1;
+    const alignedStartYm = `${alignedYr}-${String(fyStartMo).padStart(2, "0")}`;
     evalMonths = [];
     for (let i = 0; i < 60; i++) {
       const ym = shiftYm(alignedStartYm, i);
@@ -1270,7 +1272,9 @@ export function compileWeeklyCashflowModel({
   };
   const activePrimaryPinPairKeys = new Set();
   const activeScenarioPinPairKeys = new Set();
+  const activeScenarioPinByCatYm = new Map();
   const compiledPrimaryDeltaByCatYm = new Map();
+  const inScopeDeltaByCatYm = new Map();
   for (const adj of cashAdjustmentItems || []) {
     if (!adj || adj.is_active === false) continue;
     const ym = String(adj.period_ym || "").trim();
@@ -1278,22 +1282,30 @@ export function compileWeeklyCashflowModel({
     const canonKey = canonWeeklyAdjKey_(adj.target_row_key || adj.category_key);
     if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") {
       if (isPrimaryCompiledScope_(adj)) activePrimaryPinPairKeys.add(`${canonKey}::${ym}`);
-      if (isWeeklyAdjInScope_(adj)) activeScenarioPinPairKeys.add(`${canonKey}::${ym}`);
+      if (isWeeklyAdjInScope_(adj)) {
+        const pairK = `${canonKey}::${ym}`;
+        activeScenarioPinPairKeys.add(pairK);
+        // Latest active pin in scope wins (matching compiler behavior)
+        activeScenarioPinByCatYm.set(pairK, adj);
+      }
     }
   }
   for (const adj of cashAdjustmentItems || []) {
     if (!adj || adj.is_active === false) continue;
     const ym = String(adj.period_ym || "").trim();
     if (!windowYms.has(ym)) continue;
-    if (!isPrimaryCompiledScope_(adj)) continue;
     if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin" || adj.effect_mode === "formula") continue;
     if (isCommissionAutoAdj_(adj)) continue;
     const canonKey = canonWeeklyAdjKey_(adj.target_row_key || adj.category_key);
-    if (activePrimaryPinPairKeys.has(`${canonKey}::${ym}`)) continue;
     const amt = Number(adj.amount) || 0;
     if (Math.abs(amt) <= 0.01) continue;
     const k = `${canonKey}::${ym}`;
-    compiledPrimaryDeltaByCatYm.set(k, round2((compiledPrimaryDeltaByCatYm.get(k) || 0) + amt));
+    if (isPrimaryCompiledScope_(adj) && !activePrimaryPinPairKeys.has(k)) {
+      compiledPrimaryDeltaByCatYm.set(k, round2((compiledPrimaryDeltaByCatYm.get(k) || 0) + amt));
+    }
+    if (isWeeklyAdjInScope_(adj)) {
+      inScopeDeltaByCatYm.set(k, round2((inScopeDeltaByCatYm.get(k) || 0) + amt));
+    }
   }
 
   // Track restricted Step-5 sal/div deltas folded into Senior combined payroll event on netPayDay
@@ -1327,16 +1339,28 @@ export function compileWeeklyCashflowModel({
   }
 
   for (const ym of windowYms) {
-    const m = seriesByYm.get(ym);
+    const m = seriesByYm.get(ym) || (isSeniorUser && seniorFoldedSalDivByYm.has(ym) ? {} : null);
     if (!m) continue;
-    const step5Sal = compiledPrimaryDeltaByCatYm.get(`salaries_adjustment::${ym}`) || 0;
-    const step5Div = compiledPrimaryDeltaByCatYm.get(`dividends_adjustment::${ym}`) || 0;
-    const step5Vat = compiledPrimaryDeltaByCatYm.get(`vat_adjustment::${ym}`) || 0;
-    const step5Ct = compiledPrimaryDeltaByCatYm.get(`corporation_tax_adjustment::${ym}`) || 0;
-    const salAdjResid = round2((m.R9 || 0) - step5Sal);
-    const divAdjResid = round2((m.R11 || 0) - step5Div);
-    const vatAdjResid = round2((m.R22 || 0) - step5Vat);
-    const ctAdjResid = round2((m.R20 || 0) - step5Ct);
+    const resolveStep4AdjResid_ = (canonKey, baseVal, seriesAdjVal) => {
+      const pairK = `${canonKey}::${ym}`;
+      const scenPin = activeScenarioPinByCatYm.get(pairK);
+      const hasPrimaryPin = activePrimaryPinPairKeys.has(pairK);
+      if (scenPin && !hasPrimaryPin) {
+        // Scoped incl_only pin not reflected in Primary series -> compute pinned total directly
+        const targetTotal = round2((Number(scenPin.amount) || 0) + (inScopeDeltaByCatYm.get(pairK) || 0));
+        return round2(targetTotal - (baseVal || 0));
+      }
+      if (hasPrimaryPin && !scenPin) {
+        // Primary excl_only pin must not bleed into non-confirmed scenario or double-count both deltas
+        return 0;
+      }
+      const step5Delta = compiledPrimaryDeltaByCatYm.get(pairK) || 0;
+      return round2((seriesAdjVal || 0) - step5Delta);
+    };
+    const salAdjResid = resolveStep4AdjResid_("salaries_adjustment", m.R8, m.R9);
+    const divAdjResid = resolveStep4AdjResid_("dividends_adjustment", m.R10, m.R11);
+    const vatAdjResid = resolveStep4AdjResid_("vat_adjustment", m.R21, m.R22);
+    const ctAdjResid = resolveStep4AdjResid_("corporation_tax_adjustment", m.R19, m.R20);
     const salTotal = round2((m.R8 || 0) + salAdjResid);
     const divTotal = round2((m.R10 || 0) + divAdjResid);
     if (isSeniorUser) {
@@ -1344,6 +1368,7 @@ export function compileWeeklyCashflowModel({
       const divPayYmd = clampDayInMonth(ym, profile.dividendsDay);
       const netInWin = isIn91DayWindow_(netPayYmd);
       const divInWin = isIn91DayWindow_(divPayYmd);
+      const effectivePayDay = netInWin ? profile.netPayDay : profile.dividendsDay;
       const folded = seniorFoldedSalDivByYm.get(ym) || 0;
       const salPart = netInWin ? salTotal : 0;
       const divPart = divInWin ? divTotal : 0;
@@ -1352,14 +1377,14 @@ export function compileWeeklyCashflowModel({
         pushEvent(netInWin ? netPayYmd : divPayYmd, "payroll_tax", {
           id: `sal_combined_${ym}`,
           label: "Salaries outgoing",
-          subLabel: `Monthly payroll (day ${profile.netPayDay})`,
+          subLabel: `Monthly payroll (day ${effectivePayDay})`,
           amount: combined,
           isSensitive: true,
           category: "salaries",
           periodYm: ym,
           baseAmount: round2((netInWin ? m.R8 || 0 : 0) + (divInWin ? m.R10 || 0 : 0)),
           adjustmentAmount: round2((netInWin ? salAdjResid : 0) + (divInWin ? divAdjResid : 0) + folded),
-          timingDay: profile.netPayDay,
+          timingDay: effectivePayDay,
         });
       }
     } else {
@@ -1440,9 +1465,10 @@ export function compileWeeklyCashflowModel({
     const targetKey = String(adj.target_row_key || adj.category_key || "").trim();
     const canonKey = canonWeeklyAdjKey_(targetKey);
     if (isCommissionAutoAdj_(adj)) continue;
-    if (adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") continue;
+    const isStandaloneCashAdjRow = canonKey === "other_cash_movements" || canonKey === "other_adjustments";
+    if ((adj.effect_mode === "pin_total" || adj.effect_mode === "recon_pin") && !isStandaloneCashAdjRow) continue;
     if (adj.effect_mode === "formula" && STEP4_SERIES_ADJ_KEYS.has(canonKey)) continue;
-    if (activeScenarioPinPairKeys.has(`${canonKey}::${ym}`)) continue;
+    if (!isStandaloneCashAdjRow && activeScenarioPinPairKeys.has(`${canonKey}::${ym}`)) continue;
     const amt = Number(adj.amount) || 0;
     if (Math.abs(amt) <= 0.01) continue;
     const eventDateYmd = resolveAdjEventDateYmd_(adj, ym);
@@ -1846,7 +1872,10 @@ export async function buildClientWeeklyCashflow(
   let resolvedFyCalendar = tki?.fyCalendar || null;
   if (!resolvedFyCalendar && tki?.fy_start_date) {
     try {
-      resolvedFyCalendar = computeFyCalendar(tki.fy_start_date);
+      const rollingFyCount = computeRollingHorizonFyCount(tki.fy_start_date, {
+        minFyCount: Math.max(3, Number(tki?.fy_count) || 3),
+      });
+      resolvedFyCalendar = computeFyCalendar(tki.fy_start_date, { fyCount: rollingFyCount });
     } catch {
       resolvedFyCalendar = null;
     }

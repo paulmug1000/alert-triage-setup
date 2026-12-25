@@ -3049,7 +3049,6 @@ export async function previewPullBudgetSalaryIncreaseRules({
 
   const budLookups = buildClientHeaderYmLookups({
     rollups: { _budgetRollups: nbRes.data?.budget_rollups || {} },
-    tenantKeyInfo: tki || null,
   });
   const cal = tki?.bridgeFyCalendar || (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null);
   const budHdrRow = nbRes.data?.budget_rollups?.rows?.["0"] || {};

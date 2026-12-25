@@ -1783,9 +1783,6 @@ export async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabN
         allowCrossInstanceRetry: crossInstanceRetries < 2,
         unreconciledVirtualJobTabs,
       });
-      if (passRes?.queuedCrossInstanceRetry) {
-        crossInstanceRetries++;
-      }
       if (passRes?.affectsMasterComparisons) {
         needsMasterCompRefresh = true;
         if (passRes.masterCompDomains === null) {

@@ -43,12 +43,16 @@ export function isMissingLineAllocationsColumnError(err) {
   );
 }
 
+export function _resetInvoiceLineAllocationsSchemaCacheForTest() {
+  _schemaCache = { value: null, expiresAt: 0 };
+}
+
 export async function checkInvoiceLineAllocationsSchemaStatus({
   supabase = null,
   bypassCache = false,
 } = {}) {
   const now = Date.now();
-  if (!bypassCache && !supabase && _schemaCache.value && _schemaCache.expiresAt > now) {
+  if (!bypassCache && _schemaCache.value && _schemaCache.expiresAt > now) {
     return _schemaCache.value;
   }
 
@@ -75,9 +79,7 @@ export async function checkInvoiceLineAllocationsSchemaStatus({
     lineAllocationsReady,
   };
 
-  if (!supabase) {
-    _schemaCache = { value: status, expiresAt: now + SCHEMA_STATUS_TTL_MS };
-  }
+  _schemaCache = { value: status, expiresAt: now + SCHEMA_STATUS_TTL_MS };
   return status;
 }
 
@@ -219,6 +221,7 @@ export async function applyMovedInvoiceSlotMetadataDirect(
   try {
     const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase });
     const normRef = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
+    const usedPlacedIds = new Set();
     for (const meta of movedSlotMeta) {
       const fromVRow = Number(meta.rowOffset) + 2;
       const fromVSlot = Number(meta.slotIndex) + 1;
@@ -241,7 +244,7 @@ export async function applyMovedInvoiceSlotMetadataDirect(
         .eq("slot_index", targetSlotIndex)
         .maybeSingle();
       const wantedRef = normRef(meta.invoiceRef);
-      if (wantedRef && placedRow?.id && normRef(placedRow.invoice_ref) !== wantedRef) {
+      if (placedRow?.id && (usedPlacedIds.has(placedRow.id) || (wantedRef && normRef(placedRow.invoice_ref) !== wantedRef))) {
         placedRow = null;
       }
       if (!placedRow?.id && wantedRef) {
@@ -254,11 +257,13 @@ export async function applyMovedInvoiceSlotMetadataDirect(
         placedRow =
           (jobInvs || []).find(
             (r) =>
+              !usedPlacedIds.has(r.id) &&
               normRef(r.invoice_ref) === wantedRef &&
               (!r.accounting_invoice_id || (meta.accountingInvoiceId && r.accounting_invoice_id === meta.accountingInvoiceId))
           ) || null;
       }
       if (!placedRow?.id) continue;
+      usedPlacedIds.add(placedRow.id);
       const metaPatch = {};
       if (meta.accountingInvoiceId && !placedRow.accounting_invoice_id) {
         metaPatch.accounting_invoice_id = meta.accountingInvoiceId;
@@ -279,16 +284,24 @@ export async function applyMovedInvoiceSlotMetadataDirect(
   } catch { /* non-blocking metadata copy */ }
 }
 
+function parseMoneyVal_(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? "").replace(/[£$€,\s]/g, "").trim();
+  if (!cleaned) return 0;
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
 /**
  * Computes remaining unallocated net balance and unallocated line IDs for a
  * partially-placed accounting invoice so it can still appear in Unassigned and
  * be placed on a second job instead of returning HTTP 409.
  */
 export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], lineItems = []) {
-  const total = Math.round((Number(acctAmount) || 0) * 100) / 100;
+  const total = Math.round(parseMoneyVal_(acctAmount) * 100) / 100;
   const placedSum = Math.round(
     (Array.isArray(placements) ? placements : []).reduce(
-      (s, p) => s + (Number(p?.slot?.amount ?? p?.amount ?? p?.allocatedNetAmount ?? 0) || 0),
+      (s, p) => s + parseMoneyVal_(p?.slotRow?.amount ?? p?.slot?.amount ?? p?.amount ?? p?.allocatedNetAmount ?? 0),
       0
     ) * 100
   ) / 100;
@@ -298,7 +311,7 @@ export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], 
   const remainingAmount = hasRemainder ? Math.round((total - placedSum) * 100) / 100 : 0;
   const usedLineIds = new Set();
   for (const p of Array.isArray(placements) ? placements : []) {
-    for (const lid of extractJobInvoiceLineIds(p?.slot || p)) usedLineIds.add(lid);
+    for (const lid of extractJobInvoiceLineIds(p?.slotRow || p?.slot || p)) usedLineIds.add(lid);
   }
   const parsedLines = Array.isArray(lineItems) ? lineItems : [];
   const unallocatedLineIds = hasRemainder
@@ -307,6 +320,87 @@ export function computeUnallocatedInvoiceRemainder(acctAmount, placements = [], 
         .filter((lid) => lid && !usedLineIds.has(lid))
     : [];
   return { hasRemainder, placedSum, remainingAmount, unallocatedLineIds };
+}
+
+export function resolvePartialInvoiceAssignmentWrite({ authItem, reqItem, otherPlacements }) {
+  const lineList = Array.isArray(authItem?.rawLineItems) && authItem.rawLineItems.length > 0
+    ? authItem.rawLineItems
+    : (Array.isArray(authItem?.lineItems) ? authItem.lineItems : []);
+  const rem = computeUnallocatedInvoiceRemainder(authItem?.amount, otherPlacements, lineList);
+  if (!rem.hasRemainder) return { allowed: false, rem };
+  const reqAmtRaw = typeof reqItem === "object" && reqItem?.amount !== undefined ? parseMoneyVal_(reqItem.amount) : NaN;
+  const useReqAmt =
+    Number.isFinite(reqAmtRaw) &&
+    Math.abs(reqAmtRaw) > 0.005 &&
+    Math.sign(reqAmtRaw) === Math.sign(rem.remainingAmount) &&
+    Math.abs(reqAmtRaw) <= Math.abs(rem.remainingAmount) + 0.02;
+  const amount = useReqAmt ? Math.round(reqAmtRaw * 100) / 100 : rem.remainingAmount;
+  const totalAbs = Math.abs(parseMoneyVal_(authItem?.amount));
+  const ratio = totalAbs > 0.005 ? Math.min(1, Math.abs(amount) / totalAbs) : 1;
+  const fullRech = parseMoneyVal_(authItem?.detectedRechargedAmount);
+  const effectiveRech =
+    typeof reqItem === "object" && reqItem?.ofWhichRechgd !== undefined
+      ? reqItem.ofWhichRechgd
+      : Math.round(fullRech * ratio * 100) / 100;
+  const reqLineIds = typeof reqItem === "object" ? normalizeInvoiceLineIds(reqItem?.lineIds || reqItem?.accountingLineIds) : [];
+  const lineIds = reqLineIds.length > 0 ? reqLineIds : rem.unallocatedLineIds;
+  return {
+    allowed: true,
+    rem,
+    amount,
+    detectedRechargedAmount: effectiveRech,
+    lineIds,
+  };
+}
+
+export function lookupPlacementsByInvoiceAliases(slotMap, key, authItem) {
+  const out = [];
+  const seen = new Set();
+  const keys = [key, authItem?.key, String(authItem?.displayRef || "").trim().toLowerCase()];
+  if (/^\d+$/.test(String(authItem?.displayRef || "").trim())) {
+    keys.push(String(authItem.displayRef).trim().replace(/^0+(?=\d)/, "").toLowerCase());
+  }
+  for (const k of keys) {
+    if (!k) continue;
+    for (const p of slotMap.get(k) || []) {
+      const id = `${p?.job?.id || ""}:${p?.slotRow?.id || ""}:${p?.rowOffset ?? ""}:${p?.slotNum ?? ""}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(p);
+    }
+  }
+  if (authItem?.accountingInvoiceId) {
+    for (const list of slotMap.values()) {
+      for (const p of list || []) {
+        if (p?.slotRow?.accounting_invoice_id === authItem.accountingInvoiceId) {
+          const id = `${p?.job?.id || ""}:${p?.slotRow?.id || ""}:${p?.rowOffset ?? ""}:${p?.slotNum ?? ""}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          out.push(p);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function groupOtherPlacementsByJob(otherPlacements = [], parseAmt = parseMoneyVal_) {
+  const byJobKey = new Map();
+  for (const p of Array.isArray(otherPlacements) ? otherPlacements : []) {
+    const job = p?.job;
+    if (!job) continue;
+    const jobKey = String(job.jobUuid || job.id || job.parentRowNum || "");
+    if (!byJobKey.has(jobKey)) {
+      byJobKey.set(jobKey, { job, placements: [] });
+    }
+    byJobKey.get(jobKey).placements.push(p);
+  }
+  return Array.from(byJobKey.entries()).map(([jobKey, entry]) => ({
+    jobKey,
+    job: entry.job,
+    placements: entry.placements,
+    amountOnJob: Math.round(entry.placements.reduce((s, p) => s + parseAmt(p?.slotRow?.amount ?? p?.slot?.amount ?? 0), 0) * 100) / 100,
+  }));
 }
 
 /**

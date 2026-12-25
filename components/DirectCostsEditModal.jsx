@@ -24,6 +24,7 @@ import {
 import {
   isConfirmedFixedRetainerJob,
   evaluateRetainerDirectCostPlacementPrompt,
+  resolveFixedRetainerPlacementPeriod,
 } from "../utils/retainerPlacementPromptHelpers";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -676,16 +677,26 @@ export default function DirectCostsEditModal({
     }
 
     if (isConfirmedFixedRetainerJob(targetJob)) {
+      const fixedDcPeriod = resolveFixedRetainerPlacementPeriod({
+        job: targetJob,
+        itemType: "directCost",
+        itemMonthKeys: [toAssignmentMonthKey(date)].filter(Boolean),
+      });
       executeMove(
         targetJob,
         false,
         undefined,
-        retainerDcEval?.retainerKind === "fixed" && retainerDcEval?.rowOffset !== undefined
+        fixedDcPeriod && !fixedDcPeriod.spansMultiplePeriods
           ? {
-              retainerRowOffset: retainerDcEval.rowOffset,
-              preferredTargetRowNum: retainerDcEval.rowNum || null,
+              retainerRowOffset: fixedDcPeriod.rowOffset,
+              preferredTargetRowNum: fixedDcPeriod.rowNum || null,
             }
-          : null
+          : retainerDcEval?.retainerKind === "fixed" && retainerDcEval?.rowOffset !== undefined
+            ? {
+                retainerRowOffset: retainerDcEval.rowOffset,
+                preferredTargetRowNum: retainerDcEval.rowNum || null,
+              }
+            : null
       );
       return;
     }

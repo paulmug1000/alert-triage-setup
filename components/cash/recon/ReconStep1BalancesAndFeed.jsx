@@ -511,11 +511,6 @@ export default function ReconStep1BalancesAndFeed({
           currentUnreconItems: unreconItems || [],
           incomingApiTxns: incomingTxns,
           incomingNonCashTxns: data.nonCashTransactions || [],
-          trackedAccounts: allImportAccounts,
-          nonCashAccounts: nonCashAccounts
-            .map((a) => String(a?.name || a || "").trim())
-            .filter(Boolean),
-          platform: detectedTool,
         });
         nextBank = assignReconciledRowNums(merged.nextBankTxns || []);
         nextUnrecon = normalizeLoadedUnreconItems(merged.nextUnreconItems || [], {

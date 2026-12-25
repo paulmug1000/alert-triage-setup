@@ -428,9 +428,8 @@ export default function PortalDirectCostsView({
     return findAllTimeDirectCostMonthStartAnchorIndex(paginatedItems, { sort: sortBy, todayYmd });
   }, [isContinuousAllTime, paginatedItems, sortBy, todayYmd]);
 
-  const viewportLayoutKey = `${Boolean(data)}|${periodPreset}|${filterType}|${Boolean(hasAccountingIntegration)}|${isStackedBelowMonthly}`;
   const { maxHeightStyle: dynamicViewportHeight, measureAndApplyMaxHeight, outsideScrollbarWidth } =
-    usePortalTableViewportMaxHeight(tableScrollRef, viewportLayoutKey, { useViewportTop });
+    usePortalTableViewportMaxHeight();
 
   const tableMaxHeightStyle = isStackedBelowMonthly ? "min(680px, 75vh)" : dynamicViewportHeight;
 

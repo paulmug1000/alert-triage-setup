@@ -2845,7 +2845,6 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
         success: Boolean(directProv.success),
         ...(directProv.parentRowNum ? { parentRowNum: directProv.parentRowNum } : {}),
         ...(directProv.childRowCount !== undefined ? { childRowCount: directProv.childRowCount } : {}),
-        ...(directProv.error ? { error: directProv.error } : {}),
       };
     }
     const resolvedMasterId =

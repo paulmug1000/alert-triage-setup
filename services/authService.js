@@ -351,7 +351,6 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
     try {
       const targetClient = user ? (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client") : "Unregistered";
       logPulseActivity(null, {
-        automationCommanderSheetId,
         clientName: targetClient,
         category: "AUTH",
         action: "LOGIN_BLOCKED",
@@ -377,7 +376,6 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
     } catch { }
     try {
       logPulseActivity(null, {
-        automationCommanderSheetId,
         clientName: "System",
         category: "AUTH",
         action: "LOGIN_BLOCKED",
@@ -426,7 +424,6 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
   try {
     const targetClient = user.isAdmin ? "System" : (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client");
     logPulseActivity(null, {
-      automationCommanderSheetId,
       clientName: targetClient,
       category: "AUTH",
       action: "AUTH_CODE_REQUESTED",
@@ -636,7 +633,6 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
 
   if (status === -2) {
     logPulseActivity(null, {
-      automationCommanderSheetId,
       clientName: "System",
       category: "AUTH",
       action: "AUTH_LOCKED",
@@ -654,7 +650,6 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
   if (status === 0) {
     const remaining = Math.max(0, 5 - newAttempts);
     logPulseActivity(null, {
-      automationCommanderSheetId,
       clientName: "System",
       category: "AUTH",
       action: "LOGIN_FAILED",
@@ -670,7 +665,6 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
   }
 
   logPulseActivity(null, {
-    automationCommanderSheetId,
     clientName: "System",
     category: "AUTH",
     action: "LOGIN_FAILED",
@@ -699,13 +693,23 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
   try { await redisClient.del("pma:users:list"); } catch { }
 
   // Fetch full user record directly from Supabase directory
-  const user = await getUserByEmail(normalizedEmail, null, automationCommanderSheetId, true);
+  let user;
+  try {
+    user = await getUserByEmail(normalizedEmail, null, automationCommanderSheetId, true, { throwOnDirectoryError: true });
+  } catch (dirErr) {
+    console.warn("[createSessionForVerifiedEmail] Transient user directory error:", dirErr?.message || dirErr);
+    return {
+      success: false,
+      transient: true,
+      unauthorized: false,
+      message: "Unable to verify account right now. Please try again shortly.",
+    };
+  }
 
   if (!user || user.status === "Suspended") {
     clearSessionCookie(res);
     const targetClient = user ? (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client") : "Unregistered";
     logPulseActivity(null, {
-      automationCommanderSheetId,
       clientName: targetClient,
       category: "AUTH",
       action: "LOGIN_BLOCKED",
@@ -742,7 +746,6 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
 
   // Log activity to PulseActivityLog
   logPulseActivity(null, {
-    automationCommanderSheetId,
     clientName: targetClient,
     category: "AUTH",
     action: "LOGIN_SUCCESS",

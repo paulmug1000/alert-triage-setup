@@ -213,7 +213,9 @@ async function fetchJobInvoiceRowsForTarget(
   }
 
   if ((found.size === 0 || seedRefs.size > 0) && seedRefs.size > 0) {
-    const { data: pagedRows } = await fetchAllPagedRows((from, to) =>
+    const startedEmpty = found.size === 0;
+    let pagedRows = [];
+    const firstPage = await fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_invoices")
         .select(selectCols)
@@ -222,10 +224,27 @@ async function fetchJobInvoiceRowsForTarget(
         .order("id", { ascending: true })
         .range(from, to)
     );
-    for (const r of pagedRows || []) {
+    if (firstPage?.error && isMissingInvoiceTimingColumnError(firstPage.error)) {
+      const retryPage = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_job_invoices")
+          .select(baseCols)
+          .eq("client_id", clientId)
+          .neq("invoice_ref", "")
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (retryPage?.error) throw new Error(`Failed loading job invoice rows: ${retryPage.error.message}`);
+      pagedRows = retryPage?.data || [];
+    } else if (firstPage?.error) {
+      throw new Error(`Failed loading job invoice rows: ${firstPage.error.message}`);
+    } else {
+      pagedRows = firstPage?.data || [];
+    }
+    for (const r of pagedRows) {
       const nr = normalizeRefKey(r.invoice_ref);
       if (nr && seedRefs.has(nr)) {
-        if (found.size === 0 || seedAcctIds.size === 0 || !r.accounting_invoice_id || seedAcctIds.has(r.accounting_invoice_id)) {
+        if (startedEmpty || seedAcctIds.size === 0 || !r.accounting_invoice_id || seedAcctIds.has(r.accounting_invoice_id)) {
           found.set(r.id, r);
         }
       }

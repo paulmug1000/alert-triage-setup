@@ -490,7 +490,7 @@ export function decomposeMultiTermArithmeticItem({
   }));
 }
 
-function parsePinBaseExpression_(expr, meta = null, periodYm = "") {
+function parsePinBaseExpression_(expr, meta = null, periodYm = "", opts = {}) {
   const s = String(expr || "").trim();
   if (!s.startsWith("=")) return null;
   const matchesOwnBase_ = (refToken) => {
@@ -510,18 +510,29 @@ function parsePinBaseExpression_(expr, meta = null, periodYm = "") {
     if (cellMatch) {
       const refRow = Number(cellMatch[2]);
       const allowedRows = [meta.primaryBaseRow, meta.secondaryBaseRow].filter(Boolean).map(Number);
-      return allowedRows.includes(refRow);
+      if (!allowedRows.includes(refRow)) return false;
+      const expectedCol = opts?.expectedColLetter ? String(opts.expectedColLetter).toUpperCase() : "";
+      if (expectedCol && cellMatch[1].toUpperCase() !== expectedCol) return false;
+      return true;
+    }
+    if (
+      Number(meta?.secondaryIncludesPipelineRow) === 48 &&
+      (/^\(\s*@\{cash\.secondary\.confirmed_cash_incoming(?::[^}]+)?\}\s*\+\s*@\{cash\.secondary\.pipeline_cash_incoming(?::[^}]+)?\}\s*\)$/i.test(tok) ||
+        /^\(\s*\$?[A-Z]{1,3}\$?47\s*\+\s*\$?[A-Z]{1,3}\$?48\s*\)$/i.test(tok))
+    ) {
+      return true;
     }
     return false;
   };
+  const pinAtom = "(\\([^)]+\\)|@\\{cash\\.[^}]+\\}|\\$?[A-Z]{1,3}\\$?\\d+)";
   // Pattern 1: =TARGET - REF   (e.g. =-5906.86-T16 or =-5906.86-@{cash.primary.other_expenses_outgoing:2026-10})
-  const m1 = /^=\s*([+-]?\d+(?:\.\d+)?)\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  const m1 = new RegExp(`^=\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*-\\s*${pinAtom}$`, "i").exec(s);
   if (m1) return matchesOwnBase_(m1[2]) ? round2(parseFloat(m1[1])) : null;
   // Pattern 2: =-REF +/- TARGET (e.g. =-P16-3175.46 or =-@{cash.primary.other_expenses_outgoing:2026-06}-3175.46)
-  const m2 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)\s*([+-]\s*\d+(?:\.\d+)?)$/i.exec(s);
+  const m2 = new RegExp(`^=\\s*-\\s*${pinAtom}\\s*([+-]\\s*\\d+(?:\\.\\d+)?)$`, "i").exec(s);
   if (m2) return matchesOwnBase_(m2[1]) ? round2(parseFloat(m2[2].replace(/\s+/g, ""))) : null;
   // Pattern 3: =-REF (target = 0)
-  const m3 = /^=\s*-\s*(@\{cash\.[^}]+\}|\$?[A-Z]{1,3}\$?\d+)$/i.exec(s);
+  const m3 = new RegExp(`^=\\s*-\\s*${pinAtom}$`, "i").exec(s);
   if (m3) return matchesOwnBase_(m3[1]) ? 0 : null;
   return null;
 }

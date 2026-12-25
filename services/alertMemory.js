@@ -657,7 +657,7 @@ export async function queryAlertMemoryTargeted(
         const dedupKey = r.fingerprint_hash || `row:${r.sheet_row_index}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
-        out.push(mapSupabaseAlertMemoryRow_(r, out.length));
+        out.push(mapSupabaseAlertMemoryRow_(r));
       }
     }
     return out;

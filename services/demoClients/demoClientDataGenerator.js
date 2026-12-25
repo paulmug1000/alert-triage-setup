@@ -2690,7 +2690,7 @@ export function simulateDemoDatasetInMemory({
 }) {
   const dual = computeDualFyCalendars(tenantKeyInfo || {}, { now: nowDate });
   const fyCalendar = dual.pulseFyCalendar;
-  const windowOffsetMonths = dual.windowOffsetMonths || 0;
+  const windowOffsetMonths = (Number(dual.bridgeOffsetYears) || 0) * 12;
   const months = fyCalendar.months || [];
   const totalMonths = months.length || 36;
 
@@ -3018,7 +3018,7 @@ export function generateDemoClientDataset({
   const currentYm = london.ym;
   const dual = computeDualFyCalendars(tenantKeyInfo || {}, { now: nowDate });
   const fyCalendar = dual.pulseFyCalendar;
-  const windowOffsetMonths = dual.windowOffsetMonths || 0;
+  const windowOffsetMonths = (Number(dual.bridgeOffsetYears) || 0) * 12;
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
 

@@ -595,7 +595,7 @@ async function reconstructBudgetRecordPureDirect_(sbCtx) {
     const bundle = await preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true });
     const rec = reconstructRelationalTabFromBundle(bundle, "Budget");
     if (rec?.valuesGrid?.length > 0) {
-      return { values_grid: rec.valuesGrid, formulas_grid: rec.formulasGrid || rec.valuesGrid, notes_grid: rec.notesGrid || {} };
+      return { values_grid: rec.valuesGrid, formulas_grid: rec.valuesGrid, notes_grid: rec.notesGrid || {} };
     }
   } catch { }
   return null;

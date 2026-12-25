@@ -598,7 +598,7 @@ export function computeJobVectors({
   expenses = [],
   retainerPeriods = [],
   retainerSeries = [],
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   tabType = "confirmed",
   asOfDate = null,
   allowPipelineOverflow = true,
@@ -1383,8 +1383,8 @@ function computePipelineSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSpli
 export function computeCalcsRollups({
   confirmedVectors = [],
   pipelineVectors = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
 } = {}) {
   const months = fyCalendar?.months || [];
   const unevenSplitEnabled = String(tenantKeyInfo.uneven_split || "Yes").trim().toLowerCase() === "yes";
@@ -1617,8 +1617,8 @@ export function computeJobPeriodRecognitions({
   pipelineVectors = [],
   confirmedJobs = [],
   confirmedInvoices = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
 } = {}) {
   const months = fyCalendar?.months || [];
   if (months.length === 0) return [];
@@ -1883,7 +1883,7 @@ export function computeJobPeriodRecognitions({
 export function computeRechargedExpensesByMonth({
   confirmedJobs = [],
   confirmedInvoices = [],
-  fyCalendar,
+  fyCalendar = undefined,
 } = {}) {
   const months = fyCalendar?.months || [];
   const confirmedJobIds = new Set(
@@ -1969,8 +1969,8 @@ function getOutgoingItemCellVal_(item, ym, colIdx) {
 export function computeContractorCashScheduleFromEntries({
   contractorEntries = [],
   outgoingItems = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
@@ -2126,8 +2126,8 @@ export function computeContractorCashScheduleFromEntries({
 export function computeMonthlyClientBreakdown({
   confirmedVectors = [],
   pipelineVectors = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
 } = {}) {
   const months = fyCalendar?.months || [];
   const unevenSplitEnabled = String(tenantKeyInfo.uneven_split || "Yes").trim().toLowerCase() === "yes";

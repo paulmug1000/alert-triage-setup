@@ -99,7 +99,7 @@ export async function logProactiveCheckRun(sheets, automationCommanderSheetId, {
 
 export async function readProactiveCheckLog(sheets, automationCommanderSheetId, limit = 10) {
   try {
-    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 10));
+    const safeLimit = Math.max(1, Math.min(500, parseInt(String(limit), 10) || 10));
     if (isSupabaseConfigured()) {
       const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.proactiveCheck);
       return entries.slice(-safeLimit).reverse().map((row) => ({
@@ -260,7 +260,7 @@ export async function logFlagSweepRun(sheets, automationCommanderSheetId, { clie
 
 export async function readFlagSweepLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
-    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    const safeLimit = Math.max(1, Math.min(500, parseInt(String(limit), 10) || 20));
     if (isSupabaseConfigured()) {
       const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.flagSweep);
       return entries.slice(-safeLimit).reverse().map((row) => ({
@@ -371,6 +371,7 @@ export async function logPrecomputeRun(sheets, automationCommanderSheetId, { cli
   }
 }
 
+/** @param {any} sheets @param {any} automationCommanderSheetId @param {any} [limit] */
 export async function readPrecomputeLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
     const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
@@ -543,7 +544,7 @@ export async function logBuildOptionsRun(sheets, automationCommanderSheetId, { p
 
 export async function readBuildOptionsLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
-    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    const safeLimit = Math.max(1, Math.min(500, parseInt(String(limit), 10) || 20));
     if (isSupabaseConfigured()) {
       const entries = await readSystemConfigLogEntries_(SYSTEM_LOG_KEYS.buildOptions);
       return entries.slice(-safeLimit).reverse().map((row) => ({

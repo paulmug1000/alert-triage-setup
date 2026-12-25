@@ -1423,9 +1423,11 @@ export async function saveYear0Adjustments({
   const normalizeAdjRow = (arr) =>
     Array.from({ length: 12 }, (_, m) => round2(parseYear0Number(arr?.[m])));
 
-  const revAdj = normalizeAdjRow(categoryAdjustments.revenue);
-  const cosAdj = normalizeAdjRow(categoryAdjustments.costOfSales);
-  const ohAdj = normalizeAdjRow(categoryAdjustments.overheads);
+  /** @type {Record<string, any>} */
+  const _catAdj = categoryAdjustments || {};
+  const revAdj = normalizeAdjRow(_catAdj.revenue);
+  const cosAdj = normalizeAdjRow(_catAdj.costOfSales);
+  const ohAdj = normalizeAdjRow(_catAdj.overheads);
   const isAllZero = (arr) => arr.every((v) => Math.abs(v) < 0.005);
 
   if (usePureRel) {
@@ -1554,6 +1556,7 @@ export async function saveYear0Adjustments({
   const formRanges = existingFormResp.data?.valueRanges || [];
   const hasFormula = (idx) => (formRanges[idx]?.values?.[0] || []).some((c) => typeof c === "string" && c.startsWith("="));
 
+  /** @type {Array<{ range: string, values: any[][] }>} */
   const batchData = [
     { range: "Year0Data!BE35:BP35", values: [cosDividends] },
     { range: "Year0Data!BE49:BP49", values: [nonCosDividends] },

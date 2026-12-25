@@ -187,13 +187,13 @@ function normalizeTextCompare_(v) {
  * 100% verbatim port of classifyInvoiceRechargedLine_ (`1_Core_and_Xero.gs:294-319`).
  */
 export function classifyInvoiceRechargedLine_({
-  description,
-  accountCode,
-  accountName,
-  accountType,
-  accountClass,
-  itemName,
-  isLinkedExpense,
+  description = undefined,
+  accountCode = undefined,
+  accountName = undefined,
+  accountType = undefined,
+  accountClass = undefined,
+  itemName = undefined,
+  isLinkedExpense = undefined,
 } = {}) {
   if (isLinkedExpense) {
     return { isRecharged: true, reason: "linked_expense" };
@@ -3586,7 +3586,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     if (id) oldMap.set(id, row);
   }
 
-  recentData.sort((a, b) => new Date(b[0]) - new Date(a[0]));
+  recentData.sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime());
   const safeRecentData = sanitizeSheetMatrix_(recentData);
 
   const newExpenses = [];

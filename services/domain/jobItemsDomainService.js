@@ -561,11 +561,11 @@ export function rebalanceJobInvoicePlaceholders({
   clientId = null,
   clientName = "",
   tabName = "Confirmed",
-  job = {},
+  job = /** @type {any} */ ({}),
   retainerPeriods = [],
   seriesRecord = null,
   invoices = [],
-  tolerances = {},
+  tolerances = /** @type {any} */ ({}),
   explicitJobRevenue = undefined,
 } = {}) {
   const isConfTab = String(tabName || "Confirmed").trim().toLowerCase() !== "pipeline";
@@ -915,12 +915,12 @@ export function rebalanceJobExpensePlaceholders({
   clientId = null,
   clientName = "",
   tabName = "Confirmed",
-  job = {},
+  job = /** @type {any} */ ({}),
   retainerPeriods = [],
   seriesRecord = null,
   invoices = [],
   expenses = [],
-  tolerances = {},
+  tolerances = /** @type {any} */ ({}),
   explicitJobBudget = undefined,
 } = {}) {
   const isConfTab = String(tabName || "Confirmed").trim().toLowerCase() !== "pipeline";
@@ -1453,11 +1453,11 @@ export function runRebalanceAndNormalizeJobItems({
  */
 export function resolveTargetInvoiceEntitySlot({
   tabName = "Confirmed",
-  job = {},
+  job = /** @type {any} */ ({}),
   retainerPeriods = [],
   seriesRecord = null,
   invoices = [],
-  incomingInvoice = {},
+  incomingInvoice = /** @type {any} */ ({}),
   preferRequestedIfValid = false,
   requestedRowOffset = null,
   requestedSlotIndex = null,
@@ -1635,12 +1635,12 @@ export function resolveTargetInvoiceEntitySlot({
  * Pure-entity port of `resolveLiveExpenseSlot_`.
  */
 export function resolveTargetExpenseEntitySlot({
-  job = {},
+  job = /** @type {any} */ ({}),
   retainerPeriods = [],
   seriesRecord = null,
   invoices = [],
   expenses = [],
-  incomingExpense = {},
+  incomingExpense = /** @type {any} */ ({}),
   preferRequestedIfValid = false,
   requestedRowOffset = null,
   requestedSlotIndex = null,
@@ -1783,7 +1783,7 @@ export function resolveTargetExpenseEntitySlot({
 export function buildRetainerPeriodPlaceholderInvoice({
   clientId = null,
   clientName = "",
-  job = {},
+  job = /** @type {any} */ ({}),
   period = null,
   previousSendDate = "",
   defaultDaysToPay = 30,

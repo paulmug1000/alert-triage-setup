@@ -462,6 +462,7 @@ export default async function handler(req, res) {
   const automationCommanderSheetId = getCanonicalAcSheetId();
 
   try {
+    /** @type {any} */
     let result = null;
     if (action === "save_one_off") {
       result = await saveOneOffCashAdjustment({

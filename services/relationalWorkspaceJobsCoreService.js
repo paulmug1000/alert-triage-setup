@@ -1391,6 +1391,7 @@ export async function updateJobFieldsDirect({
       .eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating job fields directly: ${error.message}`);
 
+    /** @type {Record<string, any>} */
     const parentOnlyPeriodPatch = { ...mergedPatch };
     if (explicitChildColsFast.has("A")) delete parentOnlyPeriodPatch.customer_name;
     if (explicitChildColsFast.has("B")) delete parentOnlyPeriodPatch.job_name;
@@ -1662,6 +1663,7 @@ export async function updateJobFieldsDirect({
     }
 
     if (startDateUpdate) {
+      /** @type {any} */
       const retStartResult = await retSvc.changeRetainerStartDateDirect({
         clientSheetId: sbCtx.clientSheetId || clientSheetId,
         masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
@@ -1715,6 +1717,7 @@ export async function updateJobFieldsDirect({
     }
 
     if (endDateUpdate) {
+      /** @type {any} */
       const retEndResult = await retSvc.changeRetainerEndDateDirect({
         clientSheetId: sbCtx.clientSheetId || clientSheetId,
         masterSheetId: sbCtx.masterSheetId || masterSheetId || "",

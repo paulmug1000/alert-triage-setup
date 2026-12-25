@@ -14,9 +14,9 @@ export default function CellNoteModal({
   subtitle = "",
   initialNote = "",
   readOnly = false,
-  onSave,
-  onDelete,
-  onClose,
+  onSave = undefined,
+  onDelete = undefined,
+  onClose = undefined,
 }) {
   const [noteValue, setNoteValue] = useState(initialNote || "");
   const [saving, setSaving] = useState(false);

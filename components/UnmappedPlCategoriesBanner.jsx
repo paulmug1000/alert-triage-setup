@@ -140,6 +140,7 @@ export default function UnmappedPlCategoriesBanner({
     });
 
     try {
+      /** @type {any} */
       const body = {
         action: "classify_pl_category",
         ...(clientId ? { clientId } : {}),

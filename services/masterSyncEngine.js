@@ -98,7 +98,7 @@ export function isClientRecordInSetupMode(clientRow, setupStateRow) {
  * Mirrors updated automation frequencies (Invoices/CRM/Expenses) to Supabase `sync_schedules`.
  * Only updates fields explicitly defined in the payload.
  */
-export async function mirrorAutomationFrequenciesToSyncSchedules(clientName, { invoices, crm, expenses } = {}) {
+export async function mirrorAutomationFrequenciesToSyncSchedules(clientName, { invoices = undefined, crm = undefined, expenses = undefined } = {}) {
   if (!clientName) return;
   try {
     const sb = getSupabaseAdmin();
@@ -994,7 +994,7 @@ const VALID_TRACKED_SEQS = ["invoice", "crm", "expense"];
  * scheduled) immediately reset the counter and lift any auto-pause.
  */
 export function applySequenceErrorTrackingToScheduleFlags({
-  prevFlags = {},
+  prevFlags = /** @type {Record<string, any>} */ ({}),
   isAutomated = true,
   outcomesBySeq = {},
   nowIso = new Date().toISOString(),
@@ -1052,7 +1052,7 @@ export function applySequenceErrorTrackingToScheduleFlags({
  * so unchanged external CRM files are not re-ingested on the next scheduled tick.
  */
 export function resolvePostRunCrmPreflightState({
-  crmSeqRes,
+  crmSeqRes = undefined,
   prevPreflight = null,
   capturedState = null,
   nowIso = new Date().toISOString(),
@@ -1535,8 +1535,8 @@ export async function runNativeMasterSync({
  * Completely decouples long-running sync execution from the 30-minute flag sweep.
  */
 export async function dispatchDueNativeMasterSyncs({
-  baseUrl,
-  cronSecret,
+  baseUrl = undefined,
+  cronSecret = undefined,
   bypassToken = "",
   maxConcurrency = 4,
   userEmail = "System (Scheduled Sweep)",

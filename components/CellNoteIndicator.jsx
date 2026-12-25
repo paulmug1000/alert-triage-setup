@@ -8,8 +8,8 @@ import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
  */
 export default function CellNoteIndicator({
   note = "",
-  onClick,
-  title,
+  onClick = undefined,
+  title = undefined,
   color = "#0047AB",
   size = 6,
   showAddOnHover = false,

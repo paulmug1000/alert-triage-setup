@@ -392,7 +392,7 @@ export default function ReportStyleEditorModal({
       const delta = deltaMap[e.key];
       if (!delta) return;
 
-      const activeEl = document.activeElement;
+      const activeEl = /** @type {any} */ (document.activeElement);
       const tag = activeEl?.tagName;
       if (
         tag === "SELECT" ||
@@ -438,7 +438,7 @@ export default function ReportStyleEditorModal({
   const handleCellMouseDown = (r, c, e) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
       document.activeElement.blur();
     }
     const isAdditive = e.ctrlKey || e.metaKey;

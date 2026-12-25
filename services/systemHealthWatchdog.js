@@ -2474,6 +2474,7 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   const alertSweepsResumedMs = parseTimestampMs_(globalControls.alertSweepsResumedAt);
   const automationsResumedMs = parseTimestampMs_(globalControls.automationsResumedAt);
 
+  /** @type {any[]} */
   const issues = [];
 
   // 1. Alert cache freshness (`triage_precomputed`)

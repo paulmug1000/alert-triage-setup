@@ -65,7 +65,7 @@ async function syncVariableRetainerSeriesRecordDirect_(
     base_revenue: Number(baseRev) || 0,
     base_direct_costs: Number(baseDC) || 0,
     billing_interval_months: 1,
-    invoice_send_day: Math.max(1, Math.min(31, parseInt(sendDay, 10) || 28)),
+    invoice_send_day: Math.max(1, Math.min(31, parseInt(String(sendDay), 10) || 28)),
     start_date: String(startDate || "").trim(),
     end_date: String(endDate || "").trim(),
     no_end_date: Boolean(noEndDate || isNoEndDateSentinel(endDate)),
@@ -918,7 +918,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     if (!jId) continue;
     for (const inv of invRowsPlan[idx]) {
       const invLineIds = extractJobInvoiceLineIds(inv);
-      const { accounting_line_ids: _ignoredLineIds, ...invBase } = inv;
+      const { accounting_line_ids: _ignoredLineIds, ...invBase } = /** @type {any} */ (inv);
       const lineIdPatch =
         invLineIds.length > 0
           ? buildJobInvoiceLineIdsDbPatch(
@@ -1552,12 +1552,12 @@ export async function updateVariableRetainerMonthDirect({
     };
   }
 
-  const extLinksForRow = await getJobExternalSheetLinks({
+  const extLinksForRow = await getJobExternalSheetLinks(/** @type {any} */ ({
     clientId: sbCtx.clientId,
     jobUuid: job.id,
     tabName: "Confirmed",
     rowNum: job.sheet_row_num,
-  }).catch(() => null);
+  })).catch(() => null);
 
   const retMod = await import("./retainers.js");
   const curRevNum = Math.round(safeMoneyCell_(retMod, row, 32, 8, isJobCosting) * 100) / 100;
@@ -3189,6 +3189,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       const phInvRef = `PLACE-INV-VAR-${rand4}`;
       nextInvs.push({
         accounting_invoice_id: null,
+        accounting_line_ids: [],
         amount: finalBaseRev,
         of_which_recharged: 0,
         invoice_ref: phInvRef,
@@ -3693,7 +3694,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   rowOffset = null,
   rowNum = null,
   periodYm = "",
-  newPeriodDirectCosts,
+  newPeriodDirectCosts = undefined,
   resetToBase = false,
   isSysAdmin = false,
   userEmail = "",
@@ -4073,7 +4074,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   rowOffset = null,
   rowNum = null,
   periodYm = "",
-  newPeriodRevenue,
+  newPeriodRevenue = undefined,
   resetToBase = false,
   allowPlacedPeriod = false,
   isSysAdmin = false,

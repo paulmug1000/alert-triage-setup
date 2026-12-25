@@ -67,7 +67,7 @@ export function isCashResolvedGreenCss(bgCss) {
 export function getCashEffectiveFormat(
   r0,
   c0,
-  { cellValue, displayValue, valuesGrid, prevActualClosingVal } = {}
+  { cellValue = undefined, displayValue = undefined, valuesGrid = undefined, prevActualClosingVal = undefined } = {}
 ) {
   const isBold =
     r0 === 0 ||
@@ -77,6 +77,7 @@ export function getCashEffectiveFormat(
     r0 === 75 ||
     (c0 === 0 && (r0 === 1 || r0 === 35 || r0 === 42));
 
+  /** @type {Readonly<{ red: number, green: number, blue: number }>} */
   let bg = WHITE_RGB;
   if (r0 === 0 && c0 <= 36) {
     bg = HEADER_GREEN_RGB;

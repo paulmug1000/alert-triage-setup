@@ -1100,11 +1100,13 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       }
     }
     if (cm.row300Changed) {
-      for (const [r0, val] of [
+      /** @type {Array<[number, any]>} */
+      const vatRows = [
         [299, cm.newJson],
         [303, cm.newCashVat],
         [304, cm.newAccrualVat],
-      ]) {
+      ];
+      for (const [r0, val] of vatRows) {
         while (nextFormulas.length <= r0) nextFormulas.push([]);
         while (nextFormulas[r0].length <= c0) nextFormulas[r0].push("");
         nextFormulas[r0][c0] = val;
@@ -1240,6 +1242,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   }
   const hasOutgMut = hasOutgMutBase || spreadNonFinalMutated;
 
+  /** @type {any[][] | null} */
   let persistedFreshSeed = null;
   let filteredAutoLogEntries = evalRes.autoLogEntries || [];
 

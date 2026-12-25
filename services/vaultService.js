@@ -105,7 +105,7 @@ async function syncVaultRecordToSupabase(clientKey, tool, record) {
   }
 }
 
-async function loadVaultRecordFromSupabase_({ clientKey, masterSheetId, tool }) {
+async function loadVaultRecordFromSupabase_({ clientKey, masterSheetId = undefined, tool }) {
   if (!isSupabaseConfigured()) return null;
   try {
     const sb = getSupabaseAdmin();
@@ -1023,7 +1023,7 @@ export async function updateRefreshedTokens({ clientKey, masterSheetId = "", too
  * Returns non-sensitive connection status (for UI display or status checks).
  * Does not decrypt tokens. Seamlessly resolves Shared Xero Grant status.
  */
-export async function getIntegrationStatus({ clientKey, masterSheetId, tool }) {
+export async function getIntegrationStatus({ clientKey, masterSheetId = undefined, tool }) {
   const cleanTool = normalizeKey(tool);
   const cleanMasterId = normalizeVaultMasterSheetId_(masterSheetId);
   let redisKey = null;
@@ -1223,7 +1223,7 @@ export async function getIntegrationStatus({ clientKey, masterSheetId, tool }) {
 /**
  * Marks an integration as reconnect_required when token refresh fails with invalid_grant.
  */
-export async function markIntegrationReconnectRequired({ clientKey, masterSheetId, tool, error = "", isSharedGrant = false }) {
+export async function markIntegrationReconnectRequired({ clientKey, masterSheetId = undefined, tool, error = "", isSharedGrant = false }) {
   const cleanTool = normalizeKey(tool);
   const cleanMasterId = normalizeVaultMasterSheetId_(masterSheetId);
 

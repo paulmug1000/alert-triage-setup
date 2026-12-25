@@ -550,7 +550,7 @@ export function buildDemoEmployeesWithActuals({
       const isActive = startSerial !== null && startSerial <= mInfo.endSerial && (endSerial === null || endSerial >= mInfo.startSerial);
       const monthlySalary = isActive ? round2((fteSalary * fte) / 12) : 0;
       const taxCode = mInfo.ukTaxYearCode || ukTaxYearCodeForYm(mInfo.ym);
-      const tbl = resolvePayrollTaxTableForMonth(tenantKeyInfo?.payroll_tax_tables, taxCode);
+      const tbl = resolvePayrollTaxTableForMonth(/** @type {any} */ (tenantKeyInfo)?.payroll_tax_tables, taxCode);
       const taxes = monthlySalary > 0
         ? computePayrollTaxesForMonthlySalary(monthlySalary, { hasStudentLoan, hasPension }, tbl, taxCode)
         : { salary: 0, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
@@ -2859,7 +2859,7 @@ export function validateDemoCalcOutput({
   currentMonthIdx,
   currentFy0,
   nextFy0,
-  profile = {},
+  profile = /** @type {Record<string, any>} */ ({}),
 }) {
   const { performanceResult, outgoingsResult, cashResult, fyCalendar } = simResult;
   const months = fyCalendar?.months || [];
@@ -2993,8 +2993,8 @@ function actualMonthFlagsAllPast_(flags = [], currentMonthIdx = 0) {
 // ============================================================================
 
 export function generateDemoClientDataset({
-  clientId,
-  clientName,
+  clientId = undefined,
+  clientName = undefined,
   tenantKeyInfo = {},
   existingEmployees = [],
   existingOutgoingItems = [],

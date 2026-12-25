@@ -147,11 +147,11 @@ export function evaluateMonthlyCashflowSnapshotDue({
  * for `(clientId, periodYm, snapshotKind)`.
  */
 export async function captureClientCashflowSnapshot({
-  supabase,
-  clientId,
+  supabase = undefined,
+  clientId = undefined,
   clientName = "",
-  periodYm,
-  snapshotKind,
+  periodYm = undefined,
+  snapshotKind = undefined,
   capturedBy = "system",
   overwrite = false,
   inputs = null,
@@ -225,10 +225,10 @@ export async function captureClientCashflowSnapshot({
  * Never throws or blocks reconciliation when Migration 0057 is not yet live.
  */
 export async function ensurePreReconCashflowSnapshot({
-  supabase,
-  clientId,
+  supabase = undefined,
+  clientId = undefined,
   clientName = "",
-  periodYm,
+  periodYm = undefined,
   capturedBy = "eom_recon",
 } = {}) {
   try {

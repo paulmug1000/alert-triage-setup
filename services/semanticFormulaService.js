@@ -1293,7 +1293,7 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
   const parseCompare = (depth) => {
     if (depth > MAX_AST_DEPTH) throw Object.assign(new Error("MAX_DEPTH_EXCEEDED"), { code: "MAX_DEPTH_EXCEEDED" });
     let left = parseConcat(depth + 1);
-    while (peek()?.type === "OP" && ["=", "<>", "<", "<=", ">", ">="].includes(peek().value)) {
+    while (peek()?.type === "OP" && ["=", "<>", "<", "<=", ">", ">="].includes(String(peek().value))) {
       const op = next().value;
       const right = parseConcat(depth + 1);
       left = { type: "CMP", op, left, right };

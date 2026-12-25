@@ -241,13 +241,13 @@ export default async function handler(req, res) {
 
         const warnings = [];
         if (plRes && plRes.success === false) {
-          warnings.push(formatRoleError(`P&L refresh: ${plRes.lastError || plRes.error || "Failed"}`, isSysAdmin));
+          warnings.push(formatRoleError(`P&L refresh: ${plRes.lastError || /** @type {any} */ (plRes).error || "Failed"}`, isSysAdmin));
         }
         if (invRes && invRes.success === false) {
-          warnings.push(formatRoleError(`Invoices refresh: ${invRes.lastError || invRes.error || "Failed"}`, isSysAdmin));
+          warnings.push(formatRoleError(`Invoices refresh: ${invRes.lastError || /** @type {any} */ (invRes).error || "Failed"}`, isSysAdmin));
         }
         if (dcRes && dcRes.success === false) {
-          warnings.push(formatRoleError(`Direct costs refresh: ${dcRes.lastError || dcRes.error || "Failed"}`, isSysAdmin));
+          warnings.push(formatRoleError(`Direct costs refresh: ${dcRes.lastError || /** @type {any} */ (dcRes).error || "Failed"}`, isSysAdmin));
         }
 
         let data = await evaluateEomSingleMonthCrossCheck(ctx, { monthKey, isSysAdmin });
@@ -436,7 +436,7 @@ export default async function handler(req, res) {
                     ...e,
                     description: sanitizeSpreadsheetTerms(e?.description || ""),
                     accountName: sanitizeSpreadsheetTerms(e?.accountName || ""),
-                    contactName: sanitizeSpreadsheetTerms(e?.contactName || ""),
+                    contactOrNarration: sanitizeSpreadsheetTerms(e?.contactOrNarration || ""),
                   })),
                 }
               : {}),

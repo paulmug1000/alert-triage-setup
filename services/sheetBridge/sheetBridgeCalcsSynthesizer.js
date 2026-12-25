@@ -208,7 +208,7 @@ function findLastActiveRow_(grid = [], maxCol = 107) {
 export function synthesizeJobCalcsGrid({
   tabName = "ConfCalcs",
   sourceValuesGrid = [],
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {any} */ ({}),
   asOfDate = null,
   fallbackHeaderRow = null,
 } = {}) {
@@ -279,10 +279,15 @@ export function synthesizeJobCalcsGrid({
     const activeMult = isPipeline ? (ddCopied ? 0 : 1) : 1;
     const pipeMult = isPipeline ? likelihoodPct * activeMult : 1;
 
+    /** @type {any} */
     let eqSerial = "";
+    /** @type {any} */
     let erSerial = "";
+    /** @type {any} */
     let esMonths = 0;
+    /** @type {any} */
     let etRevPm = "";
+    /** @type {any} */
     let euIncPm = 0;
     let ewCostPm = 0;
 

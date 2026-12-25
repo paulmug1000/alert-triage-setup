@@ -852,9 +852,9 @@ async function seedAmdTabErrorStateFromAcSheet_(sheets, acId) {
  * appear, resetting "Notified" when resolved.
  */
 export async function checkAndNotifyTabErrors({
-  sheets: providedSheets,
-  automationCommanderSheetId,
-  recipientOverride,
+  sheets: providedSheets = undefined,
+  automationCommanderSheetId = undefined,
+  recipientOverride = undefined,
   dryRunEmail = false,
   persistState = null,
 } = {}) {
@@ -1575,7 +1575,7 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
     if (!Number.isFinite(lastAutoMs) || nowMs - lastAutoMs > 30 * 3600 * 1000) {
       const ageDesc = Number.isFinite(lastAutoMs)
         ? `${Math.round((nowMs - lastAutoMs) / 3600000)}h ago`
-        : snapshotsRes?.error || "missing";
+        : (snapshotsRes && "error" in snapshotsRes ? snapshotsRes.error : null) || "missing";
       platformIssues.push({
         tab: "Backup health",
         cell: "daily_auto",
@@ -1702,7 +1702,7 @@ export function selectDateRolledClientFinancials({
 }
 
 export async function runParityMonitorWorkerSuite({
-  suiteGroup,
+  suiteGroup = undefined,
   clientNames = null,
   hasUnretiredClients = false,
   healStaleSheetRecalc = false,
@@ -1715,6 +1715,8 @@ export async function runParityMonitorWorkerSuite({
 
   const suiteFailures = [];
   const noopSuite = Promise.resolve({ results: [] });
+  /** @type {Record<string, any>} */
+  const _phaseFlags = phaseFlags || {};
   const {
     phase4Ready = false,
     phase4ReconReady = false,
@@ -1724,7 +1726,7 @@ export async function runParityMonitorWorkerSuite({
     phase6dReady = false,
     phase7aReady = false,
     pulseAlertsReady = false,
-  } = phaseFlags || {};
+  } = _phaseFlags;
 
   if (suiteGroup === "client_calc_part") {
     return { suiteGroup, suiteFailures, report: { results: [] } };
@@ -3061,7 +3063,7 @@ export function evaluateClientParityNotificationTransition_({
  * (both live Google Sheet bridge and pure-Supabase tenants) and emails Paul once per new disparity fingerprint.
  */
 export async function checkAndNotifyClientParity({
-  recipientOverride,
+  recipientOverride = undefined,
   dryRunEmail = false,
   parityReportOverride = null,
   resetBaselines = false,

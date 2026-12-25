@@ -37,7 +37,7 @@ export default function CrmOverrideAlertCard({
               <strong>Job:</strong> {[endClientName, jobName].filter(Boolean).join(" — ")}
             </span>
             {projectCode && (
-              <TruncatedCode code={projectCode} maxWidth="160px" />
+              <TruncatedCode code={projectCode} />
             )}
           </div>
         )}

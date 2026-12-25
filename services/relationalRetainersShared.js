@@ -213,7 +213,7 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
 }
 
 export async function tidyUpRetainersDirect({
-  clientSheetId,
+  clientSheetId = undefined,
   clientName = "",
   masterSheetId = "",
 } = {}) {
@@ -487,8 +487,8 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
     vat_applicable: String(job.vat_applicable || "Yes").trim() || "Yes",
     base_revenue: effRev,
     base_direct_costs: effDc,
-    billing_interval_months: Math.max(1, parseInt(billingIntervalMonths, 10) || 1),
-    invoice_send_day: Math.max(1, Math.min(31, parseInt(invoiceSendDay, 10) || 28)),
+    billing_interval_months: Math.max(1, parseInt(String(billingIntervalMonths), 10) || 1),
+    invoice_send_day: Math.max(1, Math.min(31, parseInt(String(invoiceSendDay), 10) || 28)),
     start_date: effStart,
     end_date: effEnd,
     no_end_date: Boolean(job.no_end_date || isNoEndDateSentinel(effEnd)),

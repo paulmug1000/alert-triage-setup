@@ -149,7 +149,6 @@ function detectClosedBodyOptionsKeys(fnNode, paramName) {
   const visit = (node) => {
     if (usedOtherwise) return;
     if (node === destructDeclNode) return;
-    if (ts.isPropertyAccessExpression(node) && node.name === node) return;
     if (ts.isIdentifier(node) && node.text === paramName) {
       // Ignore property name positions (e.g. obj.options)
       const p = node.parent;
@@ -311,8 +310,9 @@ export function scanAstCallAndReturnShapes(
     const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
     asts.set(file, sf);
 
-    if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) {
-      for (const diag of sf.parseDiagnostics) {
+    const parseDiagnostics = /** @type {any} */ (sf).parseDiagnostics;
+    if (Array.isArray(parseDiagnostics) && parseDiagnostics.length > 0) {
+      for (const diag of parseDiagnostics) {
         const pos = typeof diag.start === "number" ? sf.getLineAndCharacterOfPosition(diag.start).line + 1 : 1;
         const msg = ts.flattenDiagnosticMessageText(diag.messageText, " ");
         violations.push({
@@ -330,8 +330,9 @@ export function scanAstCallAndReturnShapes(
     const reExp = [];
 
     for (const st of sf.statements) {
-      const isExp = Boolean(st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-      const isDef = Boolean(st.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+      const modifiers = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;
+      const isExp = Boolean(modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      const isDef = Boolean(modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
       if (ts.isFunctionDeclaration(st) && st.name) {
         const sig = analyzeFnSignature(st);
         loc.set(st.name.text, sig);
@@ -617,7 +618,7 @@ export function scanAstCallAndReturnShapes(
                 if (varSigs.has(binding.text)) targetSet.add(binding.text);
               } else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
                 for (const el of binding.elements) {
-                  if (el && el.name) collectBindingNames(el.name, targetSet);
+                  if (el && !ts.isOmittedExpression(el) && el.name) collectBindingNames(el.name, targetSet);
                 }
               }
             };
@@ -698,6 +699,7 @@ export function scanAstCallAndReturnShapes(
 
       // 7c. Direct chained property access: (await fn()).badKey
       if (ts.isPropertyAccessExpression(node)) {
+        /** @type {ts.Expression} */
         let target = node.expression;
         while (ts.isParenthesizedExpression(target) || ts.isAwaitExpression(target)) target = target.expression;
         if (ts.isCallExpression(target)) {

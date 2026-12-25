@@ -79,13 +79,15 @@ export function normalizeOutgoingCashSchedule({
 } = {}) {
   const rawMode = String(cashScheduleMode || "follow_pnl").trim().toLowerCase();
   const mode = VALID_CASH_SCHEDULE_MODES.has(rawMode) ? rawMode : "follow_pnl";
-  const srcCfg =
+  const srcCfg = /** @type {any} */ (
     cashScheduleConfig && typeof cashScheduleConfig === "object" && !Array.isArray(cashScheduleConfig)
       ? cashScheduleConfig
-      : {};
+      : {}
+  );
   const cleanEffRate = normalizeEffectiveVatRate(effectiveVatRate);
   const paymentDayOfMonth = normalizeOutgoingPaymentDayOfMonth(srcCfg.paymentDayOfMonth);
 
+  /** @type {Record<string, any>} */
   let config = {};
   if (mode === "annual") {
     const pmRaw = parseInt(String(srcCfg.paymentMonth1 ?? 4), 10);

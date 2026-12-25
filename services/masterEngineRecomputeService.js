@@ -515,7 +515,7 @@ export function resolvePhase2SyncTabsForRecomputePass_({
   changedSet = new Set(),
   wasPersistedToDbImmediate = new Set(),
   unreconciledVirtualJobTabs = new Set(),
-  isConcurrentFn = () => false,
+  isConcurrentFn = (_tab) => false,
 } = {}) {
   const fullPhase2Tabs = [];
   const calcsOnlyPhase2Tabs = [];

@@ -260,8 +260,8 @@ export function sanitizeScenarioConfigInput(rawConfig = {}) {
 }
 
 export async function listClientScenarios({
-  clientId,
-  sessionUser,
+  clientId = undefined,
+  sessionUser = undefined,
   knownYms = [],
   bypassCache = false,
   supabase: sbOverride = null,
@@ -317,10 +317,10 @@ export async function listClientScenarios({
 }
 
 export async function saveClientScenario({
-  clientId,
+  clientId = undefined,
   clientName = "",
-  sessionUser,
-  payload = {},
+  sessionUser = undefined,
+  payload = /** @type {Record<string, any>} */ ({}),
   knownYms = [],
   supabase: sbOverride = null,
 } = {}) {
@@ -464,7 +464,7 @@ export async function saveClientScenario({
   return redactScenarioRowForUser(inserted, sessionUser, { knownYms });
 }
 
-export async function deleteClientScenario({ clientId, scenarioId, sessionUser, supabase: sbOverride = null } = {}) {
+export async function deleteClientScenario({ clientId = undefined, scenarioId = undefined, sessionUser = undefined, supabase: sbOverride = null } = {}) {
   const supabase = sbOverride || getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
   if (!clientId) throw new Error("clientId is required.");

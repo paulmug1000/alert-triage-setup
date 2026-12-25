@@ -163,7 +163,7 @@ export default function CashflowView({
       for (const it of listForCat) {
         if (!it || it.supersededByRecon) continue;
         const scope = String(it.pipelineScope || "both").trim().toLowerCase();
-        const isCompareBasis = basisKey === "compare";
+        const isCompareBasis = /** @type {string} */ (basisKey) === "compare";
         const scopeMatch =
           scope === "nb_only"
             ? effectiveScenarioKey === "incl_new_business"

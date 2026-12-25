@@ -392,13 +392,13 @@ if (typeof document !== "undefined") {
 
 // Persistent top bar - rendered around every screen
 export default function NavShell({
-  activeNav, activeViewTab = "fyPerformance", onSelectViewTab,
-  onHome, onAlerts, onOverview, onNotes, onActivity, onAppLog,
-  onOutgoings, onPassThrough, onInvoices, onJobs, onSalaries, onCommissions, onExpenses, onNBToFind, onBudget, onCash, onVat, onViews, onTools, onIntegrations, onSetup, onSettings, onCrossCheck, onClientTasks, onDemoClients, onDb,
-  homeAlertCount, homeWarning = false, notesCount = 0, integrationsCount, user, onLogout, clients = [],
-  managedClient, activeEditClient, onSelectManagedClient, onClearManagedClient,
-  isSingleClientUser: propIsSingleClientUser, singleClient: propSingleClient,
-  onBeforeNavigateToPulse,
+  activeNav, activeViewTab = "fyPerformance", onSelectViewTab = undefined,
+  onHome = undefined, onAlerts = undefined, onOverview = undefined, onNotes = undefined, onActivity = undefined, onAppLog = undefined,
+  onOutgoings = undefined, onPassThrough = undefined, onInvoices = undefined, onJobs = undefined, onSalaries = undefined, onCommissions = undefined, onExpenses = undefined, onNBToFind = undefined, onBudget = undefined, onCash = undefined, onVat = undefined, onViews = undefined, onTools = undefined, onIntegrations = undefined, onSetup = undefined, onSettings = undefined, onCrossCheck = undefined, onClientTasks = undefined, onDemoClients = undefined, onDb = undefined,
+  homeAlertCount = undefined, homeWarning = false, notesCount = 0, integrationsCount = undefined, user = undefined, onLogout = undefined, clients = [],
+  managedClient = undefined, activeEditClient = undefined, onSelectManagedClient = undefined, onClearManagedClient = undefined,
+  isSingleClientUser: propIsSingleClientUser = undefined, singleClient: propSingleClient = undefined,
+  onBeforeNavigateToPulse = undefined,
   children
 }) {
   const router = useRouter();

@@ -80,8 +80,8 @@ async function run() {
     onlyActive: opts.allActive,
   });
 
-  const pr = report.parityReport || {};
-  const b = report.burnInStatus || {};
+  const pr = /** @type {any} */ (report.parityReport || {});
+  const b = /** @type {any} */ (report.burnInStatus || {});
   console.log(
     `  Migration 0061: schemaReady=${report.schemaReady} (pulse_alerts=${report.alertsTableReady})`
   );

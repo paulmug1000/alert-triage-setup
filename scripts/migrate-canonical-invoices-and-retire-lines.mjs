@@ -991,6 +991,7 @@ function evaluateInMemoryInvCompAlerts_({
       effSentDate ? "1" : "", f.duplicateInvNo ? "1" : "", effPayDate ? "1" : "", effStatus ? "1" : "",
     ];
 
+    /** @type {any} */
     const alert = {
       clientName: client.client_name,
       type: "invoice",

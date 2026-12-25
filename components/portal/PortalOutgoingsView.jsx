@@ -255,6 +255,7 @@ function buildInlineContractorBlocks(existingBlocks = [], newAmount, contractor,
   }];
 }
 
+/** @param {any} item @param {string | number} [fallbackIdx] */
 function getOutgoingItemKey(item, fallbackIdx = "") {
   return String(item?.outgoingItemUuid || item?.id || item?.name || fallbackIdx);
 }
@@ -275,8 +276,8 @@ export default function PortalOutgoingsView({
   clientId,
   category = "contractors", // 'contractors' | 'expenses' | 'dividends'
   data: rawDataProp,
-  currencySymbol: propCurrencySymbol,
-  thousandsSeparator: propThousandsSeparator,
+  currencySymbol: propCurrencySymbol = undefined,
+  thousandsSeparator: propThousandsSeparator = undefined,
   isLoading,
   error,
   onRefresh,
@@ -1390,7 +1391,7 @@ export default function PortalOutgoingsView({
   );
 
   const executeBudgetCopyWithNewCategories = useCallback(
-    async (plan, { targetFyIdx, targetFyLabel, confirmFormulaOverride = false } = {}) => {
+    async (plan, { targetFyIdx = undefined, targetFyLabel = undefined, confirmFormulaOverride = false } = {}) => {
       if (!canManageExpenses || !plan) return false;
       const expPayload = effectiveExpensesPayload;
       const targetFy = expPayload?.fyConfigs?.[targetFyIdx ?? Math.max(0, selectedYear - 1)];
@@ -3350,7 +3351,7 @@ export default function PortalOutgoingsView({
       );
 
     const isTypingInFormControl = () => {
-      const el = typeof document !== "undefined" ? document.activeElement : null;
+      const el = /** @type {HTMLElement | null} */ (typeof document !== "undefined" ? document.activeElement : null);
       if (!el) return false;
       const tag = el.tagName;
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;

@@ -1653,6 +1653,7 @@ export async function handleClassifyPLCategory(sheets, {
         : null;
 
       const tWriteStart = Date.now();
+      /** @type {any} */
       let provisionResult = null;
       await withClientPlClassifyWriteLock(supaCtx.clientName || clientName, async () => {
         const [tki, syncCfgLoaded] = await Promise.all([
@@ -1660,6 +1661,7 @@ export async function handleClassifyPLCategory(sheets, {
           loadTenantConnectorConfig(supaCtx, { supabase, throwOnError: true }),
         ]);
 
+        /** @type {any} */
         const syncCfg = syncCfgLoaded || {};
         const tkiPatch = {};
         if (needsContractorKeyInfo) {
@@ -3191,6 +3193,7 @@ export async function handleAdjustUninvoicedRevenue(sheets, {
     });
   }
 
+  /** @type {any} */
   const updateRes = await updateJobFieldsDirect({
     clientSheetId: effectiveClientSheetId,
     masterSheetId: effectiveMasterSheetId,

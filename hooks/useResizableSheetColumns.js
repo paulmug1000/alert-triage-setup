@@ -30,7 +30,8 @@ function measureTextPx(text, bold = false) {
   if (!s) return 0;
   if (typeof document !== "undefined") {
     try {
-      const canvas = measureTextPx._canvas || (measureTextPx._canvas = document.createElement("canvas"));
+      const fn = /** @type {any} */ (measureTextPx);
+      const canvas = fn._canvas || (fn._canvas = document.createElement("canvas"));
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.font = `${bold ? "700" : "400"} 13px Arial, sans-serif`;

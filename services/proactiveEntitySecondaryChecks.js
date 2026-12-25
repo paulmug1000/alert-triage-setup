@@ -512,7 +512,7 @@ export async function checkDeletedExpensesFromEntities_(
 
     for (const item of candidateExpenses) {
       const { appId, recDateRaw, jobClientD, jobNameD, description, grossAmount } = item;
-      const recDateObj = recDateRaw instanceof Date ? recDateRaw : new Date(recDateRaw);
+      const recDateObj = /** @type {any} */ (recDateRaw) instanceof Date ? /** @type {any} */ (recDateRaw) : new Date(recDateRaw);
       const recDateValid = !isNaN(recDateObj.getTime());
       if (recDateValid && now.getTime() - recDateObj.getTime() < bufferMs) continue;
 

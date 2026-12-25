@@ -8,7 +8,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { normalizeOutgoingMatchName } from "../utils/outgoingFyVisibilityHelpers";
 
 export default function OutgoingsNewVendorModal({
-  newVendorData = {},
+  newVendorData = /** @type {any} */ ({}),
   outgoingsClient,
   categories = [],
   defaultCategoryName = "",
@@ -17,7 +17,7 @@ export default function OutgoingsNewVendorModal({
   onClose,
   onCreated,
 }) {
-  const auth = useAuth?.() || {};
+  const auth = /** @type {any} */ (useAuth?.() || {});
   const isAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);

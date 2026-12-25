@@ -80,6 +80,7 @@ export default function PortalNBToFindView({
   const [detailLoading, setDetailLoading] = useState(false);
   const detailReqSeqRef = useRef(0);
   const activeClientIdRef = useRef(clientId || "");
+  const quickSumScopeRef = useRef(null);
   activeClientIdRef.current = clientId || "";
 
   // Use detail payload passed by PMA container when supplied; otherwise fetch cleanly from /api/portal/nbtofind
@@ -881,7 +882,7 @@ export default function PortalNBToFindView({
   useEffect(() => {
     const anyModalOpen = Boolean(entryModalData || setYearModal.isOpen || dcPctModalOpen || formulaOverridePrompt);
     const isTypingInFormControl = () => {
-      const ae = document.activeElement;
+      const ae = /** @type {HTMLElement | null} */ (document.activeElement);
       if (!ae) return false;
       const tag = ae.tagName;
       if (tag === "TEXTAREA" || tag === "SELECT") return true;
@@ -1892,7 +1893,7 @@ export default function PortalNBToFindView({
         <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
 
         {/* Target Breakdown Table */}
-        <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
+        <div ref={quickSumScopeRef} style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
           <div
             className="fy-table-scroll-wrapper"
             style={{
@@ -2450,7 +2451,10 @@ export default function PortalNBToFindView({
       </div>
 
       {showQuickSumBar && (
-        <PmaQuickSumBar currencySymbol={currencySymbol} thousandsSeparator={thousandsSeparator} />
+        <PmaQuickSumBar
+          scopeRef={quickSumScopeRef}
+          resetKey={`${clientId || ""}_nb_${selectedYear}`}
+        />
       )}
 
       <NBSetForYearModal

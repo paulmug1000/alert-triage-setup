@@ -490,6 +490,7 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
         name: methName,
         rawArgs: balanced.inner,
         line: getLineNumber(src, next),
+        startIdx: next,
         endIdx: balanced.endIdx,
       });
       cursor = balanced.endIdx + 1;

@@ -2142,7 +2142,7 @@ export default function CashflowWorkbenchView({
     setPasteParsing(true);
     try {
       const data = await file.arrayBuffer();
-      const XLSX = await import("xlsx");
+      const XLSX = /** @type {any} */ (await import("xlsx"));
       const workbook = XLSX.read(data, {
         type: "array",
         raw: true,

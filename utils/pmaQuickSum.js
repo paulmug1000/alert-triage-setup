@@ -397,9 +397,9 @@ export function computeTableCellGrid(tableOrRows) {
 export function getCellsInTableRect(tableOrGrid, startCell, endCell) {
   if (!tableOrGrid || !startCell || !endCell) return [];
   const grid =
-    tableOrGrid && tableOrGrid.cellToPlacement instanceof Map
+    tableOrGrid && "cellToPlacement" in tableOrGrid && tableOrGrid.cellToPlacement instanceof Map
       ? tableOrGrid
-      : computeTableCellGrid(tableOrGrid);
+      : computeTableCellGrid(/** @type {any} */ (tableOrGrid));
 
   const a = grid.cellToPlacement.get(startCell);
   const b = grid.cellToPlacement.get(endCell);

@@ -89,7 +89,7 @@ export function consumePendingOAuthVerifier() {
  * Starts Google or Microsoft SSO in the OS system auth browser
  * (ASWebAuthenticationSession / Chrome Custom Tab) with PKCE ticket handoff.
  */
-export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed } = {}) {
+export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed = undefined } = {}) {
   if (typeof window === "undefined") return false;
   const Browser = getCapacitorPlugin("Browser");
   if (!Browser || typeof Browser.open !== "function") {
@@ -250,7 +250,7 @@ export async function clearKeychainDeviceToken() {
   }
 }
 
-export async function requestAndRegisterNativePush({ onToken, onError } = {}) {
+export async function requestAndRegisterNativePush({ onToken = undefined, onError = undefined } = {}) {
   const PushNotifications = getCapacitorPlugin("PushNotifications");
   if (!PushNotifications) {
     return { supported: false, granted: false };

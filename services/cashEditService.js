@@ -430,6 +430,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
             note = adj?.cell_note || "";
           }
 
+          /** @type {Record<string, any>} */
           const cellOut = {
             sheetRow: r,
             rowKey: rowMeta.rowKey,

@@ -206,6 +206,9 @@ export function hydrateConnectorStateFromLegacyTablesPayload({
   };
 }
 
+/**
+ * @param {{ clientId?: any, clientName?: string, coa?: any[], connectorState?: Record<string, any>, updatedAt?: any }} params
+ */
 function buildConnectorConfigView_({ clientId, clientName = "", coa = [], connectorState = {}, updatedAt = null }) {
   const cs = connectorState && typeof connectorState === "object" && !Array.isArray(connectorState) ? connectorState : {};
   return {

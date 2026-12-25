@@ -1722,6 +1722,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
     const targetRow = targetRowIdx + 1;
 
+    /** @type {string | number} */
     let formula = "";
     let breakdownToPersist = enrichBreakdownAccountsWithConfiguredIds(
       cleanBreakdown,
@@ -1742,6 +1743,7 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
         excludeTaxReserve: isTransfersMode,
       });
     } else {
+      /** @type {string | number} */
       formula = "=" + numericAmounts.map((n, idx) => (idx === 0 ? String(n) : (n < 0 ? `-${Math.abs(n)}` : `+${n}`))).join("").replace(/^\+/, "");
     }
 
@@ -2126,12 +2128,12 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
   try {
     const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName: backupClientName }).catch(() => null);
     const { createClientSnapshot } = await import("./supabaseBackupService.js");
-    const snap = await createClientSnapshot({
+    const snap = await createClientSnapshot(/** @type {any} */ ({
       clientName: clientCtx?.clientName || backupClientName,
       triggerType: "manual",
       label: `EOM backup (${backupWorkMonthKey})`,
       createdBy: sessionUser?.email || "EOM",
-    });
+    }));
     await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, backupClientName, "create_backup", backupWorkMonthKey);
     logPmaActivity(sheets, {
       automationCommanderSheetId,
@@ -2384,6 +2386,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
         clientSheetId,
         sheetRow: 25,
         monthlyValues: directMonthlyValues,
+        cellNotes: undefined,
       });
       if (directRes?.handled && Number(directRes.updated || 0) === 0) {
         directRes = await saveNBToFindMonthlyValuesDirect({
@@ -2391,6 +2394,7 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
           clientSheetId,
           sheetRow: 25,
           monthlyValues: directMonthlyLetters,
+          cellNotes: undefined,
         });
       }
     }
@@ -3672,10 +3676,10 @@ export async function handleEomPushOutgoings(req, res, sheets) {
     }
 
     // 2. Execute pushOutgoings natively
-    const gasData = await pushOutgoingsToClientSheetNative(sheets, supaCtx.clientName || clientName, {
+    const gasData = /** @type {any} */ (await pushOutgoingsToClientSheetNative(sheets, supaCtx.clientName || clientName, {
       includeUnreconciled: isInclUnrec,
       ...(isPureRelMaster ? { selectedCheckboxes: checkboxRow } : {}),
-    });
+    }));
     if (!gasData || gasData.success === false) {
       return res.status(200).json({
         success: false,

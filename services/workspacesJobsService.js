@@ -1145,6 +1145,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
             const rowSig = `${parentRowNum}:${client.toLowerCase()}:${jobName.toLowerCase()}`;
             if (deletedEntriesSet.has(rowSig)) { ri++; continue; }
 
+            /** @type {any[]} */
             const jobRows = [buildRowData(parentRowNum, row, true, currentTab)];
             let cj = ri + 1;
             while (cj < rows.length) {
@@ -1247,7 +1248,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           if (!da && !db) return 0;
           if (!da) return 1;
           if (!db) return -1;
-          return db - da;
+          return db.getTime() - da.getTime();
         });
 
         const distinctPl = new Set(productLines);
@@ -1390,7 +1391,7 @@ const SEMANTIC_JOB_FIELD_TO_COL = Object.freeze({
   copiedToConfirmed: "DD",
 });
 
-function resolveValidatedJobEditCoord_(tabName, { cellRef, colLetter, fieldKey, rowNum, fallbackRowNum, allowNullRow = false } = {}) {
+function resolveValidatedJobEditCoord_(tabName, { cellRef = undefined, colLetter = undefined, fieldKey = undefined, rowNum = undefined, fallbackRowNum = undefined, allowNullRow = false } = {}) {
   let colLetters = "";
   let resolvedRowNum = NaN;
 
@@ -1615,6 +1616,7 @@ export async function handleUpdateJobField(req, res, sheets) {
     const userEmail = req._liveSessionUser?.email || "PMA User";
     const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
 
+    /** @type {any} */
     const directFieldRes = await updateJobFieldDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: req.body.masterSheetId || "",
@@ -2160,12 +2162,12 @@ export async function handleUpdateJobFields(req, res, sheets) {
       }).catch(() => null);
       if (sbCtx?.clientId) {
         const checkRow = targetRowNum || normalizedUpdates[0]?._coord?.rowNum || null;
-        const extLinks = await getJobExternalSheetLinks({
+        const extLinks = await getJobExternalSheetLinks(/** @type {any} */ ({
           clientId: sbCtx.clientId,
           jobUuid: jobUuid || null,
           tabName,
           rowNum: checkRow,
-        }).catch(() => null);
+        })).catch(() => null);
         if (extLinks) {
           if (extLinks.revenue && normalizedUpdates.some((u) => u._coord.colLetters === "AG" || u._coord.colLetters === "I")) {
             return res.status(400).json({
@@ -2206,6 +2208,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
     const crmOverrideNote = String(req.body?.crmOverrideNote || "").slice(0, 300);
     const userEmail = req._liveSessionUser?.email || "PMA User";
     const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
+    /** @type {any} */
     const directFieldsRes = await updateJobFieldsDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: req.body.masterSheetId || "",

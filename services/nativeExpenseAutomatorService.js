@@ -214,7 +214,7 @@ export function parseOutgoingsHeaderMonthDate_(val) {
 export function repairCrossMonthPlaceholderNote_(
   noteText,
   {
-    headerDate,
+    headerDate = undefined,
     recTiming = "Curr",
     payTiming = "Curr",
     contractorName = "",

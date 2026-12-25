@@ -602,10 +602,10 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 export async function saveNBToFindSettings({
   clientName,
   clientSheetId,
-  useTargets, // "Yes" | "No" (Cell A9)
-  useBudgetForIncomeTargets, // "Yes" | "No" (Cell A12)
+  useTargets = undefined, // "Yes" | "No" (Cell A9)
+  useBudgetForIncomeTargets = undefined, // "Yes" | "No" (Cell A12)
   fyStartYm = "",
-  directCostsPercentage, // e.g. "0%", "15%" (Cell A21)
+  directCostsPercentage = undefined, // e.g. "0%", "15%" (Cell A21)
   userEmail,
   skipCommit = false,
 }) {
@@ -718,10 +718,10 @@ export async function saveNBToFindSettings({
 export async function saveNBToFindMonthlyValues({
   clientName,
   clientSheetId,
-  sheetRow, // 3, 5, 10, or 25
+  sheetRow = undefined, // 3, 5, 10, or 25
   fieldKey = null,
   monthlyValues, // { [colLetter | YYYY-MM]: value }
-  cellNotes, // { [colLetter | YYYY-MM]: note }
+  cellNotes = undefined, // { [colLetter | YYYY-MM]: note }
   userEmail,
   confirmFormulaOverride = false,
   isSysAdmin = false,

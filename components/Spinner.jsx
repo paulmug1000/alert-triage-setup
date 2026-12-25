@@ -1,6 +1,7 @@
 import React from "react";
 
 // Inline spinner SVG - shown inside buttons and loading states during async operations
+/** @param {{ size?: number | string, color?: string, style?: any }} props */
 export default function Spinner({ size = 16, color = "currentColor", style = {} }) {
   const numericSize =
     typeof size === "number"

@@ -67,7 +67,7 @@ export function buildQBAuthUrl({ redirectUri, state, codeChallenge }) {
 /**
  * Exchanges authorization code for access & refresh tokens.
  */
-export function exchangeQBCodeForTokens({ code, redirectUri, codeVerifier, customClientId, customClientSecret }) {
+export function exchangeQBCodeForTokens({ code, redirectUri, codeVerifier, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getQBCredentials(customClientId, customClientSecret);
 
   const bodyParams = new URLSearchParams({
@@ -337,6 +337,8 @@ function isInternalPotHierarchy_(accountNames = []) {
  * @param {string} params.accountId
  * @param {string} params.startDate YYYY-MM-DD
  * @param {string} params.endDate YYYY-MM-DD
+ * @param {any} [params.fetchImpl]
+ * @param {any} [params.sleepImpl]
  * @returns {Promise<Array<Object>>}
  */
 export async function fetchQuickBooksAccountTransactions({ accessToken, realmId, accountId, startDate, endDate, fetchImpl = null, sleepImpl = null }) {
@@ -1075,6 +1077,8 @@ export function parseQuickBooksTransactionListReconciliation(
  * @param {Array<Object>} params.accounts
  * @param {string} params.startDate YYYY-MM-DD
  * @param {string} params.endDate YYYY-MM-DD
+ * @param {any} [params.fetchImpl]
+ * @param {any} [params.sleepImpl]
  * @returns {Promise<{ byAccountId: Object, items: Array<Object>, qbBreakdown: Object, warnings: Array<string> }>}
  */
 export async function fetchQuickBooksBankReconciliation({

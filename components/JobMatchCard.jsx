@@ -264,16 +264,16 @@ export function buildJobsFromRows(input, fallbackDetails = null) {
 
 export default function JobMatchCard({
   job,
-  jobRow,
-  jobDetails,
+  jobRow = undefined,
+  jobDetails = undefined,
   mode = "invoice", // "invoice" | "expense"
-  onPlaceSlot,
+  onPlaceSlot = undefined,
   onViewJob,
   isAdmin = false,
-  confidence,
-  recommendationReason,
-  candidateIndex,
-  alertSummary,
+  confidence = undefined,
+  recommendationReason = undefined,
+  candidateIndex = undefined,
+  alertSummary = undefined,
   infoOnly = false
 }) {
   const [showHistory, setShowHistory] = useState(false);

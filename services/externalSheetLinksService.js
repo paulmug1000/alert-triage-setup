@@ -444,7 +444,7 @@ export async function getExternalSheetLinksMapForClient(clientId) {
 /**
  * Loads `_externalLinks` for a single job row (matching `jobUuid` or `(tabName, rowNum)`).
  */
-export async function getJobExternalSheetLinks({ clientId, jobUuid = null, tabName = "Confirmed", rowNum = null } = {}) {
+export async function getJobExternalSheetLinks({ clientId = undefined, jobUuid = null, tabName = "Confirmed", rowNum = null } = {}) {
   if (!clientId) return null;
   const sb = getSupabaseAdmin();
   if (!sb) return null;

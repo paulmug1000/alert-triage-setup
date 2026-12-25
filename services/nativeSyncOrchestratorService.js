@@ -631,7 +631,7 @@ export async function setClientSyncOrchestratorMode(clientName, modeRaw) {
 
 function normalizeCompareCell_(v) {
   if (v === null || v === undefined) return "";
-  if (v instanceof Date) return Math.round(dateToSerial(v) * 10000) / 10000;
+  if (v instanceof Date) return Math.round(Number(dateToSerial(v)) * 10000) / 10000;
   if (typeof v === "number") return Math.round(v * 10000) / 10000;
   return String(v).trim();
 }

@@ -2087,7 +2087,7 @@ export default function PortalPage({
     const launchAfterPaint = () => {
       startTimer = setTimeout(() => {
         if (cancelled || activeClientIdRef.current !== currentClientId) return;
-        const conn = typeof navigator !== "undefined" ? navigator.connection : null;
+        const conn = typeof navigator !== "undefined" ? /** @type {any} */ (navigator).connection : null;
         if (conn && (conn.saveData === true || /^(slow-2g|2g)$/i.test(String(conn.effectiveType || "")))) {
           return;
         }

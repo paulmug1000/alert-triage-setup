@@ -750,8 +750,8 @@ export function roundHalfAwayFromZero(num, decimals = 0) {
  * day as `typedVal` so Sheet Bridge `UNFORMATTED_VALUE` parity stays lossless.
  */
 export function pickTypedOverRawValue({
-  typedVal,
-  rawVal,
+  typedVal = undefined,
+  rawVal = undefined,
   hasRaw = false,
   isDateCol = false,
   suppressZeroWithoutRaw = false,

@@ -684,8 +684,8 @@ function isProjectRetainerLocked_(crmFieldMappings) {
 }
 
 export function resolveCrmTabFieldLocks({
-  crmTool,
-  crmDrives,
+  crmTool = undefined,
+  crmDrives = undefined,
   crmFieldMappings = null,
   crmRules = null,
   tabName = "Confirmed",
@@ -758,8 +758,8 @@ export function resolveCrmTabFieldLocks({
 }
 
 export function resolveCrmFieldLocksForClient({
-  crmTool,
-  crmDrives,
+  crmTool = undefined,
+  crmDrives = undefined,
   crmFieldMappings = null,
   crmRules = null,
   isJobCosting = false,
@@ -832,7 +832,7 @@ export function resolveCrmFieldKeyForCol(tabName, colLetters) {
   }
 }
 
-export function isCrmJobFieldLocked(job, fieldKey, { crmTool, crmDrives, crmFieldLocks = null } = {}) {
+export function isCrmJobFieldLocked(job, fieldKey, { crmTool = undefined, crmDrives = undefined, crmFieldLocks = null } = {}) {
   if (!job || !isCrmDeal(job, crmTool, crmDrives)) return false;
 
   const rawTab = String(job?.tabName || job?.status || job?.type || job?.rows?.[0]?.tabName || "Confirmed")

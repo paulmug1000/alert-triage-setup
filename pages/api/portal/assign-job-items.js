@@ -219,6 +219,7 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: `Missing ${itemType === "invoice" ? "invoice" : "expense"} item details.` });
       }
       let capturedStatus = 200;
+      /** @type {any} */
       let capturedBody = null;
       const syntheticRes = {
         status(code) {

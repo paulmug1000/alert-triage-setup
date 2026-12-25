@@ -445,7 +445,7 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
  * Uses OAuth Bearer token if provided, otherwise falls back to the backend service account.
  */
 export async function inspectGoogleSpreadsheet({
-  url,
+  url = undefined,
   sheetId = null,
   accessToken = null,
   tabName = null,

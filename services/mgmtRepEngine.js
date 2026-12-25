@@ -754,7 +754,7 @@ export async function computeNativeMgmtRepForClient({
   sheets,
   clientId = null,
   clientName = "",
-  clientSheetId,
+  clientSheetId = undefined,
   masterSheetId = null,
   reportMonthKey = "",
   checkedCategoriesOverride = null,
@@ -1306,7 +1306,9 @@ export async function computeNativeMgmtRepForClient({
       Math.trunc(jobVecMod.toNum_(tki?.no_end_date_retainer_months ?? dateRules.noEndDateRetainerMonths, 18))
     );
     const buildLeadAndDatesCols_ = (jobs, isPipeline) => {
+      /** @type {any[][]} */
       const leads = [[""]];
+      /** @type {any[][]} */
       const dates = [["", "", "", ""]];
       for (const job of jobs || []) {
         const jobType = String(job?.job_type ?? "").trim();
@@ -3400,8 +3402,8 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         utilTargetAch: "",
       };
       const tcHasIncludeCol = hasTimeCompIncludeColumn_(timeCompGrid);
-      const maxTcR0 = Number.isInteger(timeCompGrid._maxStaffRow0)
-        ? Math.min(timeCompGrid._maxStaffRow0, timeCompGrid.length - 1)
+      const maxTcR0 = Number.isInteger(/** @type {any} */ (timeCompGrid)._maxStaffRow0)
+        ? Math.min(/** @type {any} */ (timeCompGrid)._maxStaffRow0, timeCompGrid.length - 1)
         : Math.min(61, timeCompGrid.length - 1);
       const empRows = [];
       for (let r0 = 11; r0 <= maxTcR0; r0++) {

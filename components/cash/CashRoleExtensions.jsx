@@ -257,8 +257,9 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     () => ({
       reload: loadMeta,
       openDrawer: (opts = {}) => {
-        const nextPeriod = opts && typeof opts === "object" && opts.periodFilter ? opts.periodFilter : "forecast";
-        const nextCategory = opts && typeof opts === "object" && opts.categoryFilter ? opts.categoryFilter : "all";
+        const optsAny = /** @type {any} */ (opts);
+        const nextPeriod = optsAny && typeof optsAny === "object" && optsAny.periodFilter ? optsAny.periodFilter : "forecast";
+        const nextCategory = optsAny && typeof optsAny === "object" && optsAny.categoryFilter ? optsAny.categoryFilter : "all";
         setDrawerFilterOpts((prev) => ({
           periodFilter: nextPeriod,
           categoryFilter: nextCategory,

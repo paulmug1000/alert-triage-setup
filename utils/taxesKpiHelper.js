@@ -787,7 +787,7 @@ export function computeTaxesKpiSummary({
  * Builds the 4 `PerformanceKpiCard`-shaped card descriptors for the Pulse Taxes view.
  */
 export function buildTaxesKpiCards({
-  vatData,
+  vatData = undefined,
   currencySymbol = "£",
   thousandsSeparator = ",",
 } = {}) {

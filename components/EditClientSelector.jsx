@@ -11,8 +11,8 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
  */
 export default function EditClientSelector({
   clients = [],
-  onSelectClient,
-  onSelect,
+  onSelectClient = undefined,
+  onSelect = undefined,
   loading = false,
   title = "Select a client:",
   renderExtra = null,

@@ -114,7 +114,7 @@ export default function InvoicesEditModal({
     };
   }, [tabName, isPlaceholder, editSlot?.createNewRow, job, rowNum]);
 
-  const doUpdatePeriodRevenue = async ({ newAmount, resetToBase = false } = {}) => {
+  const doUpdatePeriodRevenue = async ({ newAmount = undefined, resetToBase = false } = {}) => {
     if (!fixedRetainerPeriodRevCtx || auth.user?.isReadOnly) return;
     let parsedAmt = 0;
     if (!resetToBase) {
@@ -206,6 +206,7 @@ export default function InvoicesEditModal({
     let totalAmount = 0;
     let receivedAmount = 0;
     let balanceAmount = 0;
+    /** @type {any} */
     let balanceSlot = null;
     const receivedSlots = [];
 

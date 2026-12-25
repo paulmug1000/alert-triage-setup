@@ -140,6 +140,7 @@ export function PmaHelpProvider({
         getAdminTechnicalNotes={getAdminTechnicalNotes}
         onOpenFullCentre={onOpenHelpCentre ? openHelpCentre : null}
         onJumpToSetting={onJumpToSetting ? jumpToSetting : null}
+        onNavigateView={undefined}
       />
     </PmaHelpContext.Provider>
   );

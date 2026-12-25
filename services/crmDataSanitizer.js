@@ -960,8 +960,8 @@ function buildAltOption_(id, label, startSerial, endSerial) {
  * alignment, duration plausibility, and minimal edit distance.
  */
 export function repairInvertedDateRange_({
-  startSerial,
-  endSerial,
+  startSerial = undefined,
+  endSerial = undefined,
   rawStart = "",
   rawEnd = "",
   isRetainer = false,
@@ -1262,7 +1262,7 @@ export function repairInvertedDateRange_({
 // ============================================================================
 
 export function sanitizeCrmListRow_({
-  rowValues,
+  rowValues = undefined,
   rawStart = "",
   rawEnd = "",
   rawRevenue = "",
@@ -1388,7 +1388,9 @@ export function sanitizeCrmListRow_({
   }
 
   // C. Parse / validate Start & End dates strictly (catching unparseable text & impossible days)
+  /** @type {number | null} */
   let startSerial = null;
+  /** @type {number | null} */
   let endSerial = null;
   let startUnparseable = false;
   let endUnparseable = false;
@@ -1398,7 +1400,7 @@ export function sanitizeCrmListRow_({
   if (!isBlankValue_(rawStart) && !startWasDerivedByStatus) {
     const pStart = parseOrRepairCrmDateCell_(rawStart, { f2Mode, refSerial });
     if (pStart.valid && Number.isFinite(pStart.serial)) {
-      startSerial = pStart.serial;
+      startSerial = Number(pStart.serial);
       if (pStart.yearless) {
         startYearless = {
           month1: pStart.yearlessMonth1,
@@ -1419,7 +1421,7 @@ export function sanitizeCrmListRow_({
   } else if (!isBlankValue_(F)) {
     const pF = parseOrRepairCrmDateCell_(F, { f2Mode: "Actual", refSerial });
     if (pF.valid && Number.isFinite(pF.serial)) {
-      startSerial = pF.serial;
+      startSerial = Number(pF.serial);
       F = startSerial;
     } else if (pF.unparseable) {
       startUnparseable = true;
@@ -1433,7 +1435,7 @@ export function sanitizeCrmListRow_({
   if (!isBlankValue_(rawEnd) && !isMonthsEndMode) {
     const pEnd = parseOrRepairCrmDateCell_(rawEnd, { f2Mode: "Actual", refSerial });
     if (pEnd.valid && Number.isFinite(pEnd.serial)) {
-      endSerial = pEnd.serial;
+      endSerial = Number(pEnd.serial);
       if (pEnd.yearless) {
         endYearless = {
           month1: pEnd.yearlessMonth1,
@@ -1454,7 +1456,7 @@ export function sanitizeCrmListRow_({
   } else if (!isBlankValue_(G)) {
     const pG = parseOrRepairCrmDateCell_(G, { f2Mode: "Actual", refSerial });
     if (pG.valid && Number.isFinite(pG.serial)) {
-      endSerial = pG.serial;
+      endSerial = Number(pG.serial);
       G = endSerial;
     } else if (pG.unparseable) {
       endUnparseable = true;
@@ -2111,7 +2113,7 @@ export function sanitizeCrmListRow_({
 }
 
 export function buildCrmSanitizerScriptPropUpdates({
-  collector,
+  collector = undefined,
   previousScriptProperties = {},
   activeRawFingerprintsByCode = null,
 } = {}) {

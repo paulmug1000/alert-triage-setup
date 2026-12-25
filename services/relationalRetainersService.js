@@ -1826,7 +1826,7 @@ export async function changeRetainerMonthlyAmountDirect({
       error: isAdmin ? "Could not find a row covering that month" : "Could not find a billing period covering that month.",
     };
   }
-  if (matchedRow.isParent || matchedRow.rowOffset === 0) {
+  if (/** @type {any} */ (matchedRow).isParent || matchedRow.rowOffset === 0) {
     return {
       handled: true,
       success: false,
@@ -2749,7 +2749,7 @@ export async function provisionRetainerChildRowsDirect({
   const effectiveClient = String(pRow[0] || client || job.customer_name || "").trim();
   const effectiveJobName = String(pRow[1] || jobName || job.job_name || "").trim();
   const effectiveMonthlyRev =
-    parseFloat(monthlyRevenue) ||
+    parseFloat(String(monthlyRevenue)) ||
     retMod.retParseMoney(pRow[32]) ||
     Number(job.revenue) ||
     Number(job.jc_job_revenue) ||
@@ -3114,9 +3114,9 @@ export async function createFixedRetainerJobDirect({
     overrideDaysToPay !== undefined && overrideDaysToPay !== null && overrideDaysToPay !== ""
       ? parseNonNegDays_(overrideDaysToPay, baseDefaultDaysToPay)
       : baseDefaultDaysToPay;
-  const revNum = parseFloat(monthlyRevenue) || 0;
-  const dcNum = parseFloat(monthlyDirectCosts) || 0;
-  const rechNum = Math.round((parseFloat(rechargedExpenses) || 0) * 100) / 100;
+  const revNum = parseFloat(String(monthlyRevenue)) || 0;
+  const dcNum = parseFloat(String(monthlyDirectCosts)) || 0;
+  const rechNum = Math.round((parseFloat(String(rechargedExpenses)) || 0) * 100) / 100;
 
   const plan = retMod.buildRetainerChildRowsWritePlan({
     parentRowNum: 2,
@@ -3563,7 +3563,7 @@ export async function computeRetainerAlertResolutionDirect({
     if (!matchSent) {
       return { handled: true, success: false, statusCode: 400, error: "Could not parse the detected invoice sent date." };
     }
-    const newPerInvoice = parseFloat(possibleMatchAmount);
+    const newPerInvoice = parseFloat(String(possibleMatchAmount));
     if (Number.isNaN(newPerInvoice) || newPerInvoice <= 0) {
       return { handled: true, success: false, statusCode: 400, error: "Invalid matched invoice amount." };
     }
@@ -3741,7 +3741,7 @@ export async function computeRetainerSplitInvoicePreviewDirect({
   }
   const effectiveLastSent = sheetLastSent || retMod.retParseSheetDate(lastInvoiceDate);
   const altSent = retMod.retParseSheetDate(possibleMatchSentDate);
-  const altAmt = parseFloat(possibleMatchAmount);
+  const altAmt = parseFloat(String(possibleMatchAmount));
   if (!effectiveLastSent || !altSent || Number.isNaN(altAmt)) {
     return { handled: true, success: false, statusCode: 400, error: "Could not parse the invoice dates or amount." };
   }
@@ -3788,7 +3788,7 @@ export async function computeRetainerSplitInvoicePreviewDirect({
     altSentDate: possibleMatchSentDate,
     altInvoiceNo: stripSheetTextEscape(possibleMatchInvoiceNo || ""),
     altStatus: possibleMatchStatus || "",
-    vatAmount: parseFloat(possibleMatchVatAmount) || 0,
+    vatAmount: parseFloat(String(possibleMatchVatAmount)) || 0,
     difference,
     extraJobName,
     extraJobMonth: altSent.getMonth(),
@@ -3885,14 +3885,14 @@ export async function applyRetainerSplitInvoiceDirect({
   const effClient = String(job.customer_name || client || "").trim();
   const parsedAltSentDate = retMod.retParseSheetDate(altSentDate);
   const diffNum = Math.round((parseFloat(difference) || 0) * 100) / 100;
-  const standardMonthlyNum = parseFloat(standardMonthlyAmount) || 0;
+  const standardMonthlyNum = parseFloat(String(standardMonthlyAmount)) || 0;
   const cleanRef = stripSheetTextEscape(altInvoiceNo || "");
   const cleanStatus = sanitizeFormulaInput(canonicalizeInvoiceStatus(altStatus || "") || altStatus || "");
   const formattedSent = parsedAltSentDate ? retMod.retFmtDate(parsedAltSentDate) : null;
 
   // Mode 1: Recharged expense
   if (splitMode === "recharged_expense" && diffNum > 0) {
-    const fullInvoiceAmt = Math.round((parseFloat(altAmount) || standardMonthlyNum + diffNum) * 100) / 100;
+    const fullInvoiceAmt = Math.round((parseFloat(String(altAmount)) || standardMonthlyNum + diffNum) * 100) / 100;
     const cleanCostMonth = String(costMonth || "").trim();
 
     const reconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -4126,7 +4126,7 @@ export async function applyRetainerSplitInvoiceDirect({
   const monthEnd = new Date(extraJobYear, extraJobMonth + 1, 0);
   const monthStartStr = retMod.retFmtDate(monthStart);
   const monthEndStr = retMod.retFmtDate(monthEnd);
-  const vatYesNo = (parseFloat(vatAmount) || 0) > 0 ? "Yes" : "No";
+  const vatYesNo = (parseFloat(String(vatAmount)) || 0) > 0 ? "Yes" : "No";
   const bridgeOffMode3 = isClientSheetBridgeOff(sbCtx);
   const newRowNum = bridgeOffMode3
     ? null

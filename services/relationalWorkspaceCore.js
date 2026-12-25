@@ -437,7 +437,7 @@ export async function checkPhase7bDirectWritesSchemaStatus() {
 /**
  * Checks whether direct SQL mutations should be used for a given client & domain.
  * @param {object} ctx Supabase context from `resolveSupabaseSheetContext`
- * @param {'jobs'|'inputs'|'discrepancies'} domain
+ * @param {'jobs'|'inputs'|'discrepancies'} _domain
  */
 export function isDirectRelationalWriteEnabled(ctx, _domain = null) {
   return Boolean(ctx && ctx.clientId);

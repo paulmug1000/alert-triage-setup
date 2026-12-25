@@ -118,7 +118,7 @@ function computeSeriesTotalsBySeriesId(agreements = [], instalments = []) {
   return bySeries;
 }
 
-export async function loadClientJobCommissionTotalsMap({ clientId, supabase: supabaseOverride = null } = {}) {
+export async function loadClientJobCommissionTotalsMap({ clientId = undefined, supabase: supabaseOverride = null } = {}) {
   const supabase = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
   if (!clientId || !supabase) return { schemaReady: false, jobTotalsByJobId: {}, seriesTotalsBySeriesId: {} };
   const schema = await checkCommissionsSchemaStatus(supabase);
@@ -154,7 +154,7 @@ export async function loadClientJobCommissionTotalsMap({ clientId, supabase: sup
   };
 }
 
-export async function loadClientCommissionsPayload({ clientId, clientName = "", supabase: supabaseOverride = null } = {}) {
+export async function loadClientCommissionsPayload({ clientId = undefined, clientName = "", supabase: supabaseOverride = null } = {}) {
   const supabase = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
   if (!clientId || !supabase) {
     return {
@@ -243,8 +243,8 @@ export async function loadClientCommissionsPayload({ clientId, clientName = "", 
     }));
 
   const mergeExternalPayeesList = (agrs = [], directCostPayees = []) => {
-    const byNorm = new Map();
-    for (const ep of settings.externalPayees || []) {
+    const byNorm = /** @type {Map<string, Record<string, any>>} */ (new Map());
+    for (const ep of /** @type {Record<string, any>[]} */ (settings.externalPayees || [])) {
       const n = normalizePayeeAliasKey(ep?.name);
       if (n && !byNorm.has(n)) byNorm.set(n, { ...ep, source: ep?.source || "saved" });
     }
@@ -941,9 +941,9 @@ async function createInlineCommissionContractor_({
 }
 
 export async function upsertClientJobCommission({
-  clientId,
+  clientId = undefined,
   clientName = "",
-  payload = {},
+  payload = /** @type {Record<string, any>} */ ({}),
   userEmail = "",
   supabase: supabaseOverride = null,
 } = {}) {
@@ -1235,7 +1235,7 @@ export async function upsertClientJobCommission({
   };
 }
 
-export async function deleteClientJobCommission({ clientId, clientName = "", commissionId, supabase: supabaseOverride = null } = {}) {
+export async function deleteClientJobCommission({ clientId = undefined, clientName = "", commissionId = undefined, supabase: supabaseOverride = null } = {}) {
   if (!clientId || !UUID_RE.test(String(clientId)) || !commissionId || !UUID_RE.test(String(commissionId))) {
     throw Object.assign(new Error("Valid clientId and commissionId UUIDs are required."), { statusCode: 400 });
   }
@@ -1582,7 +1582,7 @@ async function applyPayrollImportCommissionSplitForMonth_({
 }
 
 export async function overrideClientCommissionInstalments({
-  clientId,
+  clientId = undefined,
   clientName = "",
   overrides = [],
   payrollSplitMonthYm = "",
@@ -1681,7 +1681,7 @@ export async function overrideClientCommissionInstalments({
 }
 
 export async function saveClientCommissionsSettings({
-  clientId,
+  clientId = undefined,
   clientName = "",
   settings = {},
   supabase: supabaseOverride = null,
@@ -1743,10 +1743,10 @@ export async function saveClientCommissionsSettings({
 }
 
 export async function upsertClientCommissionPayeeAlias({
-  clientId,
+  clientId = undefined,
   clientName = "",
-  aliasRaw,
-  payeeType,
+  aliasRaw = undefined,
+  payeeType = undefined,
   employeeId = null,
   outgoingItemId = null,
   expenseItemId = null,
@@ -1940,7 +1940,7 @@ export async function upsertClientCommissionPayeeAlias({
   };
 }
 
-export async function deleteClientCommissionPayeeAlias({ clientId, aliasId, supabase: supabaseOverride = null } = {}) {
+export async function deleteClientCommissionPayeeAlias({ clientId = undefined, aliasId = undefined, supabase: supabaseOverride = null } = {}) {
   if (!clientId || !UUID_RE.test(String(clientId)) || !aliasId || !UUID_RE.test(String(aliasId))) {
     throw Object.assign(new Error("Valid clientId and aliasId UUIDs are required."), { statusCode: 400 });
   }
@@ -2096,7 +2096,7 @@ function formatGbpSimple(amount) {
  * downstream Salaries / Outgoings projections when `!dryRun`.
  */
 export async function reconcileClientInvoiceCommissionTriggers({
-  clientId,
+  clientId = undefined,
   clientName = "",
   dryRun = false,
   supabase: supabaseOverride = null,
@@ -2419,7 +2419,7 @@ function findMultiDealSubsetMatch_(candidates, targetAmount) {
  *     `pulse_outgoing_period_transactions`, or `liveExpenseTransactions`.
  */
 export async function reconcileClientContractorCommissionBills({
-  clientId,
+  clientId = undefined,
   clientName = "",
   absorbedMatches = [],
   liveExpenseTransactions = null,
@@ -2591,7 +2591,7 @@ export async function reconcileClientContractorCommissionBills({
   };
 
   // Build normalized expense bill candidates from liveExpenseTransactions + pulse_outgoing_period_transactions
-  const rawExpenseLines = [];
+  const rawExpenseLines = /** @type {Record<string, any>[]} */ ([]);
   const seenExpenseLineKeys = new Set();
   if (Array.isArray(liveExpenseTransactions)) {
     for (const row of liveExpenseTransactions) {
@@ -3074,9 +3074,9 @@ export async function reconcileClientContractorCommissionBills({
  * Returns `null` when schema `0050` is unavailable or no employee commissions match.
  */
 export async function loadClientPayrollCommissionsPromptForMonth({
-  clientId,
+  clientId = undefined,
   clientName = "",
-  monthKey,
+  monthKey = undefined,
   monthLabel = "",
   importedEmployees = [],
   supabase: supabaseOverride = null,
@@ -3230,7 +3230,7 @@ export async function loadClientPayrollCommissionsPromptForMonth({
  * grouped by `client_name`, for EoM Overview task pills.
  */
 export async function loadEomPayableCommissionsSummaryByClient({
-  monthKey,
+  monthKey = undefined,
   supabase: supabaseOverride = null,
 } = {}) {
   if (!ISO_YM_RE.test(String(monthKey || "").trim())) return {};
@@ -3359,7 +3359,7 @@ function crmAgreementFieldsDiffer_(existing, desired) {
  * while preserving all `source = 'manual'` and `crm_locked = true` agreements.
  */
 export async function reconcileClientCrmCommissions({
-  clientId,
+  clientId = undefined,
   clientName = "",
   dryRun = false,
   supabase: supabaseOverride = null,
@@ -3383,7 +3383,7 @@ export async function reconcileClientCrmCommissions({
   const clientConfig = normalizeClientCommissionsConfig(tenantKeyInfo?.key_info_extra?.commissions);
   if (!clientConfig.enabled) return empty;
 
-  const cfm = clientConfig.crmFieldMappings || {};
+  const cfm = /** @type {Record<string, any>} */ (clientConfig.crmFieldMappings || {});
   const hasCrmMappings = Boolean(cfm.commissionPayee || cfm.commissionRateOrAmount);
   const activeLeadRules = (clientConfig.leadSourceRules || []).filter((r) => r.enabled && r.leadSource);
 

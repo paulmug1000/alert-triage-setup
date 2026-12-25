@@ -233,7 +233,7 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
     }
   }
 
-  const pickBest = (candidates, { subTotal, client } = {}) => {
+  const pickBest = (candidates, { subTotal = undefined, client = undefined } = {}) => {
     if (!Array.isArray(candidates) || candidates.length === 0) return null;
     if (candidates.length === 1) return candidates[0];
     const targetAmt = subTotal !== undefined && subTotal !== null && subTotal !== "" ? parseMoney_(subTotal) : null;

@@ -257,6 +257,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    /** @type {any} */
     const directEnd = await changeRetainerEndDateDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: masterSheetId || "",
@@ -736,6 +737,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
         const coveringGroup = rowGroups.find(g => g.range?.startIndex <= anchorIdx0 && g.range?.endIndex > anchorIdx0);
         const newRangeEnd = insertAfterRowNum + newRowDates.length;
         if (coveringGroup) {
+          /** @type {any[]} */
           const groupReqs = [
             {
               deleteDimensionGroup: {
@@ -889,6 +891,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
 export async function handleChangeRetainerEndDate(req, res, sheets) {
   try {
     const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
+    /** @type {any} */
     const result = await executeChangeRetainerEndDate(sheets, {
       ...req.body,
       isAdmin,
@@ -916,6 +919,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
   }
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    /** @type {any} */
     const directStart = await changeRetainerStartDateDirect({
       clientSheetId: sheetIdClean,
       masterSheetId: masterSheetId || "",
@@ -1235,6 +1239,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
         const blockEndIdx0 = toTrimLead[toTrimLead.length - 1].rowNum;
         trimmedRowNums.push(...toTrimLead.map(cr => cr.rowNum));
 
+        /** @type {any[]} */
         const leadReqs = [{
           updateDimensionProperties: {
             range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
@@ -1320,6 +1325,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
         trimmedRowNums.push(...shiftedTrimNums);
         const blockStartIdx0 = shiftedTrimNums[0] - 1;
         const blockEndIdx0 = shiftedTrimNums[shiftedTrimNums.length - 1];
+        /** @type {any[]} */
         const trailReqs = [{
           updateDimensionProperties: {
             range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: blockStartIdx0, endIndex: blockEndIdx0 },
@@ -1766,6 +1772,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
         const coveringGroup = rowGroups.find(g => g.range?.startIndex <= anchorIdx0 && g.range?.endIndex > anchorIdx0);
         const newRangeEnd = insertAfterRowNum + rowsNeeded;
         if (coveringGroup) {
+          /** @type {any[]} */
           const groupReqs = [
             { deleteDimensionGroup: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: coveringGroup.range.startIndex, endIndex: coveringGroup.range.endIndex } } },
             { addDimensionGroup: { range: { sheetId: gridSheetId, dimension: "ROWS", startIndex: coveringGroup.range.startIndex, endIndex: newRangeEnd } } },
@@ -1950,6 +1957,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
 export async function handleChangeRetainerStartDate(req, res, sheets) {
   try {
     const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
+    /** @type {any} */
     const result = await executeChangeRetainerStartDate(sheets, {
       ...req.body,
       isAdmin,
@@ -2435,7 +2443,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       });
     }
 
-    const allRows = [{ rowNum: parentRowNum, row: parentRow, isParent: true }].concat(childRows);
+    const allRows = /** @type {Array<{ rowNum: any, row: any, isParent?: boolean }>} */ ([{ rowNum: parentRowNum, row: parentRow, isParent: true }]).concat(childRows);
     const childDates = childRows.map(cr => retParseSheetDate(cr.row[43])).filter(Boolean);
     const parentInvDate = retParseSheetDate(parentRow[43]);
     const allInvoiceDates = (parentInvDate ? [parentInvDate] : []).concat(childDates);
@@ -2653,6 +2661,7 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
     const copiedAE = parentRow.slice(0, 5);
     const copiedAGtoAM = parentRow.slice(32, 39);
 
+    /** @type {any[]} */
     const allWriteData = [
       { range: `Confirmed!${endDateCol}${parentRowNum}`, values: [[retFmtDate(oldJobNewEndDate)]] },
     ];
@@ -2829,7 +2838,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-    const directProv = await provisionRetainerChildRowsDirect(params);
+    const directProv = await provisionRetainerChildRowsDirect(/** @type {any} */ (params));
     if (directProv?.handled) {
       if (directProv.success) {
         memoryCache.del(`deleted_job_rows:${sheetIdClean}:confirmed`);
@@ -3494,15 +3503,15 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
  * to include all child rows in the exact same values.batchUpdate call as the parent row.
  */
 export function buildRetainerChildRowsWritePlan({
-  parentRowNum,
+  parentRowNum = undefined,
   client = "",
   jobName = "",
   monthlyRevenue = 0,
   vat = "Yes",
-  startDate,
-  endDate,
+  startDate = undefined,
+  endDate = undefined,
   invoiceFrequency = "monthly",
-  invoiceSendDay,
+  invoiceSendDay = undefined,
   b51TargetDay = 28,
   defaultDaysToPay = 30,
   retainerDurationMode = "Raw date rounding",
@@ -3542,8 +3551,8 @@ export function buildRetainerChildRowsWritePlan({
     retDetectIntervalMonths([], invoiceFrequency, { monthlyFee, childAmounts: initialNetAmts }) || 1;
   const perInvoiceAmount = monthlyFee * intervalMonths;
 
-  const parsedExplicitDay = parseInt(invoiceSendDay, 10);
-  const parsedB51Day = parseInt(b51TargetDay, 10);
+  const parsedExplicitDay = parseInt(String(invoiceSendDay), 10);
+  const parsedB51Day = parseInt(String(b51TargetDay), 10);
   const sendDay =
     !isNaN(parsedExplicitDay) && parsedExplicitDay >= 1 && parsedExplicitDay <= 31
       ? parsedExplicitDay

@@ -2704,28 +2704,32 @@ export async function importPayrollMonthDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
+  /** @type {any} */
+  const safeHelpers = helpers;
   const [{ parseHeaderMonthMeta_: salParseHeaderMeta, findForecastOnlyEmployeesInMonth_: salFindForecastOnly }, { monthStrToEomKey_: eomMonthToKey }] =
     await Promise.all([
-      helpers.parseHeaderMonthMeta_ && helpers.findForecastOnlyEmployeesInMonth_
-        ? Promise.resolve(helpers)
+      safeHelpers.parseHeaderMonthMeta_ && safeHelpers.findForecastOnlyEmployeesInMonth_
+        ? Promise.resolve(safeHelpers)
         : import("./salariesService.js"),
-      helpers.monthStrToEomKey_ ? Promise.resolve(helpers) : import("./eomTools.js"),
+      safeHelpers.monthStrToEomKey_ ? Promise.resolve(safeHelpers) : import("./eomTools.js"),
     ]);
 
-  const normalizePayrollEmployee_ = helpers.normalizePayrollEmployee_ || normalizePayrollEmployee;
-  const isDateMatchJs_ = helpers.isDateMatchJs_ || isDateMatchLocal_;
-  const parseHeaderMonthMeta_ = helpers.parseHeaderMonthMeta_ || salParseHeaderMeta;
-  const findForecastOnlyEmployeesInMonth_ = helpers.findForecastOnlyEmployeesInMonth_ || salFindForecastOnly;
-  const monthStrToEomKey_ = helpers.monthStrToEomKey_ || eomMonthToKey;
+  const normalizePayrollEmployee_ = safeHelpers.normalizePayrollEmployee_ || normalizePayrollEmployee;
+  const isDateMatchJs_ = safeHelpers.isDateMatchJs_ || isDateMatchLocal_;
+  const parseHeaderMonthMeta_ = safeHelpers.parseHeaderMonthMeta_ || salParseHeaderMeta;
+  const findForecastOnlyEmployeesInMonth_ = safeHelpers.findForecastOnlyEmployeesInMonth_ || salFindForecastOnly;
+  const monthStrToEomKey_ = safeHelpers.monthStrToEomKey_ || eomMonthToKey;
 
   const supabase = getSupabaseAdmin();
   const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
-  const [ymLookups, { data: empRows, error: empErr }, projectedTabs] = await Promise.all([
+  const [ymLookups, { data: empRows, error: empErr }, projectedTabsRaw] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     supabase.from("pulse_employees").select("*").eq("client_id", sbCtx.clientId).order("sheet_row_num", { ascending: true }),
     projectRelationalTabsForBridge(sbCtx, ["Salaries", "Outgoings"], { valuesOnly: true, includeNotes: true }).catch(() => ({})),
   ]);
   if (empErr) throw new Error(`Failed loading employees: ${empErr.message}`);
+  /** @type {Record<string, any>} */
+  const projectedTabs = projectedTabsRaw || {};
 
   const salTop = Array.isArray(projectedTabs?.Salaries?.values_grid) ? projectedTabs.Salaries.values_grid : [];
   const outgoingsGrid = Array.isArray(projectedTabs?.Outgoings?.values_grid) ? projectedTabs.Outgoings.values_grid : [];

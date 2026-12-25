@@ -51,7 +51,7 @@ export function parseSplitString(splitStr, months = [], totalRev = 0) {
 
   // If the serialized split string explicitly used "(auto)" tags, respect it directly
   if (hasAnyAutoTag) {
-    return parsed;
+    return /** @type {Record<string, number>} */ (parsed);
   }
 
   // Fallback for legacy splits saved without "(auto)" tags where all months were serialized:
@@ -103,7 +103,7 @@ export function parseSplitString(splitStr, months = [], totalRev = 0) {
     }
   }
 
-  return parsed;
+  return /** @type {Record<string, number>} */ (parsed);
 }
 
 const SPLIT_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

@@ -82,9 +82,9 @@ function resolveNbLagMonths(tenantKeyInfo) {
  * `computeNbToFind` (`R18` gross revenue, `R23` direct costs) and `Cash` Table 2.
  */
 export function computeNbToFindCashflowSeries({
-  fyCalendar,
+  fyCalendar = undefined,
   fyCount = 3,
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   nbToFindResult = null,
   outgoingsResult = null,
   calcsRollups = null,

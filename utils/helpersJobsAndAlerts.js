@@ -443,7 +443,7 @@ export function extractCopiedJobPlaceholderDefaults(sourceJob) {
  * Formats a human-readable recurrence summary for a Pipeline fixed retainer.
  * E.g. "Repeats monthly from Jun 27 to Sep 27 (4 months) · weighted by 75% likelihood".
  */
-export function buildPipelineRetainerRecurrenceLabel({ startDate, endDate, noEndDate, likelihood } = {}) {
+export function buildPipelineRetainerRecurrenceLabel({ startDate = undefined, endDate = undefined, noEndDate = undefined, likelihood = undefined } = {}) {
   const dStart = parseSheetDate(startDate);
   if (!(dStart instanceof Date) || Number.isNaN(dStart.getTime())) {
     return "Repeats monthly across the contract dates";
@@ -868,7 +868,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
 
 export function getAlertJobTarget(alertOrNa, isInfo = false, clientInfo = null) {
   if (!alertOrNa) return null;
-  const target = getAlertJobTargetInternal_(alertOrNa, isInfo, clientInfo);
+  const target = /** @type {any} */ (getAlertJobTargetInternal_(alertOrNa, isInfo, clientInfo));
   if (!target) return null;
   target.sourceAlert = alertOrNa;
   return target;
@@ -1403,7 +1403,7 @@ export function assertTrustedOAuthConnectNavigation(req, res = null) {
 /**
  * Detects whether a Confirmed or Pipeline sheet uses the Extended JobCosting setup style.
  */
-export function isJobCostingStyle({ headers, keyInfoD11, d11Val, keyInfoStyle } = {}) {
+export function isJobCostingStyle({ headers = undefined, keyInfoD11 = undefined, d11Val = undefined, keyInfoStyle = undefined } = {}) {
   const rawStyle = keyInfoD11 ?? d11Val ?? keyInfoStyle ?? "";
   if (String(rawStyle).trim().toLowerCase() === "jobcosting") return true;
   if (Array.isArray(headers)) {
@@ -2253,7 +2253,7 @@ export function formatVariableRetainerTag({
   const endStr = (noEndDate || !endDate || (parsedEnd && parsedEnd.getFullYear() >= 2050))
     ? "31-Dec-2050"
     : (parsedEnd ? fmtVarRetSheetDate_(parsedEnd) : String(endDate).replace(/\|/g, "-").trim());
-  const dayInt = parseInt(sendDay, 10);
+  const dayInt = parseInt(String(sendDay), 10);
   const safeDay = !isNaN(dayInt) && dayInt >= 1 && dayInt <= 31 ? dayInt : 28;
 
   const parts = [

@@ -505,7 +505,7 @@ export default function AlertSelectionView({
     const activeKey = alertKey || (rowIndex != null ? `row-${rowIndex}` : null);
     if ((!activeKey && !alertData) || isAlertExiting(activeTarget)) return;
 
-    if (typeof document !== "undefined" && document.activeElement) {
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
 
@@ -1351,7 +1351,7 @@ export default function AlertSelectionView({
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
     if (!alertId || isAlertExiting(na, { fallbackKey: alertId })) return;
 
-    if (typeof document !== "undefined" && document.activeElement) {
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
 
@@ -1768,7 +1768,7 @@ export default function AlertSelectionView({
     if (!alerts.length) return;
     try {
       setInfoBulkSubmitting(true);
-      if (typeof document !== "undefined" && document.activeElement) {
+      if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       const exitHandle = beginAlertExit(alerts, { kind: "acknowledged", label: "Acknowledged" });
@@ -1969,7 +1969,7 @@ export default function AlertSelectionView({
     let exitHandle = null;
     try {
       setProactiveBulkSubmitting(true);
-      if (typeof document !== "undefined" && document.activeElement) {
+      if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));

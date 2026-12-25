@@ -1036,7 +1036,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     const projClientKi = projectTenantKeyInfoToClientKeyInfoGrid(tki || {});
     keyInfoTaxGrid = projClientKi.slice(76, 105).map((r) => (r || []).slice(0, 20));
     taxTable = tki?.payroll_tax_tables && Object.keys(tki.payroll_tax_tables).length > 0
-      ? parseKeyInfoTaxTable({ paramsByPrefix: tki.payroll_tax_tables })
+      ? parseKeyInfoTaxTable(/** @type {any} */ ({ paramsByPrefix: tki.payroll_tax_tables }))
       : parseKeyInfoTaxTable(keyInfoTaxGrid);
 
     dashRows = finRes?.tabs?.Dashboard?.values || [];
@@ -2221,10 +2221,10 @@ export async function pushStarterPlSetup({
   writeNonOpSection(nonOpExpenseItems, landmarks.nonOpExpStartRow, landmarks.nonOpExpEndRow);
 
   // --- 4. DIVIDENDS IN LIEU OF SALARY (Outgoings Row 118) ---
-  const divDelRatio = Math.max(0, Math.min(100, parseYear0Number(dividends.deliveryPct))) / 100;
+  const divDelRatio = Math.max(0, Math.min(100, parseYear0Number(/** @type {any} */ (dividends).deliveryPct))) / 100;
   valueWrites.push({ range: `Outgoings!E${landmarks.divRowNum}`, values: [[divDelRatio]] });
   for (const m of activeMonths) {
-    const val = round2(parseYear0Number(dividends.monthlyByKey?.[m.monthKey]));
+    const val = round2(parseYear0Number(/** @type {any} */ (dividends).monthlyByKey?.[m.monthKey]));
     valueWrites.push({
       range: `Outgoings!${m.colLetter}${landmarks.divRowNum}`,
       values: [[val === 0 ? "" : val]],

@@ -115,7 +115,7 @@ export function validateCategoryNameInput_(rawName) {
  * target section has an open slot, and falls back to canonical packing within
  * `13..110` (with overflow to `sheet_row_num = null` beyond 98 active items).
  */
-export function planOutgoingsContractorCategoryLayout_({ existingRows = [], operation = {} } = {}) {
+export function planOutgoingsContractorCategoryLayout_({ existingRows = [], operation = /** @type {Record<string, any>} */ ({}) } = {}) {
   const contractorRows = (existingRows || []).filter(
     (r) => r && (r.section === "contractor" || (Number(r.sheet_row_num) >= MIN_CONTRACTOR_ROW && Number(r.sheet_row_num) <= MAX_CONTRACTOR_ROW))
   );
@@ -577,7 +577,7 @@ export function planOutgoingsContractorCategoryLayout_({ existingRows = [], oper
     const oldLower = String(header.name || "").trim().toLowerCase();
     const nextRaw = { ...(header.raw_scalars && typeof header.raw_scalars === "object" ? header.raw_scalars : {}) };
     nextRaw["0"] = cleanNewName;
-    const itemUpdates = [
+    const itemUpdates = /** @type {Array<{ id: any, patch: Record<string, any> }>} */ ([
       {
         id: header.id,
         patch: {
@@ -585,7 +585,7 @@ export function planOutgoingsContractorCategoryLayout_({ existingRows = [], oper
           raw_scalars: nextRaw,
         },
       },
-    ];
+    ]);
     for (const it of items) {
       if (String(it.category_name || "").trim().toLowerCase() === oldLower) {
         itemUpdates.push({
@@ -832,8 +832,8 @@ export function planOutgoingsContractorCategoryLayout_({ existingRows = [], oper
 }
 
 export async function applyContractorCategoryLayoutUpdates_({
-  supabase,
-  sbCtx,
+  supabase = undefined,
+  sbCtx = undefined,
   rowMoves = [],
   itemUpdates = [],
   obsoleteEmptyRowIds = [],
@@ -889,12 +889,12 @@ export async function applyContractorCategoryLayoutUpdates_({
   }
 
   if (reordered) {
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, /** @type {any} */ ({
       tabName: "Outgoings",
       minRow0: MIN_CONTRACTOR_ROW - 1,
       maxRow0: MAX_CONTRACTOR_ROW - 1,
       reason: "outgoings_contractor_category_reorder",
-    });
+    }));
   }
 }
 

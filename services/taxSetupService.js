@@ -298,10 +298,10 @@ export async function autoSeedInitialTaxEstimatesFromYear0_({
 
     if (!hasCtBill && !ctStateConfirmed && !hasCt19ExplicitManual && !hasCt20ExplicitManual && estimatedCtAmount > 0 && y0DueYm) {
       const ctSigned = round2(-estimatedCtAmount);
-      for (const [rNum, lKey, perfCell] of [
+      for (const [rNum, lKey, perfCell] of /** @type {Array<[number, string, string]>} */ ([
         [19, "Corp tax", "N63"],
         [61, "Corp tax incl pipeline", "N58"],
-      ]) {
+      ])) {
         const ex = adjs.find((a) => Number(a.sheet_row_num) === rNum && String(a.period_ym || "").trim() === y0DueYm);
         const sem = buildCashSemanticKeys_({ rowNum: rNum, colIdx: 9, lineKey: ex?.line_key || lKey, periodYm: y0DueYm });
         const formula = `=if(KeyInfo!$B$10="Transfers",-Performance!${perfCell},${ctSigned})`;

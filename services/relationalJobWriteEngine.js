@@ -323,7 +323,7 @@ export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs
 /**
  * Loads only the single job's relational context + `tenant_key_info` (zero blueprint reads).
  */
-export async function loadPureJobWriteContext_(supabase, sbCtx, { tabName = "Confirmed", job } = {}) {
+export async function loadPureJobWriteContext_(supabase, sbCtx, { tabName = "Confirmed", job = undefined } = {}) {
   const layoutSelectCols =
     "entity_type, entity_id, parent_entity_id, sheet_row_num, child_row_count, row_offset, slot_index, sheet_cell_formulas, sheet_cell_notes, layout_metadata";
   const fetchJobLayoutRows = async () => {
@@ -446,7 +446,7 @@ export async function loadPureJobWriteContext_(supabase, sbCtx, { tabName = "Con
  */
 export function syncAndEvaluatePureJobFormulas_({
   tabName = "Confirmed",
-  job,
+  job = undefined,
   invoices = [],
   expenses = [],
   retainerPeriods = [],
@@ -456,7 +456,7 @@ export function syncAndEvaluatePureJobFormulas_({
 } = {}) {
   const cloned = cloneJobItemsDomainState_({ job, invoices, expenses, retainerPeriods });
   const isJc = Boolean(
-    cloned.job?.is_job_costing || String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting"
+    cloned.job?.is_job_costing || String(/** @type {any} */ (tenantKeyInfo)?.job_costing_style || "").trim().toLowerCase() === "jobcosting"
   );
   const jobColToField = getCompilerJobColToFieldMap(isJc);
   const jobFieldToCol = getCompilerJobFieldToColMap(isJc);
@@ -969,11 +969,11 @@ export function buildEvaluatedPureJobUpdatePayloads_(origJob, origInvs = [], ori
  */
 export function applyPureEntityFormulaAwareValue_({
   entityKind = "job",
-  entity,
-  fieldName,
+  entity = undefined,
+  fieldName = undefined,
   coordKey = null,
-  rawInput,
-  parsedValue,
+  rawInput = undefined,
+  parsedValue = undefined,
   tabName = "Confirmed",
   isJobCosting = false,
   parentRow1 = 2,

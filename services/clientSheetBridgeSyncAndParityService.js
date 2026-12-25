@@ -1069,6 +1069,7 @@ export async function checkAndSyncClientSheetBridge(
         loadAuthorizedRowReordersByTab_(supabase, ctx.clientId),
       ]);
       const allConsumedFormulaOverrides = [];
+      /** @type {Array<{ tabName: any, expiredOnly?: boolean, authorizedAt?: any }>} */
       const consumedAuthorizedRowReorders = (expiredReorderTabs || []).map((t) => ({
         tabName: t,
         expiredOnly: true,
@@ -1916,7 +1917,7 @@ export async function checkAndSyncClientSheetBridge(
     }
   })();
 
-  runPromise._startedAt = Date.now();
+  /** @type {any} */ (runPromise)._startedAt = Date.now();
   _inFlightBridgeByClient.set(key, runPromise);
   let res;
   try {
@@ -3177,8 +3178,8 @@ export function detectStaleCashWaterfallCells_(cashValuesGrid = []) {
  * altering any formula text or overwriting any formula with static values.
  */
 export async function nudgeCashTabFormulaRecalc_({
-  rawSheets,
-  spreadsheetId,
+  rawSheets = undefined,
+  spreadsheetId = undefined,
   cashSheetId = null,
   loggerPrefix = "[SheetBridge]",
 } = {}) {
@@ -3228,8 +3229,8 @@ export async function nudgeCashTabFormulaRecalc_({
 }
 
 async function maybeHealStaleCashRecalcAfterOutboundPush_({
-  rawSheets,
-  spreadsheetId,
+  rawSheets = undefined,
+  spreadsheetId = undefined,
   clientName = "",
   cashSheetId = null,
   outboundValueRanges = [],
@@ -3349,9 +3350,9 @@ export async function verifyBridgedClientsParity({
           };
 
         const loadParityHeadlines_ = async () => {
-          const batch = await projectRelationalTabsForBridge(ctx, ["Dashboard", "Year0Data", "Cash"], {
+          const batch = /** @type {Record<string, any>} */ (await projectRelationalTabsForBridge(ctx, ["Dashboard", "Year0Data", "Cash"], {
             valuesOnly: true,
-          }).catch(() => ({}));
+          }).catch(() => ({})));
           return [batch?.Dashboard || null, batch?.Year0Data || null, batch?.Cash || null];
         };
 
@@ -3367,11 +3368,13 @@ export async function verifyBridgedClientsParity({
                 : Promise.resolve(null),
             ]);
 
-            const { dashDiffs, cashDiffs } = scanPureSupabaseHeadlineTabs_(
+            const { dashDiffs: rawDashDiffs, cashDiffs } = scanPureSupabaseHeadlineTabs_(
               supaDash?.values_grid || [],
               supaYear0?.values_grid || [],
               supaCash?.values_grid || []
             );
+            /** @type {any[]} */
+            const dashDiffs = rawDashDiffs;
 
             const jobRec = relParity?.results?.[0];
             if (jobRec && (jobRec.error || !jobRec.matched)) {

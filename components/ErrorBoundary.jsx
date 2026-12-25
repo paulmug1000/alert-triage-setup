@@ -60,10 +60,11 @@ export default class ErrorBoundary extends React.Component {
   }
 
   handleReset = () => {
-    this.setState({ hasError: false, errorMessage: "", isChunkError: false });
-    if (typeof this.props.onReset === "function") {
+    const self = /** @type {any} */ (this);
+    self.setState({ hasError: false, errorMessage: "", isChunkError: false });
+    if (typeof self.props.onReset === "function") {
       try {
-        this.props.onReset();
+        self.props.onReset();
       } catch (_) {
         // Ignore callback errors during reset
       }
@@ -71,11 +72,12 @@ export default class ErrorBoundary extends React.Component {
   };
 
   render() {
-    if (!this.state.hasError) {
-      return this.props.children;
+    const self = /** @type {any} */ (this);
+    if (!self.state.hasError) {
+      return self.props.children;
     }
 
-    const { fallbackTitle = "Something went wrong", isAdmin = false } = this.props;
+    const { fallbackTitle = "Something went wrong", isAdmin = false } = self.props;
     const { isChunkError } = this.state;
     const rawMsg = this.state.errorMessage || "Please try again or reload the page.";
     const safeMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);

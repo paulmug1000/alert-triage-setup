@@ -52,7 +52,7 @@ export default function ClientTasksView({
   };
 
   if (selectedAppKey === "beyond-the-blueprint") {
-    return <BtbTasksWorkspace user={user} onBack={handleBack} />;
+    return <BtbTasksWorkspace onBack={handleBack} />;
   }
 
   return (

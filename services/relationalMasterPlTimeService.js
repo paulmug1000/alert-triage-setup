@@ -108,8 +108,8 @@ function seedPLCompFromMeta_(meta = {}) {
 export function hasTimeCompIncludeColumn_(tcGrid = []) {
   if (!Array.isArray(tcGrid) || tcGrid.length === 0) return false;
   if (String(tcGrid?.[7]?.[4] ?? "").trim() !== "") return true;
-  const maxR = Number.isInteger(tcGrid._maxStaffRow0)
-    ? Math.min(tcGrid._maxStaffRow0, tcGrid.length - 1)
+  const maxR = Number.isInteger(/** @type {any} */ (tcGrid)._maxStaffRow0)
+    ? Math.min(/** @type {any} */ (tcGrid)._maxStaffRow0, tcGrid.length - 1)
     : Math.max(61, Math.min(tcGrid.length - 1, 61));
   for (let r0 = 11; r0 <= maxR; r0++) {
     const v = tcGrid?.[r0]?.[4];
@@ -184,7 +184,7 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
       grid[r0] = [...extraTail[i]];
     }
   }
-  grid._maxStaffRow0 = Math.max(61, lastStaffR0);
+  /** @type {any} */ (grid)._maxStaffRow0 = Math.max(61, lastStaffR0);
   return grid;
 }
 
@@ -608,6 +608,7 @@ export async function evaluateRelationalPLCompDirect(
     return out;
   };
 
+  /** @type {Array<[number, number, number, string | null, number]>} */
   const simpleBlocks = isFourBlockStaff
     ? [
       [2, 4, 5, null, 0],
@@ -776,8 +777,8 @@ export async function evaluateRelationalTimeCompDirect(
   const hasIncludeCol = hasTimeCompIncludeColumn_(tc);
   let countB = 0;
   let sumProdBC = 0;
-  const maxStaffRow = Number.isInteger(tc._maxStaffRow0)
-    ? Math.min(tc._maxStaffRow0, tc.length - 1)
+  const maxStaffRow = Number.isInteger(/** @type {any} */ (tc)._maxStaffRow0)
+    ? Math.min(/** @type {any} */ (tc)._maxStaffRow0, tc.length - 1)
     : Math.min(61, tc.length - 1);
   for (let r0 = 11; r0 <= maxStaffRow; r0++) {
     if (!isTimeCompStaffRowIncluded_(tc[r0], { hasIncludeColumn: hasIncludeCol })) continue;
@@ -838,7 +839,7 @@ export async function evaluateRelationalTimeCompDirect(
         blockYmStr = `${mDate.getUTCFullYear()}-${String(mDate.getUTCMonth() + 1).padStart(2, "0")}`;
       }
       setCell(tc, 3, baseC0, monthSerial);
-      const mStart = eomonthSerial(monthSerial, -1) + 1;
+      const mStart = Number(eomonthSerial(monthSerial, -1)) + 1;
       const mEnd = eomonthSerial(monthSerial, 0);
       setCell(tc, 4, baseC0 + 1, networkdaysSerial_(mStart, mEnd));
     }

@@ -451,7 +451,7 @@ function getLondonYmdParts_(now = new Date()) {
  * calendar rollovers only refresh persisted outputs when `moveCrmDatesIfPast` or
  * the active FY boundary can actually change.
  */
-export function computeClientCalendarBucket({ tenantKeyInfo = {}, jobs = [], now = new Date() } = {}) {
+export function computeClientCalendarBucket({ tenantKeyInfo = /** @type {Record<string, any>} */ ({}), jobs = [], now = new Date() } = {}) {
   const { year, month1, day } = getLondonYmdParts_(now);
   const londonYm = `${year}-${String(month1).padStart(2, "0")}`;
   const rawF19 =
@@ -2448,7 +2448,7 @@ export async function upsertInChunks_(
   }
 }
 
-function refreshRow1MonthHeaders_(prevRow, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, { clientId, clientName, statementType = null, scheme = null } = {}) {
+function refreshRow1MonthHeaders_(prevRow, bridgeMonths, allFyMonths, fyCount, persistAllFys, nowIso, { clientId = undefined, clientName = undefined, statementType = null, scheme = null } = {}) {
   if (!Array.isArray(bridgeMonths) || bridgeMonths.length < 36) return null;
   const pickCell = (prevCell, mObj) => {
     if (!mObj) return prevCell ?? "";
@@ -2465,6 +2465,7 @@ function refreshRow1MonthHeaders_(prevRow, bridgeMonths, allFyMonths, fyCount, p
     rawRow[21 + i] = fy2[i] ?? "";
     rawRow[36 + i] = fy3[i] ?? "";
   }
+  /** @type {Record<string, any>} */
   const payload = {
     client_id: clientId,
     client_name: clientName,

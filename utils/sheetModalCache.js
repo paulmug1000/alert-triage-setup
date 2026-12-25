@@ -287,7 +287,7 @@ export async function prefetchReconSheetTab(clientName, tabName) {
     clientName,
     tabName,
     maxRows: 500,
-    maxCols: spec.totalCols || 119,
+    maxCols: /** @type {any} */ (spec).totalCols || 119,
   });
 }
 

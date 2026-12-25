@@ -1367,7 +1367,7 @@ function enrichWorkspaceJobRowsWithRelLookup_(jobRows, relJob, relLookup, parent
  */
 function buildAssignmentJobsDirectFromBundle_(
   relBundle,
-  { mode = "direct_costs", showAll = false, sharedMeta = {}, extLinksMap = null }
+  { mode = "direct_costs", showAll = false, sharedMeta = /** @type {any} */ ({}), extLinksMap = null }
 ) {
   const typed = buildTypedJobReadRecordsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 });
   const isJobCosting = isJobCostingStyle({ headers: typed.trimmedHeader || [] });
@@ -1553,7 +1553,7 @@ export function buildAllClientJobsDirectFromBundle(
   {
     tabName = "All",
     sbCtx = null,
-    shared = {},
+    shared = /** @type {any} */ ({}),
     extLinksMap = null,
     deletedConfEntries = new Set(),
     deletedPipeEntries = new Set(),
@@ -1693,6 +1693,7 @@ export function buildAllClientJobsDirectFromBundle(
         continue;
       }
 
+      /** @type {any[]} */
       const jobRows = [buildRowData(parentRowNum, cells, true)];
       let cj = ri + 1;
       while (cj <= maxRowNum) {
@@ -1801,7 +1802,7 @@ export function buildAllClientJobsDirectFromBundle(
     if (!da && !db) return 0;
     if (!da) return 1;
     if (!db) return -1;
-    return db - da;
+    return db.getTime() - da.getTime();
   });
 
   const distinctPl = new Set(productLines);
@@ -2398,7 +2399,7 @@ function matchCatalogJobRecord_(jobs, targetJob) {
  * using SQL bundles + `evaluateRelationalDomainPayload` directly without virtual sheet calls.
  */
 export async function loadAccountingCatalogDirect({
-  sbCtx,
+  sbCtx = undefined,
   itemType = "invoice",
   targetJob = null,
   lookbackMonths = 3,
@@ -2797,7 +2798,7 @@ export async function loadAccountingCatalogDirect({
             },
           });
         }
-        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, item.rawLineItems || item.lineItems || item.line_items || []);
+        const remInfo = computeUnallocatedInvoiceRemainder(item.amount, otherPlacements, /** @type {any} */ (item).rawLineItems || item.lineItems || /** @type {any} */ (item).line_items || []);
         if (remInfo.hasRemainder) {
           unassigned.push({
             ...item,

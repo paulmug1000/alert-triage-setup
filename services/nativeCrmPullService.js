@@ -173,7 +173,7 @@ export function guardNativeCrmRowCountSwing({
   existingCount = 0,
   incomingCount = 0,
   crmTool = "",
-  scriptProps = {},
+  scriptProps = /** @type {Record<string, any>} */ ({}),
   nowIso = new Date().toISOString(),
 }) {
   const base = Number(existingCount) || 0;
@@ -2153,8 +2153,8 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     if (loaded.length > 0) existingGoogleBridge = loaded;
   }
   if (!existingGoogleBridge) {
-    existingGoogleBridge = Array.isArray(state.cfgRow?.crm_google_bridge_grid)
-      ? state.cfgRow.crm_google_bridge_grid
+    existingGoogleBridge = Array.isArray(/** @type {any} */ (state.cfgRow)?.crm_google_bridge_grid)
+      ? /** @type {any} */ (state.cfgRow).crm_google_bridge_grid
       : [];
   }
 
@@ -2164,8 +2164,8 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     if (loaded.length > 0) existingExcelBridge = loaded;
   }
   if (!existingExcelBridge) {
-    existingExcelBridge = Array.isArray(state.cfgRow?.crm_excel_bridge_grid)
-      ? state.cfgRow.crm_excel_bridge_grid
+    existingExcelBridge = Array.isArray(/** @type {any} */ (state.cfgRow)?.crm_excel_bridge_grid)
+      ? /** @type {any} */ (state.cfgRow).crm_excel_bridge_grid
       : [];
   }
 

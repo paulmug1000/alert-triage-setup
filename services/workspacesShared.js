@@ -1286,6 +1286,17 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
   }
 }
 
+/**
+ * @param {object} params
+ * @param {any} params.sheets
+ * @param {string} [params.masterSheetId]
+ * @param {string} [params.clientSheetId]
+ * @param {string} [params.clientName]
+ * @param {string} [params.invoiceNo]
+ * @param {string} [params.invoiceUuid]
+ * @param {string} [params.accountingInvoiceId]
+ * @param {boolean | string} [params.bypassCache]
+ */
 export async function fetchInvoiceDetailsForClient({
   sheets,
   masterSheetId = "",
@@ -1845,6 +1856,7 @@ export async function resetInvoiceSlotFormatting_(sheets, spreadsheetId, tabName
     const refCol = startCol + 1;
     const dateCol = startCol + 2;
 
+    /** @type {any[]} */
     const requests = [
       {
         repeatCell: {
@@ -3166,6 +3178,7 @@ export async function applySlotNoteAndFormattingRelocations_(sheets, sheetIdClea
       console.warn(`[applySlotNoteAndFormattingRelocations_] Note read skipped on ${targetTab}:`, noteReadErr.message);
     }
 
+    /** @type {any[]} */
     const requests = [];
     for (const rel of relocations) {
       const destCols = slotCols[rel.toSlot];
@@ -4830,6 +4843,7 @@ export async function ungroupTrailingEmptyProjectRows_(targetSheetsClient, targe
       })
       .sort((a, b) => (b.depth || 1) - (a.depth || 1));
 
+    /** @type {any[]} */
     const requests = [];
     for (const g of intersectingGroups) {
       requests.push({

@@ -2846,7 +2846,7 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
                 rowInterval: mult,
               });
               const recognizedMonthlyRevenue = recSnap.recognizedSpreadMonths > 0
-                ? r2(parseFloat(recSnap.recognisedRevenue || 0) / recSnap.recognizedSpreadMonths).toFixed(2)
+                ? r2(parseFloat(String(recSnap.recognisedRevenue || 0)) / recSnap.recognizedSpreadMonths).toFixed(2)
                 : recSnap.recognisedRevenue;
               const overDiff = r2(cbBd.feeTotal - periodTarget.targetRevenue);
               const periodStableKey = `${stableKeyRet}|period:${periodYm}`;

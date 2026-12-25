@@ -370,7 +370,7 @@ export async function handleGetClaudeSettings(req, res, sheets) {
 
     for (const row of usageRows) {
       const ts = row?.ts ? new Date(row.ts) : null;
-      if (!ts || isNaN(ts)) continue;
+      if (!ts || isNaN(ts.getTime())) continue;
       const cost = parseFloat(row.cost || "0") || 0;
       if (ts >= weekAgo) { weeklyCalls++; weeklyCost += cost; }
       if (ts.toISOString().slice(0, 10) === todayStr) {
@@ -386,7 +386,7 @@ export async function handleGetClaudeSettings(req, res, sheets) {
         cost: row.cost,
       });
     }
-    recentRows.sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    recentRows.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
 
     return res.status(200).json({
       success: true,
@@ -457,7 +457,7 @@ export async function handleCheckClaudeBudget(req, res, sheets) {
 
     for (const row of (state.usageRows || [])) {
       const ts = row?.ts ? new Date(row.ts) : null;
-      if (!ts || isNaN(ts)) continue;
+      if (!ts || isNaN(ts.getTime())) continue;
       if (ts.toISOString().slice(0, 10) === todayStr) {
         dayCalls++;
         if (ts.getUTCHours() === curHour) hourCalls++;

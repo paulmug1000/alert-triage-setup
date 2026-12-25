@@ -273,7 +273,7 @@ export async function invalidateAlertMemoryCache(automationCommanderSheetId) {
   }
 }
 
-export async function flushAllAlertMemoryCaches(automationCommanderSheetId) {
+export async function flushAllAlertMemoryCaches(automationCommanderSheetId = undefined) {
   _handledHashesMemoryCache = null;
   _handledHashesMemoryAcId = null;
   _handledHashesMemoryVer = null;
@@ -817,7 +817,7 @@ export function findMemoryRow(memoryRows, fingerprintHash) {
   return matches.sort((a, b) => {
     const pd = priority(b.status) - priority(a.status);
     if (pd !== 0) return pd;
-    const dateDiff = new Date(b.lastSeen || 0) - new Date(a.lastSeen || 0);
+    const dateDiff = new Date(b.lastSeen || 0).getTime() - new Date(a.lastSeen || 0).getTime();
     if (dateDiff !== 0) return dateDiff;
     return (b.rowIndex || 0) - (a.rowIndex || 0);
   })[0];
@@ -887,7 +887,7 @@ export async function findPreviousIgnoreReason(memoryRows, alert) {
     const alertFp = alert.fingerprintHash || (alert._fingerprint ? alert._fingerprint : null);
     const candidateRows = memoryRows
       .filter(r => (r.status === "superseded" || r.status === "ignored") && r.ignoreReason && (!alertFp || r.fingerprintHash !== alertFp))
-      .sort((a, b) => new Date(b.lastSeen || b.firstSeen || 0) - new Date(a.lastSeen || a.firstSeen || 0));
+      .sort((a, b) => new Date(b.lastSeen || b.firstSeen || 0).getTime() - new Date(a.lastSeen || a.firstSeen || 0).getTime());
     if (candidateRows.length === 0) return null;
 
     const alertClient = (alert.clientName || "").toLowerCase().trim();
@@ -1384,6 +1384,7 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
           data_snapshot: dataSnapshot || "",
           category: normalizedCategory,
         };
+        /** @type {Promise<any>[]} */
         const tasks = [syncPmaTaskRowsToSupabase_(sb, [sbRow])];
         if (!isRelOnly) {
           tasks.unshift(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));

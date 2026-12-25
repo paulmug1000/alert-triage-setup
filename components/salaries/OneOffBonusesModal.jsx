@@ -63,7 +63,8 @@ function downscaleImageFileToJpegBase64(fileOrBlob, maxEdge = 1800, quality = 0.
 }
 
 async function renderPdfToJpegImages(arrayBuffer, maxPages = MAX_PDF_PAGES) {
-  const pdfjsMod = await import(/* webpackIgnore: true */ "/vendor/pdfjs/pdf.min.mjs");
+  const pdfjsUrl = "/vendor/pdfjs/pdf.min.mjs";
+  const pdfjsMod = await import(/* webpackIgnore: true */ pdfjsUrl);
   const pdfjsLib = pdfjsMod?.getDocument ? pdfjsMod : pdfjsMod?.default || window.pdfjsLib;
   if (!pdfjsLib?.getDocument) {
     throw new Error("PDF reader failed to initialize.");

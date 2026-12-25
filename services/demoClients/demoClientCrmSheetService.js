@@ -114,7 +114,7 @@ function assertApptestOnly(ctx, targetSpreadsheetId) {
  * and recomputes native Master comparisons.
  */
 export async function syncApptestDemoCrmSheet({
-  ctx,
+  ctx = undefined,
   pipelineJobs = [],
   dryRun = true,
   runPull = true,

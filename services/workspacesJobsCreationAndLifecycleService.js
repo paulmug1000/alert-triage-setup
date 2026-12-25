@@ -568,6 +568,7 @@ export async function handleAddNewJob(req, res, sheets) {
       if (!varRes.success) {
         return res.status(400).json({ success: false, error: varRes.error || "Failed to create variable retainer" });
       }
+      /** @type {any} */
       const firstUi = varRes.createdRowsForUi?.[0] || {};
       return res.status(200).json({
         success: true,
@@ -1419,7 +1420,7 @@ export async function handleAddNewJob(req, res, sheets) {
             startDate: formattedStartDate,
             endDate: resolvedEndDate,
             likelihood: formattedLikelihood,
-            copiedToConf: targetTab === "Pipeline" ? "" : null,
+            copiedToConf: /** @type {string} */ (targetTab) === "Pipeline" ? "" : null,
             leftToInvoice: "",
             costsOutstanding: "",
             invoiceSlots: [1, 2, 3].map(n => ({
@@ -1882,6 +1883,7 @@ export async function handleMarkPipelineAlreadyConfirmed(req, res, sheets) {
     const userEmail = req._liveSessionUser?.email || "PMA User";
     const userRole = req._liveSessionUser?.role || (isSysAdmin ? "Admin" : "");
 
+    /** @type {any} */
     const directMarkConfRes = await markPipelineAlreadyConfirmedDirect({
       clientSheetId: sheetIdClean,
       clientName: clientName || "",

@@ -2049,8 +2049,8 @@ function diffCashBalancePair(snapA, snapB, isSenior = false) {
   const open0A = round2(tlA.months[0]?.opening || 0);
   const open0B = round2(tlB.months[0]?.opening || 0);
   if (Math.abs(open0B - open0A) >= 1) {
-    aggA.lines.push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0A });
-    aggB.lines.push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0B });
+    /** @type {any[]} */ (aggA.lines).push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0A });
+    /** @type {any[]} */ (aggB.lines).push({ key: "initial_opening_balance", label: "Starting opening balance", amount: open0B });
   }
 
   return {

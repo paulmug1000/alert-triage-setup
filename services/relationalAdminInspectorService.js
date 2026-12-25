@@ -46,8 +46,8 @@ function clampPagination_(limit, offset) {
 
 function sliceGridWindow_(grid, maxRows = 200, maxCols = 60) {
   const safeGrid = Array.isArray(grid) ? grid : [];
-  const rowCap = Math.min(500, Math.max(1, Number.parseInt(maxRows, 10) || 200));
-  const colCap = Math.min(120, Math.max(1, Number.parseInt(maxCols, 10) || 60));
+  const rowCap = Math.min(500, Math.max(1, Number.parseInt(String(maxRows), 10) || 200));
+  const colCap = Math.min(120, Math.max(1, Number.parseInt(String(maxCols), 10) || 60));
   const totalRows = safeGrid.length;
   let totalCols = 0;
   const rows = [];
@@ -443,15 +443,6 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "ignored_at", ascending: false }],
     searchCols: ["item_key", "display_ref", "party_name", "ignore_reason", "ignored_by"],
   }),
-  pulse_crm_overrides: Object.freeze({
-    group: "External ingestion & comparisons",
-    scope: "client_id",
-    label: "CRM sync overrides",
-    cols: "id, client_id, client_name, project_code, project_code_norm, job_id, end_client_name, job_name, crm_tool, field_overrides, stage_override, conflict_state, updated_at",
-    orderBy: [{ col: "updated_at", ascending: false }],
-    searchCols: ["project_code", "end_client_name", "job_name", "crm_tool"],
-  }),
-
   // Bank reconciliation
   bank_recon_periods: Object.freeze({
     group: "Bank reconciliation",
@@ -697,7 +688,7 @@ export async function inspectRelationalDomain({
   limit = 50,
   offset = 0,
   scope = "client",
-  _deps = {},
+  _deps = /** @type {any} */ ({}),
 } = {}) {
   const cleanTable = String(domainTable || "pulse_jobs").trim();
   if (PROTOTYPE_KEYS.has(cleanTable) || !Object.prototype.hasOwnProperty.call(INSPECTABLE_RELATIONAL_TABLES, cleanTable)) {
@@ -798,7 +789,7 @@ export async function inspectMasterComparisonDirect({
   maxRows = 200,
   maxCols = 60,
   refresh = false,
-  _deps = {},
+  _deps = /** @type {any} */ ({}),
 } = {}) {
   const ALLOWED_TABS = new Set(["InvComp", "DirComp", "CRMComp", "PLComp", "TimeComp", "Outgoings"]);
   const cleanTab = String(tabName || "InvComp").trim();
@@ -844,7 +835,7 @@ export async function inspectSheetBridgeDiagnostics({
   maxCols = 60,
   limit = 50,
   offset = 0,
-  _deps = {},
+  _deps = /** @type {any} */ ({}),
 } = {}) {
   const ALLOWED_BRIDGE_TABS = new Set(["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "NBtoFind", "Salaries", "Budget", "Cash", "KeyInfo"]);
   const cleanTab = String(tabName || "Confirmed").trim();
@@ -922,7 +913,7 @@ export async function inspectExecutionLogsDirect({
   search = "",
   limit = 50,
   offset = 0,
-  _deps = {},
+  _deps = /** @type {any} */ ({}),
 } = {}) {
   const cleanSource = String(logSource || "execution").trim().toLowerCase() === "automation" ? "automation" : "execution";
   const { limit: cleanLimit, offset: cleanOffset } = clampPagination_(limit, offset);

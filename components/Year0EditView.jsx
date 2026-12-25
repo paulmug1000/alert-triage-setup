@@ -29,7 +29,7 @@ function arraysEqual(a = [], b = []) {
 
 export default function Year0EditView({
   allOutgoingsClients = [],
-  styles = {},
+  styles = /** @type {any} */ ({}),
   managedClient,
   onClearManagedClient,
   initialClient,

@@ -298,7 +298,7 @@ function matchesExcludedSlot(rowNum, slot, targetRowNum, targetSlotNum, replaceP
 }
 
 export function resolveFixedRetainerPlacementPeriod({
-  job,
+  job = undefined,
   itemType = "invoice",
   targetRowNum = null,
   targetSlotNum = null,
@@ -555,8 +555,8 @@ export function resolveFixedRetainerPlacementPeriod({
 }
 
 export function evaluateRetainerDirectCostPlacementPrompt({
-  job,
-  incomingNetAmount,
+  job = undefined,
+  incomingNetAmount = undefined,
   targetRowNum = null,
   targetSlotNum = null,
   replacePlaceholderSlot = null,

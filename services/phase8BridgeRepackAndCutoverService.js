@@ -88,7 +88,7 @@ function rewriteFormulaMapForShift_(
 export async function syncJobBridgeLayoutAfterDirectWrite(
   supabase,
   ctx,
-  { tabName = "Confirmed", jobId, repackSlots = true, forceForOffBridge = false } = {}
+  { tabName = "Confirmed", jobId = undefined, repackSlots = true, forceForOffBridge = false } = {}
 ) {
   if (!supabase || !ctx?.clientId || !jobId || !UUID_REGEX.test(String(jobId))) {
     return { synced: false };

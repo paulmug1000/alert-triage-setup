@@ -120,7 +120,7 @@ export function findNextGridCoordinate({
   dir,
   wrapHorizontal = true,
   wrapVertical = false,
-  isEditable = () => true,
+  isEditable = /** @type {(r: number, c: number) => boolean} */ (() => true),
 }) {
   if (!(rowCount > 0) || !(colCount > 0)) return null;
   const maxSteps = rowCount * colCount;
@@ -206,7 +206,7 @@ export function focusAlwaysRenderedGridCell(rootEl, row, col, { selectText = tru
  */
 export function handleAlwaysRenderedGridKeyDown(
   event,
-  { row, col, rowCount, colCount, rootEl = null, gridId = null, allowVertical = true, wrapHorizontal = true, onHandled = null } = {}
+  { row = undefined, col = undefined, rowCount = undefined, colCount = undefined, rootEl = null, gridId = null, allowVertical = true, wrapHorizontal = true, onHandled = null } = {}
 ) {
   const action = resolveSpreadsheetKeyAction(event, {
     quickEntryMode: false,

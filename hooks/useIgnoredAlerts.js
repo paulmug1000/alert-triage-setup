@@ -33,7 +33,7 @@ export function useIgnoredAlerts(setAcceptError) {
     }
   };
 
-  const unignoreAlert = async (fingerprintHash, { beforeRemove } = {}) => {
+  const unignoreAlert = async (fingerprintHash, { beforeRemove = undefined } = {}) => {
     try {
       setIsUnignoring(fingerprintHash);
       onError("");

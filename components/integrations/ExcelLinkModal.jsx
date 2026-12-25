@@ -4,10 +4,10 @@ import { useModalEscape } from "../../hooks/useModalEscape";
 export default function ExcelLinkModal({
   isOpen,
   onClose,
-  client,
+  client = undefined,
   pulseClientId,
   clientName,
-  currentConfig,
+  currentConfig = undefined,
   onSuccess,
   isClientView = false,
   redirectBack = "/pma?nav=integrations",

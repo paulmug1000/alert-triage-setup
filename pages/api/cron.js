@@ -299,7 +299,7 @@ export default async function handler(req, res) {
   if (onlyAlertsParity) {
     const isolatedAlertsParityTask = (async () => {
       try {
-        const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" });
+        const resAlerts = /** @type {any} */ (await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" }));
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
@@ -1505,10 +1505,10 @@ export default async function handler(req, res) {
                 }
               }
 
-              const compactRes = await compactAlertMemory(sheets, acId).catch((err) => {
+              const compactRes = /** @type {any} */ (await compactAlertMemory(sheets, acId).catch((err) => {
                 console.warn("CRON: compactAlertMemory retention warning:", err.message);
                 return { originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };
-              });
+              }));
 
               if (sbRetention) {
                 await sbRetention.from("system_config").upsert({
@@ -1720,7 +1720,7 @@ export default async function handler(req, res) {
             console.warn(`⚠️ CRON: Isolated alerts parity self-dispatch failed (${dispErr?.message || dispErr}); falling back inline.`);
           }
           if (!dispatchedAlertsIsolated) {
-            const resAlerts = await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping_fallback" });
+            const resAlerts = /** @type {any} */ (await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_housekeeping_fallback" }));
             if (redisClient?.isOpen && !resAlerts?.skipped) {
               await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
             }

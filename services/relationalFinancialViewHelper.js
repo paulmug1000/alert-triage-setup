@@ -99,7 +99,7 @@ export async function loadRelationalKeyInfoContext(
       ? Promise.resolve(preloadedFinBundle)
       : Promise.resolve(null),
     !preloadedFinBundle && includeTabMeta
-      ? import("./relationalFinancialsService.js")
+      ? import("./stage6SchemaStatus.js")
           .then(({ loadTenantFinancialTabMeta }) => loadTenantFinancialTabMeta(sbCtx))
           .catch(() => null)
       : Promise.resolve(null),

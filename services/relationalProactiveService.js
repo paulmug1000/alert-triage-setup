@@ -918,8 +918,8 @@ export async function preloadClientRelationalProactiveBundle(
   ]);
 
   if (autoLogRes?.error) throw new Error(`Failed loading pulse_automation_logs: ${autoLogRes.error.message}`);
-  if (empRows?.error) throw new Error(`Failed loading pulse_employees: ${empRows.error.message}`);
-  if (outgRows?.error) throw new Error(`Failed loading pulse_outgoing_items: ${outgRows.error.message}`);
+  if (/** @type {any} */ (empRows)?.error) throw new Error(`Failed loading pulse_employees: ${/** @type {any} */ (empRows).error.message}`);
+  if (/** @type {any} */ (outgRows)?.error) throw new Error(`Failed loading pulse_outgoing_items: ${/** @type {any} */ (outgRows).error.message}`);
   if (perfRowsRes?.error) throw new Error(`Failed loading performance header rows: ${perfRowsRes.error.message}`);
 
   const syncCfg = syncCfgLoaded || null;
@@ -1059,9 +1059,9 @@ export async function preloadClientRelationalProactiveBundle(
   const expensesByJobId = new Map();
   const seriesById = new Map();
   const bridgeByTab = { Confirmed: new Map(), Pipeline: new Map() };
-  let outgoingItems = Array.isArray(outgRows) ? outgRows : outgRows?.data || [];
-  const employees = Array.isArray(empRows) ? empRows : empRows?.data || [];
-  const contractorEntries = Array.isArray(contrEntryRows) ? contrEntryRows : contrEntryRows?.data || [];
+  let outgoingItems = Array.isArray(outgRows) ? outgRows : /** @type {any} */ (outgRows)?.data || [];
+  const employees = Array.isArray(empRows) ? empRows : /** @type {any} */ (empRows)?.data || [];
+  const contractorEntries = Array.isArray(contrEntryRows) ? contrEntryRows : /** @type {any} */ (contrEntryRows)?.data || [];
   const contractorEntriesByItemId = new Map();
   for (const ce of contractorEntries) {
     if (!ce?.outgoing_item_id) continue;

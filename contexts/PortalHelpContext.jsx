@@ -81,6 +81,7 @@ export function PortalHelpProvider({
         initialQuery={initialQuery}
         isAdmin={false}
         onOpenFullCentre={(onOpenHelpCentre || onSelectView) ? openHelpCentre : null}
+        onJumpToSetting={undefined}
         onNavigateView={onSelectView || null}
       />
     </PortalHelpContext.Provider>

@@ -803,7 +803,7 @@ function enrichPayrollEmployeeBreakdown_(salariesResult, targetYm, isSysAdmin) {
  */
 export async function evaluateEomSingleMonthCrossCheck(
   ctx,
-  { monthKey, isSysAdmin = false, supabase = null } = {}
+  { monthKey = undefined, isSysAdmin = false, supabase = null } = {}
 ) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
@@ -849,7 +849,7 @@ export async function evaluateEomSingleMonthCrossCheck(
   ] = await Promise.all([
     evaluateClientAccountingCrossCheck(ctx, { forceIncludeYm: cleanMonthKey, supabase: sb }),
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
-    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
     fetchAllPagedRows(() =>
       sb
         .from("pulse_jobs")
@@ -958,6 +958,7 @@ export async function evaluateEomSingleMonthCrossCheck(
 
   const monthEntry = (ccData?.months || []).find((m) => m.ym === cleanMonthKey) || null;
   const drilldown = ccData?.drilldownsByYm?.[cleanMonthKey] || null;
+  /** @type {Record<string, any>} */
   const cells = monthEntry?.cells || {};
 
   // Index Jobs & Outgoing items
@@ -1660,6 +1661,7 @@ export async function evaluateEomSingleMonthCrossCheck(
   });
 
   const unassignedAccountingBills = [];
+  /** @type {Record<string, any>[]} */
   const billsDatedThisMonthPhasedElsewhere = [];
   const ignoredBills = [];
 
@@ -1749,7 +1751,7 @@ export async function evaluateEomSingleMonthCrossCheck(
   }
 
   // Earlier / later bills recognised in THIS month
-  const billsDatedOtherMonthsRecognisedHere = [];
+  const billsDatedOtherMonthsRecognisedHere = /** @type {Record<string, any>[]} */ ([]);
   const seenOtherBillKeys = new Set();
 
   for (const ce of contractorEntries) {

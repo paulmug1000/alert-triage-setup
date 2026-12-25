@@ -66,7 +66,7 @@ export async function addBudgetSalaryEmployee({
     cleanFteSalary = round2(fteSalNum);
     cleanSalary = round2(cleanFteSalary * cleanFte);
   } else {
-    const salaryNum = equivSalary === "" || equivSalary === null || equivSalary === undefined
+    const salaryNum = String(equivSalary ?? "") === "" || equivSalary === null || equivSalary === undefined
       ? 0
       : Number(String(equivSalary).replace(/[£$€,\s]/g, ""));
     if (!Number.isFinite(salaryNum) || salaryNum < 0) {
@@ -817,7 +817,7 @@ export async function importBudgetFySpreadsheet({
   canViewSalaries = false,
   userEmail = "",
 }) {
-  const cleanFyIdx = parseInt(fyIdx, 10);
+  const cleanFyIdx = parseInt(String(fyIdx), 10);
   if (!Number.isInteger(cleanFyIdx) || cleanFyIdx < 0 || cleanFyIdx > 9) {
     const err = new Error("fyIdx must be between 0 and 9.");
     err.statusCode = 400;
@@ -831,7 +831,7 @@ export async function importBudgetFySpreadsheet({
         ? "replace"
         : "overwrite";
   const isStartFromScratch = overwriteMode === "replace";
-  const inPayload = payload && typeof payload === "object" ? payload : {};
+  const inPayload = /** @type {Record<string, any>} */ (payload && typeof payload === "object" ? payload : {});
   const inContractors = Array.isArray(inPayload.contractors) ? inPayload.contractors : [];
   const inExpenses = Array.isArray(inPayload.expenses) ? inPayload.expenses : [];
 
@@ -1367,7 +1367,7 @@ async function loadBudgetSectionCopySnapshot_({
     throw err;
   }
 
-  const cleanTargetFyIdx = parseInt(targetFyIdx, 10);
+  const cleanTargetFyIdx = parseInt(String(targetFyIdx), 10);
   if (!Number.isInteger(cleanTargetFyIdx) || cleanTargetFyIdx < 0 || cleanTargetFyIdx > 9) {
     const err = new Error("targetFyIdx must be between 0 and 9.");
     err.statusCode = 400;
@@ -2611,7 +2611,7 @@ export async function saveBudgetAssumedDirectCosts({
   config = {},
   userEmail = "",
 } = {}) {
-  const rawCfg = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+  const rawCfg = /** @type {Record<string, any>} */ (config && typeof config === "object" && !Array.isArray(config) ? config : {});
   rejectFormulaField_(rawCfg.pctOfRevenue, "assumed direct costs %");
   if (rawCfg.monthlyPctOverrides && typeof rawCfg.monthlyPctOverrides === "object") {
     for (const v of Object.values(rawCfg.monthlyPctOverrides)) {
@@ -2688,7 +2688,7 @@ export async function saveBudgetCommissionsAssumptions({
   config = {},
   userEmail = "",
 } = {}) {
-  const rawCfg = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+  const rawCfg = /** @type {Record<string, any>} */ (config && typeof config === "object" && !Array.isArray(config) ? config : {});
   rejectFormulaField_(rawCfg.pctRevenueWithCommission, "% of revenue with commission");
   rejectFormulaField_(rawCfg.commissionRatePct, "assumed commission rate %");
   rejectFormulaField_(rawCfg.employeeSharePct, "employee share %");
@@ -3001,7 +3001,7 @@ export async function saveBudgetNonOperatingItems({
   config = {},
   userEmail = "",
 } = {}) {
-  const rawCfg = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+  const rawCfg = /** @type {Record<string, any>} */ (config && typeof config === "object" && !Array.isArray(config) ? config : {});
   rejectFormulaField_(rawCfg.incomeLabel, "non-operating income label");
   rejectFormulaField_(rawCfg.expenseLabel, "non-operating expense label");
   for (const arr of [rawCfg.nonOpIncomeMonths, rawCfg.nonOpExpenseMonths]) {
@@ -3120,7 +3120,7 @@ function isSnapshotMapKeyForBudgetFy_(key, { monthColSet, totalCol, monthYmSet, 
   return false;
 }
 
-async function captureBudgetFyApprovedSnapshot_(supabase, sbCtx, { budRows = [], rollups = {}, fyCtx }) {
+async function captureBudgetFyApprovedSnapshot_(supabase, sbCtx, { budRows = [], rollups = /** @type {Record<string, any>} */ ({}), fyCtx }) {
   const fyStartYm = fyCtx.fyStartYm;
   const monthCols = Array.isArray(fyCtx.monthCols) ? fyCtx.monthCols : [];
   const monthColSet = new Set(monthCols);

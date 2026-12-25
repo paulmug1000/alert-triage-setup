@@ -31,7 +31,7 @@ export function CrmSyncIcon({ size = 11, color = "currentColor", strokeWidth = 2
 
 export default function CrmSyncBadge({
   crmDisplayName = "CRM",
-  title,
+  title = undefined,
   size = 19,
   iconSize = 11,
   style = {},

@@ -479,9 +479,9 @@ export async function getGlobalSettings({ supabase = null } = {}) {
  * caches, pure-relational recalc, and live Sheet Bridge outbound sync).
  */
 export async function saveGlobalSettings({
-  payrollTaxTables,
-  standardLeadSources,
-  defaultKpiColourRules,
+  payrollTaxTables = undefined,
+  standardLeadSources = undefined,
+  defaultKpiColourRules = undefined,
   propagateToClients = true,
   applyKpiToMatchingDefaults = true,
   overwriteCustomKpiOverrides = false,

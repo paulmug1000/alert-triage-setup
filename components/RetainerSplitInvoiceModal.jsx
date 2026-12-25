@@ -8,8 +8,8 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerSplitInvoiceModal({
   alertMeta,
-  alertKey,
-  sessionId,
+  alertKey = undefined,
+  sessionId = undefined,
   clientId,
   clientName,
   isAdmin: propIsAdmin,

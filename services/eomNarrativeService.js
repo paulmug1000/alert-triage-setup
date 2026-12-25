@@ -1447,7 +1447,7 @@ async function fetchSlidePreviewsMap_(presentationId, slidesList, modifiedTime =
             });
             const contentUrl = thumbRes?.data?.contentUrl;
             if (contentUrl) {
-              const imgResp = await fetchBoundedGoogleImg_(contentUrl);
+              const imgResp = /** @type {any} */ (await fetchBoundedGoogleImg_(contentUrl));
               if (imgResp?.ok && imgResp.buffer) {
                 base64 = imgResp.buffer.toString("base64");
               }
@@ -1465,7 +1465,7 @@ async function fetchSlidePreviewsMap_(presentationId, slidesList, modifiedTime =
             attempts++;
             try {
               const url = `https://docs.google.com/presentation/d/${encodeURIComponent(presentationId)}/export/png?id=${encodeURIComponent(presentationId)}&pageid=${encodeURIComponent(s.pageId)}&t=${Date.now()}`;
-              const resp = await fetchBoundedGoogleImg_(url, { Authorization: `Bearer ${authToken}` });
+              const resp = /** @type {any} */ (await fetchBoundedGoogleImg_(url, { Authorization: `Bearer ${authToken}` }));
               if (resp?.ok && resp.buffer && (resp.headers.get("content-type") || "").startsWith("image/")) {
                 base64 = resp.buffer.toString("base64");
               } else if (resp?.status === 429) {
@@ -2011,7 +2011,7 @@ async function generateSingleSlideWithClaude_({
     const prevSample = sanitizeNarrativePunctuation_(slide.previousNarratives?.[0]?.text || "");
     const fencedDraft = wrapUntrustedData("untrusted_draft", slide.draftText);
     const fencedPrev = prevSample ? wrapUntrustedData("untrusted_previous_sample", prevSample) : "";
-    const tightenRes = await invokeClaude({
+    const tightenRes = await invokeClaude(/** @type {any} */ ({
       tier: "STANDARD",
       maxTokens: 600,
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
@@ -2033,7 +2033,7 @@ ${fencedDraft}
 Output ONLY the shortened narrative text.`
         }
       ]
-    });
+    }));
     const shortened = sanitizeNarrativePunctuation_(tightenRes.text || "");
     return shortened || sanitizeNarrativePunctuation_(slide.draftText);
   }
@@ -2082,7 +2082,7 @@ Output ONLY the shortened narrative text.`
     text: promptText
   });
 
-  const genRes = await invokeClaude({
+  const genRes = await invokeClaude(/** @type {any} */ ({
     tier: "STANDARD",
     maxTokens: 900,
     system: FRACTIONAL_FD_SYSTEM_PROMPT,
@@ -2092,7 +2092,7 @@ Output ONLY the shortened narrative text.`
     feature: `eom_narrative_slide_${slide.slideNumber}`,
     source: "reporting_narrative",
     messages: [{ role: "user", content: userContentBlocks }]
-  });
+  }));
 
   let generatedText = sanitizeNarrativePunctuation_(genRes.text || "");
 
@@ -2114,7 +2114,7 @@ Output ONLY the shortened narrative text.`
 
     const fencedDraft2 = wrapUntrustedData("untrusted_draft", generatedText);
     const fencedPrev2 = prevSample ? wrapUntrustedData("untrusted_previous_sample", prevSample) : "";
-    const tightenRes = await invokeClaude({
+    const tightenRes = await invokeClaude(/** @type {any} */ ({
       tier: "STANDARD",
       maxTokens: 600,
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
@@ -2142,7 +2142,7 @@ ${fencedDraft2}
 Output ONLY the condensed narrative text.`
         }
       ]
-    });
+    }));
 
     const tightenedText = sanitizeNarrativePunctuation_(tightenRes.text || "");
     if (tightenedText) {
@@ -3259,11 +3259,11 @@ export async function handleEomApplyNarrativeToDeck(req, res, sheets) {
 
     let verifiedDonorId = "";
     if (donorPresentationId) {
-      const donorOwnCheck = await assertPresentationOwnedByClient_({
+      const donorOwnCheck = /** @type {any} */ (await assertPresentationOwnedByClient_({
         sheets,
         clientName,
         presentationId: donorPresentationId,
-      }).catch(() => ({ ok: false }));
+      }).catch(() => ({ ok: false })));
       if (donorOwnCheck?.ok && donorOwnCheck.presentationId) {
         verifiedDonorId = donorOwnCheck.presentationId;
       }

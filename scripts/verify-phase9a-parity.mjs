@@ -489,7 +489,7 @@ async function run() {
         for (let m = 0; m < 36; m++) {
           const colIdx = 11 + m * 7;
           const got = salariesRes.monthlyRollups[m];
-          for (const [label, r0, getter] of salRowMap) {
+          for (const [label, r0, getter] of /** @type {Array<[string, number, (r: any) => any]>} */ (salRowMap)) {
             const expVal = toNum(salGrid[r0]?.[colIdx]);
             const actVal = toNum(getter(got));
             const diff = Math.abs(actVal - expVal);

@@ -1053,8 +1053,8 @@ export function splitEntityFormulasAndNotes({
 export function rewriteSheetFormulaForRowAndSlotShift(
   formulaStr,
   {
-    oldRow1,
-    newRow1,
+    oldRow1 = undefined,
+    newRow1 = undefined,
     oldSlotStartCol0 = null,
     newSlotStartCol0 = null,
     slotColCount = 7,

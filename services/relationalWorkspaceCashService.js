@@ -123,10 +123,10 @@ async function resolveNbtfYmLookupWithFyFallback_(sbCtx, supabase, ymLookups) {
 export async function saveNBToFindSettingsDirect({
   clientName,
   clientSheetId,
-  useTargets,
-  useBudgetForIncomeTargets,
+  useTargets = undefined,
+  useBudgetForIncomeTargets = undefined,
   fyStartYm = "",
-  directCostsPercentage,
+  directCostsPercentage = undefined,
   skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -335,10 +335,10 @@ export async function saveNBToFindSettingsDirect({
 export async function saveNBToFindMonthlyValuesDirect({
   clientName,
   clientSheetId,
-  sheetRow,
+  sheetRow = undefined,
   fieldKey = null,
-  monthlyValues,
-  cellNotes,
+  monthlyValues = undefined,
+  cellNotes = undefined,
   confirmFormulaOverride = false,
   isSysAdmin = false,
   thousandsSeparator = null,

@@ -3416,6 +3416,7 @@ export async function runPureCrmSequenceDirect(
       const preConfirmedSnap = snapshotEntityJobsForCrmBreaker(repo.confirmedJobs, "confirmed");
       const prePipelineSnap = snapshotEntityJobsForCrmBreaker(repo.pipelineJobs, "pipeline");
 
+      /** @type {any} */
       let pipeStats = {
         updated: 0,
         dashDisc: 0,
@@ -3447,6 +3448,7 @@ export async function runPureCrmSequenceDirect(
         }
       }
 
+      /** @type {any} */
       let confStats = {
         updated: 0,
         dashDisc: 0,

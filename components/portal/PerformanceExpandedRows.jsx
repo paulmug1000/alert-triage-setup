@@ -580,7 +580,7 @@ export function VarianceExpandedRows({
   viewMode = "ytd",
   limit = 12,
   getMonthIsAct,
-  colPercents = {},
+  colPercents = /** @type {any} */ ({}),
   currencySymbol = "£",
   thousandsSeparator = ",",
   getVarCells,

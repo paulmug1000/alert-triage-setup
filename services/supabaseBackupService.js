@@ -648,7 +648,7 @@ export async function listClientSnapshots({ clientName = null } = {}) {
  * and `client_master_config`, compresses it with GZIP, and stores it in `pulse-backups`.
  */
 export async function createClientSnapshot({
-  clientName,
+  clientName = undefined,
   triggerType = "manual",
   label = "",
   createdBy = "Admin",
@@ -1734,13 +1734,13 @@ export async function restoreClientSnapshot({
     await Promise.all([
       import("./relationalMasterService.js").then((m) => m.invalidateClientRelationalMasterCache(canonicalClient)).catch(() => { }),
       import("./relationalReconService.js").then((m) => m.invalidateClientRelationalReconCache(canonicalClient)).catch(() => { }),
-      import("./relationalJobsService.js").then((m) => m.invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
-      import("./relationalInputsService.js").then((m) => m.invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
+      import("./relationalJobsService.js").then((m) => /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
+      import("./relationalInputsService.js").then((m) => /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalFinancialsService.js").then((m) => m.invalidateClientRelationalFinancialsCache?.(canonicalClient)).catch(() => { }),
       import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientNativeMasterCompCache?.(canonicalClient)).catch(() => { }),
       import("./tenantKeyInfoService.js").then((m) => m.invalidateTenantKeyInfoCache?.(canonicalClient, clientId)).catch(() => { }),
       import("./tasksController.js").then((m) => m.invalidateTasksCache?.()).catch(() => { }),
-      import("./alertState.js").then((m) => m.flushAllAlertMemoryCaches?.()).catch(() => { }),
+      import("./alertMemory.js").then((m) => m.flushAllAlertMemoryCaches?.()).catch(() => { }),
       import("./activityService.js").then((m) => m.invalidateClientActivityCache?.(canonicalClient)).catch(() => { }),
       cfgRow?.client_sheet_id
         ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
@@ -1801,7 +1801,7 @@ export async function restoreClientSnapshot({
 /**
  * Deletes a snapshot from Supabase Storage (`pulse-backups`) and removes it from the index.
  */
-export async function deleteClientSnapshot({ snapshotId, deletedBy = "Admin" } = {}) {
+export async function deleteClientSnapshot({ snapshotId = undefined, deletedBy = "Admin" } = {}) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
   if (!snapshotId) throw new Error("snapshotId is required.");

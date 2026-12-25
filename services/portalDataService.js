@@ -365,6 +365,16 @@ function detectHasNBToFindFromGrids({
 
 /**
  * Builds the exact Portal Home payload directly from KeyInfo, Dashboard, and Year0Data grids.
+/**
+ * @param {object} params
+ * @param {any[]} [params.keyInfoData]
+ * @param {any[]} [params.dashDisp]
+ * @param {any[]} [params.dashMath]
+ * @param {any[]} [params.year0Disp]
+ * @param {any[]} [params.year0Math]
+ * @param {any[]} [params.thresholdsRaw]
+ * @param {Record<string, any>} [params.featureFlags]
+ * @param {string} [params.clientName]
  */
 export function buildPortalPayloadFromGrids({
   keyInfoData = [],
@@ -791,6 +801,15 @@ export function buildPortalPayloadFromGrids({
 
 /**
  * Builds the exact Portal Performance payload directly from KeyInfo, Dashboard, and Year0Data grids.
+/**
+ * @param {object} params
+ * @param {any[]} [params.keyInfoData]
+ * @param {any[]} [params.dashDisp]
+ * @param {any[]} [params.dashMath]
+ * @param {any[]} [params.year0Disp]
+ * @param {any[]} [params.year0Math]
+ * @param {Record<string, any>} [params.featureFlags]
+ * @param {any[]} [params.thresholdsRaw]
  */
 export function buildPortalPerformanceFromGrids({
   keyInfoData = [],
@@ -1030,7 +1049,7 @@ export function buildPortalPerformanceFromGrids({
     isBudget: false,
   });
   years.forEach((yr, idx) => {
-    yr.belowOperatingProfit = perfBopList[idx] || null;
+    /** @type {any} */ (yr).belowOperatingProfit = perfBopList[idx] || null;
   });
 
   return {
@@ -1262,6 +1281,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         })
       : null;
 
+    /** @type {Record<string, any>} */
     let gridNbFeatureFlags = featureFlags;
     if (!builtFromSeries && sbCtx?.clientId && isSupabaseConfigured()) {
       try {
@@ -1324,7 +1344,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
  * virtual Client Sheet grids (zero extra DB or Google Sheets round-trips).
  */
 export async function warmPortalHomeFromVirtualGrids({
-  clientSheetId,
+  clientSheetId = undefined,
   clientName = "",
   keyInfoValues = [],
   dashboardValues = [],

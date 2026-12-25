@@ -180,7 +180,7 @@ async function autoClearRequestConnectionsIfReady_({ clientName, redisKey, confi
 /**
  * Returns full setup configuration for a client (for PMA Setup view).
  */
-export async function getClientSetupConfig({ clientName, masterSheetId, clientSheetId, forceSheetSync = false }) {
+export async function getClientSetupConfig({ clientName, masterSheetId = undefined, clientSheetId = undefined, forceSheetSync = false }) {
   if (!clientName) throw new Error("Missing clientName parameter.");
 
   const redisKey = getSetupRedisKey(clientName);
@@ -651,7 +651,7 @@ export async function saveClientSetupConfig({
  * Fast lookup for the client portal auth gate (/pulse).
  * Safe and fast; returns false for any client without setup mode enabled.
  */
-export async function getClientSetupStatusForPortal({ clientName, masterSheetId, clientSheetId }) {
+export async function getClientSetupStatusForPortal({ clientName = undefined, masterSheetId = undefined, clientSheetId = undefined } = {}) {
   if (!clientName) return { setupMode: false, configuredTools: [], hasDisconnectedTools: false };
 
   const redisKey = getSetupRedisKey(clientName);
@@ -803,6 +803,7 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
     if (!isOAuthTool(toolName)) return;
     const cleanLower = toolName.toLowerCase();
     const cleanTool = cleanLower.includes("sheet") ? "googlesheet" : cleanLower.includes("excel") ? "excel" : cleanLower;
+    /** @type {any} */
     let status = await getIntegrationStatus({
       clientKey: clientName,
       masterSheetId: resolvedMasterSheetId,
@@ -1795,7 +1796,7 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
       return !isTransfersTaxMethod;
     }
     if (["p1_importrange_auth", "p1_agent_secret"].includes(taskId)) {
-      return masterMode === "sheet";
+      return /** @type {string} */ (masterMode) === "sheet";
     }
     if (["p1_drive_folder", "p1_duplicate_templates", "p1_bookmarks", "p1_rename_gas", "p1_script_ids"].includes(taskId)) {
       return hasAnyGoogleSheet;
@@ -1986,7 +1987,16 @@ export async function updateClientChecklistTask(sheets, { clientName, taskId, is
 /**
  * Updates status, progress percent, completed tasks, or completedAt in Supabase client_setup_state (and AC in legacy mode).
  */
-export async function updateClientSetupOverviewRow(sheets, { clientName, status, progressPercent, completedTasks, completedAt, accountingTool, crmTool, crmDrives }) {
+export async function updateClientSetupOverviewRow(sheets, {
+  clientName = undefined,
+  status = undefined,
+  progressPercent = undefined,
+  completedTasks = undefined,
+  completedAt = undefined,
+  accountingTool = undefined,
+  crmTool = undefined,
+  crmDrives = undefined,
+}) {
   if (!clientName) return;
   if (isSupabaseConfigured()) {
     try {
@@ -2004,6 +2014,7 @@ export async function updateClientSetupOverviewRow(sheets, { clientName, status,
       if (completedTasks !== undefined) overviewData.completedTasks = completedTasks;
       if (completedAt !== undefined) overviewData.completedAt = completedAt;
       if (crmDrives !== undefined) overviewData.crmDrives = crmDrives;
+      /** @type {Record<string, any>} */
       const upsertPayload = {
         client_name: clientName,
         normalized_key: norm,

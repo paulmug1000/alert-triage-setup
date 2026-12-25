@@ -101,7 +101,7 @@ const formatDate = (val) => {
   return sanitizeFormulaInput(str);
 };
 
-const parseNumber = (val, defaultVal = "") => {
+const parseNumber = (val, /** @type {string | number} */ defaultVal = "") => {
   if (val === undefined || val === null || val === "") return defaultVal;
   const num = parseFloat(String(val).replace(/[£$€,\s%]/g, ""));
   return isNaN(num) ? sanitizeFormulaInput(String(val)) : num;
@@ -873,47 +873,48 @@ export default async function handler(req, res) {
       deferComparisonRecompute: true,
     });
     if (directSaveRes?.handled) {
-      if (!directSaveRes.success) {
-        const rawErr = directSaveRes.error || "Failed to save job";
-        return res.status(directSaveRes.statusCode || 400).json({
+      const saveRes = /** @type {any} */ (directSaveRes);
+      if (!saveRes.success) {
+        const rawErr = saveRes.error || "Failed to save job";
+        return res.status(saveRes.statusCode || 400).json({
           success: false,
           error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
-          ...(directSaveRes.requiresFormulaOverride
+          ...(saveRes.requiresFormulaOverride
             ? {
                 requiresFormulaOverride: true,
-                formulaConflicts: directSaveRes.formulaConflicts || [],
+                formulaConflicts: saveRes.formulaConflicts || [],
               }
             : {}),
         });
       }
       didFlushImmediate = true;
-      if (!directSaveRes.didInvalidateCache) {
+      if (!saveRes.didInvalidateCache) {
         await invalidatePmaClientCache(
           clientSheetId,
-          directSaveRes.masterSheetId || null,
+          saveRes.masterSheetId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
       }
       const jobNameLog = job.jobName || "Untitled Job";
       logPulseActivity(sheets, {
-        clientName: directSaveRes.clientName || verifiedClientName || clientName || "Client",
+        clientName: saveRes.clientName || verifiedClientName || clientName || "Client",
         category: "JOB",
-        action: directSaveRes.isNewJob ? "JOB_CREATED" : "JOB_MODIFIED",
-        summary: directSaveRes.isNewJob
-          ? `Created new job: "${jobNameLog}" (${directSaveRes.sheetName})`
-          : `Updated job: "${jobNameLog}" (${directSaveRes.sheetName})`,
+        action: saveRes.isNewJob ? "JOB_CREATED" : "JOB_MODIFIED",
+        summary: saveRes.isNewJob
+          ? `Created new job: "${jobNameLog}" (${saveRes.sheetName})`
+          : `Updated job: "${jobNameLog}" (${saveRes.sheetName})`,
         details: {
           jobName: jobNameLog,
           client: job.client,
-          sheetName: directSaveRes.sheetName,
+          sheetName: saveRes.sheetName,
           revenue: job.revenue,
-          isNewJob: directSaveRes.isNewJob,
-          rowNumber: directSaveRes.rowNumber,
-          childRows: (directSaveRes.childRowNumbers || []).length,
+          isNewJob: saveRes.isNewJob,
+          rowNumber: saveRes.rowNumber,
+          childRows: (saveRes.childRowNumbers || []).length,
         },
         user: sessionUser.name || sessionUser.email,
       }).catch((logErr) => console.warn("⚠️ Failed to log job activity:", logErr.message));
-      const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, didInvalidateCache: _dic, ...savePayload } = directSaveRes;
+      const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, didInvalidateCache: _dic, ...savePayload } = saveRes;
       return res.status(200).json(savePayload);
     }
 
@@ -2555,7 +2556,7 @@ export default async function handler(req, res) {
         });
       }
       if (portalScheduleRes && !portalScheduleRes.success) {
-        const rawErr = portalScheduleRes.error || "Failed to update retainer schedule.";
+        const rawErr = /** @type {any} */ (portalScheduleRes).error || "Failed to update retainer schedule.";
         return res.status(400).json({
           success: false,
           error: sessionUser?.isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),

@@ -361,6 +361,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
   };
 
   for (let i = 0; i < entries.length; i++) {
+    /** @type {Record<string, any>} */
     const entry = entries[i];
     if (i > 0 && auth) await new Promise((r) => setTimeout(r, 250));
 
@@ -584,6 +585,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
     }
 
     const val = round2(parseYear0Number(item.amount));
+    /** @type {string | number} */
     let sheetCellVal = val;
     if (rowNum === 36 && resolvedClosingMonthKey && Array.isArray(item.accounts) && item.accounts.length > 0) {
       const cleanAccounts = sanitizeBreakdownAccounts(item.accounts);

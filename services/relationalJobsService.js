@@ -711,7 +711,7 @@ function isCustomNonDefaultRollupFormula_(formulaStr, kind) {
 }
 
 export function computeLiveJobParentAndChildRollupCols({
-  job,
+  job = undefined,
   tabName = "Confirmed",
   off = 0,
   rawScalars = {},
@@ -871,6 +871,7 @@ function captureNonSlotRowIntoJob_(vRow, fRow, rowNotes, job, { tabName, rowOffs
 /**
  * Parses a client's `Confirmed` or `Pipeline` tab grid into normalized
  * retainer series, jobs, invoices, and direct expenses with zero data loss.
+ * @param {{ clientId?: any, clientName?: string, tabName?: string, valuesGrid?: any[], formulasGrid?: any[], notesGrid?: Record<string, any>, calcsValuesGrid?: any, calcsNotesGrid?: any }} params
  */
 export function parseTabGridToRelationalModel({
   clientId = null,
@@ -925,11 +926,11 @@ export function parseTabGridToRelationalModel({
         r0: r,
       });
       for (const inv of invoices) {
-        inv.slot_order = currentJob.invoices.length;
+        /** @type {any} */ (inv).slot_order = currentJob.invoices.length;
         currentJob.invoices.push(inv);
       }
       for (const exp of expenses) {
-        exp.slot_order = currentJob.expenses.length;
+        /** @type {any} */ (exp).slot_order = currentJob.expenses.length;
         currentJob.expenses.push(exp);
       }
       lastActiveRow0 = r;
@@ -1071,11 +1072,11 @@ export function parseTabGridToRelationalModel({
       r0: r,
     });
     invoices.forEach((inv, idx) => {
-      inv.slot_order = idx;
+      /** @type {any} */ (inv).slot_order = idx;
       jobObj.invoices.push(inv);
     });
     expenses.forEach((exp, idx) => {
-      exp.slot_order = idx;
+      /** @type {any} */ (exp).slot_order = idx;
       jobObj.expenses.push(exp);
     });
 
@@ -1359,6 +1360,7 @@ export function projectRelationalModelToTabGrid({
         const fStr = Object.prototype.hasOwnProperty.call(customFormulas, key) ? customFormulas[key] : undefined;
         const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${key}`) ? customFormulas[`fg:${key}`] : undefined;
         const noteStr = Object.prototype.hasOwnProperty.call(cellNotes, key) ? cellNotes[key] : "";
+        /** @type {any} */
         let scalarVal = "";
         if (off === 0) {
           const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, String(c));

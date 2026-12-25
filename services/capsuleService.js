@@ -17,7 +17,7 @@ export function getCapsuleCredentials(customClientId, customClientSecret) {
   return { clientId: clientId || "", clientSecret: clientSecret || "" };
 }
 
-export function buildCapsuleAuthUrl({ redirectUri, state, customClientId }) {
+export function buildCapsuleAuthUrl({ redirectUri, state, customClientId = undefined }) {
   const { clientId } = getCapsuleCredentials(customClientId);
   if (!clientId) {
     throw new Error("Capsule OAuth client ID missing (CAPSULE_CLIENT_ID not set).");
@@ -33,7 +33,7 @@ export function buildCapsuleAuthUrl({ redirectUri, state, customClientId }) {
   return url.toString();
 }
 
-export async function exchangeCapsuleCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangeCapsuleCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getCapsuleCredentials(customClientId, customClientSecret);
   if (!clientId || !clientSecret) {
     throw new Error("Capsule OAuth credentials missing (CAPSULE_CLIENT_ID / CAPSULE_CLIENT_SECRET not set).");

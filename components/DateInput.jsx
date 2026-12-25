@@ -15,23 +15,23 @@ import {
  */
 export default function DateInput({
   value = "",
-  onChange,
-  onBlur,
-  onFocus,
-  onKeyDown,
-  onInvalidDate,
+  onChange = undefined,
+  onBlur = undefined,
+  onFocus = undefined,
+  onKeyDown = undefined,
+  onInvalidDate = undefined,
   outputFormat = "sheet",
   style = {},
   className = "",
   placeholder = "",
   disabled = false,
   readOnly = false,
-  min,
-  max,
-  id,
-  name,
+  min = undefined,
+  max = undefined,
+  id = undefined,
+  name = undefined,
   required = false,
-  title,
+  title = undefined,
   ...rest
 }) {
   const inputRef = React.useRef(null);

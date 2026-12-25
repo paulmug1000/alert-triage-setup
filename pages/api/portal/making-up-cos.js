@@ -93,6 +93,7 @@ export default async function handler(req, res) {
     };
 
     let capturedStatus = 200;
+    /** @type {any} */
     let capturedJson = null;
     const syntheticRes = {
       status(code) {

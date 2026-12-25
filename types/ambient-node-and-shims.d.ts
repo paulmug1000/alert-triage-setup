@@ -2,6 +2,33 @@
 // so incremental `checkJs` runs in ~2-3s without requiring @types/node, @types/react,
 // or loading ~1,400 googleapis .d.ts files.
 
+declare var global: typeof globalThis & Record<string, any>;
+
+interface Window {
+  [key: string]: any;
+}
+
+interface Error {
+  statusCode?: number;
+  status?: number;
+  code?: string | number;
+  retryable?: boolean;
+  reconnectRequired?: boolean;
+  transient?: boolean;
+  unauthorized?: boolean;
+  adminOtpBlocked?: boolean;
+  details?: any;
+  cause?: any;
+  isPublicClientError?: boolean;
+}
+
+declare namespace JSX {
+  interface IntrinsicAttributes {
+    key?: any;
+    ref?: any;
+  }
+}
+
 declare var process: {
   env: Record<string, string | undefined>;
   argv: string[];
@@ -121,6 +148,9 @@ declare module "node:child_process" {
   export const execFileSync: (...args: any[]) => any;
   export const execSync: (...args: any[]) => any;
   export const spawn: (...args: any[]) => any;
+  export const spawnSync: (...args: any[]) => any;
+  export const execFile: (...args: any[]) => any;
+  export const exec: (...args: any[]) => any;
 }
 
 declare module "googleapis" {
@@ -170,3 +200,160 @@ declare module "xlsx" {
   const xlsx: any;
   export default xlsx;
 }
+
+declare module "zlib" {
+  const zlib: any;
+  export default zlib;
+  export const gzipSync: (...args: any[]) => any;
+  export const gunzipSync: (...args: any[]) => any;
+  export const deflateSync: (...args: any[]) => any;
+  export const inflateSync: (...args: any[]) => any;
+  export const brotliCompressSync: (...args: any[]) => any;
+  export const brotliDecompressSync: (...args: any[]) => any;
+  export const gzip: (...args: any[]) => any;
+  export const gunzip: (...args: any[]) => any;
+}
+declare module "node:zlib" {
+  export * from "zlib";
+  export { default } from "zlib";
+}
+
+declare module "http" {
+  const http: any;
+  export default http;
+  export const request: (...args: any[]) => any;
+  export const get: (...args: any[]) => any;
+  export const createServer: (...args: any[]) => any;
+}
+declare module "node:http" {
+  export * from "http";
+  export { default } from "http";
+}
+
+declare module "https" {
+  const https: any;
+  export default https;
+  export const request: (...args: any[]) => any;
+  export const get: (...args: any[]) => any;
+}
+declare module "node:https" {
+  export * from "https";
+  export { default } from "https";
+}
+
+declare module "http2" {
+  const http2: any;
+  export default http2;
+  export const connect: (...args: any[]) => any;
+  export const constants: any;
+}
+declare module "node:http2" {
+  export * from "http2";
+  export { default } from "http2";
+}
+
+declare module "child_process" {
+  export const execFileSync: (...args: any[]) => any;
+  export const execSync: (...args: any[]) => any;
+  export const spawn: (...args: any[]) => any;
+  export const spawnSync: (...args: any[]) => any;
+  export const execFile: (...args: any[]) => any;
+  export const exec: (...args: any[]) => any;
+}
+
+declare module "assert" {
+  const assert: any;
+  export default assert;
+}
+declare module "node:assert" {
+  export * from "assert";
+  export { default } from "assert";
+}
+declare module "assert/strict" {
+  const assert: any;
+  export default assert;
+}
+declare module "node:assert/strict" {
+  const assert: any;
+  export default assert;
+}
+
+declare module "dns" {
+  const dns: any;
+  export default dns;
+  export const promises: any;
+}
+declare module "node:dns" {
+  export * from "dns";
+  export { default } from "dns";
+}
+
+declare module "net" {
+  const net: any;
+  export default net;
+}
+declare module "node:net" {
+  export * from "net";
+  export { default } from "net";
+}
+
+declare module "tls" {
+  const tls: any;
+  export default tls;
+}
+declare module "node:tls" {
+  export * from "tls";
+  export { default } from "tls";
+}
+
+declare module "events" {
+  const events: any;
+  export default events;
+  export const EventEmitter: any;
+}
+declare module "node:events" {
+  export * from "events";
+  export { default } from "events";
+}
+
+declare module "readline" {
+  const rl: any;
+  export default rl;
+}
+declare module "node:readline" {
+  export * from "readline";
+  export { default } from "readline";
+}
+
+declare module "perf_hooks" {
+  export const performance: any;
+}
+declare module "node:perf_hooks" {
+  export const performance: any;
+}
+
+declare module "worker_threads" {
+  const wt: any;
+  export default wt;
+}
+declare module "node:worker_threads" {
+  export * from "worker_threads";
+  export { default } from "worker_threads";
+}
+
+declare module "/vendor/pdfjs/pdf.min.mjs" {
+  const pdfjs: any;
+  export default pdfjs;
+  export const GlobalWorkerOptions: any;
+  export const getDocument: any;
+}
+
+declare module "next/document" {
+  const Document: any;
+  export default Document;
+  export const Html: any;
+  export const Head: any;
+  export const Main: any;
+  export const NextScript: any;
+}
+

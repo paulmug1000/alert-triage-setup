@@ -416,8 +416,8 @@ export function mapSalaryIncreaseRulesToEmployees({
  * `salaries_rollups`, `pulse_employee_bonuses`, `pulse_employee_adjustments`).
  */
 export async function syncBudgetFySalariesFromLive({
-  supabase,
-  sbCtx,
+  supabase = undefined,
+  sbCtx = undefined,
   fyStartYm = "",
   fyIdx = null,
   userEmail = "",

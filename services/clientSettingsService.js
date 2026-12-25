@@ -1927,7 +1927,7 @@ export async function invalidateClientSettingsCaches_({
   clientId = null,
   masterSheetId,
   clientSheetId = "",
-  settings = {},
+  settings = /** @type {Record<string, any>} */ ({}),
   savedAt = new Date().toISOString(),
 }) {
   const redisKey = getSettingsRedisKey(clientName);
@@ -2219,9 +2219,9 @@ async function saveClientSettingsRelational_({
   let rechargedExpensesDeliveryPct = tki.recharged_expenses_delivery_pct ?? 1;
   let invNumFmt = tki.automation_config?.invoiceNumberFormatting;
   let expStatusMap = tki.automation_config?.expenseStatusMapping;
-  let nextInvMeta = syncCfg.inv_app_list_meta ? { ...syncCfg.inv_app_list_meta } : null;
+  let nextInvMeta = /** @type {any} */ (syncCfg).inv_app_list_meta ? { .../** @type {any} */ (syncCfg).inv_app_list_meta } : null;
   let invMetaChanged = false;
-  let nextJnlMeta = syncCfg.jnl_app_list_meta ? { ...syncCfg.jnl_app_list_meta } : null;
+  let nextJnlMeta = /** @type {any} */ (syncCfg).jnl_app_list_meta ? { .../** @type {any} */ (syncCfg).jnl_app_list_meta } : null;
   let jnlMetaChanged = false;
 
   if (settings.accounting) {
@@ -2358,7 +2358,7 @@ async function saveClientSettingsRelational_({
     }
     : { excel: {} };
   let rawAzureSecret = null;
-  let nextCrmListConfig = syncCfg.crm_list_config ? { ...syncCfg.crm_list_config } : null;
+  let nextCrmListConfig = /** @type {any} */ (syncCfg).crm_list_config ? { .../** @type {any} */ (syncCfg).crm_list_config } : null;
   let crmListConfigChanged = false;
   let nextCommissionsConfig = null;
 
@@ -2495,7 +2495,7 @@ async function saveClientSettingsRelational_({
       ? tki.lead_sources.slice(standardLeadSources.length)
       : [];
   let leadSourceMappings = Array.isArray(tki.lead_source_mappings) ? tki.lead_source_mappings : [];
-  let nextCrmCompControls = syncCfg.crm_comp_controls ? { ...syncCfg.crm_comp_controls } : null;
+  let nextCrmCompControls = /** @type {any} */ (syncCfg).crm_comp_controls ? { .../** @type {any} */ (syncCfg).crm_comp_controls } : null;
   let crmCompControlsChanged = false;
 
   if (settings.jobs) {
@@ -3041,11 +3041,11 @@ async function saveClientSettingsRelational_({
   };
   if (
     (settings.automation?.invoices?.monthsForOthers !== undefined || settings.automation?.invoices?.monthsToCompare !== undefined) &&
-    Array.isArray(syncCfg.inv_comp_controls?.headerRows?.[1])
+    Array.isArray(/** @type {any} */ (syncCfg).inv_comp_controls?.headerRows?.[1])
   ) {
     syncPatch.inv_comp_controls = {
-      ...syncCfg.inv_comp_controls,
-      headerRows: syncCfg.inv_comp_controls.headerRows.map((row, idx) => {
+      .../** @type {any} */ (syncCfg).inv_comp_controls,
+      headerRows: /** @type {any} */ (syncCfg).inv_comp_controls.headerRows.map((row, idx) => {
         if (idx === 1 && Array.isArray(row)) {
           const copy = [...row];
           copy[0] = toControlMonthsVal_(automationConfig.invoices.monthsForOthers ?? automationConfig.invoices.monthsToCompare);
@@ -3057,11 +3057,11 @@ async function saveClientSettingsRelational_({
   }
   if (
     (settings.automation?.expenses?.monthsForOthers !== undefined || settings.automation?.expenses?.monthsToCompare !== undefined) &&
-    Array.isArray(syncCfg.dir_comp_controls?.headerRows?.[1])
+    Array.isArray(/** @type {any} */ (syncCfg).dir_comp_controls?.headerRows?.[1])
   ) {
     syncPatch.dir_comp_controls = {
-      ...syncCfg.dir_comp_controls,
-      headerRows: syncCfg.dir_comp_controls.headerRows.map((row, idx) => {
+      .../** @type {any} */ (syncCfg).dir_comp_controls,
+      headerRows: /** @type {any} */ (syncCfg).dir_comp_controls.headerRows.map((row, idx) => {
         if (idx === 1 && Array.isArray(row)) {
           const copy = [...row];
           copy[0] = toControlMonthsVal_(automationConfig.expenses.monthsForOthers ?? automationConfig.expenses.monthsToCompare);
@@ -3260,7 +3260,7 @@ async function saveClientSettingsRelational_({
 export async function saveClientSettings({
   clientName,
   masterSheetId,
-  clientSheetId,
+  clientSheetId = undefined,
   settings,
   resetKpiToParent = false,
   deferMasterRecompute = true
@@ -4374,7 +4374,7 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
 
   return {
     success: true,
-    message: gasResult?.message || "Successfully fetched chart of accounts.",
+    message: /** @type {any} */ (gasResult)?.message || "Successfully fetched chart of accounts.",
     chartOfAccounts
   };
 }

@@ -17,7 +17,7 @@ export function getClickUpCredentials(customClientId, customClientSecret) {
   return { clientId: clientId || "", clientSecret: clientSecret || "" };
 }
 
-export function buildClickUpAuthUrl({ redirectUri, state, customClientId }) {
+export function buildClickUpAuthUrl({ redirectUri, state, customClientId = undefined }) {
   const { clientId } = getClickUpCredentials(customClientId);
   if (!clientId) {
     throw new Error("ClickUp OAuth client ID missing (CLICKUP_CLIENT_ID not set).");
@@ -32,7 +32,7 @@ export function buildClickUpAuthUrl({ redirectUri, state, customClientId }) {
   return url.toString();
 }
 
-export async function exchangeClickUpCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangeClickUpCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getClickUpCredentials(customClientId, customClientSecret);
   if (!clientId || !clientSecret) {
     throw new Error("ClickUp OAuth credentials missing (CLICKUP_CLIENT_ID / CLICKUP_CLIENT_SECRET not set).");

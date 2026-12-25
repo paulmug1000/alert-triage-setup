@@ -630,7 +630,7 @@ function rollVariableRetainerRunwaysOnRepo_(repo, { targetDay = 28, defaultDays 
     const safeSeries = String(entry.series || "").replace(/[\|\r\n\t]+/g, " ").trim();
     const aeTag = `[VarRetainer] ${safeSeries} | baseRev:${entry.baseRev} | baseDC:${entry.baseDc} | end:${endTag} | day:${entry.sendDay}`;
     const safeDefaultDays =
-      defaultDays !== undefined && defaultDays !== null && defaultDays !== "" && Number.isFinite(Number(defaultDays)) && Number(defaultDays) >= 0
+      defaultDays !== undefined && defaultDays !== null && String(defaultDays).trim() !== "" && Number.isFinite(Number(defaultDays)) && Number(defaultDays) >= 0
         ? Number(defaultDays)
         : 30;
 
@@ -2367,7 +2367,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           allocatedNet += netChunk;
           const rechChunk = origRech > 0 ? round2_(netChunk * origRechRatio) : 0;
           allocatedRech += rechChunk;
-          const dDays = pay.date ? Math.max(0, calculateDaysBetween_(sendDate, pay.date)) : fallbackBaseDays;
+          const dDays = pay.date ? Math.max(0, Number(calculateDaysBetween_(sendDate, pay.date)) || 0) : fallbackBaseDays;
           targetChunks.push({
             amount: netChunk,
             of_which_recharged: rechChunk,
@@ -2548,7 +2548,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         }
         const sendD = parseDateAny_(bLoc.inv.send_date || locs[0]?.inv?.send_date);
         if (summary.paidDate && sendD) {
-          const finalDays = Math.max(0, calculateDaysBetween_(sendD, summary.paidDate));
+          const finalDays = Math.max(0, Number(calculateDaysBetween_(sendD, summary.paidDate)) || 0);
           if (parseInt(bLoc.inv.days_to_pay, 10) !== finalDays) {
             bLoc.inv.days_to_pay = finalDays;
             clearInvoiceDaysToPayFormulas_(bLoc.inv);
@@ -2583,7 +2583,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         if (balanceLocs.length === 0 && summary.paidDate && latestLoc && nLoc.inv.id === latestLoc.inv.id) {
           const sendD = parseDateAny_(nLoc.inv.send_date);
           if (sendD) {
-            const finalDays = Math.max(0, calculateDaysBetween_(sendD, summary.paidDate));
+            const finalDays = Math.max(0, Number(calculateDaysBetween_(sendD, summary.paidDate)) || 0);
             if (parseInt(nLoc.inv.days_to_pay, 10) !== finalDays) {
               nLoc.inv.days_to_pay = finalDays;
               clearInvoiceDaysToPayFormulas_(nLoc.inv);
@@ -2668,7 +2668,7 @@ export function maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef
 // 5. PUSH INV DETAILS & INVCOMP B33 SUMMARY ON REPO
 // ============================================================================
 
-function computeInvCompEvaluation_(repo, { alertGrid, keyInfoGrid, lookbackVal, autoTick = false, missingOnly = false, useExistingManualPushTicks = false } = {}) {
+function computeInvCompEvaluation_(repo, { alertGrid = undefined, keyInfoGrid = undefined, lookbackVal = undefined, autoTick = false, missingOnly = false, useExistingManualPushTicks = false } = {}) {
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
   const invCompSeed = (seedTabs.InvComp || []).map((r) => (Array.isArray(r) ? [...r] : []));
   while (invCompSeed.length <= 4) invCompSeed.push([]);
@@ -2800,7 +2800,7 @@ function computeInvCompEvaluation_(repo, { alertGrid, keyInfoGrid, lookbackVal, 
   return { domainRes, invCompSeed, pushColIdx, rows, dashDisc, appDisc, settings, missingAct, allowDupOverride, flagHeaderToCompareIdx };
 }
 
-function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = new Date(), autoTick = true, missingOnly = false, useExistingManualPushTicks = false } = {}) {
+function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid = undefined, nowDate = new Date(), autoTick = true, missingOnly = false, useExistingManualPushTicks = false } = {}) {
   const logs = [];
   const processedInvoices = new Set();
   const processedNormKeys = new Set();
@@ -3279,7 +3279,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
           if (eligibleForAutoSplit) {
             const paidDays =
               srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
-                ? Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate))
+                ? Math.max(0, Number(calculateDaysBetween_(srcSentDate, srcPaidDate)) || 0)
                 : null;
             for (const alloc of splitRec.splitAllocations) {
               const cand = candById.get(alloc.jobUuid);
@@ -3330,7 +3330,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         const sentStr = srcSentDate ? formatShortDateLocal_(srcSentDate) : "";
         const paidDays =
           srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
-            ? Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate))
+            ? Math.max(0, Number(calculateDaysBetween_(srcSentDate, srcPaidDate)) || 0)
             : null;
         const allLineIds = nonZeroLines.map((l) => l.lineId).filter(Boolean);
 
@@ -3431,7 +3431,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
 
         let daysVal = defaultDays;
         if (srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate) {
-          daysVal = Math.max(0, calculateDaysBetween_(srcSentDate, srcPaidDate));
+          daysVal = Math.max(0, Number(calculateDaysBetween_(srcSentDate, srcPaidDate)) || 0);
         }
         upsertSlotInvoiceOnJob_(repo, newJob, 0, 0, (inv) => {
           inv.amount = round2_(srcNet);
@@ -3575,7 +3575,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
             Number(inv.row_offset) > 0 &&
             String(loc.job?.job_type || "").toLowerCase().includes("retainer") &&
             !/\bvariable\b/i.test(String(loc.job?.job_type || ""));
-          const shiftDays = oldSentDate ? calculateDaysBetween_(oldSentDate, srcSentDate) : 0;
+          const shiftDays = oldSentDate ? Number(calculateDaysBetween_(oldSentDate, srcSentDate)) || 0 : 0;
           inv.send_date = nextSent;
           clearInvoiceSendDateFormulas_(inv);
           slotDirty = true;
@@ -3604,7 +3604,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
         if (curStat === "paid" || srcStatus.toLowerCase() === "paid") {
           const effSend = parseDateAny_(inv.send_date) || srcSentDate;
           if (effSend) {
-            const nextDays = Math.max(0, calculateDaysBetween_(effSend, srcPaidDate));
+            const nextDays = Math.max(0, Number(calculateDaysBetween_(effSend, srcPaidDate)) || 0);
             if (parseInt(inv.days_to_pay, 10) !== nextDays && !(isSplitOrPartPaid && curStat.includes("part-paid"))) {
               const oldDays = inv.days_to_pay;
               inv.days_to_pay = nextDays;

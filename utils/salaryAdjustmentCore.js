@@ -310,7 +310,7 @@ export function normalizeAdjustmentConfig(adjustmentType, rawConfig = {}, defaul
   const type = Object.prototype.hasOwnProperty.call(ADJUSTMENT_TYPES, adjustmentType)
     ? adjustmentType
     : "unpaid_leave";
-  const src = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {};
+  const src = /** @type {any} */ (rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {});
   const defPol = normalizeMaternityPolicy(defaultMaternityPolicy);
 
   if (STATUTORY_FAMILY_TYPES.has(type)) {
@@ -955,6 +955,7 @@ export function computeEmployeeAdjustmentForMonth({
  * spanning all months touched by the draft adjustment plus one post-return month so users
  * can verify automatic salary reversion.
  */
+/** @param {Record<string, any>} opts */
 export function buildAdjustmentSchedulePreview({
   employee = {},
   draftAdjustment,

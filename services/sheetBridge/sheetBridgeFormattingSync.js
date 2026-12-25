@@ -75,8 +75,8 @@ function resolveTouchedSlotFromCol_(tabName, col0) {
  * slots touched by outbound cell changes on `Confirmed` or `Pipeline`.
  */
 export function buildOutboundSlotFormattingRequests({
-  tabName,
-  sheetId,
+  tabName = undefined,
+  sheetId = undefined,
   outboundCellChanges = [],
   supaValues = [],
   maxRowCount = null,
@@ -249,8 +249,8 @@ function isChildRowActiveInGrid_(row = [], tabName = "Confirmed") {
  * out into safe blank spacer rows (never issuing `deleteDimension`, per User Answer #4).
  */
 export function buildJobRowGroupSyncRequests({
-  tabName,
-  sheetId,
+  tabName = undefined,
+  sheetId = undefined,
   jobs = [],
   bridgeLayoutByEntityKey = null,
   supaValues = [],
@@ -507,10 +507,10 @@ function defaultDcFormulaForRow_(row1) {
  * never creates formula-less rows even if the row above had missing formulas.
  */
 export function buildCanonicalInsertedRowFormulaRequests_({
-  tabName,
-  sheetId,
-  startIndex,
-  endIndex,
+  tabName = undefined,
+  sheetId = undefined,
+  startIndex = undefined,
+  endIndex = undefined,
   isJobCosting = false,
   commissionsEnabled = false,
   canonicalBwTemplate = null,
@@ -535,6 +535,7 @@ export function buildCanonicalInsertedRowFormulaRequests_({
   const requests = [];
   for (let r0 = sIdx; r0 < eIdx; r0++) {
     const r1 = r0 + 1;
+    /** @type {Array<[number, string]>} */
     const cellEntries = [];
     if (isJobCosting) {
       cellEntries.push(

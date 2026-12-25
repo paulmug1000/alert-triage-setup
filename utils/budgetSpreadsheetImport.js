@@ -494,7 +494,7 @@ export function parseBudgetSpreadsheetRows(
       months,
       total,
       hasNonZero,
-      included: section !== "ignore" && (hasNonZero || isMatchedExisting || hasAnyProvided),
+      included: hasNonZero || isMatchedExisting || hasAnyProvided,
       matchedExisting: isMatchedExisting,
     });
   }
@@ -535,7 +535,8 @@ export function parseBudgetSpreadsheetRows(
  * Parse an .xlsx / .xls / .csv ArrayBuffer using SheetJS cleanly in the browser.
  */
 export async function parseBudgetWorkbookBuffer(arrayBuffer, { sheetName = null, ...options } = {}) {
-  const XLSX = await import("xlsx");
+  const xlsxMod = /** @type {any} */ (await import("xlsx"));
+  const XLSX = xlsxMod?.default?.read ? xlsxMod.default : xlsxMod;
   const workbook = XLSX.read(new Uint8Array(arrayBuffer), {
     type: "array",
     cellFormula: false,
@@ -557,7 +558,8 @@ export async function parseBudgetWorkbookBuffer(arrayBuffer, { sheetName = null,
  * Generate a ready-to-fill .xlsx budget import template Blob for the selected FY.
  */
 export async function buildBudgetImportTemplateBlob(fyLabel = "FY", monthLabels = []) {
-  const XLSX = await import("xlsx");
+  const xlsxMod = /** @type {any} */ (await import("xlsx"));
+  const XLSX = xlsxMod?.default?.read ? xlsxMod.default : xlsxMod;
   const headers12 =
     Array.isArray(monthLabels) && monthLabels.length === 12
       ? monthLabels

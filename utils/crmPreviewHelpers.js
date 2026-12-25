@@ -466,18 +466,19 @@ export function transformCrmRows({
   const confirmedJobs = [];
   const pipelineJobs = [];
 
-  const confStatusList = (jobDefinitions.confirmedStatus || "")
+  const jobDefs = /** @type {any} */ (jobDefinitions);
+  const confStatusList = (jobDefs.confirmedStatus || "")
     .split(/[,;\n]+/)
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
 
-  const exclStatusList = (jobDefinitions.pipelineExcludedStatuses || "")
+  const exclStatusList = (jobDefs.pipelineExcludedStatuses || "")
     .split(/[,;\n]+/)
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
 
-  const require100 = jobDefinitions.confirmedLikelihood === "Likelihood 100%";
-  const operator = jobDefinitions.confirmedOperator || "Or";
+  const require100 = jobDefs.confirmedLikelihood === "Likelihood 100%";
+  const operator = jobDefs.confirmedOperator || "Or";
 
   for (const deal of mappedJobs) {
     // Master Sheet CA4 logic: deals require both Start date and End date to be classified as Confirmed or Pipeline

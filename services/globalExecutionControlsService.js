@@ -153,8 +153,8 @@ export async function getGlobalExecutionControls({ bypassCache = false, supabase
  * and clearing 10-minute housekeeping cooldown on resume).
  */
 export async function updateGlobalExecutionControls({
-  automationsEnabled,
-  alertSweepsEnabled,
+  automationsEnabled = undefined,
+  alertSweepsEnabled = undefined,
   updatedBy = "Admin",
   supabase = null,
 } = {}) {

@@ -346,7 +346,7 @@ export function buildGuidedCategoryRows({
   liveActuals,
   combinedTransferActual = 0,
   isTransfersMode = false,
-  liveSettlementVariances = {},
+  liveSettlementVariances = /** @type {any} */ ({}),
 }) {
   if (!reconData?.rows || !targetCol) return [];
   const selectedCols = reconData.selectedCols || [];
@@ -494,7 +494,7 @@ export function buildGuidedCategoryRows({
 
 export function normalizeLoadedUnreconItems(
   items = [],
-  { nonCashAccounts = [], defaultAccount = "" } = {}
+  { nonCashAccounts = [], defaultAccount = /** @type {any} */ ("") } = {}
 ) {
   if (!Array.isArray(items)) return [];
   const defaultAccStr = String(defaultAccount?.name || defaultAccount || "").trim();

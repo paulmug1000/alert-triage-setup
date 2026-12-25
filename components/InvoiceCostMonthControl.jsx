@@ -140,7 +140,7 @@ export default function InvoiceCostMonthControl({
     const unlockedCount = Math.max(0, nextMonths.length - lockedCount);
     const remaining = Math.max(0, numericTotal - lockedSum);
     const evenSplit = unlockedCount > 0 ? remaining / unlockedCount : 0;
-    onChange(formatSplitString(nextMonths, validLocked, evenSplit, { omitAutoTag: true }));
+    onChange(formatSplitString(nextMonths, /** @type {any} */ (validLocked), evenSplit, { omitAutoTag: true }));
   };
 
   const handleModeChange = (nextMode) => {
@@ -158,7 +158,7 @@ export default function InvoiceCostMonthControl({
       setSpanStart(s);
       setSpanEnd(e);
       setLockedMap({});
-      const initMonths = generateMonthSpan(s, e);
+      const initMonths = generateMonthSpan(s, /** @type {any} */ (e));
       const evenSplit = initMonths.length > 0 ? numericTotal / initMonths.length : 0;
       onChange(formatSplitString(initMonths, {}, evenSplit, { omitAutoTag: true }));
     }

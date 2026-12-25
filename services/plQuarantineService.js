@@ -693,6 +693,7 @@ export async function withClientPlClassifyWriteLock(
 
   const runSerializedInProcess = async () => {
     const prev = _inProcessClassifyLockQueues.get(clientKey) || Promise.resolve();
+    /** @type {((value?: any) => void) | undefined} */
     let releaseQueue;
     const gate = new Promise((resolve) => {
       releaseQueue = resolve;
@@ -742,7 +743,7 @@ export async function withClientPlClassifyWriteLock(
         }
       }
     } finally {
-      releaseQueue();
+      releaseQueue?.();
       if (_inProcessClassifyLockQueues.get(clientKey) === nextChain) {
         _inProcessClassifyLockQueues.delete(clientKey);
       }
@@ -821,7 +822,7 @@ function normalizeReleasedCategoryName_(raw) {
  */
 export async function recordReleasedQuarantineCategory(
   clientName,
-  { categoryName, prePopulatedBaselineZero = false } = {}
+  { categoryName = undefined, prePopulatedBaselineZero = false } = {}
 ) {
   const clientKey = normalizeLockClientKey_(clientName);
   const normName = normalizeReleasedCategoryName_(categoryName);

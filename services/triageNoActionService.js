@@ -1328,6 +1328,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           message: `No retainer invoice deletion entries found in AutoLog since flag was last cleared. If invoices were recently deleted, click Re-run to refresh.`,
         });
       } else {
+        /** @type {any[]} */
         const affectedRetainerJobs = [];
         for (const entry of deletedLogEntriesToUse) {
           const details = String(entry[3] || "");
@@ -2517,6 +2518,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
     }
 
     if (sessionUser && !sessionUser.isAdmin) {
+      /** @type {any} */
       const sanitizedPayload = structuredClone(responsePayload);
       if (typeof sanitizedPayload.summary === "string") {
         sanitizedPayload.summary = sanitizeSpreadsheetTerms(sanitizedPayload.summary);
@@ -2687,7 +2689,7 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
 
     const { topNote, blocks } = parseNoteParts(existingNote);
     const placeholderBlocks = blocks.filter(b => isPlaceholderExpense(b.appId, b.description, b.status));
-    const totalManual = placeholderBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
+    const totalManual = placeholderBlocks.reduce((sum, b) => sum + (parseFloat(String(b.amount)) || 0), 0);
     const expenseAmt = parseFloat(amount) || 0;
     const canUseUp = totalManual > 0 && expenseAmt <= totalManual + 0.001;
 

@@ -1306,6 +1306,7 @@ async function main() {
         }
         if (curF.startsWith("=") && isSimpleMirrorFormulaForField_(curF, legacyLetter, sheetRow1)) {
           handledCols.add(c0);
+          /** @type {string | number} */
           let flatVal = "";
           if (c0 === 32) {
             const rawNum = isNonEmptyVal_(uRow[32])

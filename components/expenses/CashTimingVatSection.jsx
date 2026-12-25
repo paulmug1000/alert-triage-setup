@@ -115,7 +115,7 @@ export default function CashTimingVatSection({
   onChangeConfig,
   onChangeEffectiveVatPct,
 }) {
-  const cfg = cashScheduleConfig && typeof cashScheduleConfig === "object" ? cashScheduleConfig : {};
+  const cfg = /** @type {any} */ (cashScheduleConfig && typeof cashScheduleConfig === "object" ? cashScheduleConfig : {});
   const paymentDayOfMonth = normalizeOutgoingPaymentDayOfMonth(cfg.paymentDayOfMonth);
   const hasCustom =
     cashScheduleMode !== "follow_pnl" ||

@@ -24,6 +24,7 @@ export default function PMAPage({
       </Head>
       <TriageSystem
         onBack={() => { }}
+        initialNav={undefined}
         initialUser={initialUser}
         initialClients={initialClients}
         initialIntegrations={initialIntegrations}

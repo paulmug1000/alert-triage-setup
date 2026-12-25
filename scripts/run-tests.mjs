@@ -100,7 +100,7 @@ function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolatio
         }
       }
     }, fileTimeoutMs);
-    if (typeof watchdog.unref === "function") watchdog.unref();
+    if (typeof /** @type {any} */ (watchdog).unref === "function") /** @type {any} */ (watchdog).unref();
 
     child.on("error", (err) => {
       clearTimeout(watchdog);

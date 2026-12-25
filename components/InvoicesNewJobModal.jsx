@@ -14,7 +14,7 @@ export default function InvoicesNewJobModal({
   newJobData,
   invoicesClient,
   onClose,
-  onSuccess,
+  onSuccess = undefined,
   onMarkPullPending,
   surface = "pma",
   currencySymbol = "£",
@@ -22,7 +22,7 @@ export default function InvoicesNewJobModal({
   onStage = null,
   initialDraft = null,
 }) {
-  const auth = useAuth?.() || {};
+  const auth = /** @type {any} */ (useAuth?.() || {});
   const isAdmin = Boolean(!auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);

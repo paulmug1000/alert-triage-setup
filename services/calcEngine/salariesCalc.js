@@ -331,8 +331,8 @@ function resolveEaAnnualCapForTaxYear_(ukTaxYearCode, configuredAmount, eaEligib
  */
 export function computeSalariesRollups({
   employees = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   summaryOverrides = null,
   windowOffsetMonths = 0,
   eaActualsByYm = null,

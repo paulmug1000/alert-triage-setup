@@ -321,9 +321,9 @@ export function mappedCrmARowToSnapshot_(aRowCells = []) {
 }
 
 export async function extractCurrentCrmDealSnapshotForCode({
-  clientId,
+  clientId = undefined,
   clientName = "",
-  projectCode,
+  projectCode = undefined,
   supabase = null,
   masterBundle = null,
   tki = null,
@@ -409,7 +409,7 @@ async function loadSingleOverrideRow_(sb, clientId, codeNorm) {
 }
 
 export async function recordCrmFieldOverrides({
-  clientId,
+  clientId = undefined,
   clientName = "",
   job = null,
   tabName = "Confirmed",
@@ -482,7 +482,7 @@ export async function recordCrmFieldOverrides({
     job_id: job?.id || existing?.job_id || null,
     end_client_name: String(job?.customer_name ?? job?.client ?? existing?.end_client_name ?? ""),
     job_name: String(job?.job_name ?? job?.jobName ?? existing?.job_name ?? ""),
-    crm_tool: String(crmTool || snap.crmTool || existing?.crm_tool || ""),
+    crm_tool: String(crmTool || /** @type {any} */ (snap).crmTool || existing?.crm_tool || ""),
     field_overrides: nextFieldOverrides,
     stage_override: existing?.stage_override || null,
     conflict_state: existing?.conflict_state || null,
@@ -507,10 +507,10 @@ export async function recordCrmFieldOverrides({
 }
 
 export async function recordCrmStageOverride({
-  clientId,
+  clientId = undefined,
   clientName = "",
   job = null,
-  forcedStage,
+  forcedStage = undefined,
   crmTool = "",
   userEmail = "",
   userRole = "",
@@ -552,9 +552,9 @@ export async function recordCrmStageOverride({
   const nextStageOverride = {
     forcedStage: cleanStage,
     crmFoundAtOverride: Boolean(snap.found),
-    crmBaselineStatus: snap.found ? String(snap.status ?? "") : String(existing?.stage_override?.crmBaselineStatus ?? ""),
+    crmBaselineStatus: snap.found ? String(/** @type {any} */ (snap).status ?? "") : String(existing?.stage_override?.crmBaselineStatus ?? ""),
     crmBaselineLikelihood: snap.found
-      ? normalizeCrmOverrideScalarValue("likelihood", snap.likelihood)
+      ? normalizeCrmOverrideScalarValue("likelihood", /** @type {any} */ (snap).likelihood)
       : existing?.stage_override?.crmBaselineLikelihood ?? "",
     forcedBy: String(userEmail || "PMA User").slice(0, 120),
     forcedByRole: String(userRole || "").slice(0, 40),
@@ -571,7 +571,7 @@ export async function recordCrmStageOverride({
     job_id: job?.id || existing?.job_id || null,
     end_client_name: String(job?.customer_name ?? job?.client ?? existing?.end_client_name ?? ""),
     job_name: String(job?.job_name ?? job?.jobName ?? existing?.job_name ?? ""),
-    crm_tool: String(crmTool || snap.crmTool || existing?.crm_tool || ""),
+    crm_tool: String(crmTool || /** @type {any} */ (snap).crmTool || existing?.crm_tool || ""),
     field_overrides: nextFieldOverrides,
     stage_override: nextStageOverride,
     conflict_state: null,
@@ -593,8 +593,8 @@ export async function recordCrmStageOverride({
  * current evaluated CRM deals (`crmDealsByCode`, keyed by uppercase projectCode).
  */
 export function reconcileCrmOverridesAgainstDeals({
-  overridesMap,
-  crmDealsByCode,
+  overridesMap = undefined,
+  crmDealsByCode = undefined,
   confirmedRuleFn = null,
   pipelineRuleFn = null,
   nowDate = new Date(),
@@ -792,7 +792,7 @@ export function reconcileCrmOverridesAgainstDeals({
 
 export async function persistReconciledCrmOverrides({
   supabase = null,
-  clientId,
+  clientId = undefined,
   rowsToUpsert = [],
   rowsToDelete = [],
 } = {}) {
@@ -848,7 +848,7 @@ export async function persistReconciledCrmOverrides({
 
 export async function recordDeleteBlockedConflict({
   supabase = null,
-  clientId,
+  clientId = undefined,
   clientName = "",
   job = null,
   crmTool = "",
@@ -902,8 +902,8 @@ export async function recordDeleteBlockedConflict({
 
 export async function extendCrmOverrideGrace({
   supabase = null,
-  clientId,
-  projectCode,
+  clientId = undefined,
+  projectCode = undefined,
   fieldKey = null,
   includeStage = true,
   extraDays = CRM_OVERRIDE_GRACE_DAYS,
@@ -960,8 +960,8 @@ export async function extendCrmOverrideGrace({
 
 export async function acknowledgeCrmOverrideAlert({
   supabase = null,
-  clientId,
-  projectCode,
+  clientId = undefined,
+  projectCode = undefined,
   eventId = null,
   clearConflict = false,
 } = {}) {
@@ -998,8 +998,8 @@ export async function acknowledgeCrmOverrideAlert({
 
 export async function deleteCrmOverrideEntry({
   supabase = null,
-  clientId,
-  projectCode,
+  clientId = undefined,
+  projectCode = undefined,
   fieldKey = null,
   includeStage = false,
   clearConflict = false,

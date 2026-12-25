@@ -214,7 +214,7 @@ export default async function handler(req, res) {
           fileId: inspectData.fileId,
           sheetName: defaultSheet,
           rangeAddress: inspectData.rangeAddress,
-          headerRowNum: candidateRow,
+          headerRowNum: String(candidateRow),
           keyHeaders
         });
         console.log(`✅ Auto-linked Excel workbook for ${clientName}`);

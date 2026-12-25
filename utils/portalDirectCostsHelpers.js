@@ -933,7 +933,7 @@ export function assembleUnifiedPortalDirectCosts({
         const varIsOverridden = Boolean(
           job.varRetainerMeta?.overrideDc || (hasMetaBaseDc && Math.abs(rawMonthlyDc - varBaseDc) > 0.005)
         );
-        matchedPeriodSummary = {
+        matchedPeriodSummary = /** @type {any} */ ({
           isVariableRetainerPeriod: true,
           periodYm: varYm,
           periodLabel: varPeriodLabel || varYm,
@@ -943,7 +943,7 @@ export function assembleUnifiedPortalDirectCosts({
           isPeriodOverridden: varIsOverridden,
           periodCommittedDirectCosts: round2(stats.committedDirectCosts),
           periodRemainingBudget: round2(rawMonthlyDc - stats.committedDirectCosts),
-        };
+        });
       }
       const siblings = [...(varSeriesRowsMap.get(seriesKey) || [job])].sort((a, b) => {
         const ya = parseInvoiceDateToYmd(a.startDate);

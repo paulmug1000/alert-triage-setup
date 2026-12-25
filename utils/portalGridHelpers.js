@@ -141,7 +141,7 @@ export function isCellInDragFillRange(dragRange, row, col) {
 /**
  * Resolve all editable target coordinates covered by a drag-to-fill range (excluding the source box).
  */
-export function buildDragFillTargets(dragRange, { rowCount, colCount, isEditable = () => true } = {}) {
+export function buildDragFillTargets(dragRange, { rowCount = undefined, colCount = undefined, isEditable = /** @type {(r: number, c: number) => boolean} */ (() => true) } = {}) {
   if (!dragRange || !(rowCount > 0) || !(colCount > 0)) {
     return { targets: [], skippedLocked: 0 };
   }
@@ -181,7 +181,7 @@ export function buildDragFillTargets(dragRange, { rowCount, colCount, isEditable
 /**
  * Map a parsed 2D clipboard grid onto table coordinates starting at (startRow, startCol).
  */
-export function buildTsvPasteTargets(grid, { startRow, startCol, rowCount, colCount, isEditable = () => true } = {}) {
+export function buildTsvPasteTargets(grid, { startRow = undefined, startCol = undefined, rowCount = undefined, colCount = undefined, isEditable = /** @type {(r: number, c: number) => boolean} */ (() => true) } = {}) {
   if (!Array.isArray(grid) || grid.length === 0 || !(rowCount > 0) || !(colCount > 0)) {
     return { targets: [], skippedLocked: 0 };
   }
@@ -211,7 +211,7 @@ export function buildTsvPasteTargets(grid, { startRow, startCol, rowCount, colCo
  */
 export function normalizeOutgoingGridValue(
   rawText,
-  { thousandsSeparator = ",", parseMoneyFn, allowNegative = true, allowFormula = false } = {}
+  { thousandsSeparator = ",", parseMoneyFn = undefined, allowNegative = true, allowFormula = false } = {}
 ) {
   const trimmed = String(rawText ?? "").trim();
   if (trimmed === "" || trimmed === "—" || trimmed === "-") {
@@ -262,10 +262,10 @@ export function normalizeSalaryGridValue(
   {
     currencySymbol = "£",
     thousandsSeparator = ",",
-    formatMoneyFn,
-    parseMoneyFn,
-    toInputDateYmdFn,
-    formatToDMmmYyFn,
+    formatMoneyFn = undefined,
+    parseMoneyFn = undefined,
+    toInputDateYmdFn = undefined,
+    formatToDMmmYyFn = undefined,
     allowFormula = false,
   } = {}
 ) {

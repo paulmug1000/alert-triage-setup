@@ -868,7 +868,7 @@ export function buildJobSemanticPeerData({
  * Returns cloned records plus `changedCount`.
  */
 export function evaluateJobSemanticFormulasInMemory({
-  job,
+  job = undefined,
   invoices = [],
   expenses = [],
   retainerPeriods = [],

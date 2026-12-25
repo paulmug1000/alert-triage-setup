@@ -245,15 +245,21 @@ function resolveFormulaCellTabAndShift_(targetTab, colIdx, deltaMonths) {
  * and `Salaries` by `-deltaMonths`, preserving `$` anchors and string literals
  * while reporting any cell reference that falls outside the target 3-FY Sheet window.
  */
+/**
+ * @param {any} formulaStr
+ * @param {string} [tabName]
+ * @param {number | { deltaMonths: number } | null} [deltaYearsOrOpts]
+ */
 export function shiftSheetMonthlyFormulaForWindow(formulaStr, tabName = "Cash", deltaYearsOrOpts = 1) {
   if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) {
     return { ok: true, shiftedFormula: formulaStr, inWindow: true, warnings: [] };
   }
   let deltaMonths = 0;
   if (deltaYearsOrOpts && typeof deltaYearsOrOpts === "object") {
-    deltaMonths = Number(deltaYearsOrOpts.deltaMonths);
+    const opts = deltaYearsOrOpts;
+    deltaMonths = Number(opts.deltaMonths);
     if (!Number.isInteger(deltaMonths) || deltaMonths < -120 || deltaMonths > 120) {
-      throw new Error(`Invalid deltaMonths "${deltaYearsOrOpts.deltaMonths}". Expected integer in -120..120.`);
+      throw new Error(`Invalid deltaMonths "${opts.deltaMonths}". Expected integer in -120..120.`);
     }
   } else {
     const dy = Number(deltaYearsOrOpts);
@@ -325,7 +331,7 @@ export function shiftSheetMonthlyFormulaForWindow(formulaStr, tabName = "Cash", 
 /**
  * Returns Pulse continuous multi-year & Sheet Bridge window summary for `clientName`.
  */
-export async function getClientHorizonSummary({ clientName, supabase: sbOverride = null } = {}) {
+export async function getClientHorizonSummary({ clientName = undefined, supabase: sbOverride = null } = {}) {
   const supabase = sbOverride || getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
@@ -421,7 +427,7 @@ function collectFormulaShiftWarnings_(items = [], tabName, colToYm, newBridgeCal
  * window forward (`deltaYears = 1`) or back (`deltaYears = -1`).
  */
 export async function previewRollClientSheetWindow({
-  clientName,
+  clientName = undefined,
   deltaYears = 1,
   supabase: sbOverride = null,
 } = {}) {
@@ -861,7 +867,7 @@ async function restoreBoundaryCashCarryovers_({
  * Executes a 3-FY Google Sheet Bridge window rollover (`dryRun = true` by default).
  */
 export async function executeRollClientSheetWindow({
-  clientName,
+  clientName = undefined,
   deltaYears = 1,
   dryRun = true,
   deferOutboundPush = false,
@@ -1260,8 +1266,8 @@ async function reanchorPerformanceEditableRows_({
  * Financial Year start-date change (`targetFyStartDate`, optional `targetSheetFyStartDate`).
  */
 export async function previewReanchorClientFinancialYear({
-  clientName,
-  targetFyStartDate,
+  clientName = undefined,
+  targetFyStartDate = undefined,
   targetSheetFyStartDate = null,
   supabase: sbOverride = null,
 } = {}) {
@@ -1431,8 +1437,8 @@ export async function previewReanchorClientFinancialYear({
  * shifting formulas & cell notes, carrying forward boundary Cash, and pushing to Google Sheets.
  */
 export async function executeReanchorClientFinancialYear({
-  clientName,
-  targetFyStartDate,
+  clientName = undefined,
+  targetFyStartDate = undefined,
   targetSheetFyStartDate = null,
   dryRun = true,
   deferOutboundPush = false,
@@ -1905,10 +1911,10 @@ function reprojectEntityNotesAndFormulas_({
 }
 
 export async function reprojectTenantBridgeInputsForCalendarChange({
-  supabase,
-  ctx,
-  oldBridgeCal,
-  newBridgeCal,
+  supabase = undefined,
+  ctx = undefined,
+  oldBridgeCal = undefined,
+  newBridgeCal = undefined,
   dy = 0,
   deltaMonths = null,
   pulseDeltaMonths = null,

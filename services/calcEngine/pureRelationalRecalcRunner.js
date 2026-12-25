@@ -828,7 +828,9 @@ export async function recalculateClientPureRelational(opts = {}) {
     return pendingPromise;
   }
 
+  /** @type {any} */
   let resolveInitial;
+  /** @type {any} */
   let rejectInitial;
   const initialPromise = new Promise((resolve, reject) => {
     resolveInitial = resolve;
@@ -839,9 +841,9 @@ export async function recalculateClientPureRelational(opts = {}) {
   const runnerPromise = (async () => {
     try {
       const firstRes = await executeRecalculateClientPureRelational_(opts);
-      resolveInitial(firstRes);
+      resolveInitial?.(firstRes);
     } catch (err) {
-      rejectInitial(err);
+      rejectInitial?.(err);
     }
 
     while (_pendingPersistRecalcByClient.has(cid)) {
@@ -867,7 +869,7 @@ export async function recalculateClientPureRelational(opts = {}) {
 }
 
 async function executeRecalculateClientPureRelational_({
-  clientId,
+  clientId = undefined,
   clientName = "",
   persist = false,
   asOfDate = null,
@@ -1566,7 +1568,7 @@ async function executeRecalculateClientPureRelational_({
         salRollupPatch.rows["0"] = nextSalHdr;
       }
     }
-    const salSummaryMap = [
+    const salSummaryMap = /** @type {Array<[string, string, boolean]>} */ ([
       ["59", "grossStaffCost", true],
       ["61", "netDeliveryStaffCost", false],
       ["62", "netNonDeliveryStaffCost", false],
@@ -1583,7 +1585,7 @@ async function executeRecalculateClientPureRelational_({
       ["359", "netPayCash", false],
       ["360", "hmrcCash", false],
       ["361", "pensionCash", false],
-    ];
+    ]);
     for (let bm = 0; bm < 36; bm++) {
       const m = wStart + bm;
       const sr = result.salariesResult?.monthlyRollups?.[m];
@@ -3049,7 +3051,7 @@ export function comparePureRelationalWithStored({ inputs, result, tolerance = 0.
  * checks without relaxing cell tolerances.
  */
 export async function computePipelineBridge3SlotAdjustedGrids({
-  clientId,
+  clientId = undefined,
   supaVatGrid = null,
   supaCashGrid = null,
   supaGpByPlGrid = null,

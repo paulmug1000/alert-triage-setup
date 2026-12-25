@@ -3267,7 +3267,7 @@ export async function moveAccountingItemToJobDirect({
         const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
           group,
           "directCost",
-          { updateJobBudget, newJobBudget, formulaRow: formulaRowCase2 }
+          /** @type {any} */ ({ updateJobBudget, newJobBudget, formulaRow: formulaRowCase2 })
         );
         if (budgetWrites.length > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });
@@ -3275,7 +3275,7 @@ export async function moveAccountingItemToJobDirect({
           const fixedWrites = isJC
             ? budgetWrites.map((bw) => ({
               ...bw,
-              values: (bw.values || []).map((rv) =>
+              values: (bw.values || []).map((/** @type {any[]} */ rv) =>
                 rv.map((cv) => (typeof cv === "string" && cv.includes("I2") ? cv.replace(/\bI2\b/g, `I${realParent}`) : cv))
               ),
             }))

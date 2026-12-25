@@ -103,6 +103,7 @@ const r2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
 /**
  * Normalizes a single transaction entry (from computeExpenseTransactionBreakdownEdits_,
  * SQL row, or parsed R300 JSON) into canonical compact `{ d, c, s, r, n, v, g, p, u }` shape.
+ * @param {Record<string, any>} [row]
  */
 export function normalizeOutgoingPeriodTransactionEntry(row = {}) {
   if (!row || typeof row !== "object") return null;

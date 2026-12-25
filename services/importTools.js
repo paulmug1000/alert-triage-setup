@@ -1378,7 +1378,7 @@ Return ONLY valid JSON matching the exact schema below:
     };
 
     const resolvedClientName = targetClient || String(payrollClientName || "").trim();
-    const writeResult = await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin), imageMeta);
+    const writeResult = /** @type {any} */ (await writePayrollDataToSheet_(sheets, payrollClientSheetId, extractedData, targetMonthStr, allEmployeeNames, resolvedClientName, Boolean(sessionUser?.isAdmin), imageMeta));
     await redisClient.del(scopedKey).catch(() => { });
     await releasePayrollUploadSlot_(req, uploadId);
 
@@ -1655,7 +1655,7 @@ export function getPreviousCalendarMonthKey_(now = new Date()) {
   return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`;
 }
 
-export function resolveTimeImportTargetMonth_({ confirmedMonth, targetMonthKey, workMonthKey, now = new Date() } = {}) {
+export function resolveTimeImportTargetMonth_({ confirmedMonth = undefined, targetMonthKey = undefined, workMonthKey = undefined, now = new Date() } = {}) {
   const rawConfirmed = String(confirmedMonth || "").trim();
   if (rawConfirmed) {
     const key = YEAR_MONTH_KEY_REGEX_.test(rawConfirmed)

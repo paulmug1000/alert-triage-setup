@@ -1,17 +1,21 @@
 /**
  * ============================================================================
- * PULSE STAGE-GATE: INCREMENTAL `// @ts-check` TYPE GUARD
+ * PULSE STAGE-GATE: INCREMENTAL `checkJs` TYPE GUARD
  * ============================================================================
- * Runs TypeScript type-checking (`checkJs`) strictly on opted-in `// @ts-check`
- * modules plus `types/*.d.ts` (including migration-derived `database.gen.d.ts`
- * and core cross-service `pulse-domain.d.ts`).
+ * Runs TypeScript type-checking (`checkJs`) against opted-in `// @ts-check`
+ * modules (default) or the entire repository (`--all` / `checkAll: true`),
+ * plus `types/*.d.ts` (including migration-derived `database.gen.d.ts` and
+ * core cross-service `pulse-domain.d.ts`).
  *
  * Uses `maxNodeModuleJsDepth: 0` and ambient shims for `googleapis` /
- * `@supabase/supabase-js` so full runs stay fast (~2-3s cold, <1s incremental)
- * without requiring `@types/node` or `@types/react` or a root `tsconfig.json`.
+ * `@supabase/supabase-js` so full runs stay fast without requiring
+ * `@types/node` or `@types/react` or a root `tsconfig.json`.
  *
  * Usage:
  *   npm run check:types
+ *   node scripts/lib/checkJsTypeGuards.mjs --all
+ *   node scripts/lib/checkJsTypeGuards.mjs --all --dir=utils
+ *   node scripts/lib/checkJsTypeGuards.mjs --all --dir=services/calcEngine,services/cash
  * ============================================================================
  */
 
@@ -34,7 +38,17 @@ export const CHECKJS_ENFORCED_FILES = Object.freeze([
   "services/nativeAccountingPlAndJournalsService.js",
 ]);
 
-const DEFAULT_SCAN_DIRS = ["services", "utils", "pages", "components", "hooks"];
+export const DEFAULT_CHECKJS_SCAN_DIRS = Object.freeze([
+  "services",
+  "utils",
+  "pages",
+  "components",
+  "hooks",
+  "contexts",
+  "config",
+  "scripts",
+]);
+
 const SCAN_EXTS = new Set([".js", ".jsx", ".mjs"]);
 
 function hasTsCheckDirective(absPath) {
@@ -47,7 +61,23 @@ function hasTsCheckDirective(absPath) {
   }
 }
 
-function discoverTsCheckFiles(appRoot, dirs = DEFAULT_SCAN_DIRS) {
+function findForbiddenDirective(absPath) {
+  try {
+    const src = fs.readFileSync(absPath, "utf8");
+    const lines = src.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*\/\/\s*@ts-nocheck\b/.test(lines[i])) {
+        return { rule: "CHECKJS_NOCHECK_FORBIDDEN", line: i + 1, token: "@ts-nocheck" };
+      }
+      if (/^\s*\/\/\s*@ts-(?:ignore|expect-error)\b/.test(lines[i])) {
+        return { rule: "CHECKJS_IGNORE_FORBIDDEN", line: i + 1, token: "@ts-ignore/@ts-expect-error" };
+      }
+    }
+  } catch { }
+  return null;
+}
+
+function discoverFiles(appRoot, { dirs = DEFAULT_CHECKJS_SCAN_DIRS, onlyTsCheck = true } = {}) {
   const out = [];
   const walk = (relDir) => {
     const absDir = path.join(appRoot, relDir);
@@ -57,8 +87,10 @@ function discoverTsCheckFiles(appRoot, dirs = DEFAULT_SCAN_DIRS) {
       const rel = path.posix.join(relDir, ent.name);
       const abs = path.join(appRoot, rel);
       if (ent.isDirectory()) walk(rel);
-      else if (SCAN_EXTS.has(path.extname(ent.name)) && hasTsCheckDirective(abs)) {
-        out.push(rel);
+      else if (SCAN_EXTS.has(path.extname(ent.name))) {
+        if (!onlyTsCheck || hasTsCheckDirective(abs)) {
+          out.push(rel);
+        }
       }
     }
   };
@@ -68,12 +100,37 @@ function discoverTsCheckFiles(appRoot, dirs = DEFAULT_SCAN_DIRS) {
 
 export function runCheckJsTypeGuards(
   appRoot,
-  { extraFiles = [], enforceBaseline = true, useIncremental = true } = {}
+  {
+    extraFiles = [],
+    enforceBaseline = true,
+    useIncremental = true,
+    checkAll = true,
+    dirPrefixes = [],
+  } = {}
 ) {
   const violations = [];
-  const discovered = new Set([...discoverTsCheckFiles(appRoot), ...extraFiles.map((f) => f.replace(/\\/g, "/"))]);
+  const allSourceFiles = discoverFiles(appRoot, { onlyTsCheck: false });
 
-  if (enforceBaseline) {
+  // Ban `// @ts-nocheck`, `// @ts-ignore`, and `// @ts-expect-error` across the entire repository
+  for (const rel of allSourceFiles) {
+    const hit = findForbiddenDirective(path.join(appRoot, rel));
+    if (hit) {
+      violations.push({
+        rule: hit.rule,
+        file: rel,
+        line: hit.line,
+        message: `File "${rel}" contains forbidden "${hit.token}" directive.`,
+      });
+    }
+  }
+
+  const discovered = new Set(
+    checkAll
+      ? [...allSourceFiles, ...extraFiles.map((f) => f.replace(/\\/g, "/"))]
+      : [...discoverFiles(appRoot, { onlyTsCheck: true }), ...extraFiles.map((f) => f.replace(/\\/g, "/"))]
+  );
+
+  if (enforceBaseline && !checkAll) {
     for (const rel of CHECKJS_ENFORCED_FILES) {
       const abs = path.join(appRoot, rel);
       if (!fs.existsSync(abs) || !hasTsCheckDirective(abs)) {
@@ -94,6 +151,14 @@ export function runCheckJsTypeGuards(
     return { checkedFiles, violations };
   }
 
+  const cleanPrefixes = (Array.isArray(dirPrefixes) ? dirPrefixes : [])
+    .map((p) => String(p || "").trim().replace(/\\/g, "/").replace(/^\/+/, ""))
+    .filter(Boolean);
+  const filesToReport =
+    cleanPrefixes.length > 0
+      ? checkedFiles.filter((rel) => cleanPrefixes.some((p) => rel === p || rel.startsWith(p)))
+      : checkedFiles;
+
   const typesDir = path.join(appRoot, "types");
   const dtsFiles = [
     path.join(typesDir, "ambient-node-and-shims.d.ts"),
@@ -103,12 +168,17 @@ export function runCheckJsTypeGuards(
 
   const rootAbsFiles = [...dtsFiles, ...checkedFiles.map((rel) => path.join(appRoot, rel))];
   const shimPath = path.join(typesDir, "ambient-node-and-shims.d.ts");
-  const tsBuildInfoFile = path.join(appRoot, ".next", "cache", "checkjs.tsbuildinfo");
+  const tsBuildInfoFile = path.join(
+    appRoot,
+    ".next",
+    "cache",
+    checkAll ? "checkjs-all.tsbuildinfo" : "checkjs.tsbuildinfo"
+  );
 
   /** @type {ts.CompilerOptions} */
   const compilerOptions = {
     allowJs: true,
-    checkJs: false,
+    checkJs: checkAll,
     noEmit: true,
     skipLibCheck: true,
     maxNodeModuleJsDepth: 0,
@@ -145,9 +215,11 @@ export function runCheckJsTypeGuards(
       })
     : ts.createProgram(rootAbsFiles, compilerOptions);
 
-  const innerProgram = useIncremental ? program.getProgram() : program;
+  const innerProgram = useIncremental
+    ? /** @type {ts.EmitAndSemanticDiagnosticsBuilderProgram} */ (program).getProgram()
+    : /** @type {ts.Program} */ (program);
 
-  for (const rel of checkedFiles) {
+  for (const rel of filesToReport) {
     const abs = path.join(appRoot, rel);
     const sf = innerProgram.getSourceFile(abs);
     if (!sf) continue;
@@ -173,7 +245,12 @@ export function runCheckJsTypeGuards(
     program.emit();
   }
 
-  return { checkedFiles, violations };
+  const filteredViolations =
+    cleanPrefixes.length > 0
+      ? violations.filter((v) => cleanPrefixes.some((p) => v.file === p || v.file.startsWith(p)))
+      : violations;
+
+  return { checkedFiles: filesToReport, totalChecked: checkedFiles.length, violations: filteredViolations };
 }
 
 function resolveAppRoot() {
@@ -188,9 +265,15 @@ const isDirectCli = Boolean(
 );
 
 if (isDirectCli) {
+  const args = process.argv.slice(2);
+  const checkAll = !args.includes("--opt-in-only");
+  const dirArg = args.find((a) => a.startsWith("--dir="));
+  const dirPrefixes = dirArg
+    ? dirArg.slice("--dir=".length).split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
   const t0 = Date.now();
   const appRoot = resolveAppRoot();
-  const res = runCheckJsTypeGuards(appRoot);
+  const res = runCheckJsTypeGuards(appRoot, { checkAll, dirPrefixes });
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
   if (res.violations.length > 0) {
     console.error(`CHECKJS TYPE GUARD FAILED (${res.violations.length} violation(s) across ${res.checkedFiles.length} file(s), ${elapsed}s):\n`);
@@ -199,5 +282,5 @@ if (isDirectCli) {
     }
     process.exit(1);
   }
-  console.log(`CHECKJS TYPE GUARD PASSED: 0 violations across ${res.checkedFiles.length} @ts-check file(s) (${elapsed}s).`);
+  console.log(`CHECKJS TYPE GUARD PASSED: 0 violations across ${res.checkedFiles.length} file(s) (${elapsed}s).`);
 }

@@ -728,7 +728,7 @@ export default function PerformanceYTDView({
     if (forCsv) {
       return formatMoney(r.ytdTotalVal);
     }
-    return formatMoney(r.ytdTotalVal, 0, currencySymbol, thousandsSeparator);
+    return formatMoney(r.ytdTotalVal);
   };
 
   const directCostsMode =

@@ -1003,6 +1003,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     if (alertKey) {
       await resolveSingleProactiveAlertInMemoryAndCache({
         sheets,
+        acId: undefined,
         clientName: effectiveClientName,
         alertType,
         alertKey,
@@ -1398,22 +1399,23 @@ export async function handleQuickAdjustProactiveJob(sheets, {
       _coord: { colLetters: "AH", rowNum: parentRow, cellRef: `AH${parentRow}` },
     });
   }
-  if (calc.updates.startDateSheet) {
+  if (/** @type {any} */ (calc.updates).startDateSheet) {
     normalizedUpdates.push({
       cellRef: `AL${parentRow}`,
-      value: String(calc.updates.startDateSheet),
+      value: String(/** @type {any} */ (calc.updates).startDateSheet),
       _coord: { colLetters: "AL", rowNum: parentRow, cellRef: `AL${parentRow}` },
     });
   }
-  if (calc.updates.endDateSheet) {
+  if (/** @type {any} */ (calc.updates).endDateSheet) {
     normalizedUpdates.push({
       cellRef: `AM${parentRow}`,
-      value: String(calc.updates.endDateSheet),
+      value: String(/** @type {any} */ (calc.updates).endDateSheet),
       _coord: { colLetters: "AM", rowNum: parentRow, cellRef: `AM${parentRow}` },
     });
   }
 
   if (normalizedUpdates.length > 0) {
+    /** @type {any} */
     const updateRes = await updateJobFieldsDirect({
       clientSheetId: effectiveClientSheetId,
       masterSheetId: effectiveMasterSheetId,
@@ -1571,8 +1573,8 @@ export async function handleQuickAdjustProactiveJob(sheets, {
       : `Direct cost budget updated to £${calc.updates.directCosts.toFixed(2)} (£${calc.diff.toFixed(2)} difference).`;
   } else if (alertType === "uninvoiced_new_job") {
     summaryMsg = calc.resolved
-      ? `Start date updated to ${calc.updates.startDateSheet} — alert resolved.`
-      : `Start date updated to ${calc.updates.startDateSheet}.`;
+      ? `Start date updated to ${/** @type {any} */ (calc.updates).startDateSheet} — alert resolved.`
+      : `Start date updated to ${/** @type {any} */ (calc.updates).startDateSheet}.`;
   }
 
   scheduleWaitUntil_(() =>
@@ -3304,8 +3306,8 @@ export async function checkTaxPotShortfalls_({
  */
 export async function checkPendingYeJournals_({
   supabase = null,
-  clientId,
-  clientName,
+  clientId = undefined,
+  clientName = undefined,
   isSetupClient = false,
   tenantKeyInfo = null,
   plLinesOverride = null,
@@ -3598,7 +3600,7 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
   cellCoord = "",
   appId = "",
   mode = "cap_to_received",
-  newMonthTotal,
+  newMonthTotal = undefined,
   isSysAdmin = false,
   userEmail = "user",
   sessionId = "",

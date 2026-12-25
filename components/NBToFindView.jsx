@@ -416,8 +416,6 @@ export default function NBToFindView({
           clientName={selectedClient.clientName || ""}
           user={user}
           isReadOnly={isReadOnly}
-          enabled={Boolean(activeClientId)}
-          canWrite={!isReadOnly}
           deferInitialLoad={Boolean(loading && !nbData && !keyData)}
           onNavigateToView={null}
         >

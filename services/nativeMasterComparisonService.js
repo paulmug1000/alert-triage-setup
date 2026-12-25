@@ -1573,7 +1573,7 @@ export async function verifyNativeMasterComparisonParity({
             : { source: effectiveSource }
         ),
         !skip7aForClient
-          ? serializeRelationalComparisonsBatch(ctx, PHASE7A_REPLACED_COMP_TABS, { source: effectiveSource })
+          ? serializeRelationalComparisonsBatch(ctx, [...PHASE7A_REPLACED_COMP_TABS], { source: effectiveSource })
           : Promise.resolve(null),
         Promise.all(
           STAGE1_RELATIONAL_COMP_TABS.map(async (t) => [t, await evaluateStage1MasterComparisonTabDirect(ctx, t)])

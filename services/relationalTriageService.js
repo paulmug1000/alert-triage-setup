@@ -353,8 +353,8 @@ function resolveEntitySlotTarget_(items = [], {
   targetAmount = 0,
   amountTolerance = 5,
   writesRef = false,
-  isAutoPlaceholderFn = () => false,
-  isPlaceholderFn = () => false,
+  isAutoPlaceholderFn = /** @type {(...args: any[]) => boolean} */ (() => false),
+  isPlaceholderFn = /** @type {(...args: any[]) => boolean} */ (() => false),
 } = {}) {
   const safeMinOff = Math.max(0, Number(minRowOffset) || 0);
   const effRequestedOffset = Math.max(safeMinOff, Math.max(0, Number(requestedOffset) || 0));
@@ -3324,8 +3324,8 @@ export async function applyTriageSplitInvoiceDirect({
       totalCellsWritten += 5;
       promotedEntries.push({
         promo,
-        confirmedJobUuid: confRes.confirmedJobUuid || null,
-        confirmedRow: confRes.confirmedRow || null,
+        confirmedJobUuid: /** @type {any} */ (confRes).confirmedJobUuid || null,
+        confirmedRow: /** @type {any} */ (confRes).confirmedRow || null,
       });
     }
 

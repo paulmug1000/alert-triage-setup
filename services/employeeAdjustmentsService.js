@@ -666,7 +666,7 @@ export async function saveEmployeeAdjustment({
   sbCtx,
   scope = "live",
   adjustmentId = null,
-  payload = {},
+  payload = /** @type {Record<string, any>} */ ({}),
   sessionUser = null,
 }) {
   const supabase = getSupabaseAdmin();
@@ -1182,12 +1182,14 @@ export async function saveStatutoryRecoveryActualDirect({
   const isClearing = Boolean(clear);
   let numVal = 0;
   if (!isClearing) {
-    if (amount === "" || amount === null || amount === undefined) {
+    /** @type {any} */
+    const rawAmt = amount;
+    if (rawAmt === "" || rawAmt === null || rawAmt === undefined) {
       const err = new Error("Statutory pay recovery amount is required (use 0 for none, or clear to revert to modelled).");
       err.statusCode = 400;
       throw err;
     }
-    const cleaned = typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount;
+    const cleaned = typeof rawAmt === "string" ? rawAmt.replace(/[£$€,\s]/g, "").trim() : rawAmt;
     const parsed = Number(cleaned);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
       const err = new Error("Statutory pay recovery must be a valid amount between £0 and £1,000,000.");

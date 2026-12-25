@@ -33,7 +33,7 @@ export function buildMondayAuthUrl({ redirectUri, state }) {
   return url.toString();
 }
 
-export async function exchangeMondayCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangeMondayCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getMondayCredentials(customClientId, customClientSecret);
 
   const bodyParams = new URLSearchParams({

@@ -872,8 +872,8 @@ export function buildPortalExpensesCommissionViewModel({
   relevanceByKey = new Map(),
   transactionsByMonthForYear = [],
   commissionExpenseDetails = null,
-  getItemKey = (item, idx = "") => String(item?.outgoingItemUuid || item?.id || item?.name || idx),
-  parseMoney = (v) => Number(String(v ?? "").replace(/[^0-9.-]/g, "")) || 0,
+  getItemKey = (item, /** @type {string | number} */ idx = "") => String(item?.outgoingItemUuid || item?.id || item?.name || idx),
+  parseMoney = (v, _sep = ",") => Number(String(v ?? "").replace(/[^0-9.-]/g, "")) || 0,
   formatGBP = (n) => `£${Math.round(Number(n) || 0).toLocaleString("en-GB")}`,
   thousandsSeparator = ",",
 } = {}) {
@@ -1414,8 +1414,8 @@ export function buildPortalExpensesCommissionViewModel({
                   ...(js.jobTarget ? { jobTarget: js.jobTarget } : {}),
                 }))
                 .sort((a, b) =>
-                  `${a?.vendor || a?.name || ""} · ${a?.jobLabel || ""}`.localeCompare(
-                    `${b?.vendor || b?.name || ""} · ${b?.jobLabel || ""}`,
+                  `${a?.vendor || /** @type {any} */ (a)?.name || ""} · ${a?.jobLabel || ""}`.localeCompare(
+                    `${b?.vendor || /** @type {any} */ (b)?.name || ""} · ${b?.jobLabel || ""}`,
                     undefined,
                     { sensitivity: "base", numeric: true }
                   )

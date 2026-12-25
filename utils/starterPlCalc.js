@@ -204,7 +204,7 @@ export function getUkTaxYearPrefix(date) {
 /**
  * Parses KeyInfo!A77:T105 grid into lookup helper matching MATCH(key, A77:T77, 0) & INDEX(A77:T105, row1, col).
  */
-export function parseKeyInfoTaxTable(gridOrConfig = []) {
+export function parseKeyInfoTaxTable(/** @type {any} */ gridOrConfig = []) {
   if (
     gridOrConfig &&
     !Array.isArray(gridOrConfig) &&

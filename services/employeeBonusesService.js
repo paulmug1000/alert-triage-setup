@@ -1044,7 +1044,7 @@ export async function listClientEmployeeBonuses({ sbCtx, periodYm = null, filter
     { ignoreMissingSchema: true }
   );
 
-  const empNameById = new Map(previewContext.employees.map((e) => [e.id, e.name]));
+  const empNameById = new Map(previewContext.employees.map((e) => /** @type {[any, any]} */ ([e.id, e.name])));
   const bonuses = (rows || []).map((b) => ({
     id: b.id,
     employeeId: b.employee_id,
@@ -1319,7 +1319,7 @@ export async function extractBonusesWithAi({
     });
   }
 
-  const aiRes = await invokeClaude({
+  const aiRes = await invokeClaude(/** @type {any} */ ({
     tier: mode === "text" ? "FAST" : "STANDARD",
     system: systemPrompt,
     messages: [{ role: "user", content: contentBlocks }],
@@ -1330,7 +1330,7 @@ export async function extractBonusesWithAi({
     feature: "salary_bonuses_extract",
     source: mode,
     userEmail: sessionUser?.email || "",
-  });
+  }));
 
   const extractedRows = Array.isArray(aiRes?.toolInput?.rows) ? aiRes.toolInput.rows : [];
   const validEmpIds = new Set(previewContext.employees.map((e) => e.id));
@@ -1396,7 +1396,7 @@ export async function saveEmployeeBonusesBatch({
     sbCtx,
     periodYm: cleanYm,
   });
-  const empById = new Map(previewContext.employees.map((e) => [e.id, e]));
+  const empById = new Map(previewContext.employees.map((e) => /** @type {[any, any]} */ ([e.id, e])));
 
   const batchId = crypto.randomUUID();
   const createdBy = String(sessionUser?.email || "").trim().slice(0, 200);
@@ -1750,7 +1750,7 @@ async function insertCrossAppliedLiveBonuses_({
  * Previews pulling planned one-off bonuses from Budget (`budget_rollups.plannedBonuses`)
  * into Live Salaries (`pulse_employee_bonuses`), matching by employee name/aliases.
  */
-export async function previewPullBudgetPlannedBonuses({ sbCtx, fyStartYm = "", periodYm = "" } = {}) {
+export async function previewPullBudgetPlannedBonuses({ sbCtx = undefined, fyStartYm = "", periodYm = "" } = {}) {
   const sb = getSupabaseAdmin();
   if (!sb || !sbCtx?.clientId) {
     throw Object.assign(new Error("Client context not resolved."), { statusCode: 400 });
@@ -1841,7 +1841,7 @@ export async function previewPullBudgetPlannedBonuses({ sbCtx, fyStartYm = "", p
 /**
  * Applies selected Budget planned bonuses into Live Salaries (`pulse_employee_bonuses`).
  */
-export async function applyPullBudgetPlannedBonuses({ sbCtx, items = [], sessionUser = null } = {}) {
+export async function applyPullBudgetPlannedBonuses({ sbCtx = undefined, items = [], sessionUser = null } = {}) {
   const sb = getSupabaseAdmin();
   if (!sb || !sbCtx?.clientId) {
     throw Object.assign(new Error("Client context not resolved."), { statusCode: 400 });
@@ -1877,7 +1877,7 @@ export async function applyPullBudgetPlannedBonuses({ sbCtx, items = [], session
  * Cross-applies Budget planned bonuses (`saveBudgetPlannedBonuses` with `alsoApplyToLive`)
  * into Live Salaries, matching by employee name/aliases and skipping months with recorded actuals.
  */
-export async function applyPlannedBonusesToLive({ sbCtx, bonuses = [], sessionUser = null } = {}) {
+export async function applyPlannedBonusesToLive({ sbCtx = undefined, bonuses = [], sessionUser = null } = {}) {
   const sb = getSupabaseAdmin();
   if (!sb || !sbCtx?.clientId) return { savedCount: 0, skippedActuals: [], skippedDuplicates: 0 };
   const activeBonuses = (Array.isArray(bonuses) ? bonuses : []).filter((b) => b && b.enabled !== false && round2_(b.amount) > 0);

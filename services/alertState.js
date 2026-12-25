@@ -50,6 +50,7 @@ export function mergeActionedSnapshotJson_(existingDataSnapshot, extraObj = {}, 
       if (parsed && typeof parsed === "object") snap = parsed;
     }
   } catch (_) { }
+  /** @type {Record<string, any>} */
   const merged = {
     ...snap,
     ...(extraObj && typeof extraObj === "object" ? extraObj : {}),
@@ -1870,7 +1871,7 @@ function findMatchingProactiveMemoryCandidates_(memoryRows, {
   fingerprintHash,
   clientName,
   rowIndex,
-  alertData,
+  alertData = undefined,
   sessionUser,
   isSystemAuthorized,
 }) {
@@ -2809,6 +2810,7 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
       statuses: ["ignored", "superseded"],
     });
     const todayIso = new Date().toISOString().slice(0, 10);
+    /** @type {any[]} */
     let ignoredAlerts = memoryRows
       .filter(r => r.status === "ignored" || (r.status === "superseded" && r.ignoreReason))
       .map(r => {
@@ -2896,6 +2898,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       "errorSnippet", "occurrenceCount", "category", "rawSnippet", "entityKey", "fieldName", "transition1", "transition2", "conflictType", "suggestion", "rawLogSnippet", "invoiceNo"
     ];
 
+    /** @type {any[]} */
     let active = all
       .filter(r => {
         if (isClientExcluded(r.clientName)) return false;
@@ -2919,7 +2922,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
           lastSeen: r.lastSeen
         };
       })
-      .filter(a => {
+      .filter((/** @type {any} */ a) => {
         if (isClientExcluded(a.clientName)) return false;
         if (!handledMap) return true;
         if (a.fingerprintHash && PROACTIVE_HANDLED_STATUSES.has(handledMap[a.fingerprintHash])) return false;

@@ -1727,6 +1727,7 @@ export default function CashflowReconTab({
       const recon = effectiveReconActuals;
       const colLetter = targetCol.colLetter || "";
       const colIdx = targetCol.colIdx;
+      /** @type {any[]} */
       const adjustments = [];
       const resolvedRows = [];
       const resolvedRowKeys = [];
@@ -1788,6 +1789,7 @@ export default function CashflowReconTab({
               note = formatCombinedNote(suggested.targetGeneral, suggested.targetPulse) || undefined;
             }
           }
+          /** @type {any} */
           const adjEntry = {
             rowKey: targetRowKey,
             ...(targetRow ? { sheetRow: targetRow } : {}),
@@ -2068,6 +2070,7 @@ export default function CashflowReconTab({
     dismissToast("cashflow-recon-error");
     try {
       const cleanFormula = typeof formula === "string" ? formula.trim().replace(/^['’]=/, "=") : undefined;
+      /** @type {any} */
       const optimisticEntry = {
         rowKey: resolvedRowKey,
         ...(targetRow ? { sheetRow: targetRow } : {}),
@@ -2077,6 +2080,7 @@ export default function CashflowReconTab({
       if (note !== undefined) optimisticEntry.note = note;
       applyOptimisticCellUpdates([optimisticEntry], { colIdx: resolvedColIdx, colLetter });
 
+      /** @type {any} */
       const payload = {
         action: "update_cash_adjustment",
         clientId: currentClientInfo.clientId,

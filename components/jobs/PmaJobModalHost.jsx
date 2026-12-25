@@ -412,8 +412,6 @@ export default function PmaJobModalHost({
       clientId={resolvedClientId}
       clientName={resolvedClientName}
       user={auth?.user}
-      enabled={Boolean(resolvedClientId)}
-      canWrite={!isReadOnly}
       isReadOnly={isReadOnly}
     >
       <PortalJobsModalHost

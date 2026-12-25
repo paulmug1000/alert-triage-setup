@@ -285,7 +285,7 @@ const HYDRATE_NBTF_KEY_TO_ROW = new Map([
   ["use_nb_flags", 24],
 ]);
 
-export function hydrateEntityFormulasAndNotes_(record, { entityType, ymLookup = null } = {}) {
+export function hydrateEntityFormulasAndNotes_(record, { entityType = undefined, ymLookup = null } = {}) {
   const customFormulas =
     record?.custom_formulas && typeof record.custom_formulas === "object" ? { ...record.custom_formulas } : {};
   const cellNotes =
@@ -717,12 +717,12 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
 }
 
 export async function saveEmployeeDataDirect({
-  masterSheetId,
-  clientSheetId,
-  clientName,
-  sheetRow,
+  masterSheetId = undefined,
+  clientSheetId = undefined,
+  clientName = undefined,
+  sheetRow = undefined,
   employeeUuid = null,
-  employeeData,
+  employeeData = undefined,
   thousandsSeparator = null,
   skipCommit = false,
 }) {
@@ -2437,16 +2437,16 @@ export async function copySalaryMonthDirect({
 }
 
 export async function saveDividendsDataDirect({
-  clientSheetId,
-  clientName,
+  clientSheetId = undefined,
+  clientName = undefined,
   sheetRow = 118,
   dividendSlot = null,
   isDirectorA = null,
   outgoingItemUuid = null,
-  deliveryPct,
-  monthlyAmounts,
+  deliveryPct = undefined,
+  monthlyAmounts = undefined,
   updates = null,
-  description,
+  description = undefined,
   confirmFormulaOverride = false,
   isSysAdmin = false,
   returnGrid = undefined,
@@ -2742,6 +2742,7 @@ export async function saveDividendsDataDirect({
  * Persists a month-level Profit share accrual release on Outgoings Row 238
  * (`section = 'system'`, `is_system_row = true`) in `pulse_outgoing_items`,
  * recomputes the full relational financial model, and syncs outbound Bridge.
+ * @param {{ clientSheetId?: any, masterSheetId?: any, clientName?: any, monthKey?: any, amount?: number | string | null, clear?: boolean }} params
  */
 export async function saveProfitShareReleaseDirect({
   clientSheetId,
@@ -2899,6 +2900,7 @@ export async function saveProfitShareReleaseDirect({
  * Persists or clears a per-month actual Employment Allowance override (`YYYY-MM`)
  * in `pulse_nb_to_find.salaries_rollups.eaActualsByYm`, recomputes the relational
  * model (Salaries -> Outgoings -> Performance/Cashflow), and syncs Bridge.
+ * @param {{ clientSheetId?: any, masterSheetId?: any, clientName?: any, monthKey?: any, amount?: number | string | null, source?: string, clear?: boolean }} params
  */
 export async function saveEmploymentAllowanceActualDirect({
   clientSheetId,

@@ -1003,7 +1003,7 @@ export function filterClientsForUser(allClients, user) {
   });
 }
 
-/**
+/*
  * Sanitize user inputs to prevent CSV / Spreadsheet formula injection (CWE-1236).
  * Neutralizes strings starting with =, +, -, @, ', \t, \r by prefixing with a single quote ',
  * unless the string is a valid finite numeric value.
@@ -1164,6 +1164,8 @@ export async function invalidateUsersCache() {
 /**
  * Create a new user or update an existing user in Supabase public.users
  * and mirror to Automation Commander!Users.
+ * @param {any} sheets
+ * @param {{ email?: any, name?: any, role?: any, assignedClients?: any, status?: any, dailyAlertsEmail?: any }} params
  */
 export async function createOrUpdateUser(sheets, {
   email,

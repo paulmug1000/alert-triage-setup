@@ -29,8 +29,9 @@ export default function HelpTooltip({
   const portalHelp = usePortalHelp();
   const effectiveIsAdmin = Boolean(isAdmin || (scope === "pma" && pmaHelp.isAdmin));
 
-  const registryEntry =
-    scope === "pma" ? getPmaSettingHelp(helpKey, { isAdmin: effectiveIsAdmin }) : null;
+  const registryEntry = /** @type {any} */ (
+    scope === "pma" ? getPmaSettingHelp(helpKey, { isAdmin: effectiveIsAdmin }) : null
+  );
 
   const resolvedTitle = title || registryEntry?.title || "";
   const resolvedSummary = summary || registryEntry?.summary || "";

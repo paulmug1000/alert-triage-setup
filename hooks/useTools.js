@@ -25,9 +25,11 @@ export function useTools({
     if (_toolsScriptsPromise) return _toolsScriptsPromise;
     _toolsScriptsPromise = (async () => {
       try {
+        /** @type {string} */
+        const pdfjsUrl = "/vendor/pdfjs/pdf.min.mjs";
         const [xlsxMod, pdfjsMod] = await Promise.all([
           import("xlsx"),
-          import(/* webpackIgnore: true */ "/vendor/pdfjs/pdf.min.mjs"),
+          import(/* webpackIgnore: true */ pdfjsUrl),
         ]);
         const XLSX = xlsxMod?.default?.read ? xlsxMod.default : xlsxMod;
         const pdfjsLib = pdfjsMod?.getDocument ? pdfjsMod : (pdfjsMod?.default || window.pdfjsLib);

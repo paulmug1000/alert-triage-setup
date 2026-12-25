@@ -99,9 +99,9 @@ export async function createOutgoingExpenseCategoryDirect({
   category,
   vat = "No",
   deliveryPct = "0%",
-  cashScheduleMode,
-  cashScheduleConfig,
-  effectiveVatRate,
+  cashScheduleMode = undefined,
+  cashScheduleConfig = undefined,
+  effectiveVatRate = undefined,
   fyStartYm = "",
   monthlyAmounts = {},
   reconciledColLetters = new Set(),
@@ -248,6 +248,7 @@ export async function createOutgoingExpenseCategoryDirect({
     }
   }
 
+  /** @type {any} */
   const metaRes = await saveExpenseMetadataDirect({
     clientName: sbCtx.clientName,
     clientSheetId,
@@ -402,10 +403,10 @@ export async function toggleExpenseDeliveryDirect({
 export async function saveExpenseAmountDirect({
   clientName,
   clientSheetId,
-  sheetRow,
+  sheetRow = undefined,
   outgoingItemUuid = null,
-  monthlyAmounts,
-  cellNotes,
+  monthlyAmounts = undefined,
+  cellNotes = undefined,
   reconciledColLetters = new Set(),
   reconciledMonths = new Set(),
   confirmFormulaOverride = false,
@@ -1685,10 +1686,10 @@ export async function updateOutgoingsVendorDirect({
       const selfUpd = (plan.itemUpdates || []).find((u) => String(u.id) === String(existing.id));
       if (selfUpd?.patch) {
         if (Object.prototype.hasOwnProperty.call(selfUpd.patch, "sheet_row_num")) {
-          effSheetRowNum = selfUpd.patch.sheet_row_num;
+          effSheetRowNum = /** @type {any} */ (selfUpd.patch).sheet_row_num;
         }
         if (Object.prototype.hasOwnProperty.call(selfUpd.patch, "sort_order")) {
-          effSortOrder = selfUpd.patch.sort_order;
+          effSortOrder = /** @type {any} */ (selfUpd.patch).sort_order;
         }
       }
     }
@@ -2091,6 +2092,7 @@ export async function setMakingUpCosTargetDirect({
   const formattedPct = `${cleanNum}%`;
 
   const supabase = getSupabaseAdmin();
+  /** @type {any} */
   let ymLookups = null;
   let row111NotesChanged = false;
   await withMakingUpCosLock_(sbCtx.clientId, async () => {
@@ -2240,7 +2242,7 @@ export async function setMakingUpCosTargetDirect({
   let notesGrid = (commitRes?.grids?.Outgoings?.notes && typeof commitRes.grids.Outgoings.notes === "object" && Object.keys(commitRes.grids.Outgoings.notes).length > 0)
     ? commitRes.grids.Outgoings.notes
     : (bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {});
-  if (resolveStage2WriteMode_(sbCtx) === "pure_entity" && vGrid.length <= 111) {
+  if (resolveStage2WriteMode_(sbCtx) === "pure_entity" && vGrid.length <= 111 && ymLookups) {
     const { data: cosRows } = await supabase
       .from("pulse_outgoing_items")
       .select("sheet_row_num, name, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes")
@@ -2773,8 +2775,8 @@ export async function checkOutgoingsCellDirect({
   const existingNote = String(matchedNotes?.[String(colIdx)] || "");
   const { topNote, blocks } = parseOutgoingsNotePartsLocal_(existingNote);
   const placeholderBlocks = blocks.filter((b) => isPlaceholderExpense(b.appId, b.description, b.status));
-  const totalManual = placeholderBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0);
-  const expenseAmt = parseFloat(amount) || 0;
+  const totalManual = placeholderBlocks.reduce((sum, b) => sum + (parseFloat(String(b.amount)) || 0), 0);
+  const expenseAmt = parseFloat(String(amount)) || 0;
   const canUseUp = totalManual > 0 && expenseAmt <= totalManual + 0.001;
   const monthDateObj = new Date(ym.year, ym.month - 1, 1);
   const monthLabel = monthDateObj.toLocaleString("en-GB", { month: "short", year: "2-digit" });
@@ -2854,7 +2856,7 @@ export async function updateOutgoingNoteDirect({
   periodYm = "",
   cellRef = "",
   blocks,
-  topNote,
+  topNote = undefined,
   isAdmin = false,
   canViewSalaries = true,
 }) {
@@ -2960,7 +2962,7 @@ export async function updateOutgoingNoteDirect({
     : String(existingHydratedNotes?.[String(colIdx)] || existing.cell_notes?.[String(colIdx)] || "");
   const prevNoteBlocks = existingNote ? (parseOutgoingsNotePartsLocal_(existingNote).blocks || []) : [];
   const prevAppIds = prevNoteBlocks
-    .map((b) => String(b?.appId || b?.transactionId || "").trim())
+    .map((b) => String(b?.appId || /** @type {any} */ (b)?.transactionId || "").trim())
     .filter(Boolean);
   let finalTopNote = typeof topNote === "string" ? topNote.trim() : "";
   if (topNote === undefined) {
@@ -3348,7 +3350,7 @@ export async function updateOutgoingNotesBatchDirect({
     const prevCellNote = String(st.cell_notes?.[String(colIdx)] || "");
     if (prevCellNote) {
       for (const pb of parseOutgoingsNotePartsLocal_(prevCellNote).blocks || []) {
-        const prevId = String(pb?.appId || pb?.transactionId || "").trim();
+        const prevId = String(pb?.appId || /** @type {any} */ (pb)?.transactionId || "").trim();
         if (prevId) batchPrevAppIds.push(prevId);
       }
     }
@@ -3649,7 +3651,7 @@ export async function writeOutgoingsExpenseDirect({
     let remainingToDeduct = placedAmount;
     const reducedPlaceholders = [];
     for (const pb of placeholderBlocks) {
-      const pbAmount = parseFloat(pb.amount) || 0;
+      const pbAmount = parseFloat(String(pb.amount)) || 0;
       const used = Math.min(remainingToDeduct, pbAmount);
       const newAmount = Math.round((pbAmount - used) * 100) / 100;
       remainingToDeduct -= used;
@@ -3668,7 +3670,7 @@ export async function writeOutgoingsExpenseDirect({
     }
   }
 
-  const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0) * 100) / 100;
+  const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(String(b.amount)) || 0), 0) * 100) / 100;
   const newNote = formatOutgoingsNoteBlocksLocal_(topNote, resultingBlocks, { blankLineBeforeBlocks: true, normalizeDates: false });
 
   if (isOutOfWindowYm) {
@@ -3701,13 +3703,13 @@ export async function writeOutgoingsExpenseDirect({
         period_ym: ymKey,
         block_order: idx,
         external_app_id: String(b.appId || ""),
-        amount: parseFloat(b.amount) || 0,
+        amount: parseFloat(String(b.amount)) || 0,
         status: String(b.status || ""),
         received_date: String(b.recDate || ""),
         payment_date: String(b.payDate || ""),
         description: String(b.description || ""),
         is_placeholder: isPlaceholderExpense(b.appId, b.description, b.status),
-        raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(b.amount) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
+        raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(String(b.amount)) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
       }));
       const { error: ceErr } = await supabase.from("pulse_contractor_entries").insert(ceInserts);
       if (ceErr) throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
@@ -4005,6 +4007,7 @@ export async function updatePartPaidDateDirect({
       record: { ...invRow, field_formulas: cleanedFieldFormulas, custom_formulas: customFormulas, cell_notes: cellNotes },
       tabName: "Confirmed",
     });
+    /** @type {Record<string, any>} */
     const nextFieldFormulas = { ...invSplit.fieldFormulas };
     delete nextFieldFormulas.days_to_pay;
 
@@ -4294,7 +4297,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
     return { handled: true, result: null };
   }
 
-  const prefetched = options?.prefetched || null;
+  const prefetched = /** @type {any} */ (options)?.prefetched || null;
   let vatSetting = "Yes";
   const resolvedMasterCtx = masterSheetId
     ? await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName: sbCtx.clientName }).catch(() => null)
@@ -4489,7 +4492,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
     deferBackgroundRecompute: resolvedMasterCtx?.masterMode === "supabase",
     skipPrimaryRelationalInputsSync: true,
     deferComparisonRecompute: true,
-    skipComparisonRecompute: Boolean(options?.skipComparisonRecompute),
+    skipComparisonRecompute: Boolean(/** @type {any} */ (options)?.skipComparisonRecompute),
   });
 
   return {

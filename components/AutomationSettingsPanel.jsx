@@ -115,7 +115,7 @@ const ruleBadgeStyle = (variant = "neutral") => {
 };
 
 export default function AutomationSettingsPanel({
-  automation = {},
+  automation = /** @type {any} */ ({}),
   onUpdateAutomation,
   isAdmin = false,
   showCellRefs = true,
@@ -262,7 +262,7 @@ export default function AutomationSettingsPanel({
     }));
   };
 
-  const renderSelectField = (label, value, options, onChange, { cell, noteKey, suffix = "", settingId = "" } = {}) => (
+  const renderSelectField = (label, value, options, onChange, { cell = undefined, noteKey = undefined, suffix = "", settingId = "" } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
@@ -279,7 +279,7 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
-  const renderTextField = (label, value, onChange, { cell, noteKey, settingId = "" } = {}) => (
+  const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "" } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>

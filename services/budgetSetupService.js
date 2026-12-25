@@ -444,6 +444,7 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
         name: "Other contractors",
         deliveryPct: 100,
         monthlyValues: otherVals,
+        totalAbs: 0,
       },
     ];
   }
@@ -523,10 +524,10 @@ export async function saveBudgetSetupData({
   masterSheetId,
   fy1Months = [],
   historicalMonthKeys = [],
-  revenueRows = {},
-  directCostRows = {},
+  revenueRows = /** @type {Record<string, any>} */ ({}),
+  directCostRows = /** @type {Record<string, any>} */ ({}),
   salaryRows = [],
-  dividendRow = {},
+  dividendRow = /** @type {Record<string, any>} */ ({}),
   contractorRows = [],
   makingUpCosPct = 0,
   expenseRows = [],
@@ -659,8 +660,8 @@ export async function saveBudgetSetupData({
         existingRecord = undefined,
         section,
         sortOrder,
-        defaultName,
-        name,
+        defaultName = undefined,
+        name = undefined,
         equivSalary = 0,
         startDate = "",
         endDate = "",
@@ -758,6 +759,7 @@ export async function saveBudgetSetupData({
     };
 
     const buildObjMap = (obj) => {
+      /** @type {Record<string, any>} */
       const out = {};
       mCols.forEach((m) => {
         out[m.monthKey] = round2(parseYear0Number(obj?.[m.monthKey]));
@@ -984,6 +986,7 @@ export async function saveBudgetSetupData({
 
   // 1. Revenue (R5..7) & Direct Costs (R13..15)
   const build12Row = (obj) => mCols.map((m) => round2(parseYear0Number(obj?.[m.monthKey])));
+  /** @type {Array<{ range: string, values: any[][] }>} */
   const dataWrites = [
     {
       range: "Budget!G5:R7",
@@ -1023,6 +1026,7 @@ export async function saveBudgetSetupData({
   });
   dataWrites.push({ range: "Budget!A59:E108", values: salMetaRows });
 
+  /** @type {Array<Array<string | number>>} */
   const salMonthGrid = Array.from({ length: salCount }, (_, idx) => {
     const row1 = 59 + idx;
     const emp = finalSal[idx];

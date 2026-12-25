@@ -619,7 +619,7 @@ export function InvoiceDetailsContent({
 export default function InvoiceDetailsModal({
   isOpen,
   target,
-  invoicesClient,
+  invoicesClient = undefined,
   surface = "pma",
   isAdmin,
   onClose,

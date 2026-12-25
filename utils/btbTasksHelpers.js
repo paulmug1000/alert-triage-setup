@@ -459,7 +459,7 @@ export function computeBdFeesRowAllocations({ netFeeExclRecharged = 0, ratePct =
 }
 
 export function buildWinFeesEmailText({
-  monthYm,
+  monthYm = undefined,
   rows = [],
   deadlineText = "by COB on Thursday (10th)",
 } = {}) {

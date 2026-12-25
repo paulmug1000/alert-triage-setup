@@ -195,8 +195,9 @@ function normalizeChartCodeKey_(raw) {
 const CHART_CODE_LOOKUP_MAP = new Map();
 for (const entry of CHART_SPEAKER_NOTE_CODES) {
   CHART_CODE_LOOKUP_MAP.set(normalizeChartCodeKey_(entry.key), entry);
-  if (Array.isArray(entry.aliases)) {
-    for (const alias of entry.aliases) {
+  const aliases = /** @type {any} */ (entry).aliases;
+  if (Array.isArray(aliases)) {
+    for (const alias of aliases) {
       CHART_CODE_LOOKUP_MAP.set(normalizeChartCodeKey_(alias), entry);
     }
   }

@@ -468,7 +468,6 @@ export default function CashflowSurfaceSection({
         <WeeklyKpiStrip
           weeklyData={sandboxWeekly}
           reserveThreshold={reserveThreshold}
-          reserveBasisText={reserveBasisText}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
         />

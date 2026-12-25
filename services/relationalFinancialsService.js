@@ -579,10 +579,11 @@ export async function checkPhase5FinancialsSchemaStatus({ forceRefresh = false }
     ]);
     const ready = checks.every((c) => !c.error);
     _schemaReadyCache = { ready, checkedAt: now };
-    return {
-      schemaReady: ready,
-      ...(ready ? {} : { reason: checks.find((c) => c.error)?.error?.message || "Migration 0016 required" }),
-    };
+    /** @type {{ schemaReady: boolean, reason?: string }} */
+    const res = ready
+      ? { schemaReady: true }
+      : { schemaReady: false, reason: checks.find((c) => c.error)?.error?.message || "Migration 0016 required" };
+    return res;
   } catch (err) {
     _schemaReadyCache = { ready: false, checkedAt: now };
     return { schemaReady: false, reason: err.message };

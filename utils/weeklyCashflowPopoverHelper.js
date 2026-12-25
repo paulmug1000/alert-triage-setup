@@ -512,8 +512,8 @@ function buildPayrollTaxSections(items, { keyData, isSenior, isTransfersMode, op
  * (desktop 8-column row, mobile 4-column row, or mobile expanded summary card).
  */
 export function buildWeeklySummaryCellPopover({
-  columnKey,
-  week,
+  columnKey = undefined,
+  week = undefined,
   weeks = [],
   weeklyData = null,
   keyData = null,
@@ -737,6 +737,7 @@ export function buildWeeklySummaryCellPopover({
         detail: [base.detail, runNote].filter(Boolean).join(" · "),
       };
     };
+    /** @type {any[]} */
     const sections = [
       {
         key: "low_open",
@@ -784,7 +785,7 @@ export function buildWeeklySummaryCellPopover({
  * expanded 13-week breakdown.
  */
 export function buildWeeklyItemPopover({
-  item,
+  item = undefined,
   week = null,
   weeklyData = null,
   keyData = null,
@@ -1223,10 +1224,10 @@ export function buildWeeklyItemPopover({
  * Builds a popover showing how the running balance reached a given transaction row.
  */
 export function buildWeeklyRunningBalancePopover({
-  row,
-  rowIndex,
-  breakdown,
-  week,
+  row = undefined,
+  rowIndex = undefined,
+  breakdown = undefined,
+  week = undefined,
   isTransfersMode = false,
   isSenior = false,
   currencySymbol = "£",

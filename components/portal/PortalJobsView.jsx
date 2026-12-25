@@ -3728,7 +3728,7 @@ export default function PortalJobsView({
 
     if (typeof document !== "undefined") {
       const formEl = document.getElementById("job-modal-form");
-      const badDateInput = formEl && Array.from(formEl.querySelectorAll('input[type="date"]')).some((el) => el.validity?.badInput);
+      const badDateInput = formEl && Array.from(formEl.querySelectorAll('input[type="date"]')).some((el) => el instanceof HTMLInputElement && el.validity?.badInput);
       if (badDateInput) {
         setSaveError("Please enter valid dates before saving.");
         return;
@@ -3896,8 +3896,8 @@ export default function PortalJobsView({
         const costMonthStr = String(inv.costMonth || "").trim();
         if (invRech > 0 && costMonthStr.toLowerCase().startsWith("[split]")) {
           const splitEntries = extractSplitMonths(costMonthStr);
-          const hasAllNumbers = splitEntries.length > 0 && splitEntries.every((e) => e.val !== null && !isNaN(e.val));
-          const splitSum = splitEntries.reduce((s, e) => s + (e.val || 0), 0);
+          const hasAllNumbers = splitEntries.length > 0 && splitEntries.every((e) => e.amount !== null && !isNaN(e.amount));
+          const splitSum = splitEntries.reduce((s, e) => s + (e.amount || 0), 0);
           if (splitEntries.length === 0 || (hasAllNumbers && Math.abs(splitSum - invRech) > 0.02)) {
             setSaveError(`Split cost months on invoice ${i + 1} (${formatGBP(splitSum)}) must equal its recharged amount (${formatGBP(invRech)}).`);
             return;
@@ -3966,7 +3966,7 @@ export default function PortalJobsView({
       const rem = totRev - lSum;
       const uCount = splitMonths.length - lCount;
       const eSplit = uCount > 0 ? rem / uCount : 0;
-      splitStrResult = formatSplitString(splitMonths, vLocked, eSplit);
+      splitStrResult = formatSplitString(splitMonths, /** @type {any} */ (vLocked), eSplit);
     }
 
     const isRetainerSaving = String(editingJob?.projectRetainer || "").toLowerCase() === "retainer";

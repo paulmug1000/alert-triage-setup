@@ -67,7 +67,7 @@ export function shouldPassMissingInvoiceCandidateGate_({
   return true;
 }
 
-export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 } = {}) {
+export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 = undefined } = {}) {
   const colFn = typeof colIdxForMonth36 === "function"
     ? colIdxForMonth36
     : (mIdx) => {
@@ -2195,8 +2195,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           }
         } else {
           // Check if Split Invoice: sum across spreadsheet jobs ≈ gross or net accounting amount
-          const totalSheetGross = matchedJobs.reduce((sum, j) => sum + (Number(j.grossAmount) || 0), 0);
-          const totalSheetNet = matchedJobs.reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
+          const totalSheetGross = /** @type {any[]} */ (matchedJobs).reduce((sum, j) => sum + (Number(j.grossAmount) || 0), 0);
+          const totalSheetNet = /** @type {any[]} */ (matchedJobs).reduce((sum, j) => sum + (Number(j.slotAmtNum) || 0), 0);
           if (
             matchedJobs.length > 1 &&
             ((Math.abs(grossAmount) > 0.005 && Math.abs(totalSheetGross - grossAmount) < 0.1) ||
@@ -2253,7 +2253,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 title: `Delete entire job "${j.jobName || 'this job'}"`,
                 matchType: "delete",
                 jobRow: j.parentRowNum,
-                ...(j.jobUuid ? { jobUuid: j.jobUuid } : {}),
+                ...(/** @type {any} */ (j).jobUuid ? { jobUuid: /** @type {any} */ (j).jobUuid } : {}),
                 jobName: j.jobName,
                 clientName: j.clientName,
                 matchingDetails: { unmatchedJobSummary: { clientName: j.clientName, jobName: j.jobName } },
@@ -2772,7 +2772,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               ...singleRechargedRes.options.map((rOpt, rIdx) => ({
                 optionId: rIdx + 1,
                 revenueMatchChecked: true,
-                ...(matchedJobUuid && !rOpt?.jobUuid ? { jobUuid: matchedJobUuid } : {}),
+                ...(matchedJobUuid && !/** @type {any} */ (rOpt)?.jobUuid ? { jobUuid: matchedJobUuid } : {}),
                 ...rOpt,
               })),
               {
@@ -3059,7 +3059,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         };
         const sent = parseDate(sentDate);
         const paid = parseDate(datePaid);
-        const diffDays = Math.round((paid - sent) / (1000 * 60 * 60 * 24));
+        const diffDays = Math.round((paid.getTime() - sent.getTime()) / (1000 * 60 * 60 * 24));
         if (diffDays > 0) daysToPayValue = diffDays;
       } catch (e) {
         console.log(`  ⚠️ Could not calculate days to pay from dates: ${e.message}`);
@@ -3590,7 +3590,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 if (!slotDate) {
                   dateTag = "no date recorded";
                 } else if (invSentDateParsed && parseSheetOrJsDate_(slotDate)) {
-                  const diffMonths = Math.abs((parseSheetOrJsDate_(slotDate) - invSentDateParsed) / (1000 * 60 * 60 * 24 * 30.4));
+                  const diffMonths = Math.abs((parseSheetOrJsDate_(slotDate).getTime() - invSentDateParsed.getTime()) / (1000 * 60 * 60 * 24 * 30.4));
                   const direction = parseSheetOrJsDate_(slotDate) > invSentDateParsed ? "after" : "before";
                   if (diffMonths < 0.1) {
                     dateTag = `slot date ${slotDate} vs invoice ${sentDate} = EXACT MATCH`;
@@ -4339,6 +4339,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     const top2Tier2Options = tier2Options.slice(0, 2);
 
     // Renumber and clean
+    /** @type {any[]} */
     let options = top2Tier2Options.map((o, i) => {
       const { _signalType, _allocatedMatch, _clientRank, _jobHintBonus, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
       return { ...clean, optionId: i + 1 };

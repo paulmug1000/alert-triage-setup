@@ -2489,6 +2489,7 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
           sharedDataByClient.set(clientName, sharedData);
         }
 
+        /** @type {any[]} */
         let currentAlerts = [];
         if (alertType === "invoiceDashboardDiscr" || alertType === "invoice") {
           currentAlerts = await readInvCompAlerts(sheets, client.masterSheetId);
@@ -2597,7 +2598,7 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
 
           try {
             const cronSecret = (buildSecret || process.env.CRON_SECRET || "").trim();
-            const { data: analyzeData } = await invokeInProcessHandler_(handleAnalyzeAlert, sheets, {
+            const invokeRes = await invokeInProcessHandler_(handleAnalyzeAlert, sheets, {
               action: "analyze_alert",
               secret: cronSecret,
               alert: match,
@@ -2606,6 +2607,8 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
               sharedData,
               forceFresh: true,
             });
+            /** @type {any} */
+            const analyzeData = invokeRes.data;
             if (analyzeData.success) {
               if (analyzeData.options) {
                 let updatedSnapshot = row.dataSnapshot;

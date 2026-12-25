@@ -393,8 +393,8 @@ export function buildScenarioSnapshot({
   }
 
   const disabledNBMonths = [];
-  if (Array.isArray(adjs?.nbChecked)) {
-    adjs.nbChecked.forEach((checked, idx) => {
+  if (Array.isArray(/** @type {any} */ (adjs)?.nbChecked)) {
+    /** @type {any} */ (adjs).nbChecked.forEach((checked, idx) => {
       if (checked === false) {
         disabledNBMonths.push(months[idx] || `Month ${idx + 1}`);
       }

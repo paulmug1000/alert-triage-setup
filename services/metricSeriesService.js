@@ -523,11 +523,11 @@ async function fetchPaginatedRowsByClientId_(supabase, table, clientId, selectCo
 function reconstructSeriesFromSql_({
   dagRow,
   seriesRows = [],
-  tki = {},
+  tki = /** @type {Record<string, any>} */ ({}),
   fyCalendar,
   bridgeOffsetYears = 0,
   scenarioId = "base",
-  extraInputs = {},
+  extraInputs = /** @type {Record<string, any>} */ ({}),
 }) {
   const fyCount = Math.max(3, Number(fyCalendar?.fyCount || dagRow?.fy_count) || 3);
   const totalMonths = fyCount * 12;
@@ -1056,10 +1056,10 @@ export async function loadClientContinuousMetricSeries(
  * continuous typed `pulse_metric_series`, matching grid-slice formatting 100% verbatim.
  */
 export function buildPortalHomeAndPerformanceFromSeries({
-  series,
+  series = undefined,
   keyInfoData = [],
   thresholdsRaw = [],
-  featureFlags = {},
+  featureFlags = /** @type {Record<string, any>} */ ({}),
   clientName = "",
   fallbackDashTab = null,
   fallbackYear0Tab = null,
@@ -1687,8 +1687,8 @@ export function buildPortalHomeAndPerformanceFromSeries({
  * continuous typed `pulse_metric_series` + `pulse_cash_adjustments`.
  */
 export function buildPortalCashPayloadFromSeries({
-  series,
-  kiCtx = {},
+  series = undefined,
+  kiCtx = /** @type {Record<string, any>} */ ({}),
   fallbackCashTab = null,
   taxBillMetaByMonth = null,
   adjustmentItemsByMonth = null,
@@ -1882,8 +1882,8 @@ export function buildPortalCashPayloadFromSeries({
  * `actualValues`, `actualTotal`) plus backward-compatible `rawVals` / `mathVals`.
  */
 export function buildPortalBudgetPayloadFromSeries({
-  series,
-  kiCtx = {},
+  series = undefined,
+  kiCtx = /** @type {Record<string, any>} */ ({}),
   budgetItems = [],
   salaryIncreaseRules = [],
   employeeAdjustments = [],

@@ -670,7 +670,7 @@ export default function ReconStep1BalancesAndFeed({
     e.target.value = "";
     if (!file) return;
     try {
-      const XLSX = await import("xlsx");
+      const XLSX = /** @type {any} */ (await import("xlsx"));
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array", raw: false, dateNF: "yyyy-mm-dd" });
       const firstSheet = wb.SheetNames[0];

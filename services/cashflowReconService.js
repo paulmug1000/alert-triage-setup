@@ -357,12 +357,12 @@ function slicePlCompColE_(plCompGrid, startRow0, endRow0) {
  * and retrieves actuals from Recon sheet U3:X16.
  */
 export async function getCashflowReconData({
-  clientSheetId,
-  masterSheetId,
-  reconSheetUrl,
-  reconSheetId,
-  eomMonthKey, // e.g. "2026-10" (Work month in Oct -> target month is Sept 2026)
-  targetMonthKey, // e.g. "2026-10" (if provided, directly targets this month)
+  clientSheetId = undefined,
+  masterSheetId = undefined,
+  reconSheetUrl = undefined,
+  reconSheetId = undefined,
+  eomMonthKey = undefined, // e.g. "2026-10" (Work month in Oct -> target month is Sept 2026)
+  targetMonthKey = undefined, // e.g. "2026-10" (if provided, directly targets this month)
   clientName = "",
   _forceMode = null,
 }) {
@@ -902,6 +902,7 @@ export async function getCashflowReconData({
         reconError = `Reconciliation period '${reconTabName}' not found (available periods: ${availableReconTabs.filter(t => /^\d{4}$/.test(t)).join(", ") || "none"}). Click 'Create period' to auto-provision.`;
       } else {
         let reconTabRec = null;
+        /** @type {Record<string, any> | null} */
         let reconHydrationMeta = null;
         let vRanges = [];
         if (useSqlReconData) {
@@ -2367,7 +2368,7 @@ export async function updateCashAdjustment({
   value,
   formulaSpec = null,
   note,
-  cashTabSheetId,
+  cashTabSheetId = undefined,
   colIdx,
   clientName,
   automationCommanderSheetId,
@@ -2506,7 +2507,7 @@ export async function updateCashAdjustment({
  */
 export async function toggleCashCellResolved({
   clientSheetId,
-  cashTabSheetId,
+  cashTabSheetId = undefined,
   sheetRow,
   rowKey = null,
   colIdx,
@@ -2602,7 +2603,7 @@ export async function toggleCashCellResolved({
  */
 export async function updateCashCellNote({
   clientSheetId,
-  cashTabSheetId,
+  cashTabSheetId = undefined,
   sheetRow,
   rowKey = null,
   colIdx,
@@ -2698,7 +2699,7 @@ export async function updateCashCellNote({
  */
 export async function applyCashFutureOffset({
   clientSheetId,
-  cashTabSheetId,
+  cashTabSheetId = undefined,
   sheetRow,
   rowKey = null,
   targetColIdx,
@@ -3089,7 +3090,7 @@ export async function applyCashFutureOffset({
  */
 export async function batchMatchCashflowActuals({
   clientSheetId,
-  cashTabSheetId,
+  cashTabSheetId = undefined,
   colIdx,
   colLetter,
   adjustments = [], // array of { sheetRow?, rowKey?, formula?, formulaSpec?, note? }
@@ -3515,14 +3516,14 @@ export { computeSplitTaxTransferAllocation } from "../utils/cashflowHorizonAndBa
  * items into the following month.
  */
 export async function applySplitTaxTransferRecon({
-  clientSheetId,
+  clientSheetId = undefined,
   clientName = "",
-  automationCommanderSheetId,
+  automationCommanderSheetId = undefined,
   isAdmin = false,
-  targetColIdx,
+  targetColIdx = undefined,
   targetColLetter = "",
   targetPeriodYm = "",
-  nextColIdx,
+  nextColIdx = undefined,
   nextColLetter = "",
   nextPeriodYm = "",
   corpBaseRowKey = "t1_corporation_tax",
@@ -3858,6 +3859,7 @@ export async function shiftReconJobItemExpectedPaymentDate({
     },
     tabName: "Confirmed",
   });
+  /** @type {Record<string, any>} */
   const nextFieldFormulas = { ...splitRes.fieldFormulas };
   delete nextFieldFormulas.days_to_pay;
 

@@ -34,6 +34,7 @@ const timers = new Map();
 const listeners = new Set();
 const bottomOffsets = new Map();
 
+/** @type {Readonly<{ toasts: ReadonlyArray<any>, bottomOffsetPx: number }>} */
 const SERVER_SNAPSHOT = Object.freeze({
   toasts: Object.freeze([]),
   bottomOffsetPx: 0,

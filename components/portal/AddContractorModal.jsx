@@ -334,7 +334,7 @@ export default function AddContractorModal({
                         aria-label="Custom delivery percentage"
                         value={customDeliveryPct}
                         onChange={(e) => setCustomDeliveryPct(e.target.value)}
-                        onFocus={(e) => scrollFieldIntoViewOnMobile(e.target)}
+                        onFocus={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
                         style={{ ...inputStyle, paddingRight: "22px", textAlign: "right" }}
                       />
                       <span

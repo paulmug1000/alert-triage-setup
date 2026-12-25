@@ -114,9 +114,10 @@ export default async function handler(req, res) {
       userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
     });
     if (directConfRes?.handled) {
-      if (!directConfRes.success) {
-        const rawErr = directConfRes.error || "Failed to confirm job";
-        return res.status(directConfRes.statusCode || 400).json({
+      const confRes = /** @type {any} */ (directConfRes);
+      if (!confRes.success) {
+        const rawErr = confRes.error || "Failed to confirm job";
+        return res.status(confRes.statusCode || 400).json({
           success: false,
           error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
@@ -124,34 +125,34 @@ export default async function handler(req, res) {
       didFlushImmediate = true;
       await invalidatePmaClientCache(
         clientSheetId,
-        directConfRes.masterSheetId || null,
+        confRes.masterSheetId || null,
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
-      if (!directConfRes.isVariableRetainer) {
+      if (!confRes.isVariableRetainer) {
         logPulseActivity(sheets, {
-          clientName: directConfRes.clientName || verifiedClientName || clientName || directConfRes.parentClient || "Client",
+          clientName: confRes.clientName || verifiedClientName || clientName || confRes.parentClient || "Client",
           category: "JOB",
           action: "JOB_CONFIRMED",
-          summary: `Confirmed job: "${directConfRes.parentJobName || "Job"}"${directConfRes.pipelineRow && directConfRes.confirmedRow ? ` (Pipeline row ${directConfRes.pipelineRow} → Confirmed row ${directConfRes.confirmedRow})` : ""}${directConfRes.crmOverrideUsed ? " (CRM override)" : ""}`,
+          summary: `Confirmed job: "${confRes.parentJobName || "Job"}"${confRes.pipelineRow && confRes.confirmedRow ? ` (Pipeline row ${confRes.pipelineRow} → Confirmed row ${confRes.confirmedRow})` : ""}${confRes.crmOverrideUsed ? " (CRM override)" : ""}`,
           details: {
-            jobName: directConfRes.parentJobName,
-            client: directConfRes.parentClient,
-            pipelineRow: directConfRes.pipelineRow,
-            confirmedRow: directConfRes.confirmedRow,
-            childRowsCount: (directConfRes.childRows || []).length,
-            ...(directConfRes.crmOverrideUsed ? { crmOverride: true, ...(isPortalAdmin ? { adminCrmOverride: true } : {}) } : {}),
+            jobName: confRes.parentJobName,
+            client: confRes.parentClient,
+            pipelineRow: confRes.pipelineRow,
+            confirmedRow: confRes.confirmedRow,
+            childRowsCount: (confRes.childRows || []).length,
+            ...(confRes.crmOverrideUsed ? { crmOverride: true, ...(isPortalAdmin ? { adminCrmOverride: true } : {}) } : {}),
           },
           user: sessionUser.name || sessionUser.email,
         }).catch((logErr) => console.warn("⚠️ Failed to log confirm-job activity:", logErr.message));
       }
       return res.status(200).json({
         success: true,
-        confirmedRow: directConfRes.confirmedRow,
-        ...(directConfRes.confirmedJobUuid ? { confirmedJobUuid: directConfRes.confirmedJobUuid } : {}),
-        childRows: directConfRes.childRows || [],
-        ...(directConfRes.isVariableRetainer ? { isVariableRetainer: true } : {}),
+        confirmedRow: confRes.confirmedRow,
+        ...(confRes.confirmedJobUuid ? { confirmedJobUuid: confRes.confirmedJobUuid } : {}),
+        childRows: confRes.childRows || [],
+        ...(confRes.isVariableRetainer ? { isVariableRetainer: true } : {}),
         backgroundProvisioning: false,
-        message: directConfRes.message || "Successfully confirmed job",
+        message: confRes.message || "Successfully confirmed job",
       });
     }
 
@@ -585,6 +586,7 @@ export default async function handler(req, res) {
     // so structural spreadsheets.batchUpdate executes while the sheet is idle (<1s) rather than waiting
     // behind Google Sheets' 2-3 minute formula recalculation lock triggered by values.batchUpdate.
     try {
+      /** @type {any[]} */
       const preWriteStructReqs = [
         {
           updateDimensionProperties: {

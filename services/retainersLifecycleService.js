@@ -2527,7 +2527,7 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
     const formattedEnd = retFmtDate(parsedEnd);
     const isNoEnd = Boolean(noEndDate || isNoEndDateSentinel(formattedEnd) || parsedEnd.getFullYear() >= 2050);
     const firstMonthStart =
-      targetSeries.startDateObj ||
+      /** @type {any} */ (targetSeries).startDateObj ||
       targetSeries.months[0]?.startDate ||
       retParseSheetDate(targetSeries.months[0]?.row?.[37]);
     if (!isNoEnd && firstMonthStart && parsedEnd.getTime() < firstMonthStart.getTime()) {
@@ -2885,7 +2885,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
 
     const sbCtxForExt = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName: req.body?.clientName || "" }).catch(() => null);
     const extLinksForRow = sbCtxForExt?.clientId
-      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, tabName: "Confirmed", rowNum: rNum }).catch(() => null)
+      ? await getJobExternalSheetLinks(/** @type {any} */ ({ clientId: sbCtxForExt.clientId, tabName: "Confirmed", rowNum: rNum })).catch(() => null)
       : null;
 
     const curRevNum = Math.round(retParseMoney(row[32]) * 100) / 100;
@@ -3023,7 +3023,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
  * effective month onward, per-month forecast overrides, and per-month invoice &
  * direct-cost changes (inserting overflow child rows when needed and keeping formula cells intact).
  */
-export async function handleSaveVariableRetainerSeries_(req, res, sheets, { verifiedClientName, sessionUser } = {}) {
+export async function handleSaveVariableRetainerSeries_(req, res, sheets, { verifiedClientName = undefined, sessionUser = undefined } = {}) {
   const { clientSheetId, masterSheetId, clientName, job } = req.body || {};
   if (!clientSheetId || !job) {
     return res.status(400).json({ success: false, error: "clientSheetId and job object are required" });
@@ -3119,7 +3119,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
     const parsedEnd = isNoEnd ? new Date(2050, 11, 31) : retParseSheetDate(job.endDate);
     if (!parsedEnd) return res.status(400).json({ success: false, error: "Invalid end date" });
     const firstMonthStart =
-      targetSeries.startDateObj ||
+      /** @type {any} */ (targetSeries).startDateObj ||
       targetSeries.months[0]?.startDate ||
       retParseSheetDate(targetSeries.months[0]?.row?.[37]);
     if (!isNoEnd && firstMonthStart && parsedEnd.getTime() < firstMonthStart.getTime()) {
@@ -4072,7 +4072,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
     const hasCrmCode = Boolean(String(parentRow[2] || "").trim());
     const isCrmBlocked = Boolean(hasCrmCode && hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(effectiveTab.toLowerCase(), crmDrives));
     const extLinks = sbCtxForExt?.clientId
-      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, jobUuid, tabName: effectiveTab, rowNum: targetRow }).catch(() => null)
+      ? await getJobExternalSheetLinks(/** @type {any} */ ({ clientId: sbCtxForExt.clientId, jobUuid, tabName: effectiveTab, rowNum: targetRow })).catch(() => null)
       : null;
     const hasExternalSheetLinks = Boolean(
       extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId || extLinks?.revenue?.linked || extLinks?.directCosts?.linked
@@ -4085,7 +4085,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
       isPipeline: effectiveTab === "Pipeline",
       isReadOnly: false,
       isCrmDeal: isCrmBlocked,
-      copiedToConf: copiedVal,
+      copiedToConf: /** @type {any} */ (copiedVal),
       hasExternalSheetLinks,
       invoices: rawInvoices,
       expenses: rawExpenses,
@@ -4165,21 +4165,21 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
       const nextInvs = [...elig.realInvoices];
       if (nextInvs.length === 0 && finalBaseRev > 0.01) {
         const rand4 = Math.floor(1000 + Math.random() * 9000);
-        nextInvs.push({
+        nextInvs.push(/** @type {any} */ ({
           amount: finalBaseRev,
           ref: `PLACE-INV-VAR-${rand4}`,
           sendDate: propInvDateStr,
           days: String(defaultDaysToPay),
           status: "",
-        });
+        }));
       }
       const nextExps = [...elig.realExpenses];
-      const realBillsTotal = Math.round(nextExps.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0) * 100) / 100;
+      const realBillsTotal = Math.round(nextExps.reduce((s, e) => s + (parseFloat(String(e.amount)) || 0), 0) * 100) / 100;
       if (finalBaseDC - realBillsTotal > 0.05) {
         const mShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][parsedStart.getMonth()];
         const yShort = String(parsedStart.getFullYear()).slice(-2);
         const rand4 = Math.floor(1000 + Math.random() * 9000);
-        nextExps.push({
+        nextExps.push(/** @type {any} */ ({
           desc: "Placeholder - Direct cost",
           amount: Math.round((finalBaseDC - realBillsTotal) * 100) / 100,
           vat: finalVat,
@@ -4187,7 +4187,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
           days: String(defaultDaysToPay),
           status: "",
           appId: `PLACE-EXP-${mShort}-${yShort}-${rand4}`,
-        });
+        }));
       }
 
       const rowsNeeded = Math.max(1, Math.ceil(nextInvs.length / 3), Math.ceil(nextExps.length / 3));
@@ -4260,7 +4260,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
             pipeBatch.push({
               range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`,
               values: [[
-                parseFloat(item.amount) || 0,
+                parseFloat(String(item.amount)) || 0,
                 formatInvoiceRefForSheet(item.ref || ""),
                 sanitizeFormulaInput(item.sendDate || propInvDateStr),
                 item.days || defaultDaysToPay,
@@ -4282,7 +4282,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
               range: `Pipeline!${sc.start}${rNum}:${sc.end}${rNum}`,
               values: [[
                 formatTextForSheetUserEntered(item.desc || ""),
-                parseFloat(item.amount) || 0,
+                parseFloat(String(item.amount)) || 0,
                 formatTextForSheetUserEntered(item.vat || finalVat),
                 sanitizeFormulaInput(item.recDate || propExpDateStr),
                 item.days || defaultDaysToPay,

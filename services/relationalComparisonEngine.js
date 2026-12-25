@@ -286,7 +286,7 @@ function buildExpenseCategoryConfigFromTki_(tki, keyInfoGrid = []) {
  * relational `accounting_invoices` + `tenant_key_info` metadata.
  */
 export function buildInvCompLeftRows({
-  masterBundle,
+  masterBundle = undefined,
   keyInfoGrid = [],
   tenantKeyInfo = null,
   invAppListSeed = [],
@@ -306,10 +306,10 @@ export function buildInvCompLeftRows({
   const today = todaySerial();
   const a2Months = getCell(invCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
-  const d2Start = edateSerial(today, monthsOffset);
+  const d2Start = Number(edateSerial(today, monthsOffset));
   const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
   const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
-  const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const preStartFloor = trackerStart !== null ? Number(edateSerial(trackerStart, -3)) : null;
   const effectiveStart = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
 
   const e2On = getCell(invCompSeed, 1, 4);
@@ -436,6 +436,7 @@ export function buildInvCompLeftRows({
     ? rawLeftColMap
     : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
+  /** @type {any[]} */
   const leftBaseObjs = [];
   for (let i = 0; i < buSourceObjects.length && i < 5001; i++) {
     const obj = buSourceObjects[i];
@@ -865,6 +866,7 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
           val = item.monthly_amounts[colStr];
         }
         if (isBlankCell(val)) continue;
+        /** @type {any} */
         let noteStr = "";
         if (hasContractorList) {
           const list =
@@ -1147,7 +1149,7 @@ export function buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs) {
 export function evaluateRelationalInvDomain({
   clientId = null,
   clientName = "",
-  masterBundle,
+  masterBundle = undefined,
   confCalcsGrid = [],
   keyInfoGrid = [],
   invAppListSeed = [],
@@ -1165,10 +1167,10 @@ export function evaluateRelationalInvDomain({
   const todayPre = todaySerial();
   const a2Months = getCell(invCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
-  const d2Start = edateSerial(todayPre, monthsOffset);
+  const d2Start = Number(edateSerial(todayPre, monthsOffset));
   const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
   const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
-  const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const preStartFloor = trackerStart !== null ? Number(edateSerial(trackerStart, -3)) : null;
   const effectiveStartPre = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
   const e2On = getCell(invCompSeed, 1, 4);
   const isOffPre = e2On === false || gsEq(e2On, "FALSE");
@@ -1549,6 +1551,7 @@ export function evaluateRelationalInvDomain({
     const W = S === 1 || isBlankCell(M) ? "" : isMultiMatched && !hasDisjointLineAllocations ? 1 : "";
 
     const N = matchedRight ? matchedRight[0] : "";
+    /** @type {any} */
     let O = "";
     if (!isBlankCell(F)) {
       if (!isMultiMatched) {
@@ -1563,6 +1566,7 @@ export function evaluateRelationalInvDomain({
     }
 
     const P = matchedRight ? matchedRight[6] : "";
+    /** @type {any} */
     let Q = "";
     if (!isBlankCell(F)) {
       if (!isMultiMatched) {
@@ -1591,6 +1595,7 @@ export function evaluateRelationalInvDomain({
       return gInt !== Math.floor(gsN(toSerialOrNull(P) ?? P)) ? 1 : "";
     })();
 
+    /** @type {any} */
     let X = "";
     if (S !== 1 && !isBlankCell(F) && !isBlankCell(I)) {
       const iInt = Math.floor(gsN(toSerialOrNull(I) ?? I));
@@ -1935,7 +1940,7 @@ export function evaluateRelationalInvDomain({
 export function evaluateRelationalDirDomain({
   clientId = null,
   clientName = "",
-  masterBundle,
+  masterBundle = undefined,
   confCalcsGrid = [],
   outgoingsGrid = [],
   outgNotesGrid = [],
@@ -1960,11 +1965,11 @@ export function evaluateRelationalDirDomain({
   const today = todaySerial();
   const a2Months = getCell(dirCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
-  const d2Start = edateSerial(today, monthsOffset);
+  const d2Start = Number(edateSerial(today, monthsOffset));
   const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
   const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
   const expCfg = buildExpenseCategoryConfigFromTki_(tki, keyInfoGrid);
-  const ptFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
+  const ptFloor = trackerStart !== null ? Number(edateSerial(trackerStart, -3)) : null;
   const contractorCutoff = trackerStart !== null ? Math.max(d2Start, trackerStart) : d2Start;
   const passThroughCutoff = typeof ptFloor === "number" ? Math.max(d2Start, ptFloor) : d2Start;
 
@@ -2068,7 +2073,18 @@ export function evaluateRelationalDirDomain({
   for (const og of ogRows) {
     const [CH, CI, CJ, CK, CL, , , CO] = og;
     const coStr = String(CO ?? "");
-    let CW = "", CX = "", CY = "", CZ = "", DA = "", DB = "";
+    /** @type {any} */
+    let CW = "";
+    /** @type {any} */
+    let CX = "";
+    /** @type {any} */
+    let CY = "";
+    /** @type {any} */
+    let CZ = "";
+    /** @type {any} */
+    let DA = "";
+    /** @type {any} */
+    let DB = "";
     if (coStr) {
       const appIdMatches = coStr.match(/\{App ID:/gi) || [];
       if (appIdMatches.length > 1) {
@@ -2114,16 +2130,18 @@ export function evaluateRelationalDirDomain({
       const DO = isBlankCell(DA) ? CI : DA;
       const DQ = isBlankCell(DB) ? toNumOrZero(CJ) : toNumOrZero(DB);
       const DP = isBlankCell(DQ) ? "" : gsEq(CK, "Yes") ? DQ * (1 + vatRate) : DQ;
-      const DR = isBlankCell(DQ) ? "" : DP - DQ;
+      const DR = isBlankCell(DQ) ? "" : Number(DP) - DQ;
+      /** @type {any} */
       let DS = "";
       if (!isBlankCell(CI) && CW !== "Multiple") {
         if (isBlankCell(CY)) {
           const eom = eomonthSerial(CH, 0);
-          DS = eom !== "" ? (gsEq(CL, "Curr") ? eom : eom + 5) : "";
+          DS = eom !== "" ? (gsEq(CL, "Curr") ? eom : Number(eom) + 5) : "";
         } else {
           DS = toSerialOrNull(CY) ?? CY;
         }
       }
+      /** @type {any} */
       let DT = "";
       if (!isBlankCell(DS) && String(CZ ?? "").trim() !== "") {
         DT = toSerialOrNull(CZ) ?? CZ;
@@ -2296,6 +2314,7 @@ export function evaluateRelationalDirDomain({
     const isQbDir = /quickbooks/i.test(dirTool) && !gsEq(f2Mode, "Xero conv");
     const convDirCost = (v) => gsRound(isQbDir ? toNumOrZero(v) * rate : toNumOrZero(v), 2);
     const C = isBlankCell(AD) ? "" : convDirCost(AD);
+    /** @type {any} */
     let F = "";
     if (gsEq(f2Mode, "Actual")) F = AG;
     else if (gsEq(f2Mode, "Xero conv")) F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "AUTHORISED") ? "Received" : "";
@@ -2432,7 +2451,12 @@ export function evaluateRelationalDirDomain({
     const Z = matchedRight ? matchedRight[1] : "";
     const AA = matchedRight ? matchedRight[2] : "";
 
-    let AB = "", AC = "", AD = "";
+    /** @type {any} */
+    let AB = "";
+    /** @type {any} */
+    let AC = "";
+    /** @type {any} */
+    let AD = "";
     if (!isBlankCell(G)) {
       if (AP !== 1) {
         AB = matchedRight ? matchedRight[3] : "";
@@ -2454,6 +2478,7 @@ export function evaluateRelationalDirDomain({
     }
 
     const AE = matchedRight ? matchedRight[6] : "";
+    /** @type {any} */
     let AF = "";
     if (!isBlankCell(G)) {
       if (AP !== 1) {
@@ -2477,6 +2502,7 @@ export function evaluateRelationalDirDomain({
     const AS = AO === 1 ? "" : Math.abs(toNumOrZero(I) - toNumOrZero(AD)) > 0.05 ? 1 : "";
     const AT = AO === 1 ? "" : Math.floor(gsN(toSerialOrNull(A) ?? A)) !== Math.floor(gsN(toSerialOrNull(AE) ?? AE)) ? 1 : "";
 
+    /** @type {any} */
     let AU = "";
     if (AO !== 1 && !isBlankCell(G) && !isBlankCell(H)) {
       const hInt = Math.floor(gsN(toSerialOrNull(H) ?? H));
@@ -2719,7 +2745,7 @@ export function evaluateRelationalDirDomain({
 export function evaluateRelationalCrmDomain({
   clientId = null,
   clientName = "",
-  masterBundle,
+  masterBundle = undefined,
   confCalcsGrid = [],
   pipeCalcsGrid = [],
   dataChgAlertGrid = [],
@@ -2746,9 +2772,9 @@ export function evaluateRelationalCrmDomain({
     : todaySerial();
   const a2Months = getCell(crmCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
-  const c2Start = edateSerial(today, monthsOffset);
+  const c2Start = Number(edateSerial(today, monthsOffset));
 
-  const currMonthStart = eomonthSerial(today, -1) + 1;
+  const currMonthStart = Number(eomonthSerial(today, -1)) + 1;
   let l2Count = 0;
   if (Array.isArray(entityInputs?.pipelineJobs) && useEntityCrm) {
     const pList = [...entityInputs.pipelineJobs].sort((a, b) => {
@@ -3028,6 +3054,7 @@ export function evaluateRelationalCrmDomain({
     const B = AC;
     const C = AD;
 
+    /** @type {any} */
     let D = "";
     if (!isBlankCell(AE)) {
       if (gsEq(d2Mode, "Actual")) {
@@ -3059,6 +3086,7 @@ export function evaluateRelationalCrmDomain({
     else if (gsEq(j2Mode, "FromCRMConvertOrAllRetainer")) J = isBlankCell(AK) ? "Retainer" : isRet ? "Retainer" : isProj ? "Project" : AK;
     else J = "Retainer";
 
+    /** @type {any} */
     let F = "";
     let startWasDerivedByStatus = false;
     if (!isBlankCell(AG) || gsEq(f2Mode, "Actual OR by Status")) {
@@ -3085,6 +3113,7 @@ export function evaluateRelationalCrmDomain({
       }
     }
 
+    /** @type {any} */
     let G = "";
     if (!isBlankCell(F)) {
       const fInt = Math.floor(toSerialOrNull(F) ?? 0);
@@ -3093,22 +3122,23 @@ export function evaluateRelationalCrmDomain({
       const ahBlank = isBlankCell(AH);
 
       if (gsEq(g2Mode, "Actual")) G = ahBlank ? "" : (ahInt ?? "");
-      else if (gsEq(g2Mode, "Months")) G = ahBlank ? "" : edateSerial(fInt, toNumOrZero(AH)) - 1;
+      else if (gsEq(g2Mode, "Months")) G = ahBlank ? "" : Number(edateSerial(fInt, toNumOrZero(AH))) - 1;
       else if (gsEq(g2Mode, "AddRetEnd")) G = ahBlank && gsEq(J, "Retainer") ? date2050 : ahBlank ? "" : (ahInt ?? "");
-      else if (gsEq(g2Mode, "2MonthsForAll")) G = Math.floor(edateSerial(fInt, 2));
-      else if (gsEq(g2Mode, "3MonthsForAll")) G = Math.floor(edateSerial(fInt, 3));
-      else if (gsEq(g2Mode, "4MonthsForAll")) G = Math.floor(edateSerial(fInt, 4));
-      else if (gsEq(g2Mode, "ActualOr2MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 2)) : (ahInt ?? "");
-      else if (gsEq(g2Mode, "ActualOr3MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 3)) : (ahInt ?? "");
-      else if (gsEq(g2Mode, "ActualOr4MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 4)) : (ahInt ?? "");
-      else if (gsEq(g2Mode, "MonthsOr2MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 2)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
-      else if (gsEq(g2Mode, "MonthsOr3MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 3)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
-      else if (gsEq(g2Mode, "MonthsOr4MonthsForAll")) G = ahBlank ? Math.floor(edateSerial(fInt, 4)) : edateSerial(fInt, toNumOrZero(AH)) - 1;
-      else if (gsEq(g2Mode, "ActualOrAddRetEndOr2MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 2))) : (ahInt ?? "");
-      else if (gsEq(g2Mode, "ActualOrAddRetEndOr3MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 3))) : (ahInt ?? "");
-      else if (gsEq(g2Mode, "ActualOrAddRetEndOr4MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(edateSerial(fInt, 4))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "2MonthsForAll")) G = Math.floor(Number(edateSerial(fInt, 2)));
+      else if (gsEq(g2Mode, "3MonthsForAll")) G = Math.floor(Number(edateSerial(fInt, 3)));
+      else if (gsEq(g2Mode, "4MonthsForAll")) G = Math.floor(Number(edateSerial(fInt, 4)));
+      else if (gsEq(g2Mode, "ActualOr2MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 2))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOr3MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 3))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOr4MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 4))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "MonthsOr2MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 2))) : Number(edateSerial(fInt, toNumOrZero(AH))) - 1;
+      else if (gsEq(g2Mode, "MonthsOr3MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 3))) : Number(edateSerial(fInt, toNumOrZero(AH))) - 1;
+      else if (gsEq(g2Mode, "MonthsOr4MonthsForAll")) G = ahBlank ? Math.floor(Number(edateSerial(fInt, 4))) : Number(edateSerial(fInt, toNumOrZero(AH))) - 1;
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr2MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(Number(edateSerial(fInt, 2)))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr3MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(Number(edateSerial(fInt, 3)))) : (ahInt ?? "");
+      else if (gsEq(g2Mode, "ActualOrAddRetEndOr4MonthsProj")) G = ahBlank ? (gsEq(J, "Retainer") ? date2050 : Math.floor(Number(edateSerial(fInt, 4)))) : (ahInt ?? "");
     }
 
+    /** @type {any} */
     let H = "";
     if (gsEq(h2Mode, "Mapped")) H = lookupKeyInfo(AI, 31, 74, 11, 12);
     else if (gsEq(h2Mode, "Divide by 100")) {
@@ -3474,6 +3504,7 @@ export function evaluateRelationalCrmDomain({
     const alertCol0 = isConfMode ? 4 : 1;
 
     let actionLeft = null;
+    /** @type {any} */
     let actionJC = null;
     let actionRight = null;
     let cxDeleteOnly = false;
@@ -3680,6 +3711,7 @@ export function evaluateRelationalCrmDomain({
     let fProjRetR = FE === 1 ? "" : (extraMapped.projectRetainer && !ovRightFields.projectRetainer && !bothBlank(pulseProjRetRight, FD) && !crmTextEq(pulseProjRetRight, FD) ? 1 : "");
     let fDateAddedR = (FE === 1 || isConfMode) ? "" : (extraMapped.dateAddedToPipeline && !ovRightFields.dateConf && !bothBlank(pulseDateAddedRight, crmDateAddedRight) && !crmDateEq(pulseDateAddedRight, crmDateAddedRight) ? 1 : "");
 
+    /** @type {any} */
     let FL = "";
     let rowIsConf = false;
     if (!isBlankCell(EU)) {
@@ -3728,6 +3760,7 @@ export function evaluateRelationalCrmDomain({
     const alertCol0 = isConfMode ? 4 : 1;
 
     let actionFO = null;
+    /** @type {any} */
     let actionJC = null;
     let actionGU = null;
     let actionHB = null;

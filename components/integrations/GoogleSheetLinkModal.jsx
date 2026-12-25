@@ -60,10 +60,10 @@ function loadGooglePickerApi() {
 export default function GoogleSheetLinkModal({
   isOpen,
   onClose,
-  client,
+  client = undefined,
   clientId,
   clientName,
-  currentConfig,
+  currentConfig = undefined,
   onSuccess,
   isClientView = false,
   redirectBack = "/pma?nav=integrations",
@@ -304,7 +304,7 @@ export default function GoogleSheetLinkModal({
       // Force .picker-dialog to remain safely fixed and centered within the viewport
       if (typeof window !== "undefined") {
         setTimeout(() => {
-          const dialog = document.querySelector(".picker-dialog");
+          const dialog = /** @type {HTMLElement | null} */ (document.querySelector(".picker-dialog"));
           if (dialog) {
             dialog.style.position = "fixed";
             dialog.style.top = "50%";

@@ -341,7 +341,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       }
       if (relBundle?.rollups?._outgoingsRollups) {
         usedRelReads = true;
-        relTenantKeyInfo = relBundle?.tenantKeyInfo || null;
+        relTenantKeyInfo = /** @type {any} */ (relBundle)?.tenantKeyInfo || null;
         const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");
         row1 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 1, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
         row300 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 299, endRow0: 299, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
@@ -1161,9 +1161,9 @@ export async function saveExpenseMetadata({
   category,
   vat,
   deliveryPct,
-  cashScheduleMode,
-  cashScheduleConfig,
-  effectiveVatRate,
+  cashScheduleMode = undefined,
+  cashScheduleConfig = undefined,
+  effectiveVatRate = undefined,
   userEmail,
   _skipFormulaRecompute = false,
   _suppressActivityLog = false,
@@ -1171,7 +1171,7 @@ export async function saveExpenseMetadata({
 }) {
   if (!clientSheetId) throw new Error("Client identifier is required.");
 
-  const directRes = await saveExpenseMetadataDirect({
+  const directRes = /** @type {Record<string, any>} */ (await saveExpenseMetadataDirect({
     clientName,
     clientSheetId,
     sheetRow,
@@ -1183,7 +1183,7 @@ export async function saveExpenseMetadata({
     cashScheduleConfig,
     effectiveVatRate,
     _skipProjection: Boolean(_skipFormulaRecompute),
-  });
+  }));
   if (directRes?.handled) {
     if (!_skipCacheInvalidate) {
       await invalidateExpensesCaches(clientSheetId);
@@ -1227,10 +1227,10 @@ export async function saveExpenseMetadata({
     (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
-      ? parseInt(anchor.rowNum, 10)
+      ? parseInt(String(anchor.rowNum), 10)
       : isValidUnpinnedExpense
         ? null
-        : parseInt(sheetRow, 10);
+        : parseInt(String(sheetRow), 10);
   if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || isSystemManagedCommissionExpenseLabel(category) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
@@ -1331,10 +1331,10 @@ export async function toggleExpenseDelivery({
     (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
-      ? parseInt(anchor.rowNum, 10)
+      ? parseInt(String(anchor.rowNum), 10)
       : isValidUnpinnedExpense
         ? null
-        : parseInt(sheetRow, 10);
+        : parseInt(String(sheetRow), 10);
   if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
@@ -1402,7 +1402,7 @@ export async function saveExpenseAmount({
   sheetRow,
   outgoingItemUuid = null,
   monthlyAmounts, // { [colLetter]: value }
-  cellNotes, // { [colLetter]: note }
+  cellNotes = undefined, // { [colLetter]: note }
   userEmail,
   prefetchedData = null,
   confirmFormulaOverride = false,
@@ -1424,10 +1424,10 @@ export async function saveExpenseAmount({
     (!anchor?.record?.section || anchor.record.section === "expense");
   const rowNum =
     anchor?.rowNum != null
-      ? parseInt(anchor.rowNum, 10)
+      ? parseInt(String(anchor.rowNum), 10)
       : isValidUnpinnedExpense
         ? null
-        : parseInt(sheetRow, 10);
+        : parseInt(String(sheetRow), 10);
   if (isSystemManagedCommissionExpenseLabel(anchor?.record?.name) || (!isValidUnpinnedExpense && (isNaN(rowNum) || rowNum < 126 || rowNum > 224))) {
     throw new Error("Invalid or system-managed expense entry.");
   }
@@ -2026,9 +2026,9 @@ export async function addExpenseCategory({
   category,
   vat = "No",
   deliveryPct = "0%",
-  cashScheduleMode,
-  cashScheduleConfig,
-  effectiveVatRate,
+  cashScheduleMode = undefined,
+  cashScheduleConfig = undefined,
+  effectiveVatRate = undefined,
   fyStartYm = "",
   monthlyAmounts = {},
   userEmail,
@@ -2153,7 +2153,7 @@ export async function importExpensesFySpreadsheet({
     throw err;
   }
 
-  const cleanFyIdx = parseInt(fyIdx, 10);
+  const cleanFyIdx = parseInt(String(fyIdx), 10);
   if (!Number.isInteger(cleanFyIdx) || cleanFyIdx < 0 || cleanFyIdx > 2) {
     const err = new Error("fyIdx must be 0, 1, or 2.");
     err.statusCode = 400;

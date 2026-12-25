@@ -28,7 +28,7 @@ const RECON_BALANCE_CHECK_ROWS = new Set([22, 25, 28, 30, 32, 35, 38, 41, 44, 47
 const getDecodedRowTemplate = createRowTemplateDecoder(templateData.rowTemplates);
 
 const BASE_RECON_SPEC = (() => {
-  const raw = templateData.template || {};
+  const raw = /** @type {any} */ (templateData.template || {});
   return {
     ...raw,
     hiddenCols: new Set(raw.hiddenCols || []),
@@ -107,24 +107,25 @@ export function getReconCellPresentation({ r, c, rawValue, displayValue, dynamic
     }
   }
 
+  const styleObj = /** @type {any} */ (rawStyle);
   const base = {
-    bg: rawStyle?.bg || "#ffffff",
-    fg: rawStyle?.fg || "#000000",
-    fontSize: rawStyle?.fontSize || 10,
-    bold: Boolean(rawStyle?.bold),
-    italic: Boolean(rawStyle?.italic),
-    align: rawStyle?.align || "left",
-    valign: rawStyle?.valign || "bottom",
-    wrap: rawStyle?.wrap === "WRAP",
-    wrapStrategy: rawStyle?.wrap || "OVERFLOW_CELL",
-    nf: rawStyle?.nf || "GENERAL",
-    checkbox: Boolean(rawStyle?.checkbox),
-    dv: Array.isArray(rawStyle?.dv)
-      ? rawStyle.dv
-      : rawStyle?.dvRange && Array.isArray(dynamicLists?.[rawStyle.dvRange])
-        ? dynamicLists[rawStyle.dvRange]
+    bg: styleObj?.bg || "#ffffff",
+    fg: styleObj?.fg || "#000000",
+    fontSize: styleObj?.fontSize || 10,
+    bold: Boolean(styleObj?.bold),
+    italic: Boolean(styleObj?.italic),
+    align: styleObj?.align || "left",
+    valign: styleObj?.valign || "bottom",
+    wrap: styleObj?.wrap === "WRAP",
+    wrapStrategy: styleObj?.wrap || "OVERFLOW_CELL",
+    nf: styleObj?.nf || "GENERAL",
+    checkbox: Boolean(styleObj?.checkbox),
+    dv: Array.isArray(styleObj?.dv)
+      ? styleObj.dv
+      : styleObj?.dvRange && Array.isArray(dynamicLists?.[styleObj.dvRange])
+        ? dynamicLists[styleObj.dvRange]
         : null,
-    borders: rawStyle?.b || null,
+    borders: styleObj?.b || null,
   };
 
   return applyReconConditionalFormatting(base, { r, c, rawValue, displayValue });

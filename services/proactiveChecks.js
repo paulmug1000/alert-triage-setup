@@ -1729,7 +1729,7 @@ export async function checkRevenueMismatch_(clientName, clientSheetId, sharedDat
                 rowInterval: mult,
               });
               const recognizedMonthlyRevenue = recSnap.recognizedSpreadMonths > 0
-                ? (Math.round((parseFloat(recSnap.recognisedRevenue || 0) / recSnap.recognizedSpreadMonths) * 100) / 100).toFixed(2)
+                ? (Math.round((parseFloat(String(recSnap.recognisedRevenue || 0)) / recSnap.recognizedSpreadMonths) * 100) / 100).toFixed(2)
                 : recSnap.recognisedRevenue;
               const primaryInvSendDate = primaryInv?.sendDateRaw ? toSheetDateFormat(primaryInv.sendDateRaw) : "";
               const overDiff = Math.round((cbBd.feeTotal - expectedAmt) * 100) / 100;

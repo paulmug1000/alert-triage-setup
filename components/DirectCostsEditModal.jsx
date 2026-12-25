@@ -184,6 +184,7 @@ export default function DirectCostsEditModal({
     let totalAmount = 0;
     let paidAmount = 0;
     let balanceAmount = 0;
+    /** @type {any} */
     let balanceSlot = null;
     const paidSlots = [];
 
@@ -411,7 +412,7 @@ export default function DirectCostsEditModal({
     executeSave(false);
   };
 
-  const doUpdatePeriodBudget = async ({ newAmount, resetToBase = false } = {}) => {
+  const doUpdatePeriodBudget = async ({ newAmount = undefined, resetToBase = false } = {}) => {
     if (isReadOnly || !fixedRetainerPeriodCtx) return;
     let parsedAmt = 0;
     if (!resetToBase) {

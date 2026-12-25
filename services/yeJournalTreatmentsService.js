@@ -397,7 +397,7 @@ export async function upsertClientYeJournalTreatments(
   }
 
   // Fallback pre-0059: merge into connector_state.ye_journal_treatments
-  const cfg = (await loadTenantConnectorConfig(ctx, { supabase: sb })) || {};
+  const cfg = /** @type {Record<string, any>} */ ((await loadTenantConnectorConfig(ctx, { supabase: sb })) || {});
   const existing = Array.isArray(cfg.ye_journal_treatments) ? cfg.ye_journal_treatments : [];
   const merged = new Map();
   for (const ex of existing) {
@@ -624,6 +624,7 @@ async function autoAcknowledgeRelatedYeAlertsInMemory_(
     for (const item of matched.values()) {
       await resolveSingleProactiveAlertInMemoryAndCache({
         sheets: null,
+        acId: undefined,
         clientName,
         alertType: item.alertType,
         alertKey: item.alertKey,
@@ -704,6 +705,7 @@ async function resolveClearedCachedYeReviewAlerts_(
       const alertKey = `ye_journal_review|${clientName}|${ym}`;
       await resolveSingleProactiveAlertInMemoryAndCache({
         sheets: null,
+        acId: undefined,
         clientName,
         alertType: "ye_journal_review",
         alertKey,
@@ -760,7 +762,7 @@ async function deleteBogusPendingYeTreatments_(ctx, bogusRows = [], { supabase =
 
   // Also clean pre-0059 fallback array if present
   try {
-    const cfg = (await loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({}))) || {};
+    const cfg = /** @type {Record<string, any>} */ ((await loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({}))) || {});
     if (Array.isArray(cfg.ye_journal_treatments) && cfg.ye_journal_treatments.length > 0) {
       const bogusKeys = new Set(safeRows.map((r) => `${r.period_ym}|${r.line_key}`));
       const kept = cfg.ye_journal_treatments.filter((item) => {
@@ -794,7 +796,7 @@ async function deleteBogusPendingYeTreatments_(ctx, bogusRows = [], { supabase =
  *     exists are NOT auto-mutated during background crons (they remain surfaced as `"unreviewed"` in PMA).
  */
 export async function reconcileBoundaryJournalsDuringOutgoingsSync({
-  ctx,
+  ctx = undefined,
   expenseRows = [],
   existingOutgoingPeriodTxns = [],
   existingTreatments = [],
@@ -868,7 +870,7 @@ export async function reconcileBoundaryJournalsDuringOutgoingsSync({
 
   for (const row of Array.isArray(expenseRows) ? expenseRows : []) {
     if (!Array.isArray(row)) continue;
-    const jMeta = row._journalMeta && typeof row._journalMeta === "object" ? row._journalMeta : null;
+    const jMeta = /** @type {any} */ (row)._journalMeta && typeof /** @type {any} */ (row)._journalMeta === "object" ? /** @type {any} */ (row)._journalMeta : null;
     const refStr = String(row[5] || "").trim();
     const isManualJournal = Boolean(jMeta?.isManualJournal || refStr.toLowerCase().startsWith("manual journal"));
     if (!isManualJournal) continue;
@@ -1073,7 +1075,7 @@ export async function getClientYeJournalsOverview(
 
   const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
-    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
     sb
       .from("accounting_pl_lines")
       .select("source_tab, account_name, row_kind, monthly_amounts, raw_row")
@@ -1095,8 +1097,8 @@ export async function getClientYeJournalsOverview(
   const fyStartMonth1 = parseFyStartMonth1(fyStartDateRaw);
   const fyList = buildDepreciationFyList(fyStartDateRaw, { fyCount: tki?.fy_count || 3 });
   const depreciationTreatment = normalizeDepreciationTreatmentConfig(
-    connCfg?.depreciation_treatment,
-    { plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE }
+    /** @type {Record<string, any>} */ (connCfg)?.depreciation_treatment,
+    { plCompSeedColsAtoE: /** @type {Record<string, any>} */ (connCfg)?.pl_comp_meta?.seedColsAtoE }
   );
   const boundaryPeriods = computeClientBoundaryMonths(fyStartDateRaw, { fyCount: tki?.fy_count || 3 });
   const targetYms = boundaryPeriods.map((p) => p.periodYm);
@@ -1457,12 +1459,12 @@ export async function saveAndApplyClientDepreciationTreatment(
 
   const [tki, connCfg] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb, bypassCache: true }),
-    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
   ]);
   const prevSeed = Array.isArray(connCfg?.pl_comp_meta?.seedColsAtoE)
     ? connCfg.pl_comp_meta.seedColsAtoE
     : [];
-  const prevDepConfig = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
+  const prevDepConfig = normalizeDepreciationTreatmentConfig(/** @type {Record<string, any>} */ (connCfg)?.depreciation_treatment, {
     plCompSeedColsAtoE: prevSeed,
   });
   const nextDepConfig = normalizeDepreciationTreatmentConfig(rawDepConfig, {
@@ -1627,6 +1629,7 @@ export async function saveAndApplyClientDepreciationTreatment(
         const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
         await resolveSingleProactiveAlertInMemoryAndCache({
           sheets: null,
+          acId: undefined,
           clientName: ctx.clientName,
           alertType: originAlertKey.split("|")[0] || "fixed_depreciation_actuals_detected",
           alertKey: originAlertKey,
@@ -1712,6 +1715,7 @@ async function resolveClearedDepreciationAlertsForClient_(
       if (!shouldResolve) continue;
       await resolveSingleProactiveAlertInMemoryAndCache({
         sheets: null,
+        acId: undefined,
         clientName,
         alertType: "fixed_depreciation_actuals_detected",
         alertKey: item.alertKey,
@@ -1743,10 +1747,10 @@ export async function switchClientFyDepreciationToAsIs(
 
   const [tki, connCfg] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb, bypassCache: true }),
-    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
   ]);
-  const prevDepConfig = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
-    plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
+  const prevDepConfig = normalizeDepreciationTreatmentConfig(/** @type {Record<string, any>} */ (connCfg)?.depreciation_treatment, {
+    plCompSeedColsAtoE: /** @type {Record<string, any>} */ (connCfg)?.pl_comp_meta?.seedColsAtoE,
   });
   const fyList = buildDepreciationFyList(tki?.fy_start_date, {
     fyCount: Math.max(4, Number(tki?.fy_count) || 3),
@@ -1985,7 +1989,7 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
   }
   const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
-    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+    loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
     sb
       .from("accounting_pl_lines")
       .select("account_name, row_kind")
@@ -2007,8 +2011,8 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
     outgoingItems: outItemsRes?.data || [],
     tenantKeyInfo: tki,
   });
-  const depTreatment = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
-    plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
+  const depTreatment = normalizeDepreciationTreatmentConfig(/** @type {Record<string, any>} */ (connCfg)?.depreciation_treatment, {
+    plCompSeedColsAtoE: /** @type {Record<string, any>} */ (connCfg)?.pl_comp_meta?.seedColsAtoE,
   });
   const fyList = buildDepreciationFyList(tki?.fy_start_date, { fyCount: tki?.fy_count || 3 });
   const treatments = await loadClientYeJournalTreatments(ctx, { supabase: sb, connectorConfig: connCfg });

@@ -863,7 +863,7 @@ export async function loadPureAutomatorRepo(
     inputsBundle,
     scheduleFlags,
 
-    stagePeriodActualRowFromMatrix(r0, rowMap = {}, { parseOutgoingPeriodTransactionsJson } = {}) {
+    stagePeriodActualRowFromMatrix(r0, rowMap = {}, { parseOutgoingPeriodTransactionsJson = undefined } = {}) {
       if (!stage3SchemaStatus.periodActualsReady) return;
       if (r0 !== 299 && r0 !== 303 && r0 !== 304) return;
       const parseVatNum = (raw) => {

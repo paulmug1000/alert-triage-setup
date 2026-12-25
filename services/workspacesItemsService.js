@@ -108,6 +108,7 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
     }
 
+    /** @type {any} */
     const directAssignExp = await assignExpenseToJobDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -626,6 +627,7 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
     }
     let actualSlotNum = parseInt(slotNum, 10);
 
+    /** @type {any} */
     const directExpRes = await updateExpenseSlotDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -1151,6 +1153,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
     }
 
+    /** @type {any} */
     const directAssignInv = await assignInvoiceToJobDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -1639,7 +1642,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       const formattedRefStr = formatInvoiceRefForSheet(inv.invoiceNo || inv.ref || "");
       const hasAssignRech = inv.ofWhichRechgd !== undefined;
       const assignRechVal = hasAssignRech ? ((parseFloat(String(inv.ofWhichRechgd || "").replace(/[£$€,\s]/g, "")) || 0) > 0 ? Math.round((parseFloat(String(inv.ofWhichRechgd || "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100 : "") : undefined;
-      const assignCmVal = inv.costMonth !== undefined ? (assignRechVal > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "") : undefined;
+      const assignCmVal = inv.costMonth !== undefined ? (Number(assignRechVal) > 0 ? sanitizeFormulaInput(String(inv.costMonth || "").trim()) : "") : undefined;
 
       allWriteData.push(
         { range: `Confirmed!${slotColsForSlot.a}${invRowNum}`, values: [[inv.amount || 0]] },
@@ -2081,6 +2084,7 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       3: { a: "BD", ref: "BE", sent: "BF", days: "BG", st: "BH", rech: "BI", cm: "BJ" },
     };
 
+    /** @type {any} */
     const directMoveRes = await moveInvoiceToJobDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -2237,6 +2241,7 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       : "";
 
     let effectiveTargetRevenue = undefined;
+    /** @type {{ range: string, values: any[][] }} */
     const sourceSlotWrite = {
       range: isConfTab
         ? `${targetTab}!${sSlotCols.a}${sourceRowNum}:${sSlotCols.cm}${sourceRowNum}`
@@ -2572,6 +2577,7 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
       }
     }
 
+    /** @type {any} */
     const directMoveRes = await moveExpenseToJobDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -3064,6 +3070,7 @@ export async function handleVerifyInvoiceSlot(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Invalid tabName" });
     }
 
+    /** @type {any} */
     const directVerifyInv = await verifyInvoiceSlotDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body?.clientName || "",
@@ -3169,6 +3176,7 @@ export async function handleVerifyExpenseInPulse(req, res, sheets) {
 
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    /** @type {any} */
     const directVerifyExp = await verifyExpenseInPulseDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body?.clientName || "",
@@ -3389,6 +3397,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
     }
     let actualSlotNum = parseInt(slotNum, 10);
 
+    /** @type {any} */
     const directInvRes = await updateInvoiceSlotDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",

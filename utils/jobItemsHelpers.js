@@ -509,7 +509,7 @@ export function normalizeInvoiceRefKeyForMatch(val) {
  * an occupied real invoice or expense slot as an overwrite target.
  */
 export function resolveJobMatchCardPlacementTarget({
-  job,
+  job = undefined,
   mode = "invoice",
   isRetainer = false,
   currentItems = [],
@@ -678,10 +678,10 @@ export function resolveJobMatchCardPlacementTarget({
  * different invoice number, because the backend will preserve it and use a free slot.
  */
 export function shouldExcludeInvoiceSlotFromProjectedTotal({
-  slot,
-  rowNum,
-  targetRowNum,
-  targetSlotNum,
+  slot = undefined,
+  rowNum = undefined,
+  targetRowNum = undefined,
+  targetSlotNum = undefined,
   createNewRow = false,
   isMulti = false,
   isReplacingManualChosenSlot = false,
@@ -779,8 +779,8 @@ export function sumRealInvoicesFromEntities(invoices = []) {
  * placement so it never undercuts the actual post-placement sum of real invoices on the job.
  */
 export function reconcileIncreasedJobBillableTarget({
-  requestedBillable,
-  postPlacementRealInvoiced,
+  requestedBillable = undefined,
+  postPlacementRealInvoiced = undefined,
   postPlacementRealFeeInvoiced = null,
   rechargedExpenses = 0,
   isVariableRetainer = false,
@@ -835,8 +835,8 @@ export function sumRealExpensesFromGridRows(allRows = [], rowNums = []) {
  * variable retainer so it never undercuts post-placement real direct expenses.
  */
 export function reconcileIncreasedJobDirectCostsTarget({
-  requestedBudget,
-  postPlacementRealDirectCosts,
+  requestedBudget = undefined,
+  postPlacementRealDirectCosts = undefined,
   isFixedRetainer = false,
   isJobCosting = false,
 } = {}) {

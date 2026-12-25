@@ -207,7 +207,7 @@ export default async function handler(req, res) {
           warnings.push(`Balance sheet refresh: ${bsRes.lastError || bsRes.reason || "Failed"}`);
         }
         if (invRes && invRes.success === false) {
-          warnings.push(`Invoices/credit notes refresh: ${invRes.lastError || invRes.error || "Failed"}`);
+          warnings.push(`Invoices/credit notes refresh: ${invRes.lastError || /** @type {any} */ (invRes).error || "Failed"}`);
         }
         if (y0PlRes && y0PlRes.success === false) {
           warnings.push(`Prior FY P&L refresh: ${y0PlRes.lastError || "Failed"}`);
@@ -215,7 +215,7 @@ export default async function handler(req, res) {
 
         const preEval = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
         const missingPlYms = (preEval.months || []).filter((m) => !m.hasPl).map((m) => m.ym);
-        let histPlRes = null;
+        let histPlRes = /** @type {any} */ (null);
         let data = preEval;
         if (missingPlYms.length > 0) {
           histPlRes = await pullHistoricalMonthsProfitAndLossArchive(ctx, missingPlYms, {

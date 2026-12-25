@@ -736,7 +736,7 @@ function collectEmployeeYmStats_(emp) {
  */
 export async function evaluateUncappedRelationalProactiveAdditions(
   sb,
-  { clientId, clientName, now = new Date(), payrollRunTargetMonths = null } = {}
+  { clientId = undefined, clientName = undefined, now = new Date(), payrollRunTargetMonths = null } = {}
 ) {
   if (!sb || !clientId) return [];
   const additions = [];
@@ -1165,8 +1165,8 @@ function evaluatePulseAlertAutomationStatus_(alertType, category, clientMeta, de
 export async function reconcileClientPulseAlerts(
   sb,
   {
-    clientId,
-    clientName,
+    clientId = undefined,
+    clientName = undefined,
     sweepItems = [],
     hasActiveCrm = true,
     clientMeta = null,
@@ -2026,7 +2026,7 @@ export async function mirrorUnignoreAlertToPulseAlerts({ fingerprintHash = "", c
 }
 
 export async function mirrorAcceptedAlertToPulseAlerts({
-  alert,
+  alert = undefined,
   fingerprintHash = "",
   alertType = "",
   category = "",

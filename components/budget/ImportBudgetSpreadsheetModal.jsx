@@ -82,7 +82,7 @@ export default function ImportBudgetSpreadsheetModal({
       });
       setSheetNames(res.sheetNames || []);
       setSelectedSheet(res.selectedSheet || "");
-      const parsed = res.parsed || {};
+      const parsed = /** @type {any} */ (res.parsed || {});
       const normalizedItems = (parsed.items || []).map((item) => {
         if (!canViewSalaries && item.section === "dividends") {
           return { ...item, section: "ignore", included: false };

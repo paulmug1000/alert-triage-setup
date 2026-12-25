@@ -49,7 +49,7 @@ function formatCurrency(val) {
   const str = String(val).trim();
   if (str === "-" || str === "£-") return "-";
   const clean = str.replace(/[£,\s]/g, "");
-  if (!isNaN(clean) && clean !== "") {
+  if (!isNaN(Number(clean)) && clean !== "") {
     const num = Math.round(Number(clean));
     if (num < 0) {
       return `-£${Math.abs(num).toLocaleString("en-GB")}`;
@@ -444,7 +444,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
   useEffect(() => {
     if (!selectedCell || editingCell || !matrix || fyCols.length === 0) return undefined;
     const handleKeyDown = (e) => {
-      const ae = typeof document !== "undefined" ? document.activeElement : null;
+      const ae = /** @type {HTMLElement | null} */ (typeof document !== "undefined" ? document.activeElement : null);
       const tag = ae?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ae?.isContentEditable) return;
 

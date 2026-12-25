@@ -60,7 +60,7 @@ export function SkeletonText({
 /**
  * Clean card shell with subtle grey border and soft shadow.
  */
-export function SkeletonCard({ height, padding = "20px", style = {}, children }) {
+export function SkeletonCard({ height = undefined, padding = "20px", style = {}, children }) {
   return (
     <div
       style={{

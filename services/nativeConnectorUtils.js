@@ -297,6 +297,7 @@ export async function connectorFetch(
   if (typeof fn !== "function") {
     throw new Error("HTTP fetch implementation is unavailable.");
   }
+  /** @type {RequestInit} */
   const init = {
     method,
     headers: { ...headers },

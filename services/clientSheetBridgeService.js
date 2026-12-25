@@ -988,9 +988,9 @@ export async function recordAuthorizedBridgeRowReorder(
   supabase,
   clientId,
   {
-    tabName,
-    minRow0,
-    maxRow0,
+    tabName = undefined,
+    minRow0 = undefined,
+    maxRow0 = undefined,
     reason = "authorized_reorder",
     ttlMs = AUTHORIZED_ROW_REORDER_DEFAULT_TTL_MS,
   } = {}
@@ -2171,8 +2171,8 @@ export function computeThreeWayTabMerge({
       const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
       const hasExplicitCashStaticOverride = Boolean(
         tabName === "Cash" &&
-        supaNotes?.__cashStaticOverrideCells &&
-        supaNotes.__cashStaticOverrideCells[`${r}:${c}`]
+        /** @type {any} */ (supaNotes)?.__cashStaticOverrideCells &&
+        /** @type {any} */ (supaNotes).__cashStaticOverrideCells[`${r}:${c}`]
       );
       const isUnoverriddenCashCoreFormulaRow = Boolean(
         directRelationalProjection &&
@@ -2715,14 +2715,14 @@ export function normalizeInboundOutgoingsCopiedPlaceholders_(
     const recTiming = String(rowVals[2] ?? "").trim() || "Curr";
     const payTiming = String(rowVals[3] ?? "").trim() || "Curr";
 
-    const res = repairCrossMonthPlaceholderNote_(nChg.to, {
+    const res = repairCrossMonthPlaceholderNote_(nChg.to, /** @type {any} */ ({
       headerDate,
       recTiming,
       payTiming,
       contractorName,
       nowDate,
       randomFn,
-    });
+    }));
     if (!res.changed) continue;
 
     const originalSheetNote = nChg.to;
@@ -2769,6 +2769,7 @@ export function normalizeInboundOutgoingsCopiedPlaceholders_(
 
 const DATE_COL_INDICES_CONF_PIPE = new Set([3, 37, 38, 43, 50, 57, 76, 83, 90]);
 const MONEY_COL_INDICES_CONF_PIPE = new Set([17, 32, 33, 41, 48, 55, 75, 82, 89]);
+/** @type {Array<[RegExp, string]>} */
 const SHORT_HEADER_MAP = [
   [/^revenue\b/i, "Revenue"],
   [/^direct costs\b/i, "Direct costs"],
@@ -2858,7 +2859,7 @@ function getRowContextLabel_(tabName, row0, supaValues = [], sheetValues = []) {
   return `Row ${row0 + 1}`;
 }
 
-function formatHumanDiffVal_(val, { tabName, col0, row0 = null, fieldLabel = "", isNote = false } = {}) {
+function formatHumanDiffVal_(val, { tabName = undefined, col0 = undefined, row0 = null, fieldLabel = "", isNote = false } = {}) {
   if (val === "" || val === null || val === undefined) return "blank";
 
   const isConfPipe = tabName === "Confirmed" || tabName === "Pipeline";
@@ -2978,7 +2979,7 @@ export function buildHumanReadableBridgeRows(diffs = [], tabGridsMap = {}, direc
  * columns OutgNotes!CH:HG completely untouched.
  */
 export function buildOutboundOutgoingsCategoryFormattingRequests({
-  sheetId,
+  sheetId = undefined,
   outboundCellChanges = [],
   headerRowNums = null,
   maxRowCount = null,
@@ -3025,7 +3026,7 @@ export function buildOutboundOutgoingsCategoryFormattingRequests({
  * delivery % rows written outbound or detected with non-PERCENT numeric formatting on the sheet.
  */
 export function buildOutboundOutgoingsDeliveryPctFormattingRequests({
-  sheetId,
+  sheetId = undefined,
   outboundCellChanges = [],
   existingPercentRowNums = null,
   nonPercentRowNumsToHeal = null,
@@ -3543,7 +3544,7 @@ export async function fetchRealSheetTabsAndNotes_(
   rawSheets,
   spreadsheetId,
   tabNames,
-  { minRowHorizonByTab = {} } = {}
+  { minRowHorizonByTab = /** @type {Record<string, any>} */ ({}) } = {}
 ) {
   const uniqueTabs = [...new Set(tabNames)].filter(Boolean);
   const probeConfigs = [];
@@ -3615,7 +3616,7 @@ export async function fetchRealSheetTabsAndNotes_(
 
   const existingTabs = uniqueTabs.filter((t) => Boolean(sheetPropsByTitle[t]));
   const resultByTab = createSafeMap_();
-  const boundedLimitByTab = createSafeMap_();
+  const boundedLimitByTab = /** @type {Record<string, any>} */ (createSafeMap_());
   const fetchRangeByTab = createSafeMap_();
 
   for (const tName of existingTabs) {
@@ -3641,7 +3642,8 @@ export async function fetchRealSheetTabsAndNotes_(
   }
 
   const noteTabsPresent = existingTabs.filter((t) => Boolean(NOTE_FETCH_RANGES[t]));
-  const fetchedNoteBoundsByTab = createSafeMap_();
+  /** @type {Record<string, any>} */
+  const fetchedNoteBoundsByTab = /** @type {Record<string, any>} */ (createSafeMap_());
   const noteRangesToFetch = [];
   for (const t of noteTabsPresent) {
     const rowCap = Number(sheetPropsByTitle[t]?.rowCount || 0) || 10000;

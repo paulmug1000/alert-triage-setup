@@ -59,7 +59,7 @@ function addToNestedYmBucket_(obj, ym, nameKey, delta) {
  */
 export async function buildPortalScenarioCommissionsModel({
   supabase = null,
-  clientId,
+  clientId = undefined,
   clientName = "",
   portalPipelineJobs = [],
   tenantKeyInfo = null,
@@ -864,7 +864,7 @@ function stripInstalmentDescSuffix_(raw) {
  */
 export async function buildPortalCommissionExpenseBreakdown({
   supabase = null,
-  clientId,
+  clientId = undefined,
   clientName = "",
   tenantKeyInfo = null,
   relBundle = null,

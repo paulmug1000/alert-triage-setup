@@ -48,7 +48,7 @@ import { AUTO_COMM_CASH_NOTE_RE, AUTO_COMM_CASH_NOTE_STRIP_RE, COMMISSION_NOTE_M
  */
 export async function relinkCommissionsForJobTransition({
   supabase = null,
-  clientId,
+  clientId = undefined,
   fromJobId = null,
   fromRetainerSeriesId = null,
   toJobId = null,
@@ -158,7 +158,7 @@ export async function relinkCommissionsForJobTransition({
  */
 export async function propagateCommissionsForRetainerSplit({
   supabase = null,
-  clientId,
+  clientId = undefined,
   clientName = "",
   fromJobId = null,
   fromRetainerSeriesId = null,
@@ -2320,7 +2320,7 @@ async function syncEmployeeCommissionExpenseRows_({
   supabase,
   clientId,
   clientName = "",
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   ymLookups = null,
   employees = [],
   outgoingItems = [],
@@ -2751,7 +2751,7 @@ function formatCommissionFormulaNumber_(offset) {
   return String(Number(rounded.toFixed(2)));
 }
 
-function compileCommissionCashSemanticFormula_(formulaStr, { rowNum, colIdx, fyCalendar } = {}) {
+function compileCommissionCashSemanticFormula_(formulaStr, { rowNum = undefined, colIdx = undefined, fyCalendar = undefined } = {}) {
   const f = String(formulaStr || "").trim();
   if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rowNum) || !fyCalendar) {
     return "";

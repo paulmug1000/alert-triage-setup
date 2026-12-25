@@ -84,9 +84,9 @@ export function computePerformance({
   calcsRollups = [],
   nbToFindResult = null,
   outgoingsResult = null,
-  tenantKeyInfo = {},
-  fyCalendar,
-  perfMeta = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
+  perfMeta = /** @type {Record<string, any>} */ ({}),
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -95,7 +95,7 @@ export function computePerformance({
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
 
-  const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, "Forecast");
+  const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, /** @type {any} */ ("Forecast"));
   const manual = perfMeta.manualRows || {};
   const r8 = resolveOptionalRowN_(manual.R8, totalMonths);
   const r9 = resolveOptionalRowN_(manual.R9, totalMonths);
@@ -160,14 +160,14 @@ export function computePerformance({
     const v30 = useGpNo ? "" : (isIncome || isContrDC ? outg227 : v18);
     const v31 = useGpNo ? "" : (isIncome || isContrDC ? "" : outg227);
     const v33 = useGpNo ? "" : toNumOrZero(v29) + toNumOrZero(v30) + toNumOrZero(v31) + toNumOrZero(r32[m]);
-    const v35 = useGpNo ? "" : v26 - v33;
-    const v37 = useGpNo ? "" : v26 === 0 ? "" : v35 / v26;
+    const v35 = useGpNo ? "" : v26 - /** @type {number} */ (v33);
+    const v37 = useGpNo ? "" : v26 === 0 ? "" : /** @type {number} */ (v35) / v26;
 
     const v40 = useGpNo ? outg122 : outg123;
     const v41 = useGpNo ? (isIncome || isContrDC ? outg227 : outg227 + v18) : outg228;
     const v43 = v40 + v41 + toNumOrZero(r42[m]);
     const v45 = useGpNo ? "" : v26 === 0 ? "" : v43 / v26;
-    const v47 = useGpNo ? v26 - v43 : v35 - v43;
+    const v47 = useGpNo ? v26 - v43 : /** @type {number} */ (v35) - v43;
     const v49 = calcSignedMargin(v47, v26, true);
     const v51 = v26 === 0 ? "" : useGpNo ? v40 / v26 : (toNumOrZero(v29) + v40) / v26;
 
@@ -222,7 +222,7 @@ export function computePerformance({
     const T32 = sumRange36(rows.R32, s, e);
     const T33 = useGpNo ? "" : sumRange36(rows.R33, s, e);
     const T35 = useGpNo ? "" : sumRange36(rows.R35, s, e);
-    const T37 = useGpNo ? "" : T26 === 0 ? "" : T35 / T26;
+    const T37 = useGpNo ? "" : T26 === 0 ? "" : /** @type {number} */ (T35) / T26;
     const T40 = sumRange36(rows.R40, s, e);
     const T41 = sumRange36(rows.R41, s, e);
     const T42 = sumRange36(rows.R42, s, e);
@@ -349,7 +349,9 @@ function computeScenarioBlock_({
     const salTot = out6 + out7;
     let rMuCos = 0;
     let rPsTot = 0;
+    /** @type {number | string} */
     let rPsDel = 0;
+    /** @type {number | string} */
     let rPrePs = 0;
 
     for (let iter = 0; iter < 40; iter++) {
@@ -431,11 +433,11 @@ function resolveActiveProductLineCodes_(tenantKeyInfo = {}, calcsRollups = [], g
 }
 
 export function computeDashboard({
-  performanceResult,
+  performanceResult = undefined,
   calcsRollups = [],
-  outgoingsResult,
-  tenantKeyInfo = {},
-  dashboardMeta = {},
+  outgoingsResult = undefined,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  dashboardMeta = /** @type {Record<string, any>} */ ({}),
 } = {}) {
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
@@ -847,10 +849,10 @@ export function computeDashboard({
 
 export function computeGpByPl({
   calcsRollups = [],
-  outgoingsResult,
-  dashboardResult,
-  tenantKeyInfo = {},
-  gpByPlMeta = {},
+  outgoingsResult = undefined,
+  dashboardResult = undefined,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  gpByPlMeta = /** @type {Record<string, any>} */ ({}),
   useLegacyGpByPlRow49 = false,
 } = {}) {
   const totalMonths = outgoingsResult?.R6?.length || calcsRollups.length || 36;
@@ -1177,10 +1179,10 @@ export function computeVatQuarterIndex(tenantKeyInfo = {}, fyCalendar = null) {
 
 export function computeVat({
   calcsRollups = [],
-  outgoingsResult,
-  tenantKeyInfo = {},
-  fyCalendar,
-  vatOverrides = {},
+  outgoingsResult = undefined,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
+  vatOverrides = /** @type {Record<string, any>} */ ({}),
 } = {}) {
   const totalMonths = fyCalendar?.months?.length || outgoingsResult?.R8?.length || 36;
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
@@ -1357,13 +1359,13 @@ export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0, options 
  */
 export function computeCash({
   calcsRollups = [],
-  outgoingsResult,
-  performanceResult,
-  vatResult,
+  outgoingsResult = undefined,
+  performanceResult = undefined,
+  vatResult = undefined,
   cashAdjustments = [],
-  cashStaticMeta = {},
-  tenantKeyInfo = {},
-  fyCalendar,
+  cashStaticMeta = /** @type {Record<string, any>} */ ({}),
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   reconGrids = null,
   windowOffsetMonths = 0,
 } = {}) {
@@ -1960,7 +1962,7 @@ const SEMANTIC_KEY_TO_CASH_ROW_ = new Map(
 // 6. YEAR0 DATA (`Year0Data` tab, R1..R82)
 // ============================================================================
 
-export function computeYear0({ year0Lines = [], tenantKeyInfo = {} } = {}) {
+export function computeYear0({ year0Lines = [], tenantKeyInfo = /** @type {Record<string, any>} */ ({}) } = {}) {
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);

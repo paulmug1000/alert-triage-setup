@@ -133,7 +133,7 @@ export function TaskProvider({ children, managedClient }) {
       return inFlightCountRef.current;
     }
     const seq = ++countSeqRef.current;
-    const p = (async () => {
+    const p = /** @type {any} */ ((async () => {
       try {
         const res = await fetch("/api/triage", {
           method: "POST",
@@ -157,7 +157,7 @@ export function TaskProvider({ children, managedClient }) {
       } finally {
         if (inFlightCountRef.current === p) inFlightCountRef.current = null;
       }
-    })();
+    })());
     p._clientKey = clientKey;
     inFlightCountRef.current = p;
     return p;
@@ -178,7 +178,7 @@ export function TaskProvider({ children, managedClient }) {
     const seq = ++loadSeqRef.current;
     // Invalidate any in-flight countsOnly call so it cannot overwrite newer counts from loadTasks
     ++countSeqRef.current;
-    const p = (async () => {
+    const p = /** @type {any} */ ((async () => {
       try {
         setTasksLoading(true);
         setTaskActionError("");
@@ -208,7 +208,7 @@ export function TaskProvider({ children, managedClient }) {
         if (seq === loadSeqRef.current) setTasksLoading(false);
         if (inFlightLoadRef.current === p) inFlightLoadRef.current = null;
       }
-    })();
+    })());
     p._reqKey = reqKey;
     inFlightLoadRef.current = p;
     return p;

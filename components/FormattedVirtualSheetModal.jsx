@@ -43,13 +43,13 @@ export default function FormattedVirtualSheetModal({
   getSpec,
   getCellPresentation,
   formatCell,
-  getMaxRows,
-  getLastActiveRowIdx,
-  getDynamicLists,
-  getTabWidthKey,
-  formatTabSublabel,
+  getMaxRows = undefined,
+  getLastActiveRowIdx = undefined,
+  getDynamicLists = undefined,
+  getTabWidthKey = undefined,
+  formatTabSublabel = undefined,
   defaultRowRenderLimit = 370,
-  onAfterMutate,
+  onAfterMutate = undefined,
 }) {
   const safeInitialTab = useMemo(() => {
     if (initialTab && tabs.includes(initialTab)) return initialTab;

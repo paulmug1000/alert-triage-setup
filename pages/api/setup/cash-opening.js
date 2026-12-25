@@ -119,6 +119,7 @@ export default async function handler(req, res) {
         masterSheetId: resolvedMasterId,
         updates,
       });
+      /** @type {any} */
       let safeResult = result;
       if (!isAdmin && result && typeof result === "object") {
         const { rangesWritten, ...rest } = result;

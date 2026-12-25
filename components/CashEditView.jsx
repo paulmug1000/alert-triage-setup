@@ -570,7 +570,7 @@ export default function CashEditView({
   // ─────────────────────────────────────────────────────────────────────────────
   // AUTO-SAVE DISPATCHER (DEBOUNCED BATCHING)
   // ─────────────────────────────────────────────────────────────────────────────
-  const flushBatchSave = useCallback(async ({ targetClient, updates, cellNotes, confirmFormulaOverride = false } = {}) => {
+  const flushBatchSave = useCallback(async ({ targetClient = undefined, updates = undefined, cellNotes = undefined, confirmFormulaOverride = false } = {}) => {
     const targetCleanId = getClientId(targetClient);
     if (!isAdmin || !targetCleanId) return;
     if ((!updates || updates.length === 0) && (!cellNotes || cellNotes.length === 0)) return;

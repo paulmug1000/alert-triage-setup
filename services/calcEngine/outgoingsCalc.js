@@ -388,8 +388,8 @@ function getLatestPayrollTaxTable_(payrollTaxTables) {
  */
 export function computeBudgetModel({
   budgetItems = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   windowOffsetMonths = 0,
   salaryIncreaseRules = [],
   employeeAdjustments = [],
@@ -636,10 +636,10 @@ export function computeBudgetModel({
       const fyTaxTbl = resolvePayrollTaxTableForMonth(tenantKeyInfo.payroll_tax_tables, fyTaxCode);
       baseCostPm =
         fteSalary !== 0 || equivSalary !== 0
-          ? computeEmployerMonthlyCost(fteSalary * fte, fyTaxTbl, { hasPension })
+          ? computeEmployerMonthlyCost(fteSalary * fte, /** @type {any} */ (fyTaxTbl), { hasPension })
           : 0;
     } else {
-      baseCostPm = eqSal !== 0 ? computeEmployerMonthlyCost(eqSal, taxTbl) : 0;
+      baseCostPm = eqSal !== 0 ? computeEmployerMonthlyCost(eqSal, /** @type {any} */ (taxTbl)) : 0;
     }
     if (Number.isInteger(rn) && rn >= 58 && rn <= 112) {
       if (!salaryItemMonthlyByRow.has(rn)) {
@@ -866,7 +866,7 @@ export function computeBudgetModel({
 
       if (isParityMonth) {
         const { fteSalary, fte, equivSalary, hasPension } = resolveBudgetSalaryFields(sItem);
-        const legacyCostPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, taxTbl) : 0;
+        const legacyCostPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, /** @type {any} */ (taxTbl)) : 0;
         const legacyActive = equivSalary !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart);
         const legacyExpected = legacyActive ? legacyCostPm : 0;
 
@@ -1002,7 +1002,7 @@ export function computeBudgetModel({
                 monthNonDelStatRecov += itemStatRecov * (1 - delPct);
               }
             } else {
-              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, fyLegacyTaxTbl, { hasPension });
+              salVal = computeEmployerMonthlyCost(eff.effectiveSalary, /** @type {any} */ (fyLegacyTaxTbl), { hasPension });
               if (empBonusGross > 0) {
                 const baseM = eff.effectiveSalary / 12;
                 const bComp = computeEmployerPayrollComponents(baseM, { hasPension }, legacyRollTaxTbl);
@@ -1209,15 +1209,15 @@ export function computeBudgetModel({
     const dcPlusContrForR29 = !isIncome && isContrDC ? r18 : 0;
     const r29 = useGpNo ? "" : r113 + r121 + r144 + r259 + dcPlusContrForR29;
     const r33 = useGpNo ? "" : toNumOrZero(r29) + toNumOrZero(r30) + toNumOrZero(r31);
-    const r35 = useGpNo ? "" : r26 - r33;
-    const r37 = useGpNo ? "" : r26 === 0 ? "" : r35 / r26;
+    const r35 = useGpNo ? "" : r26 - /** @type {number} */ (r33);
+    const r37 = useGpNo ? "" : r26 === 0 ? "" : /** @type {number} */ (r35) / r26;
 
     const r40 = useGpNo
       ? r113 + r114 + r121 + toNumOrZero(r122Val) + r144 + toNumOrZero(r145Val) + r259 + r260
       : r114 + toNumOrZero(r122Val) + toNumOrZero(r145Val) + r260;
     const r43 = r40 + r41;
     const r45 = useGpNo ? "" : r26 === 0 ? "" : r43 / r26;
-    const r47 = useGpNo ? r26 - r43 : r35 - r43;
+    const r47 = useGpNo ? r26 - r43 : /** @type {number} */ (r35) - r43;
     const r49 = calcSignedMargin(r47, r26, true);
 
     rows.R29[m] = r29;
@@ -1244,7 +1244,7 @@ export function computeBudgetModel({
       R26: t26,
       R33: t33,
       R35: t35,
-      R37: useGpNo ? "" : t26 === 0 ? "" : t35 / t26,
+      R37: useGpNo ? "" : t26 === 0 ? "" : /** @type {number} */ (t35) / t26,
       R43: t43,
       R45: useGpNo ? "" : t26 === 0 ? "" : t43 / t26,
       R47: t47,
@@ -1559,6 +1559,7 @@ function getExplicitNbOverrideCellVal_(row, ymField, legacyField, m, ym, isCanon
   return { hasOverride: false };
 }
 
+/** @param {any} [fallback] */
 function getNbCellVal_(row, ymField, legacyField, m, ym, fallback = "", formulaCtx = null) {
   const bm = m - (Number(formulaCtx?.windowOffsetMonths) || 0);
   const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
@@ -1603,8 +1604,8 @@ export function computeNbToFind({
   nbToFindRow = null,
   budgetResult = null,
   calcsRollups = [],
-  tenantKeyInfo = {},
-  fyCalendar,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
@@ -1709,20 +1710,20 @@ export function computeNbToFind({
     resolvedTotalTarget = isBlankCell_(totalTargetRaw) ? 0 : toNumOrZero(totalTargetRaw);
 
     const manualRev = toNumOrZero(
-      getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0, {
+      getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0, /** @type {any} */ ({
         row0: 2,
         metricResolver,
         windowOffsetMonths,
-      })
+      }))
     );
     resolvedManualRev = manualRev;
 
     const manualDc = toNumOrZero(
-      getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0, {
+      getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0, /** @type {any} */ ({
         row0: 4,
         metricResolver,
         windowOffsetMonths,
-      })
+      }))
     );
     resolvedManualDc = manualDc;
 
@@ -1733,6 +1734,7 @@ export function computeNbToFind({
     R10[m] = isBlankCell_(totalTargetRaw) ? "" : toNumOrZero(totalTargetRaw);
     R12[m] = r12Val;
 
+    /** @type {string | number} */
     let r14 = "";
     if (useTargets) {
       if (!isBlankCell_(totalTargetRaw)) {
@@ -1745,7 +1747,7 @@ export function computeNbToFind({
     R25[m] = useNbRaw;
 
     const useNbNo = useNbRaw.toLowerCase() === "no";
-    const r18 = useNbNo ? 0 : (r14 === "" ? manualRev : (r14 < 0 ? 0 : r14));
+    const r18 = useNbNo ? 0 : (r14 === "" ? manualRev : (/** @type {number} */ (r14) < 0 ? 0 : /** @type {number} */ (r14)));
     resolvedR18 = r18;
     R18[m] = r18;
 
@@ -1785,9 +1787,9 @@ export function computeOutgoingsRollups({
   nbToFindResult = null,
   rechargedByMonth = [],
   actualMonthFlags = null,
-  outgoingsExtraMeta = {},
-  tenantKeyInfo = {},
-  fyCalendar,
+  outgoingsExtraMeta = /** @type {Record<string, any>} */ ({}),
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
+  fyCalendar = undefined,
   allowRunRateContinuation = false,
   windowOffsetMonths = 0,
 } = {}) {

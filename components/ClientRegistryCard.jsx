@@ -182,9 +182,9 @@ function buildNormalizedRegistryState(clients = []) {
 }
 
 export default function ClientRegistryCard({
-  automationCommanderSheetId,
+  automationCommanderSheetId = undefined,
   currentUserEmail = "",
-  onClientsChanged,
+  onClientsChanged = undefined,
 }) {
   const initialCacheRef = useRef(undefined);
   if (initialCacheRef.current === undefined) {

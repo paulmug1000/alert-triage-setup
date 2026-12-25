@@ -413,6 +413,7 @@ export async function projectRelationalTabsForBridge(
       });
       const baseVals = clone2D_(recon?.valuesGrid || []);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Salaries");
+      /** @type {Record<string, any>} */
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectEmployeesToSalariesGrid({
         employees: inputsBundle.employees || [],
@@ -440,14 +441,15 @@ export async function projectRelationalTabsForBridge(
               salAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: salAuthStaticRows0 } : undefined
             )
           : projected.valuesGrid;
+      /** @type {Record<string, any>} */
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),
       };
-      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+      if (baseNotes.__dateCells || /** @type {any} */ (projected.notesGrid)?.__dateCells) {
         finalNotes.__dateCells = {
           ...(baseNotes.__dateCells || {}),
-          ...(projected.notesGrid?.__dateCells || {}),
+          ...(/** @type {any} */ (projected.notesGrid)?.__dateCells || {}),
         };
       }
       outByTab[tabName] = {
@@ -471,6 +473,7 @@ export async function projectRelationalTabsForBridge(
       const baseVals = clone2D_(recon?.valuesGrid || []);
       while (baseVals.length < 226) baseVals.push([]);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Outgoings");
+      /** @type {Record<string, any>} */
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectOutgoingItemsToGrid({
         items: inputsBundle.outgoingItems || [],
@@ -508,14 +511,15 @@ export async function projectRelationalTabsForBridge(
               { authoritativeStaticRows0: outAuthStaticRows0, authoritativeRowsPresent }
             )
           : projected.valuesGrid;
+      /** @type {Record<string, any>} */
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),
       };
-      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+      if (baseNotes.__dateCells || /** @type {any} */ (projected.notesGrid)?.__dateCells) {
         finalNotes.__dateCells = {
           ...(baseNotes.__dateCells || {}),
-          ...(projected.notesGrid?.__dateCells || {}),
+          ...(/** @type {any} */ (projected.notesGrid)?.__dateCells || {}),
         };
       }
       const outgoingsHeaderRowNums = new Set();
@@ -572,6 +576,7 @@ export async function projectRelationalTabsForBridge(
       });
       const baseVals = clone2D_(recon?.valuesGrid || []);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "NBtoFind");
+      /** @type {Record<string, any>} */
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectNbToFindRecordToGrid({
         record: inputsBundle.nbRecord || null,
@@ -599,14 +604,15 @@ export async function projectRelationalTabsForBridge(
               nbAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: nbAuthStaticRows0 } : undefined
             )
           : projected.valuesGrid;
+      /** @type {Record<string, any>} */
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),
       };
-      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+      if (baseNotes.__dateCells || /** @type {any} */ (projected.notesGrid)?.__dateCells) {
         finalNotes.__dateCells = {
           ...(baseNotes.__dateCells || {}),
-          ...(projected.notesGrid?.__dateCells || {}),
+          ...(/** @type {any} */ (projected.notesGrid)?.__dateCells || {}),
         };
       }
       outByTab[tabName] = {
@@ -646,6 +652,7 @@ export async function projectRelationalTabsForBridge(
       });
       const cleanBaseVals = clone2D_(recon?.valuesGrid || []);
       const cleanBaseForms = clone2D_(recon?.valuesGrid || []);
+      /** @type {Record<string, any>} */
       const cleanBaseNotes = { ...(recon?.notesGrid || {}) };
       const baseBudItems = parseBudgetTabToItems({
         clientId: ctx.clientId,
@@ -922,14 +929,15 @@ export async function projectRelationalTabsForBridge(
           projected.formulasGrid[r0][c0] = `=if($${equivL}${rn}=0,"", if(AND($${startL}${rn}<=${colL}$1,OR($${endL}${rn}>${colL}$1,$${endL}${rn}="")),$${costL}${rn},""))`;
         }
       }
+      /** @type {Record<string, any>} */
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),
       };
-      if (cleanBaseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+      if (cleanBaseNotes.__dateCells || /** @type {any} */ (projected.notesGrid)?.__dateCells) {
         finalNotes.__dateCells = {
           ...(cleanBaseNotes.__dateCells || {}),
-          ...(projected.notesGrid?.__dateCells || {}),
+          ...(/** @type {any} */ (projected.notesGrid)?.__dateCells || {}),
         };
       }
       outByTab[tabName] = {
@@ -978,6 +986,7 @@ export async function projectRelationalTabsForBridge(
         let finalForms = !valuesOnly
           ? (finRec.formulas_grid || finRec.values_grid || []).map((r) => (Array.isArray(r) ? [...r] : []))
           : [];
+        /** @type {Record<string, any>} */
         let finalNotes = { ...(finRec.notes_grid || {}) };
         if (bridgeOffsetYears > 0) {
           stampBridgeHeaders_(finalVals, tabName);
@@ -1097,15 +1106,23 @@ export async function projectRelationalTabForBridge(ctx, tabName, options = {}) 
  * Compares all editable cell positions and notes on `tabName` between a
  * legacy projected tab record and a direct SQL projected tab record.
  * Used by `shadow` mode and Stage 0 parity gates.
+ * @param {string} tabName
+ * @param {any} [legacyRec]
+ * @param {any} [directRec]
+ * @param {{ isEditableCellFn?: (...args: any[]) => any, areEquivalentFn?: (...args: any[]) => any, isTextOnlyCellFn?: (...args: any[]) => any, isWithinNoteBoundsFn?: (...args: any[]) => any, noteTabs?: Set<string>, colToLetterFn?: (c: any) => string }} [opts]
  */
 export function compareBridgeProjectedEditableCells(
   tabName,
   legacyRec = null,
   directRec = null,
   {
-    isEditableCellFn,
-    areEquivalentFn,
+    /** @type {((...args: any[]) => any) | undefined} */
+    isEditableCellFn = undefined,
+    /** @type {((...args: any[]) => any) | undefined} */
+    areEquivalentFn = undefined,
+    /** @type {(...args: any[]) => any} */
     isTextOnlyCellFn = () => false,
+    /** @type {(...args: any[]) => any} */
     isWithinNoteBoundsFn = () => true,
     noteTabs = new Set(["Confirmed", "Pipeline", "Outgoings", "Cash", "Salaries", "NBtoFind", "Budget"]),
     colToLetterFn = (c) => String(c),

@@ -3122,11 +3122,11 @@ export default function ScenariosView({
 
                       {/* Revenue */}
                       <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
-                        {formatMoney(job.revenue || job.revNum, 2, currencySymbol, thousandsSeparator)}
+                        {formatMoney(job.revenue || job.revNum, 2)}
                         {Number(job.commissionSummary?.totalUnweightedCommission) > 0 && (
                           <div style={{ marginTop: "3px" }}>
                             <span
-                              title={`Linked commission: ${formatMoney(job.commissionSummary.totalEffectiveCommission ?? 0, 2, currencySymbol, thousandsSeparator)} weighted baseline (${formatMoney(job.commissionSummary.totalUnweightedCommission, 2, currencySymbol, thousandsSeparator)} at 100% assumed confirmed)`}
+                              title={`Linked commission: ${formatMoney(job.commissionSummary.totalEffectiveCommission ?? 0, 2)} weighted baseline (${formatMoney(job.commissionSummary.totalUnweightedCommission, 2)} at 100% assumed confirmed)`}
                               style={{
                                 display: "inline-block",
                                 background: "#eef2ff",
@@ -3139,7 +3139,7 @@ export default function ScenariosView({
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              Comm: {formatMoney(job.commissionSummary.totalUnweightedCommission, 2, currencySymbol, thousandsSeparator)}
+                              Comm: {formatMoney(job.commissionSummary.totalUnweightedCommission, 2)}
                             </span>
                           </div>
                         )}
@@ -3147,7 +3147,7 @@ export default function ScenariosView({
 
                       {/* Direct Costs */}
                       <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 600, color: "#0f172a" }}>
-                        {formatMoney(job.directCosts || job.dcNum, 2, currencySymbol, thousandsSeparator)}
+                        {formatMoney(job.directCosts || job.dcNum, 2)}
                       </td>
                     </tr>
                   );
@@ -3240,7 +3240,7 @@ export default function ScenariosView({
                     </div>
                     <div style={{ textAlign: "right", flexShrink: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: "13.5px", color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
-                        {formatMoney(job.revenue || job.revNum, 0, currencySymbol, thousandsSeparator)}
+                        {formatMoney(job.revenue || job.revNum, 0)}
                       </div>
                       <div style={{ fontSize: "11px", fontWeight: 600, color: "#475569" }}>
                         {likelihoodDisp}
@@ -3256,7 +3256,7 @@ export default function ScenariosView({
                         {formatDateDisplay(job.startDate)} – {formatDateDisplay(job.endDate)}
                       </span>
                       {dcNum > 0.005 && (
-                        <span>· Costs {formatMoney(dcNum, 0, currencySymbol, thousandsSeparator)}</span>
+                        <span>· Costs {formatMoney(dcNum, 0)}</span>
                       )}
                     </div>
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>

@@ -2855,7 +2855,6 @@ export default function TriageAnalysisView({
                                             alertId: scopedInfoId,
                                             ...(alert2.clientName ? { clientName: alert2.clientName } : {}),
                                           }),
-                                          rank: 1,
                                         }).catch(() => { });
                                       }
                                       fetch("/api/triage", {

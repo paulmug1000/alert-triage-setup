@@ -13,7 +13,7 @@ export default function OutgoingsGapQuickActions({
   isAdmin = false,
   user = null,
   onResolved,
-  onUpdated,
+  onUpdated = undefined,
 }) {
   const m = alert?.metadata || {};
   const isReadOnly = Boolean(user?.isReadOnly);
@@ -40,7 +40,7 @@ export default function OutgoingsGapQuickActions({
   if (isReadOnly) return null;
   if (alert?.alertType !== "stale_unrecon_gap") return null;
 
-  const submitAdjustment = async ({ mode, newMonthTotal }) => {
+  const submitAdjustment = async ({ mode, newMonthTotal = undefined }) => {
     setBusyMode(mode);
     setStatusMsg(null);
     const payload = {

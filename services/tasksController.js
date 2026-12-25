@@ -778,7 +778,7 @@ export async function handleGetTasks(req, res, sheets) {
         filtered = accessibleTasks.filter(t => checkIsMine(t) && !t.isSnoozed && !t.isResolved);
       }
 
-      filtered.sort((a, b) => new Date(a.taskCreatedAt || 0) - new Date(b.taskCreatedAt || 0));
+      filtered.sort((a, b) => new Date(a.taskCreatedAt || 0).getTime() - new Date(b.taskCreatedAt || 0).getTime());
     }
 
     const sanitizedTasks = isAdmin
@@ -1404,6 +1404,7 @@ export async function handleGetSnoozedAlerts(req, res, sheets) {
     const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
     const nowMs = Date.now();
 
+    /** @type {any[]} */
     const mapped = [];
     for (const r of rows || []) {
       if (r.status !== "task") continue;

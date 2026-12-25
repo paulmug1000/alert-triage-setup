@@ -961,7 +961,7 @@ export async function createPulseNote({
   let resolvedJobId = null;
   if (clientRow?.id && (cleanType === "job" || cleanParentKey.startsWith("job:"))) {
     try {
-      const candidateUuid = String(contextMeta?.jobUuid || "").trim();
+      const candidateUuid = String(/** @type {any} */ (contextMeta)?.jobUuid || "").trim();
       if (UUID_REGEX.test(candidateUuid)) {
         const { data: verifiedJob } = await sb
           .from("pulse_jobs")
@@ -1012,9 +1012,9 @@ export async function createPulseNote({
   let resolvedContractorEntryId = null;
   if (clientRow?.id && (cleanType === "employee" || cleanType === "outgoing" || cleanType === "contractor" || cleanType === "dividend" || cleanType === "contractor_bill")) {
     try {
-      const empCand = String(contextMeta?.employeeUuid || "").trim();
-      const outCand = String(contextMeta?.outgoingItemUuid || "").trim();
-      const ceCand = String(contextMeta?.contractorEntryUuid || "").trim();
+      const empCand = String(/** @type {any} */ (contextMeta)?.employeeUuid || "").trim();
+      const outCand = String(/** @type {any} */ (contextMeta)?.outgoingItemUuid || "").trim();
+      const ceCand = String(/** @type {any} */ (contextMeta)?.contractorEntryUuid || "").trim();
 
       if (cleanType === "employee") {
         if (UUID_REGEX.test(empCand)) {

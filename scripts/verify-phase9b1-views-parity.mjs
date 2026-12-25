@@ -359,7 +359,7 @@ async function run() {
       ],
     ];
 
-    for (const [label, fn] of checks) {
+    for (const [label, fn] of /** @type {Array<[string, () => Promise<any>]>} */ (checks)) {
       try {
         const { g, r } = await fn();
         const diffs = diffPayloads(g, r, "$", [], 5);

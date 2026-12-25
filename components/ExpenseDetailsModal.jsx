@@ -21,7 +21,8 @@ async function loadPdfJs() {
   if (_pdfJsPromise) return _pdfJsPromise;
   _pdfJsPromise = (async () => {
     try {
-      const mod = await import(/* webpackIgnore: true */ "/vendor/pdfjs/pdf.min.mjs");
+      const pdfjsUrl = "/vendor/pdfjs/pdf.min.mjs";
+    const mod = await import(/* webpackIgnore: true */ pdfjsUrl);
       const pdfjsLib = mod?.getDocument ? mod : (mod?.default || window.pdfjsLib);
       if (!pdfjsLib?.getDocument) {
         throw new Error("Local PDF renderer failed to initialize.");
@@ -1438,7 +1439,7 @@ export function ExpenseDetailsContent({
 export default function ExpenseDetailsModal({
   isOpen,
   target,
-  expensesClient,
+  expensesClient = undefined,
   surface = "pma",
   isAdmin,
   onClose,

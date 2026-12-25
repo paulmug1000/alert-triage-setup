@@ -1947,7 +1947,6 @@ function TriageSystemContent({
         integrationsData={initialIntegrations?.allClients || []}
         user={user}
         isAdmin={isAdmin}
-        isLoadingAlerts={true}
         executionControls={isAdmin ? executionControls : null}
         savingExecutionControl={isAdmin ? savingExecutionControl : null}
         executionControlsError={isAdmin ? executionControlsError : ""}
@@ -2016,7 +2015,7 @@ function TriageSystemContent({
         <TriageProvider value={triageEngine}>
           <SnoozeAlertModal onSnoozeUpdated={(fpHash) => { if (fpHash) setLastUpdatedSnooze({ hash: fpHash, at: Date.now() }); setSnoozedRefreshKey((k) => k + 1); }} />
           <AlertNotesModal />
-          <NavShell activeNav={ssrNav} user={user} isAdmin={isAdmin} clients={initialClients}>
+          <NavShell activeNav={ssrNav} user={user} clients={initialClients}>
             {renderSsrNavContent(ssrNav)}
           </NavShell>
         </TriageProvider>

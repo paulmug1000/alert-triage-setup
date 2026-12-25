@@ -42,6 +42,7 @@ export function hasXeroAttachmentScope(scopeStr) {
  */
 async function fetchXeroWithRetry_(url, init = {}, label = "Xero API", maxRetries = 4) {
   let lastRes = null;
+  /** @type {RequestInit} */
   const reqInit = { redirect: "manual", ...init };
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     lastRes = await fetch(url, reqInit);
@@ -351,6 +352,7 @@ export function parseXeroDate(val, dateString) {
  * @param {string} params.accessToken
  * @param {string} params.tenantId
  * @param {string} params.accountId Xero Bank Account ID (GUID)
+ * @param {string} [params.accountCurrency]
  * @param {string} params.startDate YYYY-MM-DD
  * @param {string} params.endDate YYYY-MM-DD
  * @returns {Promise<Array<Object>>} Normalized bank transaction objects

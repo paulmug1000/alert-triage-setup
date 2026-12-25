@@ -2145,7 +2145,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
 // 4. AUTO-TICK + PUSH EXPENSE DETAILS ON REPO
 // ============================================================================
 
-function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal, autoTick = false, useExistingManualTicks = false } = {}) {
+function evaluateDirCompAndAutoTick_(repo, { alertGrid = undefined, keyInfoGrid = undefined, lookbackVal = undefined, autoTick = false, useExistingManualTicks = false } = {}) {
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
   const dirCompSeed = (seedTabs.DirComp || []).map((r) => (Array.isArray(r) ? [...r] : []));
   while (dirCompSeed.length <= 4) dirCompSeed.push([]);
@@ -2858,7 +2858,7 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
   repo.markJobTabDirty("Confirmed");
 }
 
-function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = new Date(), autoTick = true, useExistingManualTicks = false } = {}) {
+function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGrid = undefined, nowDate = new Date(), autoTick = true, useExistingManualTicks = false } = {}) {
   const logs = [];
   const { keyInfoGrid: resolvedKi, alertGrid: resolvedAlertGrid } = resolvePureAutomatorConfig(repo, {
     keyInfoGrid,

@@ -1111,7 +1111,7 @@ export function parseAccountingPlByYm({
   year0PlHeaders = [],
   archivePlLines = [],
   archivePlHeaders = [],
-  tki = {},
+  tki = /** @type {Record<string, any>} */ ({}),
   pulseExpenseDeliveryMap = null,
   useGpNo = false,
 } = {}) {
@@ -1625,7 +1625,7 @@ export async function evaluateClientAccountingCrossCheck(
   const safeTki = tki || {};
   const ccInvFormatRule = String(
     safeTki?.automation_config?.invoiceNumberFormatting ||
-    connCfg?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+    /** @type {any} */ (connCfg)?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
     ""
   ).trim();
   const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvoices || [], "invoice", ccInvFormatRule);
@@ -1898,8 +1898,8 @@ export async function evaluateClientAccountingCrossCheck(
   // Accounting P&L parsed by YYYY-MM (aligned to Pulse expense delivery_pct)
   const acctPlByYm = parseAccountingPlByYm({
     plLines,
-    plHeaders: connCfg?.pl_headers || [],
-    year0PlHeaders: connCfg?.year0_pl_headers || [],
+    plHeaders: /** @type {any} */ (connCfg)?.pl_headers || [],
+    year0PlHeaders: /** @type {any} */ (connCfg)?.year0_pl_headers || [],
     archivePlLines,
     archivePlHeaders,
     tki: safeTki,
@@ -3512,7 +3512,7 @@ export async function refreshFleetMissingCrossCheckData({
         return item;
       }
 
-      const plAnomaly = detectPlFromAppAnomalies_(plLines, connCfg?.pl_headers || [], {
+      const plAnomaly = detectPlFromAppAnomalies_(plLines, /** @type {any} */ (connCfg)?.pl_headers || [], {
         latestClosedYm: preEval?.latestClosedYm || "",
         currentLondonYm,
       });
@@ -3522,6 +3522,7 @@ export async function refreshFleetMissingCrossCheckData({
 
       if (plAnomaly.needsRefresh || isForcedPl) {
         item.plReasons = isForcedPl && plAnomaly.reasons.length === 0 ? ["Forced P&L refresh"] : plAnomaly.reasons;
+        /** @type {any} */
         const plRes = await pullNativeProfitAndLoss(ctx, { persistToDb: true, nowDate }).catch((e) => ({
           success: false,
           lastError: e?.message || String(e),
@@ -3535,6 +3536,7 @@ export async function refreshFleetMissingCrossCheckData({
 
       const bsCoverage = Number(preEval?.summary?.bsCoverageCount || 0);
       if (forceBs || bsCoverage < closedCount) {
+        /** @type {any} */
         const bsRes = await pullNativeBalanceSheetSnapshots(ctx, {
           persistToDb: true,
           force: true,
@@ -3557,6 +3559,7 @@ export async function refreshFleetMissingCrossCheckData({
         : preEval;
       const missingPlYms = (midEval?.months || []).filter((m) => !m.hasPl).map((m) => m.ym);
       if (missingPlYms.length > 0) {
+        /** @type {any} */
         const histRes = await pullHistoricalMonthsProfitAndLossArchive(ctx, missingPlYms, {
           persistToDb: true,
         }).catch((e) => ({
@@ -3634,7 +3637,7 @@ async function fetchJsonSafe_(doFetch, url, options, isRealFetch) {
  */
 export async function inspectAccountingNonInvoiceRevenueEntries(
   ctxOrClientId,
-  { periodYm, supabase = null, fetchImpl = null, tokenOverride = null } = {}
+  { periodYm = undefined, supabase = null, fetchImpl = null, tokenOverride = null } = {}
 ) {
   const cleanYm = String(periodYm || "").trim();
   if (!/^\d{4}-\d{2}$/.test(cleanYm)) {

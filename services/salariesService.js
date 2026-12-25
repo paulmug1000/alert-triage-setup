@@ -1084,7 +1084,9 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       salMetaRes?.data?.salaries_rollups?.eaOpeningBalance ??
       null;
 
-    for (const mEntry of months) {
+    for (const mEntryRaw of months) {
+      /** @type {Record<string, any>} */
+      const mEntry = mEntryRaw;
       if (mEntry?.isoMonth && psContext?.byMonth?.[mEntry.isoMonth]) {
         mEntry.profitShare = psContext.byMonth[mEntry.isoMonth];
       }
@@ -1294,10 +1296,10 @@ export async function invalidateSalariesCache(
 }
 
 export async function saveEmployeeData({
-  masterSheetId,
-  clientSheetId,
+  masterSheetId = undefined,
+  clientSheetId = undefined,
   clientName,
-  sheetRow,
+  sheetRow = undefined,
   employeeUuid = null,
   employeeData,
   sessionUser,
@@ -2007,7 +2009,7 @@ export async function saveDividendsData({
     expectedSection: "dividend",
     fallbackRowNum: sheetRow,
   });
-  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
+  const rowNum = parseInt(String(anchor.rowNum ?? sheetRow), 10);
   if (rowNum !== 118 && rowNum !== 119) {
     throw new Error("Invalid dividends row: must be 118 or 119.");
   }

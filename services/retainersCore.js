@@ -379,9 +379,9 @@ export function retRowHasRealData(row) {
  * child row when its last invoice is deleted or moved away and job dates do not change.
  */
 export function buildRetainerChildPlaceholderSlot({
-  parentRow,
+  parentRow = undefined,
   childRows = [],
-  targetRowNum,
+  targetRowNum = undefined,
   deletedRowSnapshot = null,
   tolerance = null,
   overrideMonthlyRevenue = undefined,
@@ -478,7 +478,7 @@ export function buildRetainerChildPlaceholderSlot({
   const slotYear = Math.floor(sendMonthVal / 12);
   const slotMonth0 = ((sendMonthVal % 12) + 12) % 12;
   const maxDaysInMonth = new Date(slotYear, slotMonth0 + 1, 0).getDate();
-  const dayToUse = sendDay === "end" ? maxDaysInMonth : Math.min(sendDay, maxDaysInMonth);
+  const dayToUse = sendDay === "end" ? maxDaysInMonth : Math.min(Number(sendDay), maxDaysInMonth);
   const formattedSendDate = retFmtDate(new Date(slotYear, slotMonth0, dayToUse));
 
   return {
@@ -942,7 +942,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             };
           });
 
-          jobs.push({
+          jobs.push(/** @type {any} */ ({
             client: series.client,
             jobName: series.seriesName,
             seriesName: series.seriesName,
@@ -964,7 +964,7 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             isCompleted,
             isVariableRetainer: true,
             rows: monthRows,
-          });
+          }));
         }
 
         jobs.sort((a, b) => {

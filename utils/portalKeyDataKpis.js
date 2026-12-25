@@ -448,7 +448,7 @@ export function computeExpensesOverheadsKpis({
   };
 }
 
-function readEmployeeField(emp, cellIdx, rawKey, fallback = "") {
+function readEmployeeField(emp, cellIdx, rawKey, /** @type {any} */ fallback = "") {
   if (Array.isArray(emp?.cells) && emp.cells[cellIdx] !== undefined) {
     return emp.cells[cellIdx];
   }

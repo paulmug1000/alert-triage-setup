@@ -18,7 +18,7 @@ export function getHubSpotCredentials(customClientId, customClientSecret) {
   return { clientId: clientId || "", clientSecret: clientSecret || "" };
 }
 
-export function buildHubSpotAuthUrl({ redirectUri, state, customClientId }) {
+export function buildHubSpotAuthUrl({ redirectUri, state, customClientId = undefined }) {
   const { clientId } = getHubSpotCredentials(customClientId);
   if (!clientId) {
     throw new Error("HubSpot OAuth client ID missing (HUBSPOT_CLIENT_ID not set).");
@@ -33,7 +33,7 @@ export function buildHubSpotAuthUrl({ redirectUri, state, customClientId }) {
   return url.toString();
 }
 
-export async function exchangeHubSpotCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangeHubSpotCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getHubSpotCredentials(customClientId, customClientSecret);
   if (!clientId || !clientSecret) {
     throw new Error("HubSpot OAuth credentials missing (HUBSPOT_CLIENT_ID / HUBSPOT_CLIENT_SECRET not set).");

@@ -377,7 +377,7 @@ async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
     let remainingToDeduct = placedAmount;
     const reducedPlaceholders = [];
     for (const pb of placeholderBlocks) {
-      const pbAmount = parseFloat(pb.amount) || 0;
+      const pbAmount = parseFloat(String(pb.amount)) || 0;
       const used = Math.min(remainingToDeduct, pbAmount);
       const newAmount = Math.round((pbAmount - used) * 100) / 100;
       remainingToDeduct -= used;
@@ -397,7 +397,7 @@ async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
     }
   }
 
-  const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(b.amount) || 0), 0) * 100) / 100;
+  const newValue = Math.round(resultingBlocks.reduce((sum, b) => sum + (parseFloat(String(b.amount)) || 0), 0) * 100) / 100;
 
   const blockStr = resultingBlocks.map(b => {
     const safeId = cleanNoteBlockField_(b.appId);
@@ -531,7 +531,7 @@ function appendTriageLogBackground_(..._retiredArgs) {
 }
 
 export function resolveVerifiedDeleteParentRowIdx_(tabRows, {
-  optJobRow,
+  optJobRow = undefined,
   targetCode = "",
   targetClient = "",
   targetJob = "",
@@ -804,6 +804,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         ""
       ).trim();
 
+      /** @type {any} */
       const directDelRes = await deleteJobDirect({
         clientSheetId: alert.clientId,
         clientName: alert.clientName || "",

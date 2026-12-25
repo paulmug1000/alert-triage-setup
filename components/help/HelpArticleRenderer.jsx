@@ -5,9 +5,9 @@ export default function HelpArticleRenderer({
   categoryLabel = "",
   relatedArticles = [],
   relatedSettings = [],
-  onSelectArticle,
-  onJumpToSetting,
-  onNavigateView,
+  onSelectArticle = undefined,
+  onJumpToSetting = undefined,
+  onNavigateView = undefined,
   compact = false,
 }) {
   if (!article) return null;

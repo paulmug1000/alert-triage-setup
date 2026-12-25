@@ -198,9 +198,10 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
         const rem = totalRev - saveSum;
         const uCount = months.length - saveCount;
         const eSplit = uCount > 0 ? (rem / uCount) : 0;
-        splitStr = formatSplitString(months, saveLocked, eSplit);
+        splitStr = formatSplitString(months, /** @type {any} */ (saveLocked), eSplit);
       }
 
+      /** @type {any[]} */
       const updates = [
         {
           fieldKey: "uneven_split",

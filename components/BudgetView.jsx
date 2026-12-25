@@ -163,10 +163,10 @@ function renderResponsiveFinLabel(label) {
 export default function BudgetView({
   allOutgoingsClients = [],
   styles = {},
-  managedClient,
-  onClearManagedClient,
-  initialClient,
-  onSelectClient,
+  managedClient = undefined,
+  onClearManagedClient = undefined,
+  initialClient = undefined,
+  onSelectClient = undefined,
   surface = "pma",
   portalClientId = "",
   portalClientName = "",
@@ -186,7 +186,7 @@ export default function BudgetView({
   showExpansionBreakdowns = true,
   showKpis = true,
   syncUrl = false,
-  showQuickSumBar: showQuickSumBarProp,
+  showQuickSumBar: showQuickSumBarProp = undefined,
 }) {
   const auth = useAuth();
   const user = portalUser || auth?.user || null;
@@ -3764,7 +3764,7 @@ export default function BudgetView({
   useEffect(() => {
     if (!selectedExpCell || editingCell || editingTargetCell || !isAdmin) return;
     const handleKeyDown = (e) => {
-      const ae = document.activeElement;
+      const ae = /** @type {HTMLElement | null} */ (document.activeElement);
       const tag = ae?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ae?.isContentEditable) return;
       if (
@@ -3943,7 +3943,7 @@ export default function BudgetView({
       return undefined;
     }
     const handleTargetKeyDown = (e) => {
-      const ae = document.activeElement;
+      const ae = /** @type {HTMLElement | null} */ (document.activeElement);
       const tag = ae?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ae?.isContentEditable) return;
       if (
@@ -4803,8 +4803,6 @@ export default function BudgetView({
       clientName={effectiveClient?.clientName || ""}
       user={user}
       isReadOnly={isReadOnly}
-      enabled={Boolean(effectiveClientId)}
-      canWrite={!isReadOnly}
     >
       <PulseCompareProvider
         clientId={effectiveClientId}

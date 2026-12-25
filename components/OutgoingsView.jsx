@@ -587,7 +587,7 @@ export default function OutgoingsView({
               <div>
                 <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
                   <span>{pageTitle}</span>
-                  {selectedClient && <PmaClientNoteBadge client={selectedClient} />}
+                  {selectedClient && <PmaClientNoteBadge clientName={selectedClient.clientName} entityType="outgoings" user={auth?.user} />}
                 </h1>
                 {selectedClient && (
                   <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>

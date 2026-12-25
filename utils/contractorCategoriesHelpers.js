@@ -433,6 +433,7 @@ export function applyOptimisticCategoryReorder(
   }
 
   const groupByLower = new Map();
+  /** @type {any} */
   let uncategorisedGroup = null;
   let uncategorisedFirst = false;
   grouping.groups.forEach((grp, idx) => {

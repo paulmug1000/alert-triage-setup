@@ -242,7 +242,7 @@ function formatLondonDateYmd(lp = {}) {
  * catch-up on later days of the same month). Tracks completion per client when
  * `state.clients` is present while keeping legacy top-level state compatibility.
  */
-export function evaluateDemoRefreshDue({ config, state, londonParts, force = false, clientName = null } = {}) {
+export function evaluateDemoRefreshDue({ config = undefined, state = undefined, londonParts = undefined, force = false, clientName = null } = {}) {
   const cfg = normalizeDemoClientsConfig(config);
   const st = state && typeof state === "object" ? state : {};
   const lp = londonParts || {};
@@ -933,7 +933,11 @@ export async function getDemoClientsOverview({ supabase = null, nowDate = new Da
 /**
  * Persists validated schedule/per-client configuration in `system_config`.
  */
-export async function saveDemoClientsConfig({ supabase = null, patch = {}, updatedBy = "Admin" } = {}) {
+export async function saveDemoClientsConfig({
+  supabase = null,
+  patch = /** @type {Record<string, any>} */ ({}),
+  updatedBy = "Admin",
+} = {}) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is unavailable.");
   const { value: existingRaw } = await readSystemConfigJson(sb, DEMO_CLIENTS_CONFIG_KEY, DEFAULT_DEMO_CLIENTS_CONFIG);
@@ -963,7 +967,7 @@ export async function saveDemoClientsConfig({ supabase = null, patch = {}, updat
  */
 export async function runDemoClientClosingBalanceUpdate({
   supabase = null,
-  clientName,
+  clientName = undefined,
   dryRun = true,
   syncSheetBridge = true,
   actor = "Admin",
@@ -1150,7 +1154,7 @@ export async function runDemoClientClosingBalanceUpdate({
  */
 export async function runDemoClientRefresh({
   supabase = null,
-  clientName,
+  clientName = undefined,
   mode = "monthly_rollforward",
   dryRun = true,
   syncCrmSheet = true,
@@ -1445,7 +1449,7 @@ export async function runDemoClientRefresh({
  */
 export async function resetDemoClientToBaseline({
   supabase = null,
-  clientName,
+  clientName = undefined,
   snapshotId = null,
   actor = "Admin",
 } = {}) {

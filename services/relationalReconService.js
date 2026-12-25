@@ -384,7 +384,7 @@ export function parseReconPeriodTab({
   }
 
   const nowIso = new Date().toISOString();
-  const safeNotes = notesGrid && typeof notesGrid === "object" && !Array.isArray(notesGrid) ? notesGrid : {};
+  const safeNotes = /** @type {Record<string, any>} */ (notesGrid && typeof notesGrid === "object" && !Array.isArray(notesGrid) ? notesGrid : {});
   const bgColors = safeNotes.__bg_colors && typeof safeNotes.__bg_colors === "object" ? safeNotes.__bg_colors : {};
 
   // 6. Bank reconciliation items (reconciled A3:Q.. and unreconciled CD4:CN..)
@@ -997,6 +997,7 @@ export function rebuildReconPlAddsGridFromPeriods({
     }
     if (byMonth.size > 0) {
       const allMonths = [...byMonth.keys()].sort();
+      /** @type {any[]} */
       const synthHeader = ["Category"];
       for (const mk of allMonths) {
         const yy = Number(mk.slice(0, 2));
@@ -1018,6 +1019,7 @@ export function rebuildReconPlAddsGridFromPeriods({
         const synthGrid = [synthHeader];
         const colSums = new Array(allMonths.length).fill(0);
         for (const cat of orderedCats) {
+          /** @type {any[]} */
           const row = [cat];
           const catLow = cat.toLowerCase();
           for (let mIdx = 0; mIdx < allMonths.length; mIdx++) {
@@ -1165,6 +1167,7 @@ export function buildPlAddsGridFromAdjustments({
     .sort();
   if (allMonths.length === 0 || byMonth.size === 0) return [];
 
+  /** @type {any[]} */
   const headerRow = ["Category"];
   for (const mk of allMonths) {
     const yy = Number(mk.slice(0, 2));
@@ -1190,6 +1193,7 @@ export function buildPlAddsGridFromAdjustments({
   const grid = [headerRow];
   const colSums = new Array(allMonths.length).fill(0);
   for (const cat of orderedCats) {
+    /** @type {any[]} */
     const row = [cat];
     const catLow = cat.toLowerCase();
     for (let mIdx = 0; mIdx < allMonths.length; mIdx++) {
@@ -2412,7 +2416,7 @@ function runSerializedDirectReconWrite_(clientId, fn) {
   return next;
 }
 
-async function resolveDirectReconContext_({ reconSheetId, clientName = "" } = {}) {
+async function resolveDirectReconContext_({ reconSheetId = undefined, clientName = "" } = {}) {
   if (!isSupabaseConfigured()) return null;
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(reconSheetId) || reconSheetId);
   if (cleanId === "__INVALID_WS_TOKEN__") {
@@ -2839,7 +2843,7 @@ function parseNumericLocal_(val) {
  * without reconstructing/re-parsing a full 105-column 2D sheet grid.
  */
 export function recomputeReconPeriodSummaryFromItems_({
-  period,
+  period = undefined,
   items = [],
   accountingPlatformOverride = null,
   completionOverride = undefined,

@@ -539,7 +539,7 @@ export function buildFormulaOverrideWarningResponse({ conflicts = [], isSysAdmin
 
   let error = "";
   if (safeConflicts.length === 1) {
-    const c = safeConflicts[0];
+    const c = /** @type {any} */ (safeConflicts[0]);
     if (isSysAdmin) {
       const linkDesc = c.isExternalOrCustomTab ? " linked to another tab" : "";
       error = `${c.fieldName} is currently populated by a Google Sheet formula (${c.formula})${linkDesc}. Overwriting it will replace that formula with a static value and stop it updating automatically.`;

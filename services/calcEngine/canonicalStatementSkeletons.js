@@ -20,7 +20,7 @@ function buildBlankRowArray_(len, label = "") {
 export function buildCanonicalStatementSkeletonRows({
   clientId = null,
   clientName = "",
-  statementType,
+  statementType = undefined,
   nowIso = new Date().toISOString(),
 } = {}) {
   const list = SKELETONS?.statements?.[statementType];
@@ -93,7 +93,7 @@ export function buildCanonicalYear0SkeletonRows({
 }
 
 export function buildCanonicalStarterOutgoingItems({
-  clientId,
+  clientId = undefined,
   clientName = "",
   nowIso = new Date().toISOString(),
 } = {}) {

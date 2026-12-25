@@ -433,7 +433,7 @@ export function allocateMonthlyRechargedDeductionsLocal_({
 }
 
 export function extractSourceRechargedRecovery({
-  expensesData,
+  expensesData = undefined,
   sourceMode = "month",
   sourceFyIdx = 0,
   sourceMonthIdx = 0,

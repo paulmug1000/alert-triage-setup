@@ -185,8 +185,8 @@ export function EditableBudgetCell({
   isInFillRange = false,
   align = "right",
   note = "",
-  onNoteClick,
-  onMouseEnterCell,
+  onNoteClick = undefined,
+  onMouseEnterCell = undefined,
   dragCellProps = null,
   fillHandleProps = null,
   sumProps = null,
@@ -343,6 +343,7 @@ export function EditableBudgetCell({
 // ─────────────────────────────────────────────────────────────────────────────
 // SUB-SECTIONS GRID CELL COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
+/** @param {any} props */
 export function EditableGridCell({
   value,
   align = "left",
@@ -356,12 +357,12 @@ export function EditableGridCell({
   isSysAdmin = false,
   editableOpts,
   note = "",
-  onNoteClick,
+  onNoteClick = undefined,
   isSelected = false,
   isInFillRange = false,
-  onSelectCell,
-  onContextMenu,
-  onMouseEnterCell,
+  onSelectCell = undefined,
+  onContextMenu = undefined,
+  onMouseEnterCell = undefined,
   dragCellProps = null,
   fillHandleProps = null,
   sumProps = null,

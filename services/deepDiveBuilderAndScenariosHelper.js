@@ -7,9 +7,9 @@ import { foldCommissionExpenseScope, isCommissionPhasingItem, isEmployeeCommissi
 import { CashDeepDiveEngine, DeepDiveEngine, PulseMath, formatAdjustmentLabel, formatMoney, getCurrencySymbol, getSortedYearNums_, getThousandsSeparator, parseMoney, resolveJobDirectCostBreakdownForMonth_, resolvePopoverTotal_ } from "./deepDiveHelper.js";
 
 export function buildDeepDiveData({
-  ddType,
-  periodLabel,
-  monthIndex, // 0 to 11, or -1 for FY total
+  ddType = undefined,
+  periodLabel = undefined,
+  monthIndex = undefined, // 0 to 11, or -1 for FY total
   cellValue,
   yearIndex = 1, // 1, 2, or 3
   targetDate = null,
@@ -2255,8 +2255,8 @@ export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparato
  * for the 4 Budget overview rows (`staffDel`, `staffNonDel`, `expDel`, `expNonDel`).
  */
 export function buildBudgetDeepDiveData({
-  ddType,
-  periodLabel,
+  ddType = undefined,
+  periodLabel = undefined,
   yearIndex = 0,
   monthIndex = 0,
   cellValue = 0,

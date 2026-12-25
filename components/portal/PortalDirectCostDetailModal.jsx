@@ -515,7 +515,7 @@ export default function PortalDirectCostDetailModal({
     }
   };
 
-  const handleSavePeriodDirectCostBudget = async (attJob, { newAmount, resetToBase = false } = {}) => {
+  const handleSavePeriodDirectCostBudget = async (attJob, { newAmount = undefined, resetToBase = false } = {}) => {
     const ps = attJob?.matchedPeriodSummary;
     if (!attJob || !ps || isReadOnly) return;
 

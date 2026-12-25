@@ -286,7 +286,7 @@ function matchLeadSource_(rawLs, lsMatcher) {
  */
 export function computeOpenPipelineSnapshotFromJobs({
   pipelineJobs = [],
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   asOfDate = null,
 } = {}) {
   const todaySerial =
@@ -460,8 +460,8 @@ async function fetchPaginatedPipelineJobs_(supabase, clientId) {
  */
 export async function loadClientNbToFindCoverageSummary({
   supabase = getSupabaseAdmin(),
-  clientId,
-  tenantKeyInfo = {},
+  clientId = undefined,
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   nowDate = new Date(),
 } = {}) {
   if (!supabase || !clientId) {
@@ -567,7 +567,7 @@ export async function loadClientNbToFindCoverageSummary({
  */
 export async function captureClientWeeklyPipelineSnapshot({
   supabase = getSupabaseAdmin(),
-  clientId,
+  clientId = undefined,
   clientName = "",
   clientSheetId = "",
   weekStartDate = null,
@@ -926,10 +926,10 @@ function liveDiffersFromSnapshot_(livePoint, latestSnap) {
  */
 export async function loadClientPipelineTrendsPayload({
   supabase = getSupabaseAdmin(),
-  sbCtx,
+  sbCtx = undefined,
   confirmedJobs = [],
   pipelineJobs = [],
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   nowDate = new Date(),
 } = {}) {
   const clientId = sbCtx?.clientId;

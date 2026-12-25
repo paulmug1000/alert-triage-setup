@@ -274,14 +274,14 @@ async function rekeyTenantIntegrations_({
       parsedPayload = {};
     }
 
-    const nextPayload = {
+    const nextPayload = /** @type {any} */ ({
       ...parsedPayload,
       tool: parsedPayload.tool || cleanTool,
       clientKey: newNormKey,
       clientName: newClientName,
       masterSheetId: parsedPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "",
       updatedAt: nowIso,
-    };
+    });
 
     if (nextPayload.encryptedTokens && !nextPayload.isSharedGrant) {
       const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
@@ -703,12 +703,12 @@ async function rewriteTriageRedisAndBustCaches_({
       m.invalidateClientRelationalReconCache(newClientName);
     }).catch(() => {}),
     import("./relationalJobsService.js").then((m) => {
-      m.invalidateClientRelationalJobsCache?.(oldClientName);
-      m.invalidateClientRelationalJobsCache?.(newClientName);
+      /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(oldClientName);
+      /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(newClientName);
     }).catch(() => {}),
     import("./relationalInputsService.js").then((m) => {
-      m.invalidateClientRelationalInputsCache?.(oldClientName);
-      m.invalidateClientRelationalInputsCache?.(newClientName);
+      /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(oldClientName);
+      /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(newClientName);
     }).catch(() => {}),
     import("./relationalFinancialsService.js").then((m) => {
       m.invalidateClientRelationalFinancialsCache?.(oldClientName);

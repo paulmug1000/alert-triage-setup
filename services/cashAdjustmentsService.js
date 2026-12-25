@@ -143,6 +143,7 @@ function normalizeDayOfMonth_(raw, fallback = 15) {
   return fallback;
 }
 
+/** @param {string | number} [dayOfMonth] */
 function computeDateForYmAndDom_(ym, dayOfMonth = 15) {
   const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
   if (!m) return "";
@@ -474,6 +475,7 @@ export async function listClientCashAdjustments({
   let dbItems = [];
   let rawCashAdjs = [];
 
+  /** @type {Promise<any>[]} */
   const fetches = [
     fetchRawCashAdjustmentsRows_(sb, sbCtx.clientId, { includeTaxCols: tbStatus.cashManagedColsReady }),
   ];
@@ -661,8 +663,8 @@ async function ensureLegacyCellPromoted_(supabase, sbCtx, targetRowKey, periodYm
  * invalidates PMA + Portal caches.
  */
 export async function recompileClientCashCells({
-  supabase,
-  sbCtx,
+  supabase = undefined,
+  sbCtx = undefined,
   pairs = [],
   commitEngine = true,
 } = {}) {
@@ -934,7 +936,7 @@ export async function saveOneOffCashAdjustment({
   clientId = "",
   clientName = "",
   clientSheetId = "",
-  payload = {},
+  payload = /** @type {Record<string, any>} */ ({}),
   userEmail = "",
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
@@ -1087,7 +1089,7 @@ export async function saveTimingShiftCashAdjustment({
   clientId = "",
   clientName = "",
   clientSheetId = "",
-  payload = {},
+  payload = /** @type {Record<string, any>} */ ({}),
   userEmail = "",
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
@@ -1311,7 +1313,7 @@ export async function saveRecurringCashAdjustment({
   clientId = "",
   clientName = "",
   clientSheetId = "",
-  payload = {},
+  payload = /** @type {Record<string, any>} */ ({}),
   userEmail = "",
 } = {}) {
   if (!isSupabaseConfigured()) throw new Error("Database is not configured.");
@@ -1892,11 +1894,11 @@ export async function listClientCarryoverMap(supabase, clientId) {
  * `metadata.sourcePeriodYm === periodYm && metadata.offsetMode === "linked"`.
  */
 export async function upsertReconPinCashAdjustment({
-  supabase,
-  sbCtx,
-  targetRowKey,
-  periodYm,
-  actualAmount,
+  supabase = undefined,
+  sbCtx = undefined,
+  targetRowKey = undefined,
+  periodYm = undefined,
+  actualAmount = undefined,
   reconKind = "single_recon",
   note = undefined,
   metadata = {},
@@ -2041,11 +2043,11 @@ export async function upsertReconPinCashAdjustment({
  * any unrelated operational/manual/timing adjustments in `M+1`.
  */
 export async function applyReconCarryoverCashAdjustment({
-  supabase,
-  sbCtx,
-  targetRowKey,
-  targetPeriodYm,
-  nextPeriodYm,
+  supabase = undefined,
+  sbCtx = undefined,
+  targetRowKey = undefined,
+  targetPeriodYm = undefined,
+  nextPeriodYm = undefined,
   carryOverAmount = 0,
   clearOnly = false,
   offsetMode = "custom",
@@ -2320,10 +2322,10 @@ export async function listClientComposableReconMap(supabase, clientId) {
  * equivalence stays green across legacy & direct recon edits.
  */
 export async function syncDirectReconCellToComposable_({
-  supabase,
-  sbCtx,
-  rowNum,
-  periodYm,
+  supabase = undefined,
+  sbCtx = undefined,
+  rowNum = undefined,
+  periodYm = undefined,
   rawFormula = "",
   compiledSemanticFormula = "",
   numericValue = null,

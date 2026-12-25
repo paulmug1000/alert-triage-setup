@@ -113,9 +113,10 @@ export default async function handler(req, res) {
       userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
     });
     if (directUnconfRes?.handled) {
-      if (!directUnconfRes.success) {
-        const rawErr = directUnconfRes.error || "Failed to unconfirm job";
-        return res.status(directUnconfRes.statusCode || 400).json({
+      const unconfRes = /** @type {any} */ (directUnconfRes);
+      if (!unconfRes.success) {
+        const rawErr = unconfRes.error || "Failed to unconfirm job";
+        return res.status(unconfRes.statusCode || 400).json({
           success: false,
           error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
         });
@@ -123,30 +124,30 @@ export default async function handler(req, res) {
       didFlushImmediate = true;
       await invalidatePmaClientCache(
         clientSheetId,
-        directUnconfRes.masterSheetId || null,
+        unconfRes.masterSheetId || null,
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
       logPulseActivity(sheets, {
-        clientName: directUnconfRes.clientName || verifiedClientName || clientName || directUnconfRes.parentClient || "Client",
+        clientName: unconfRes.clientName || verifiedClientName || clientName || unconfRes.parentClient || "Client",
         category: "JOB",
         action: "JOB_UNCONFIRMED",
-        summary: `Unconfirmed job: "${directUnconfRes.parentJobName || "Job"}"${directUnconfRes.confirmedRow && directUnconfRes.pipelineRow ? ` (Confirmed row ${directUnconfRes.confirmedRow} → Pipeline row ${directUnconfRes.pipelineRow})` : ""}${directUnconfRes.crmOverrideUsed ? " (CRM override)" : ""}`,
+        summary: `Unconfirmed job: "${unconfRes.parentJobName || "Job"}"${unconfRes.confirmedRow && unconfRes.pipelineRow ? ` (Confirmed row ${unconfRes.confirmedRow} → Pipeline row ${unconfRes.pipelineRow})` : ""}${unconfRes.crmOverrideUsed ? " (CRM override)" : ""}`,
         details: {
-          jobName: directUnconfRes.parentJobName,
-          client: directUnconfRes.parentClient,
-          confirmedRow: directUnconfRes.confirmedRow,
-          pipelineRow: directUnconfRes.pipelineRow,
-          childRowsCount: (directUnconfRes.childRows || []).length,
-          ...(directUnconfRes.crmOverrideUsed ? { crmOverride: true, ...(isPortalAdmin ? { adminCrmOverride: true } : {}) } : {}),
+          jobName: unconfRes.parentJobName,
+          client: unconfRes.parentClient,
+          confirmedRow: unconfRes.confirmedRow,
+          pipelineRow: unconfRes.pipelineRow,
+          childRowsCount: (unconfRes.childRows || []).length,
+          ...(unconfRes.crmOverrideUsed ? { crmOverride: true, ...(isPortalAdmin ? { adminCrmOverride: true } : {}) } : {}),
         },
         user: sessionUser.name || sessionUser.email,
       }).catch((logErr) => console.warn("⚠️ Failed to log unconfirm-job activity:", logErr.message));
       return res.status(200).json({
         success: true,
-        pipelineRow: directUnconfRes.pipelineRow,
-        ...(directUnconfRes.pipelineJobUuid ? { pipelineJobUuid: directUnconfRes.pipelineJobUuid } : {}),
-        childRows: directUnconfRes.childRows || [],
-        message: directUnconfRes.message || "Successfully moved job to pipeline",
+        pipelineRow: unconfRes.pipelineRow,
+        ...(unconfRes.pipelineJobUuid ? { pipelineJobUuid: unconfRes.pipelineJobUuid } : {}),
+        childRows: unconfRes.childRows || [],
+        message: unconfRes.message || "Successfully moved job to pipeline",
       });
     }
 
@@ -549,6 +550,7 @@ export default async function handler(req, res) {
     // Group child rows in Pipeline and remove dimension group in Confirmed BEFORE cell writes/clears
     // so structural spreadsheets.batchUpdate executes while the sheet is idle (<1s).
     try {
+      /** @type {any[]} */
       const structRequests = [
         {
           updateDimensionProperties: {

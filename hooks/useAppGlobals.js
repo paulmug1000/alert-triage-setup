@@ -609,7 +609,7 @@ export function AppGlobalsProvider({ children }) {
         }
       })();
 
-      promise._fgTracked = true;
+      /** @type {any} */ (promise)._fgTracked = true;
       inFlightMetaRef.current.set(key, { clientId: queuedTask.clientId, dataType: queuedTask.dataType });
       inFlightPrefetchesRef.current.set(key, promise);
       return promise;
@@ -643,7 +643,7 @@ export function AppGlobalsProvider({ children }) {
       }
     }
 
-    const p = (async () => {
+    const p = /** @type {any} */ ((async () => {
       try {
         return await fetcher();
       } catch (err) {
@@ -659,7 +659,7 @@ export function AppGlobalsProvider({ children }) {
           }
         }
       }
-    })();
+    })());
 
     p._fgTracked = Boolean(isPriority);
     if (meta && typeof meta === "object") {
@@ -678,7 +678,7 @@ export function AppGlobalsProvider({ children }) {
     if (inFlight) return await inFlight;
 
     foregroundActiveCountRef.current++;
-    const p = (async () => {
+    const p = /** @type {any} */ ((async () => {
       try {
         return await fetcher();
       } catch (err) {
@@ -689,7 +689,7 @@ export function AppGlobalsProvider({ children }) {
         foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
         scheduleNextQueueTask();
       }
-    })();
+    })());
 
     inFlightPrefetchesRef.current.set(key, p);
     return await p;

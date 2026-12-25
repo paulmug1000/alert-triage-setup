@@ -379,7 +379,7 @@ export async function autoProvisionAllReconTabs({
     totalClients: results.length,
     createdCount: results.filter(r => r.created).length,
     alreadyExistsCount: results.filter(r => r.alreadyExists).length,
-    errorCount: results.filter(r => r.error).length,
+    errorCount: results.filter((r) => "error" in r && r.error).length,
     results
   };
 }

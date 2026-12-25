@@ -114,7 +114,7 @@ export default function ImportExpensesSpreadsheetModal({
       });
       setSheetNames(res.sheetNames || []);
       setSelectedSheet(res.selectedSheet || "");
-      const parsed = res.parsed || {};
+      const parsed = /** @type {any} */ (res.parsed || {});
       const parsedItems = Array.isArray(parsed.items) ? parsed.items : [];
       setMatchedMonths(parsed.matchedMonths || []);
       setWarnings(parsed.warnings || []);

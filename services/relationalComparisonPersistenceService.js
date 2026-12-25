@@ -453,7 +453,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         });
         for (const p of placed) {
           if (!p?.job?.id || !Number.isInteger(p.baseRow) || p.baseRow < 2) continue;
-          const spanEnd = p.baseRow + Math.max(0, Number(p.childCount) || 0);
+          const spanEnd = p.baseRow + Math.max(0, Number(/** @type {any} */ (p).childCount) || 0);
           for (let rNum = p.baseRow; rNum <= spanEnd; rNum++) {
             const key = `${tabLower}:${rNum}`;
             if (!jobsByRow.has(key)) jobsByRow.set(key, p.job);
@@ -1156,7 +1156,7 @@ export async function computeAndPersistRelationalDiscrepancies(
  */
 export async function loadRelationalDiscrepancies(
   ctxOrClientName,
-  { domain, crmMode = "", side = null, onlyFlagged = true, bypassCache = false, _didSelfHeal = false } = {}
+  { domain = undefined, crmMode = "", side = null, onlyFlagged = true, bypassCache = false, _didSelfHeal = false } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -1468,13 +1468,13 @@ export async function verifyRelationalDiscrepanciesParity({
       let totalMismatchCount = 0;
       const sampleMismatches = [];
       for (const [tabLabel, refG, relG] of gridPairs) {
-        const { mismatchCount, diffs } = diff2DGridsLocal_(tabLabel, refG, relG, 4);
+        const { mismatchCount, diffs } = diff2DGridsLocal_(tabLabel, /** @type {any} */ (refG), /** @type {any} */ (relG), 4);
         totalMismatchCount += mismatchCount;
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
       }
 
       // Check persisted pulse_discrepancies table if schema is ready and mode is shadow/relational
-      if (schema.schemaReady && (mode === "shadow" || mode === "relational")) {
+      if (schema.schemaReady && (/** @type {string} */ (mode) === "shadow" || mode === "relational")) {
         const [dbInv, dbDir, dbCrmPipe, dbCrmConf] = await Promise.all([
           loadRelationalDiscrepancies(ctx, { domain: "inv", crmMode: "", onlyFlagged: true, bypassCache: true }),
           loadRelationalDiscrepancies(ctx, { domain: "dir", crmMode: "", onlyFlagged: true, bypassCache: true }),

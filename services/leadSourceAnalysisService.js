@@ -98,7 +98,7 @@ export function resolveConfiguredLeadSources(tenantKeyInfo = {}) {
 export function computeBookingsAndPipelineItemsFromJobs({
   confirmedJobs = [],
   pipelineJobs = [],
-  tenantKeyInfo = {},
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   asOfDate = null,
 } = {}) {
   const todaySerial =

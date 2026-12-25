@@ -1651,7 +1651,7 @@ export async function handleEomExplainRevenueVariances(req, res, sheets) {
       wrapUntrustedData("revenue_discrepancies", cappedItems),
     ].join("\n\n");
 
-    const aiRes = await invokeClaude({
+    const aiRes = await invokeClaude(/** @type {any} */ ({
       tier: "STANDARD",
       system: systemPrompt,
       cacheSystem: true,
@@ -1665,7 +1665,7 @@ export async function handleEomExplainRevenueVariances(req, res, sheets) {
       source: "revenue_check",
       userEmail: sessionUser?.email || "",
       messages: [{ role: "user", content: userPrompt }],
-    });
+    }));
 
     const structured = aiRes.toolInput || {};
     const validKeys = new Set(cappedItems.map((it) => it.itemKey));

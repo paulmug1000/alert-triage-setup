@@ -1655,9 +1655,10 @@ export function parseNbToFindTabToRecord({
     }
     if (Object.keys(rowObj).length > 0) reconciledRollups[String(r0)] = rowObj;
   }
+  const r = notesGrid;
   reconciledRollups._nbMeta = {
     rowCount: valuesGrid.length,
-    ...(notesGrid?.__dateCells && Object.keys(notesGrid.__dateCells).length > 0 ? { dateCells: notesGrid.__dateCells } : {}),
+    ...(/** @type {any} */ (r)?.__dateCells && Object.keys(/** @type {any} */ (r).__dateCells).length > 0 ? { dateCells: /** @type {any} */ (r).__dateCells } : {}),
   };
 
   return {
@@ -2162,6 +2163,7 @@ export function projectBudgetItemsToGrid({
     for (let fIdx = 0; fIdx < 3; fIdx++) {
       const metaCols = BUDGET_FY_META_COLS[fIdx];
       const scalarTargets = [metaCols.nameCol, metaCols.equivCol, metaCols.startCol, metaCols.endCol, metaCols.delCol];
+      /** @type {Set<number>} */
       const clearColSet = new Set(scalarTargets);
       for (let m = 0; m < 12; m++) clearColSet.add(metaCols.monthStartCol + m);
       for (const rowNum of occupiedRowsByFy[fIdx]) {
@@ -2335,7 +2337,7 @@ export function parseCashTabToAdjustments({
         CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum) &&
         !isNonEmptyCell_(val) &&
         !isFormulaStr_(f) &&
-        notesGrid?.__cashStaticOverrideCells?.[`${r0}:${c}`]
+        /** @type {any} */ (notesGrid)?.__cashStaticOverrideCells?.[`${r0}:${c}`]
       );
       if (!hasValOrForm && !noteStr && !hasClearedCoreStaticOverride) continue;
       const isClearedCoreTombstone = Boolean(

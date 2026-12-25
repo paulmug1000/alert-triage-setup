@@ -17,7 +17,7 @@ export function getCloseCredentials(customClientId, customClientSecret) {
   return { clientId: clientId || "", clientSecret: clientSecret || "" };
 }
 
-export function buildCloseAuthUrl({ redirectUri, state, customClientId }) {
+export function buildCloseAuthUrl({ redirectUri, state, customClientId = undefined }) {
   const { clientId } = getCloseCredentials(customClientId);
   if (!clientId) {
     throw new Error("Close CRM OAuth client ID missing (CLOSE_CLIENT_ID not set).");
@@ -32,7 +32,7 @@ export function buildCloseAuthUrl({ redirectUri, state, customClientId }) {
   return url.toString();
 }
 
-export async function exchangeCloseCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangeCloseCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getCloseCredentials(customClientId, customClientSecret);
   if (!clientId || !clientSecret) {
     throw new Error("Close CRM OAuth credentials missing (CLOSE_CLIENT_ID / CLOSE_CLIENT_SECRET not set).");

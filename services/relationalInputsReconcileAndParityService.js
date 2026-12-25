@@ -214,8 +214,11 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     cashBankBalancesMutated: 0,
   };
 
+  /** @type {any} */
   let salRollups = null;
+  /** @type {any} */
   let outRollups = null;
+  /** @type {any} */
   let budRollups = null;
   const needNbSnapshot =
     tabSet.has("Salaries") || tabSet.has("Outgoings") || tabSet.has("OutgNotes") || tabSet.has("Budget") || tabSet.has("NBtoFind");
@@ -246,6 +249,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       preloadedFlags.includeSalaries && Array.isArray(preloadedBundle?.employees)
         ? preloadedBundle.employees
         : await fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId);
+    /** @type {any[]} */
     const desired = parseSalariesTabToEmployees({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -434,6 +438,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         checkOutgoingFyVisibilitySchemaStatus(supabase),
         checkOutgoingsCashScheduleSchemaStatus(supabase),
       ]);
+      /** @type {any[]} */
       const desiredOuts = parseOutgoingsTabToItems({
         clientId: ctx.clientId,
         clientName: ctx.clientName,
@@ -758,6 +763,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         }
       }
     }
+    /** @type {any[]} */
     const desiredBudget = parseBudgetTabToItems({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -1635,6 +1641,7 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
         baseNotesGrid: cashG?.notes_grid || {},
       });
 
+      /** @type {any[]} */
       const diffs = [
         ...compareGridsStrict_("Salaries", salG?.values_grid, salG?.formulas_grid, salG?.notes_grid, projSal.valuesGrid, projSal.formulasGrid, projSal.notesGrid),
         ...compareGridsStrict_("Outgoings", outG?.values_grid, outG?.formulas_grid, outG?.notes_grid, projOut.valuesGrid, projOut.formulasGrid, projOut.notesGrid),
@@ -2084,7 +2091,6 @@ export async function preloadClientRelationalInputsBundle(
       includeNbToFind,
       includeBudget,
       includeCash,
-      includeNbToFind,
       includeBankBalances,
       needNbRollups,
     },

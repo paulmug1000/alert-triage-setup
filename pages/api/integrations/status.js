@@ -133,7 +133,7 @@ export default async function handler(req, res) {
       }
     }
 
-    function evaluateAutomationHealth({ frequency, isRunning, lastCommandTime, signalFeedback, lastRunEndTime, summary }) {
+    function evaluateAutomationHealth({ frequency = undefined, isRunning = undefined, lastCommandTime = undefined, signalFeedback = undefined, lastRunEndTime = undefined, summary = undefined } = {}) {
       const freq = String(frequency || "").trim();
       const running = Boolean(isRunning);
       const feedback = String(signalFeedback || "").trim();
@@ -438,7 +438,7 @@ export default async function handler(req, res) {
       const scopedClientConfigs = sessionUser.isAdmin
         ? clientConfigs
         : clientConfigs.map(c => {
-          const copy = { ...c };
+          const copy = /** @type {any} */ ({ ...c });
           delete copy.autoUpdatesRow;
           delete copy.rowNumber;
           delete copy.clientSheetId;

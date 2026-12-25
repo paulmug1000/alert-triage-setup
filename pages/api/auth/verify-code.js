@@ -37,7 +37,7 @@ export default async function handler(req, res) {
             });
             if (initialSetupStatus?.setupMode === true && initialSetupStatus?.pulseLive !== true) {
               const maskedStatus = maskResponseSheetIdsForUser(initialSetupStatus, result.user);
-              result.user = {
+              result.user = /** @type {any} */ ({
                 ...result.user,
                 initialSetupClient: {
                   clientName: singleClient,
@@ -46,7 +46,7 @@ export default async function handler(req, res) {
                   setupStatus: maskedStatus
                 },
                 initialSetupStatus: maskedStatus
-              };
+              });
             }
           }
         }

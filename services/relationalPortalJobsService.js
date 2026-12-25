@@ -117,7 +117,7 @@ function parseMoneyOrBlank_(val, canEnterFormulas = false) {
   return num !== null ? num : sanitizeFormulaInput(String(val).trim());
 }
 
-function parseNumberOrFallback_(val, defaultVal = "") {
+function parseNumberOrFallback_(val, defaultVal = /** @type {any} */ ("")) {
   if (val === undefined || val === null || val === "") return defaultVal;
   const num = parseAccountingFloat(val, { stripPercent: true, strict: false });
   if (num !== null) return num;
@@ -2060,12 +2060,12 @@ export async function savePortalJobDirect({
   // Check external links if editing existing job
   let extLinks = null;
   if (!isEffectiveNewTarget && sourceJob?.id) {
-    extLinks = await getJobExternalSheetLinks({
+    extLinks = await getJobExternalSheetLinks(/** @type {any} */ ({
       clientId: sbCtx.clientId,
       jobUuid: sourceJob.id,
       tabName: sheetName,
       rowNum: Number(sourceJob.sheet_row_num),
-    }).catch(() => null);
+    })).catch(() => null);
     if (extLinks) {
       if ((extLinks.revenue || extLinks.directCosts) && incomingSplitStr.toLowerCase().startsWith("[split]")) {
         return {

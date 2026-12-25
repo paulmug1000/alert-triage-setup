@@ -1005,6 +1005,7 @@ export function groupInvoicesForDisplay(invoices) {
       group.forEach((item) => processedIndices.add(item.originalIndex));
 
       const receivedTranches = [];
+      /** @type {any} */
       let balanceTranche = null;
 
       group.forEach((item) => {
@@ -1117,6 +1118,7 @@ export function groupExpensesForDisplay(expenses) {
       group.forEach((item) => processedIndices.add(item.originalIndex));
 
       const paidTranches = [];
+      /** @type {any} */
       let balanceTranche = null;
 
       group.forEach((item) => {
@@ -1251,6 +1253,7 @@ export function groupSlotItemsForDisplay(items, type = "invoice") {
       group.forEach((g) => processedIndices.add(g.itemIndex));
 
       const receivedTranches = [];
+      /** @type {any} */
       let balanceTranche = null;
 
       let totalAmount = 0;

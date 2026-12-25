@@ -46,6 +46,7 @@ export function resolvePureAutomatorConfig(
   // Seed rolling 7-day BM2:BM4 execution history from sync_schedules.flags.rolling_exec_history
   const histMap = repo?.scheduleFlags?.rolling_exec_history;
   if (histMap && typeof histMap === "object") {
+    /** @type {Array<[string, number]>} */
     const bmSlots = [
       ["invoice", 1], // BM2
       ["crm", 2],     // BM3

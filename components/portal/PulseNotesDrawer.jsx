@@ -145,7 +145,7 @@ export default function PulseNotesDrawer({
   apiBase = "/api/portal/notes",
   onClose,
   onNotesChanged,
-  onNavigateToView,
+  onNavigateToView = undefined,
   getCachedNotes = null,
   setCachedNotes = null,
   invalidateNotesCache = null,

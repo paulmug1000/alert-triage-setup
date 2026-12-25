@@ -2668,8 +2668,8 @@ export async function autoReconcileClientBankTransactions({
   clientName,
   masterSheetId,
   reconSheetId,
-  monthKey, // optional: "YYYY-MM" or array of monthKeys
-  automationCommanderSheetId,
+  monthKey = undefined, // optional: "YYYY-MM" or array of monthKeys
+  automationCommanderSheetId = undefined,
   skipSheetWrite = false,
   requireMonthReady = true,
   sheets: sheetsOverride = null,
@@ -3453,10 +3453,12 @@ export async function autoReconcileClientBankTransactions({
  * For QuickBooks Online: Reports that bank statement feeds are not exposed via API by Intuit.
  * 
  * @param {Object} params
+ * @param {string} [params.clientId]
  * @param {string} params.clientName
  * @param {string} [params.masterSheetId]
  * @param {string} params.targetMonthKey "YYYY-MM" e.g. "2026-10"
  * @param {Array<string>} [params.trackedAccountNames] List of tracked bank account names from KeyInfo
+ * @param {boolean} [params.forceRefresh]
  * @returns {Promise<Object>} Reconciliation health check result
  */
 export async function checkClientBankReconciliationStatus({

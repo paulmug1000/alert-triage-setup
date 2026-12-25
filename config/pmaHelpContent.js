@@ -2641,13 +2641,14 @@ export function searchPmaHelp(query, { isAdmin = false } = {}) {
   });
 
   const settings = getPmaVisibleSettings({ isAdmin }).filter((st) => {
+    const s = /** @type {any} */ (st);
     const textParts = [
-      st.title,
-      st.summary,
-      st.details,
-      st.sectionLabel,
-      st.group,
-      ...((st.options || []).flatMap((o) => [o.label, o.description])),
+      s.title,
+      s.summary,
+      s.details,
+      s.sectionLabel,
+      s.group,
+      ...((s.options || []).flatMap((o) => [o.label, o.description])),
     ];
     const haystack = textParts.filter(Boolean).join(" ").toLowerCase();
     return tokens.every((tok) => haystack.includes(tok));

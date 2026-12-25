@@ -227,7 +227,7 @@ export default function OutgoingsDetailModal({
   target,
   onClose,
   onDeleted,
-  onSaved,
+  onSaved = undefined,
   onMoved,
   isAdmin = false
 }) {

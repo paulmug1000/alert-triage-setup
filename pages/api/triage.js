@@ -2141,7 +2141,7 @@ export default async function handler(req, res) {
         }
         const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId || clientSheetId });
         if (supaCtx && supaCtx.masterMode === "supabase") {
-          const nativeRes = await syncExpenseBreakdownToClientSheetNative(sheets, supaCtx.clientName || clientName, { targetMonthKey });
+          const nativeRes = /** @type {any} */ (await syncExpenseBreakdownToClientSheetNative(sheets, supaCtx.clientName || clientName, { targetMonthKey }));
           await invalidatePmaClientCache(clientSheetId, masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => { });
           return res.status(200).json({
             success: true,
@@ -2533,7 +2533,7 @@ export default async function handler(req, res) {
         const durationMs = Date.now() - startedAtMs;
         const failedChecks = [];
         if (parityOutcome?.error) failedChecks.push(`parity check (${parityOutcome.error})`);
-        if (integrityOutcome?.error) failedChecks.push(`integrity check (${integrityOutcome.error})`);
+        if (/** @type {any} */ (integrityOutcome)?.error) failedChecks.push(`integrity check (${/** @type {any} */ (integrityOutcome).error})`);
 
         let message = "";
         if (paritySkippedInFlight) {

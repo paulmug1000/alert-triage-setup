@@ -546,10 +546,11 @@ async function run() {
   const filteredMem = filterAlertMemoryRowsForDigestFallback(memRows || [], new Set());
   const digestErrors = [];
   for (const a of filteredMem) {
-    const cat = classifyDigestAlertCategory(a);
-    const sum = extractDigestAlertSummary(a);
-    if (!cat) digestErrors.push(`Missing cat for alert_memory ${a.id}`);
-    if (CRIT_ERR_RE.test(sum)) digestErrors.push(`Error token in digest summary ${a.id}: ${sum}`);
+    const row = /** @type {any} */ (a);
+    const cat = classifyDigestAlertCategory(row);
+    const sum = extractDigestAlertSummary(row);
+    if (!cat) digestErrors.push(`Missing cat for alert_memory ${row.id}`);
+    if (CRIT_ERR_RE.test(sum)) digestErrors.push(`Error token in digest summary ${row.id}: ${sum}`);
   }
 
   const out = {

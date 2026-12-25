@@ -53,7 +53,7 @@ function getRoleDisplayLabel(role) {
 export default function UserManagementCard({
   currentUserEmail = "",
   defaultClientFilter = "",
-  onUsersUpdated,
+  onUsersUpdated = undefined,
 }) {
   const initialCacheRef = useRef(undefined);
   if (initialCacheRef.current === undefined) {

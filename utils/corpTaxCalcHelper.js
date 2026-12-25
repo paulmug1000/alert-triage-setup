@@ -676,7 +676,7 @@ export function recomputeScenarioBelowOperatingProfit(
  * (Month, YTD, Full Year, Scenarios, PMA Budget, Portal Budget).
  */
 export function buildCorpTaxDeepDiveData({
-  bop,
+  bop = undefined,
   monthIndex = -1,
   ytdLimit = null,
   periodLabel = "",
@@ -772,6 +772,7 @@ export function buildCorpTaxDeepDiveData({
 
   const effectiveRatePct = Number(bop.effectiveRatePct) || 0;
   const basisDesc = formatRateBasisLabel(bop.rateBasis);
+  /** @type {Array<{ name: string, detail: string, amount: number | string }>} */
   const items = [
     {
       name: "Operating profit",

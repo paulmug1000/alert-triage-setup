@@ -137,6 +137,19 @@ export async function checkAiBudget({
 /**
  * Persists usage counters to Redis USD budget keys, Supabase `ai_usage_logs`
  * (gracefully ignoring 42P01/PGRST205 before migration 0034 is applied), and legacy logClaudeUsage_.
+/**
+ * @param {object} [params]
+ * @param {any} [params.sheets]
+ * @param {any} [params.automationCommanderSheetId]
+ * @param {string} [params.clientName]
+ * @param {string} [params.feature]
+ * @param {string} [params.source]
+ * @param {string} [params.model]
+ * @param {Record<string, any>} [params.usage]
+ * @param {number} [params.durationMs]
+ * @param {string} [params.status]
+ * @param {any} [params.errorMessage]
+ * @param {any} [params.userEmail]
  */
 export async function recordAiUsage({
   sheets = null,
@@ -229,12 +242,12 @@ export async function recordAiUsage({
  */
 export async function invokeClaude({
   tier = "STANDARD",
-  model,
-  system,
+  model = undefined,
+  system = undefined,
   cacheSystem = true,
-  messages,
-  tools,
-  toolChoice,
+  messages = undefined,
+  tools = undefined,
+  toolChoice = undefined,
   maxTokens = 2000,
   clientName = "",
   feature = "general",

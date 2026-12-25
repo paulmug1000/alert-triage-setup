@@ -1979,6 +1979,7 @@ export async function analyzeCrmDiscrepancyBranch({
         const projRet = src[13] || "";
         let jobDesc = [client, jobName, projectCode].filter(Boolean).join(" - ");
 
+        /** @type {any[]} */
         let options = [];
         let jobRow = null;      // declared here so both branches can set it and the DD read below can use it
         let copiedToConf = "";
@@ -2376,6 +2377,7 @@ export async function analyzeCrmDiscrepancyBranch({
 
         // Consolidated mismatch handler
         const mismatchFields = alert.mismatchFields || [];
+        /** @type {any[]} */
         let options = [];
 
         // Field config: [flagName, crmValue, sheetValue, tabCol, isWritable, note]

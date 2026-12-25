@@ -496,6 +496,7 @@ export function parseExpensesSpreadsheetRows(
       existingCategory: existingMatch?.category || null,
       existingVat: existingMatch?.vat || null,
       existingDeliveryPct: existingMatch ? existingMatch.deliveryPctNum : null,
+      isDuplicateInFile: false,
     });
   }
 
@@ -549,7 +550,8 @@ export function parseExpensesSpreadsheetRows(
  * Parse an .xlsx / .xls / .csv ArrayBuffer using SheetJS cleanly in the browser.
  */
 export async function parseExpensesWorkbookBuffer(arrayBuffer, { sheetName = null, ...options } = {}) {
-  const XLSX = await import("xlsx");
+  const xlsxMod = /** @type {any} */ (await import("xlsx"));
+  const XLSX = xlsxMod?.default?.read ? xlsxMod.default : xlsxMod;
   const workbook = XLSX.read(new Uint8Array(arrayBuffer), {
     type: "array",
     cellFormula: false,
@@ -575,7 +577,8 @@ export async function buildExpensesImportTemplateBlob({
   monthLabels = [],
   existingExpenses = [],
 } = {}) {
-  const XLSX = await import("xlsx");
+  const xlsxMod = /** @type {any} */ (await import("xlsx"));
+  const XLSX = xlsxMod?.default?.read ? xlsxMod.default : xlsxMod;
   const headers12 =
     Array.isArray(monthLabels) && monthLabels.length === 12
       ? monthLabels

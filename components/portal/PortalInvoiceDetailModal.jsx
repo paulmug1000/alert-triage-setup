@@ -510,7 +510,7 @@ export default function PortalInvoiceDetailModal({
     }
   };
 
-  const handleSavePeriodRevenue = async (attJob, { newAmount, resetToBase = false } = {}) => {
+  const handleSavePeriodRevenue = async (attJob, { newAmount = undefined, resetToBase = false } = {}) => {
     const prs = attJob?.matchedPeriodRevenueSummary;
     if (!attJob || !prs || isReadOnly) return;
 

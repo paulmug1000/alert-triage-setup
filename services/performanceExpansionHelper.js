@@ -761,12 +761,12 @@ function buildExpenseCategoryAndSupplierNodes({
         if (!sup) {
           sup = {
             supplier: String(tx.supplier || "").trim() || "Unspecified supplier",
-            isSystemSupplier: Boolean(tx.isSystemSupplier),
+            isSystemSupplier: Boolean(/** @type {any} */ (tx).isSystemSupplier),
             monthlyValues: new Array(monthCount).fill(0),
             txns: [],
           };
           supplierMap.set(supKey, sup);
-        } else if (tx.isSystemSupplier) {
+        } else if (/** @type {any} */ (tx).isSystemSupplier) {
           sup.isSystemSupplier = true;
         }
         sup.monthlyValues[m] = round2(sup.monthlyValues[m] + tx.amount);
@@ -1167,7 +1167,7 @@ function buildExpenseCategoryAndSupplierNodes({
         });
       }
       const phasingKey = `${nodePrefix}:comm_phasing`;
-      children.push({
+      /** @type {any[]} */ (children).push({
         key: phasingKey,
         label: "Commission phasing",
         tooltip: COMMISSION_PHASING_TOOLTIP,
@@ -1319,8 +1319,8 @@ function buildExpenseCategoryAndSupplierNodes({
 
   nodes.sort((a, b) =>
     compareBreakdownLabelsAlphaWithSystemLast(a.label, b.label, {
-      aIsSystem: Boolean(a.isAdjustment),
-      bIsSystem: Boolean(b.isAdjustment),
+      aIsSystem: Boolean(/** @type {any} */ (a).isAdjustment),
+      bIsSystem: Boolean(/** @type {any} */ (b).isAdjustment),
     })
   );
 
@@ -1522,7 +1522,7 @@ function buildStaffNodes({
     .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
 
   if (hasNonZero(allowanceMonthly, 2)) {
-    salaryChildren.push({
+    /** @type {any[]} */ (salaryChildren).push({
       key: `${prefix}:sal:allowance`,
       label: "Employment allowance",
       depth: 2,
@@ -1899,13 +1899,13 @@ function buildStaffNodes({
  * Builds Level 1 / 2 / 3 expansion nodes for FY, YTD, and Scenarios P&L tables.
  */
 export function buildPerformanceExpansionNodes({
-  expType,
+  expType = undefined,
   groupBy = null,
   headerMonths = [],
   parentMonthlyValues = [],
   parentTotalValue = 0,
   yearIdx = 1,
-  keyData,
+  keyData = undefined,
   isIncomeMode = false,
   directCostsMode = null,
   isRestricted = false,
@@ -2335,7 +2335,7 @@ function shiftDepth(node, delta) {
  * Builds 12-month + Total expansion nodes for BudgetView from `data.breakdown`.
  */
 export function buildBudgetExpansionNodes({
-  ddType,
+  ddType = undefined,
   selectedYearIdx = 0,
   parentMonthlyValues = [],
   parentTotalValue = 0,
@@ -2532,8 +2532,8 @@ export function buildBudgetExpansionNodes({
 
     nodes.sort((a, b) =>
     compareBreakdownLabelsAlphaWithSystemLast(a.label, b.label, {
-      aIsSystem: Boolean(a.isAdjustment),
-      bIsSystem: Boolean(b.isAdjustment),
+      aIsSystem: Boolean(/** @type {any} */ (a).isAdjustment),
+      bIsSystem: Boolean(/** @type {any} */ (b).isAdjustment),
     })
   );
     appendMonthlyAdjustmentNodes({
@@ -2553,7 +2553,7 @@ export function buildBudgetExpansionNodes({
  * Aligns Actual and Budget trees by normalized label for BudgetVarianceView across month / ytd / fy.
  */
 export function buildBudgetVarianceExpansionNodes({
-  metricKey,
+  metricKey = undefined,
   groupBy = null,
   viewMode = "ytd",
   limit = 12,
@@ -2568,7 +2568,7 @@ export function buildBudgetVarianceExpansionNodes({
   budConfMonthly = [],
   budPipeMonthly = [],
   budNbMonthly = [],
-  keyData,
+  keyData = undefined,
   budgetBreakdown = null,
   isIncomeMode = false,
   directCostsMode = "Contractors",
@@ -3078,7 +3078,7 @@ export function buildCashSalariesBreakdownNodes({
       });
     }
     if (adjArr && hasNonZero(adjArr, 2)) {
-      ch.push({
+      /** @type {any[]} */ (ch).push({
         key: `${subPrefix}:adj`,
         label: "Manual adjustment",
         depth: 2,
@@ -3235,7 +3235,7 @@ function buildComposableAdjustmentExpansionNodes({
       const notesByMonth = Array.from({ length: monthCount }, (_, m) =>
         typeof getNote === "function" ? String(getNote(m) || "").trim() : ""
       );
-      adjNodes.push({
+      /** @type {any[]} */ (adjNodes).push({
         key: `${prefix}:adjResidual`,
         label: hasAnyItems ? "Unitemised adjustment" : "Manual adjustment",
         depth: 1,
@@ -3256,7 +3256,7 @@ function buildComposableAdjustmentExpansionNodes({
  * Builds multi-month expansion nodes for CashflowView across `rollingMonths`.
  */
 export function buildCashflowExpansionNodes({
-  ddType,
+  ddType = undefined,
   groupBy = null,
   rollingMonths = [],
   parentValues = [],
@@ -3264,7 +3264,7 @@ export function buildCashflowExpansionNodes({
   getNote = null,
   getAdjustmentItems = null,
   parentCategoryLabel = "",
-  keyData,
+  keyData = undefined,
   isRestricted = false,
   sectionKey = "excl",
 } = {}) {
@@ -3320,7 +3320,7 @@ export function buildCashflowExpansionNodes({
       getNote,
       parentCategoryLabel: parentCategoryLabel || "Cash incoming",
     });
-    nodes.push(...compAdjNodes);
+    /** @type {any[]} */ (nodes).push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3357,7 +3357,7 @@ export function buildCashflowExpansionNodes({
       getNote,
       parentCategoryLabel: parentCategoryLabel || "Direct costs",
     });
-    nodes.push(...compAdjNodes);
+    /** @type {any[]} */ (nodes).push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3533,7 +3533,7 @@ export function buildCashflowExpansionNodes({
       getNote,
       parentCategoryLabel: parentCategoryLabel || "Contractors",
     });
-    nodes.push(...compAdjNodes);
+    /** @type {any[]} */ (nodes).push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3662,7 +3662,7 @@ export function buildCashflowExpansionNodes({
       getNote,
       parentCategoryLabel: parentCategoryLabel || "Other expenses",
     });
-    nodes.push(...compAdjNodes);
+    /** @type {any[]} */ (nodes).push(...compAdjNodes);
     appendMonthlyAdjustmentNodes({
       nodes,
       prefix,
@@ -3709,7 +3709,7 @@ export function buildCashflowExpansionNodes({
     });
     nodes.push(...compAdjNodes);
     // Only return breakdown if there are >1 sub-rows or an explicit adjustment/split (e.g. Corp tax + VAT)
-    if (nodes.length > 1 || (nodes.length === 1 && (nodes[0].isAdjustment || ddType === "cashTaxes"))) {
+    if (nodes.length > 1 || (nodes.length === 1 && (/** @type {any} */ (nodes[0]).isAdjustment || ddType === "cashTaxes"))) {
       return nodes;
     }
   }

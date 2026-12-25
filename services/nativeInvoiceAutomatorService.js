@@ -125,7 +125,7 @@ export function calculateDaysBetween_(startDate, endDate) {
     return "";
   }
   const oneDay = 24 * 60 * 60 * 1000;
-  return Math.round((endDate - startDate) / oneDay);
+  return Math.round((endDate.getTime() - startDate.getTime()) / oneDay);
 }
 
 export function parseVariableRetainerTag_(cellVal) {

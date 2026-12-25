@@ -86,6 +86,7 @@ export default async function handler(req, res) {
         clientName,
         masterSheetId: resolvedMasterId,
       });
+      /** @type {any} */
       let safeData = data;
       if (!isAdmin && data && typeof data === "object") {
         const { f6, ...rest } = data;

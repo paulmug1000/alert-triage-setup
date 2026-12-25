@@ -2065,8 +2065,8 @@ export function evaluatePmaJobCompletion(
   {
     todayYmd = getTodayLocalIsoDate(),
     thousandsSeparator = ",",
-    isConfirmed,
-    billableTotal,
+    isConfirmed = undefined,
+    billableTotal = undefined,
   } = {}
 ) {
   const b = getDefaultMonthBounds(todayYmd);

@@ -1619,7 +1619,7 @@ export default function PortalSalariesView({
       );
 
     const isTypingInFormControl = () => {
-      const el = typeof document !== "undefined" ? document.activeElement : null;
+      const el = /** @type {HTMLElement | null} */ (typeof document !== "undefined" ? document.activeElement : null);
       if (!el) return false;
       const tag = el.tagName;
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
@@ -4203,7 +4203,6 @@ export default function PortalSalariesView({
           isSysAdmin={isSysAdmin}
           mode="live"
           surface={canManagePayroll ? "pma" : "portal"}
-          budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
           initialTab={tempAdjustmentsOpen?.initialTab || "list"}
           initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
           onSaved={refreshAllSalaryData}

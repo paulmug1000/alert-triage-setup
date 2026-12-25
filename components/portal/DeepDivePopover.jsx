@@ -96,7 +96,9 @@ export default function DeepDivePopover({
     if (left < padding) left = padding;
     if (left > maxLeft) left = Math.max(padding, maxLeft);
 
+    /** @type {string | number} */
     let top = "auto";
+    /** @type {string | number} */
     let bottom = "auto";
     let maxHeight = 400;
 

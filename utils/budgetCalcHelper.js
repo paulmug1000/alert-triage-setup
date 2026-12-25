@@ -1266,7 +1266,7 @@ export function computeBudgetSectionCopyPlan({
 
   // 2. Replace vs add-missing deduplication (mirrors backend normName Set logic)
   const initialTargetNorms = new Set(
-    (Array.isArray(targetExistingNorms) || targetExistingNorms instanceof Set ? [...targetExistingNorms] : [])
+    (Array.isArray(targetExistingNorms) || /** @type {any} */ (targetExistingNorms) instanceof Set ? [...targetExistingNorms] : [])
       .map((n) => String(n || "").trim())
       .filter(Boolean)
   );
@@ -1944,7 +1944,7 @@ export function normalizeBudgetCommissionsByFy(rawMap) {
 }
 
 export function computeBudgetCommissionMonth({
-  fyConfig,
+  fyConfig = undefined,
   mIdxInFy = 0,
   r10Revenue = 0,
   r26Income = 0,

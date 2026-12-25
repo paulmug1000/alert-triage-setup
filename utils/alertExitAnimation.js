@@ -135,10 +135,11 @@ export function collectAlertExitKeys(target, extra = {}) {
   }
 
   if (extra && typeof extra === "object") {
-    addKey(keys, extra.alertKey);
-    addKey(keys, extra.fallbackKey);
-    if (extra.rowIndex !== null && extra.rowIndex !== undefined) {
-      addKey(keys, `row-${extra.rowIndex}`);
+    const e = /** @type {any} */ (extra);
+    addKey(keys, e.alertKey);
+    addKey(keys, e.fallbackKey);
+    if (e.rowIndex !== null && e.rowIndex !== undefined) {
+      addKey(keys, `row-${e.rowIndex}`);
     }
   }
 

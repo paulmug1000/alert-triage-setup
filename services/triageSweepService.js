@@ -177,8 +177,8 @@ export function calendarDaysElapsedUk_(fromMs, nowMs = Date.now()) {
 }
 
 export function selectEligibleStaleAutoLogAlerts_({
-  clientName,
-  autoLogType,
+  clientName = undefined,
+  autoLogType = undefined,
   activeEntries = [],
   delayDays = DEFAULT_STALE_PUSH_DAYS,
   existingMemoryRows = [],
@@ -579,7 +579,7 @@ async function clearSweepRunProgress_(acId) {
  * Redis run progress, or falling back to counting prior non-setup live clients.
  */
 export function resolveSweepPriorProgress_({
-  reqBody = {},
+  reqBody = /** @type {Record<string, any>} */ ({}),
   startIdx = 0,
   clientRows = [],
   cachedProgress = null,
@@ -1045,6 +1045,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               effMissing ? "1" : "", effClient ? "1" : "", effAmount ? "1" : "",
               effSentDate ? "1" : "", f.duplicateInvNo ? "1" : "", effPayDate ? "1" : "", effStatus ? "1" : "",
             ];
+            /** @type {any} */
             const alert = {
               type: "invoice",
               sheetName: "InvComp",
@@ -1430,6 +1431,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
               effVat ? "1" : "", effRec ? "1" : "", effPay ? "1" : "", effStatus ? "1" : "",
             ];
             const sourceType = String(app.sourceType || "").trim();
+            /** @type {any} */
             const alert = {
               type: "expense",
               flagType,
@@ -1699,7 +1701,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           const pipelineJobMapRel = new Map();
           const confirmedInvoicedJobsRel = new Set();
           if (mode === "Pipeline") {
-            for (const j of auxRes?.data || []) {
+            for (const j of /** @type {any} */ (auxRes)?.data || []) {
               const code = String(j.project_code || "").trim().toLowerCase();
               const client = String(j.customer_name || "").trim().toLowerCase();
               const job = String(j.job_name || "").trim().toLowerCase();
@@ -2257,7 +2259,7 @@ export async function handleDebugTriageState(req, res, sheets) {
 
     const flagClearedRows = allMemoryRows
       .filter(r => r.alertType === "flag_cleared" && (!clientName || r.clientName === clientName))
-      .sort((a, b) => new Date(b.lastSeen || 0) - new Date(a.lastSeen || 0))
+      .sort((a, b) => new Date(b.lastSeen || 0).getTime() - new Date(a.lastSeen || 0).getTime())
       .slice(0, 5)
       .map(r => {
         let snap = {};
@@ -2392,7 +2394,7 @@ export async function handleRehashAlertMemory(req, res, sheets) {
       rows.sort((a, b) => {
         const pd = priority(b.status) - priority(a.status);
         if (pd !== 0) return pd;
-        return new Date(b.lastSeen || 0) - new Date(a.lastSeen || 0);
+        return new Date(b.lastSeen || 0).getTime() - new Date(a.lastSeen || 0).getTime();
       });
       for (let i = 1; i < rows.length; i++) toDelete.push(rows[i].rowIndex);
     }
@@ -2864,13 +2866,13 @@ export async function handleStorePrecomputed(req, res, sheets) {
         const completedRevenueKeys = new Set(
           newProactiveFromMemory
             .filter(a => a.alertType === "uninvoiced_revenue")
-            .map(a => `${a.clientName}:::${a.stableJobKey || a.metadata?.stableJobKey}`)
+            .map(a => `${a.clientName}:::${/** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey}`)
             .filter(k => !k.endsWith(":::undefined"))
         );
         finalProactiveAlerts = completedRevenueKeys.size > 0
           ? newProactiveFromMemory.filter(a => {
             if (a.alertType === "uninvoiced_new_job") {
-              const k = `${a.clientName}:::${a.stableJobKey || a.metadata?.stableJobKey}`;
+              const k = `${a.clientName}:::${/** @type {any} */ (a).stableJobKey || a.metadata?.stableJobKey}`;
               if (completedRevenueKeys.has(k)) return false;
             }
             return true;

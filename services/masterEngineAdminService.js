@@ -2494,7 +2494,9 @@ export async function getVirtualTabForInspector({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
+  /** @type {any} */
   let data = null;
+  /** @type {any} */
   let error = null;
   let staleAgainstClientEdits = false;
   let usedRelationalMaster = false;
@@ -2951,6 +2953,7 @@ export async function updateVirtualTabCellsFromInspector({
       await syncPhase4ReconIfEnabled_(ctx, [tabName]);
     }
   } else if (sheetRole === "client") {
+    /** @type {Record<string, any>} */
     const preloadedGrids = {
       [tabName]: {
         values: nextVals,

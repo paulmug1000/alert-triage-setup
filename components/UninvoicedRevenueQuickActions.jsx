@@ -10,7 +10,7 @@ export default function UninvoicedRevenueQuickActions({
   isAdmin = false,
   user = null,
   onResolved,
-  onUpdated,
+  onUpdated = undefined,
 }) {
   const m = alert?.metadata || {};
   const isReadOnly = Boolean(user?.isReadOnly);
@@ -46,8 +46,8 @@ export default function UninvoicedRevenueQuickActions({
   const submitAdjustment = async ({
     mode,
     includeRecharged = false,
-    newFeeRevenue,
-    newRechargedExpenses,
+    newFeeRevenue = undefined,
+    newRechargedExpenses = undefined,
     crmOverride = false,
     confirmFormulaOverride = false,
   }) => {

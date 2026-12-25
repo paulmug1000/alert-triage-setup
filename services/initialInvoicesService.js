@@ -683,7 +683,7 @@ async function fetchQuickBooksInvoicesForWindow(
  * wherever a client has recurring invoices of the same net amount at a
  * consistent monthly, quarterly, or other multi-month interval.
  */
-export function detectRetainerSuggestions(invoices = [], { cutoff3m } = {}) {
+export function detectRetainerSuggestions(invoices = [], { cutoff3m = undefined } = {}) {
   const cutoffDate = cutoff3m instanceof Date ? cutoff3m : parseYear0Date(cutoff3m);
   const cutoffTime = cutoffDate ? new Date(cutoffDate.getFullYear(), cutoffDate.getMonth(), cutoffDate.getDate()).getTime() : 0;
 
@@ -701,6 +701,7 @@ export function detectRetainerSuggestions(invoices = [], { cutoff3m } = {}) {
     groups.get(groupKey).push(inv);
   }
 
+  /** @type {any[]} */
   const rawSuggestions = [];
 
   for (const groupInvoices of groups.values()) {
@@ -854,7 +855,7 @@ export function detectRetainerSuggestions(invoices = [], { cutoff3m } = {}) {
 /**
  * Pure filter returning remaining invoices dated >= cutoff3m not covered by selected retainers.
  */
-export function computeRemainingInvoices(invoices = [], { assignedRetainerInvoiceNos = new Set(), cutoff3m } = {}) {
+export function computeRemainingInvoices(invoices = [], { assignedRetainerInvoiceNos = new Set(), cutoff3m = undefined } = {}) {
   const cutoffDate = cutoff3m instanceof Date ? cutoff3m : parseYear0Date(cutoff3m);
   const cutoffTime = cutoffDate ? new Date(cutoffDate.getFullYear(), cutoffDate.getMonth(), cutoffDate.getDate()).getTime() : 0;
 

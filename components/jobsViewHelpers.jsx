@@ -152,7 +152,7 @@ export const parseLikelihoodValue = (val) => {
 export const JobDateInput = ({
   value,
   onChange,
-  onKeyDown,
+  onKeyDown = undefined,
   isDirty = false,
   style = {},
   defaultBorder = "1px solid transparent",
@@ -160,11 +160,11 @@ export const JobDateInput = ({
   focusBorder = "1px solid #3b82f6",
   defaultBg = "transparent",
   focusBg = "#ffffff",
-  title,
+  title = undefined,
   disabled = false,
   readOnly = false,
-  min,
-  max,
+  min = undefined,
+  max = undefined,
   ...rest
 }) => {
   const inputRef = React.useRef(null);

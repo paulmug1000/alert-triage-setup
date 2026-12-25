@@ -887,8 +887,8 @@ async function scanOutgoingsContractorsMap_(sheets, cleanClientSheetId) {
  * without triggering slow InvComp/DirComp sheet switches.
  */
 export async function getAccountingCatalog({
-  sheets,
-  clientSheetId,
+  sheets = undefined,
+  clientSheetId = undefined,
   masterSheetId = "",
   clientName = "",
   itemType = "invoice",
@@ -1259,8 +1259,8 @@ export async function getAccountingCatalog({
  * triggers a targeted live import (`pull_invoices` or `pull_expenses`) into InvFromApp/JnlsFromApp.
  */
 export async function refreshAccountingCatalogSource({
-  sheets,
-  clientSheetId,
+  sheets = undefined,
+  clientSheetId = undefined,
   masterSheetId = "",
   clientName = "",
   itemType = "invoice",
@@ -1947,18 +1947,18 @@ async function invalidatePortalAndPmaCaches_(cleanClientSheetId, cleanMasterShee
  * Batch-assigns unassigned accounting items and/or unassigns currently attached items on a Confirmed job.
  */
 export async function batchAssignOrUnassignJobItems({
-  sheets,
-  clientSheetId,
+  sheets = undefined,
+  clientSheetId = undefined,
   masterSheetId = "",
   clientName = "",
   itemType = "invoice",
-  targetJob,
+  targetJob = undefined,
   assignItems = [],
   unassignKeys = [],
   updateJobRevenue = false,
-  newJobRevenue,
+  newJobRevenue = undefined,
   updateJobRecharged = false,
-  newJobRecharged,
+  newJobRecharged = undefined,
   keepJobRevenue = false,
   unlinkExternalRevenue = false,
   updateClientName = false,
@@ -1967,21 +1967,21 @@ export async function batchAssignOrUnassignJobItems({
   newJobName = "",
   targetRowNumber = null,
   updateJobBudget = false,
-  newJobBudget,
+  newJobBudget = undefined,
   keepJobBudget = false,
   updatePeriodDirectCost = false,
-  newPeriodDirectCosts,
+  newPeriodDirectCosts = undefined,
   retainerPeriodIndex = null,
   retainerRowOffset = null,
   retainerPeriodYm = "",
   retainerPeriodId = null,
   retainerFeeMode = "",
-  newPeriodRevenue,
-  newRetainerMonthlyFee,
+  newPeriodRevenue = undefined,
+  newRetainerMonthlyFee = undefined,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
   userEmail = "User",
-  automationCommanderSheetId,
+  automationCommanderSheetId = undefined,
   sessionId = null,
   isSysAdmin = false,
 } = {}) {
@@ -2007,6 +2007,7 @@ export async function batchAssignOrUnassignJobItems({
     throw new Error("Missing workspace configuration for accounting assignment.");
   }
 
+  /** @type {any} */
   const directBatchRes = await batchAssignOrUnassignJobItemsDirect({
     clientSheetId: cleanClientSheetId,
     masterSheetId: cleanMasterSheetId,
@@ -2518,19 +2519,19 @@ export async function batchAssignOrUnassignJobItems({
  * onto the target Confirmed job.
  */
 export async function moveAccountingItemToJob({
-  sheets,
-  clientSheetId,
+  sheets = undefined,
+  clientSheetId = undefined,
   masterSheetId = "",
   clientName = "",
   itemType = "invoice",
   itemKey = "",
   sourceType = "auto",
   sourceJob = null,
-  targetJob,
+  targetJob = undefined,
   updateJobRevenue = false,
-  newJobRevenue,
+  newJobRevenue = undefined,
   updateJobRecharged = false,
-  newJobRecharged,
+  newJobRecharged = undefined,
   keepJobRevenue = false,
   unlinkExternalRevenue = false,
   updateClientName = false,
@@ -2539,21 +2540,21 @@ export async function moveAccountingItemToJob({
   newJobName = "",
   targetRowNumber = null,
   updateJobBudget = false,
-  newJobBudget,
+  newJobBudget = undefined,
   keepJobBudget = false,
   updatePeriodDirectCost = false,
-  newPeriodDirectCosts,
+  newPeriodDirectCosts = undefined,
   retainerPeriodIndex = null,
   retainerRowOffset = null,
   retainerPeriodYm = "",
   retainerPeriodId = null,
   retainerFeeMode = "",
-  newPeriodRevenue,
-  newRetainerMonthlyFee,
+  newPeriodRevenue = undefined,
+  newRetainerMonthlyFee = undefined,
   replacePlaceholderSlot = null,
   keepManualPlaceholders = false,
   userEmail = "User",
-  automationCommanderSheetId,
+  automationCommanderSheetId = undefined,
   sessionId = null,
   isSysAdmin = false,
 } = {}) {
@@ -2575,6 +2576,7 @@ export async function moveAccountingItemToJob({
     throw new Error("Missing workspace configuration for move.");
   }
 
+  /** @type {any} */
   const directMoveCat = await moveAccountingItemToJobDirect({
     clientSheetId: cleanClientSheetId,
     masterSheetId: cleanMasterSheetId,
@@ -3125,7 +3127,7 @@ export async function moveAccountingItemToJob({
     const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
       targetGroup,
       "directCost",
-      { updateJobBudget, newJobBudget }
+      /** @type {any} */ ({ updateJobBudget, newJobBudget })
     );
     if (budgetWrites.length > 0) confWriteData.push(...budgetWrites);
 

@@ -298,7 +298,7 @@ async function upsertInChunks_(supabase, table, rows, onConflict) {
   }
 }
 
-function assignSourceRecordKeys_(rows, baseKeyFn, partitionKeyFn = () => "") {
+function assignSourceRecordKeys_(rows, baseKeyFn, partitionKeyFn = (_row) => "") {
   const counts = new Map();
   return (rows || []).map((row, idx) => {
     const pKey = String(partitionKeyFn(row) ?? "");
@@ -1778,7 +1778,7 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
       grid[r0] = [...extraTail[i]];
     }
   }
-  grid._maxStaffRow0 = Math.max(61, lastStaffR0);
+  /** @type {any} */ (grid)._maxStaffRow0 = Math.max(61, lastStaffR0);
   return grid;
 }
 

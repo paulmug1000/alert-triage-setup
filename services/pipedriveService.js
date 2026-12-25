@@ -34,7 +34,7 @@ export function buildPipedriveAuthUrl({ redirectUri, state }) {
   return url.toString();
 }
 
-export async function exchangePipedriveCodeForTokens({ code, redirectUri, customClientId, customClientSecret }) {
+export async function exchangePipedriveCodeForTokens({ code, redirectUri, customClientId = undefined, customClientSecret = undefined }) {
   const { clientId, clientSecret } = getPipedriveCredentials(customClientId, customClientSecret);
   const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
 

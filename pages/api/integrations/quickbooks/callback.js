@@ -153,7 +153,7 @@ export default async function handler(req, res) {
       metadata: {
         realmId: activeRealmId,
         companyName: effectiveCompanyName,
-        scope: tokens.scope
+        scope: /** @type {any} */ (tokens).scope
       }
     });
 

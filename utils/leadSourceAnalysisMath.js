@@ -198,7 +198,7 @@ export function buildLeadSourceWindowView({
   items = [],
   excludedItems = [],
   configuredSources = [],
-  endYm,
+  endYm = undefined,
   periodMonths = 12,
 } = {}) {
   const safePeriod = PERIOD_OPTIONS.includes(Number(periodMonths)) ? Number(periodMonths) : 12;
@@ -964,7 +964,7 @@ function filterAndSummarizePoint_(rawPoint, { plFilter = "all", sourceFilter = "
  * `Bookings & pipeline -> Pipeline over time`.
  */
 export function buildPipelineTrendsWindowView({
-  pipelineTrends,
+  pipelineTrends = undefined,
   breakdown = "total",
   weighting = "weighted",
   weeksWindow = 26,
@@ -1244,8 +1244,8 @@ export function buildPipelineTrendsWindowView({
  * and `currentPoint`, classifying exits into Won (confirmed) vs Lost / removed.
  */
 export function computePipelineWeekMovement({
-  currentPoint,
-  priorPoint,
+  currentPoint = undefined,
+  priorPoint = undefined,
   confirmedMatchers = null,
   weighting = "weighted",
 } = {}) {

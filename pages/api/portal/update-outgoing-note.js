@@ -103,23 +103,24 @@ export default async function handler(req, res) {
       periodYm: effPeriodYm,
     }).catch(() => ({ handled: false }));
 
-    const resolvedRow = directCellInfo?.handled && directCellInfo.sheetRow ? directCellInfo.sheetRow : parseInt(sheetRow, 10);
+    const cellInfo = /** @type {any} */ (directCellInfo);
+    const resolvedRow = cellInfo?.handled && cellInfo.sheetRow ? cellInfo.sheetRow : parseInt(sheetRow, 10);
     const resolvedColLetter =
-      directCellInfo?.handled && directCellInfo.colLetter
-        ? directCellInfo.colLetter
+      cellInfo?.handled && cellInfo.colLetter
+        ? cellInfo.colLetter
         : String(colLetter || "").trim().toUpperCase();
     const parsedRow = resolvedRow;
     const cleanColLetter = resolvedColLetter;
     const isSemanticHandled = Boolean(
-      directCellInfo?.handled &&
+      cellInfo?.handled &&
       isUuidString(String(effItemUuid || "")) &&
       /^\d{4}-\d{2}$/.test(effPeriodYm)
     );
 
     if (
-      directCellInfo?.handled &&
-      directCellInfo?.item?.section &&
-      String(directCellInfo.item.section).trim().toLowerCase() !== "contractor"
+      cellInfo?.handled &&
+      cellInfo?.item?.section &&
+      String(cellInfo.item.section).trim().toLowerCase() !== "contractor"
     ) {
       return res.status(400).json({
         success: false,
@@ -211,8 +212,8 @@ export default async function handler(req, res) {
     let validatedBlocks = blocks;
     if (Array.isArray(blocks)) {
       let existingBlocks = [];
-      if (directCellInfo?.handled) {
-        existingBlocks = Array.isArray(directCellInfo.blocks) ? directCellInfo.blocks : [];
+      if (cellInfo?.handled) {
+        existingBlocks = Array.isArray(cellInfo.blocks) ? cellInfo.blocks : [];
       } else {
         const existingNoteResp = await sheets.spreadsheets
           .get({

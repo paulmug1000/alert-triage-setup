@@ -419,8 +419,8 @@ function writePulseBreakdownSide_(valuesGrid, pulseRows, { startRow0, maxRows, s
  * Matches Google Recon Sheet `Template` + `Monthly` + `ConfCalcs` + `OutgNotes` 100% verbatim.
  */
 export function hydrateLiveReconPeriodGrid({
-  monthKey,
-  valuesGrid,
+  monthKey = undefined,
+  valuesGrid = undefined,
   cashValuesGrid = [],
   salariesRollups = null,
   jobsBundle = null,

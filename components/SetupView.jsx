@@ -490,7 +490,7 @@ export default function SetupView({
               {totalClientsCount}
             </div>
           </div>
-          <div style={{ background: "#FFFFFF", borderRadius: "10px", border: "1px solid #FDE68A", padding: "16px 20px", background: "#FFFBEB" }}>
+          <div style={{ borderRadius: "10px", border: "1px solid #FDE68A", padding: "16px 20px", background: "#FFFBEB" }}>
             <span style={{ fontSize: "12px", fontWeight: "600", color: "#B45309", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               In setup mode / onboarding
             </span>
@@ -498,7 +498,7 @@ export default function SetupView({
               {setupClientsCount}
             </div>
           </div>
-          <div style={{ background: "#FFFFFF", borderRadius: "10px", border: "1px solid #BBF7D0", padding: "16px 20px", background: "#F0FDF4" }}>
+          <div style={{ borderRadius: "10px", border: "1px solid #BBF7D0", padding: "16px 20px", background: "#F0FDF4" }}>
             <span style={{ fontSize: "12px", fontWeight: "600", color: "#166534", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               Live dashboards active
             </span>

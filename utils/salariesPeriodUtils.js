@@ -689,3 +689,115 @@ export function computeDividendsSelectedTotals(dividends, selectedMonths = [], c
     nonDeliveryTotal: formatWholeCurrency(sumNonDel, sym),
   };
 }
+
+/**
+ * Normalizes a 7-column payroll amount tuple into a stable signature string for
+ * standing future override detection.
+ * @param {any[]} amounts7
+ * @returns {string}
+ */
+export function buildPayrollOverrideSignature(amounts7) {
+  return Array.from({ length: 7 }, (_, i) => {
+    const n = parseSalaryNum(amounts7?.[i]);
+    const r = Math.round(n * 100) / 100;
+    return r === 0 ? "0" : String(r);
+  }).join("|");
+}
+
+/**
+ * Detects standing future sheet-level salary overrides (e.g. an overseas EoR employee
+ * with identical flat 7-column override figures pre-filled across multiple consecutive
+ * current/future months) when zero other employees have non-standing payroll actuals
+ * in those months.
+ *
+ * Returns a `Set<string>` of `${empKey}::${ym}` entries that should be treated as
+ * forecast overrides rather than payroll actuals.
+ *
+ * @param {{
+ *   employeeOverrideSigsByYm?: Map<string, Map<string, string>> | Record<string, Record<string, string>>,
+ *   allIsoMonths?: string[],
+ *   currentCalendarYm?: string,
+ * }} [opts]
+ * @returns {Set<string>}
+ */
+export function computeStandingFutureSheetOverrideMap({
+  employeeOverrideSigsByYm = new Map(),
+  allIsoMonths = [],
+  currentCalendarYm = "",
+} = {}) {
+  /** @type {Set<string>} */
+  const inferred = new Set();
+  const now = new Date();
+  const curYm =
+    typeof currentCalendarYm === "string" && /^\d{4}-\d{2}$/.test(currentCalendarYm.trim())
+      ? currentCalendarYm.trim()
+      : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+  /** @type {Map<string, Map<string, string>>} */
+  const empMap = new Map();
+  /** @type {Set<string>} */
+  const monthSet = new Set();
+  for (const ym of Array.isArray(allIsoMonths) ? allIsoMonths : []) {
+    if (typeof ym === "string" && /^\d{4}-\d{2}$/.test(ym)) monthSet.add(ym);
+  }
+
+  const addEntry = (empKey, ym, sig) => {
+    if (!empKey || !ym || !/^\d{4}-\d{2}$/.test(ym) || typeof sig !== "string" || !sig) return;
+    monthSet.add(ym);
+    if (!empMap.has(empKey)) empMap.set(empKey, new Map());
+    empMap.get(empKey).set(ym, sig);
+  };
+
+  if (employeeOverrideSigsByYm instanceof Map) {
+    for (const [empKey, inner] of employeeOverrideSigsByYm.entries()) {
+      if (inner instanceof Map) {
+        for (const [ym, sig] of inner.entries()) addEntry(String(empKey), String(ym), String(sig));
+      } else if (inner && typeof inner === "object") {
+        for (const [ym, sig] of Object.entries(inner)) addEntry(String(empKey), String(ym), String(sig));
+      }
+    }
+  } else if (employeeOverrideSigsByYm && typeof employeeOverrideSigsByYm === "object") {
+    for (const [empKey, inner] of Object.entries(employeeOverrideSigsByYm)) {
+      if (!inner || typeof inner !== "object") continue;
+      for (const [ym, sig] of Object.entries(inner)) addEntry(String(empKey), String(ym), String(sig));
+    }
+  }
+
+  const sortedMonths = Array.from(monthSet).sort();
+  if (sortedMonths.length === 0 || empMap.size === 0) return inferred;
+
+  const monthPos = new Map();
+  sortedMonths.forEach((ym, idx) => monthPos.set(ym, idx));
+
+  const candidatePairs = new Set();
+  /** @type {Map<string, string[]>} */
+  const untaggedByYm = new Map();
+
+  for (const [empKey, ymSigs] of empMap.entries()) {
+    for (const [ym, sig] of ymSigs.entries()) {
+      if (ym < curYm) continue;
+      if (!untaggedByYm.has(ym)) untaggedByYm.set(ym, []);
+      untaggedByYm.get(ym).push(empKey);
+
+      const pos = monthPos.get(ym);
+      const prevYm = pos > 0 ? sortedMonths[pos - 1] : null;
+      const nextYm = pos < sortedMonths.length - 1 ? sortedMonths[pos + 1] : null;
+      const matchesNextFuture = Boolean(nextYm && nextYm > curYm && ymSigs.get(nextYm) === sig);
+      const matchesPrevStanding = Boolean(ym > curYm && prevYm && prevYm >= curYm && ymSigs.get(prevYm) === sig);
+      if (matchesNextFuture || matchesPrevStanding) {
+        candidatePairs.add(`${empKey}::${ym}`);
+      }
+    }
+  }
+
+  for (const [ym, empKeys] of untaggedByYm.entries()) {
+    if (empKeys.length === 0) continue;
+    if (empKeys.every((ek) => candidatePairs.has(`${ek}::${ym}`))) {
+      for (const ek of empKeys) {
+        inferred.add(`${ek}::${ym}`);
+      }
+    }
+  }
+
+  return inferred;
+}

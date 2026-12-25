@@ -12,6 +12,7 @@ import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { detectPLSectionForAccount } from "./plQuarantineService.js";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
+import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 import { BRIDGE_GUARD_MAX_AGE_MS, DUP_MONTH_ENDED_CUTOFF_MS, FX_RETAINER_TOLERANCE_PCT, MONTHS_SHORT, PROTOTYPE_KEYS, SALARIES_SUBCOL_KEYS, analyzeRetainerInvoiceMixedLines_, buildAccountingInvoiceCurrencyIndex_, buildAccountingInvoiceLineItemsIndex_, buildCreditNoteAllocationIndex_, buildStableJobKey_, extractNoteBlocksFromMonth_, fmtDateShort_, formatAccountingToolName_, formatYmLabel_, getProactiveEntitiesFromBundle, getRetainerCommissionSummary_, hasForeignCurrencyRetainerInvoice_, hasValStr_, isFixedRetainerJob_, isFutureOrUnstartedDraftRetainerPeriod_, isNonEmptyVal_, isVariableRetainerJob_, lookupAccountingInvoiceLineItems_, normalizePersonName_, parseConfirmedDate_, parseDeliveryFraction_, parseLogEntryAgeMs_, parseMoney_, parseYmFromHeaderLabel_, resolveEffectiveFixedRetainerChildBuckets_, resolveFixedRetainerChildSchedule_, resolveProactiveBaseCurrency_, resolveSeriesIntervalForJob_, stripInvoiceRefPrefix_, sumEntityInvBreakdown_ } from "./proactiveEntityChecks.js";
 
 if (typeof window !== "undefined") {
@@ -1555,10 +1556,47 @@ export async function checkSalaryForecastInActualMonthFromEntities_(
       }
     }
 
-    for (const emp of employees) {
+    const empBucketsList = [];
+    /** @type {Map<string, Map<string, string>>} */
+    const untaggedOverrideSigsByEmp = new Map();
+    for (let eIdx = 0; eIdx < employees.length; eIdx++) {
+      const emp = employees[eIdx];
+      const empKey = String(emp.id || `idx:${eIdx}`);
+      const { actualByYm, forecastByYm } = collectEmployeeMonthlyBuckets_(emp, salLookup);
+      empBucketsList.push({ emp, empKey, actualByYm, forecastByYm });
+      const ymMap = new Map();
+      for (const [ym, b] of actualByYm.entries()) {
+        if (!b?.hasAny) continue;
+        ymMap.set(
+          ym,
+          buildPayrollOverrideSignature([
+            b.salary,
+            b.ee_nic,
+            b.er_nic,
+            b.student_loan,
+            b.ee_pension,
+            b.er_pension,
+            b.paye,
+          ])
+        );
+      }
+      if (ymMap.size > 0) untaggedOverrideSigsByEmp.set(empKey, ymMap);
+    }
+    const curCalYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const inferredStandingFutureOverrides = computeStandingFutureSheetOverrideMap({
+      employeeOverrideSigsByYm: untaggedOverrideSigsByEmp,
+      allIsoMonths: Array.from(candidateYmSet),
+      currentCalendarYm: curCalYm,
+    });
+
+    for (const { emp, empKey, actualByYm, forecastByYm } of empBucketsList) {
       const rawScalars =
         emp?.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
-      const { actualByYm, forecastByYm } = collectEmployeeMonthlyBuckets_(emp, salLookup);
+      for (const ym of Array.from(actualByYm.keys())) {
+        if (inferredStandingFutureOverrides.has(`${empKey}::${ym}`)) {
+          actualByYm.delete(ym);
+        }
+      }
       const name = String(
         Object.prototype.hasOwnProperty.call(rawScalars, "0")
           ? rawScalars["0"]

@@ -3799,6 +3799,7 @@ export {
   extractCopiedJobPlaceholderDefaults,
   extractJobRawSlotsForEligibility,
   extractProjectCodeFromLineText,
+  formatAccountingToolDisplay,
   formatAlertNoteDate,
   formatCompactDateDdMmmYy,
   formatConnectionToolLabel,

@@ -78,6 +78,7 @@ import {
 import { loadClientProfitShareContextForMonth } from "./profitShareContextHelper.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
+import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -552,6 +553,69 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     // PARSE MASTER SHEET: MONTHS & AMOUNTS (Column L onwards)
     // =========================================================================
     const row1 = masterHeaders[0] || [];
+    const allIsoMonths = [];
+    /** @type {Map<string, Map<string, string>>} */
+    const untaggedOverrideSigsByEmp = new Map();
+    const recordUntaggedSig = (empKey, ym, raw7) => {
+      if (!empKey || !ym) return;
+      const sig = buildPayrollOverrideSignature(raw7);
+      if (!untaggedOverrideSigsByEmp.has(empKey)) untaggedOverrideSigsByEmp.set(empKey, new Map());
+      untaggedOverrideSigsByEmp.get(empKey).set(ym, sig);
+    };
+
+    for (let c = 11; c < row1.length; c += 7) {
+      const rawMonthHeader = String(row1[c] || "").trim();
+      if (!rawMonthHeader) continue;
+      const parsedM = parseMonthYearHeader(rawMonthHeader);
+      const isoMonth = parsedM
+        ? `${parsedM.year}-${String(parsedM.monthIdx + 1).padStart(2, "0")}`
+        : null;
+      if (!isoMonth) continue;
+      allIsoMonths.push(isoMonth);
+      const colOffset = c - 11;
+
+      for (let i = 0; i < 50; i++) {
+        const emp = employees[i];
+        const actRow = actualAmountsRaw[i] || [];
+        const actVals = [0, 1, 2, 3, 4, 5, 6].map((sub) => actRow[colOffset + sub]);
+        const hasAct = actVals.some((v) => v !== undefined && v !== null && String(v).trim() !== "");
+        if (!hasAct) continue;
+        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
+        const rawFcOv = readEntityMetaField(relEmp, "_forecastOverrideMonths");
+        const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
+        if (fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)) continue;
+        const actNumRow = clientActualAmountsNum[i] || [];
+        const raw7 = [0, 1, 2, 3, 4, 5, 6].map((sub) =>
+          actNumRow[colOffset + sub] !== undefined && actNumRow[colOffset + sub] !== null && actNumRow[colOffset + sub] !== ""
+            ? actNumRow[colOffset + sub]
+            : actVals[sub]
+        );
+        recordUntaggedSig(`idx:${i}`, isoMonth, raw7);
+      }
+
+      for (let oi = 50; oi < employees.length; oi++) {
+        const emp = employees[oi];
+        const oe = emp._relEmp || {};
+        const ymOv = oe.monthly_ym_overrides && typeof oe.monthly_ym_overrides === "object" ? oe.monthly_ym_overrides : {};
+        const subKeys = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+        const hasAct = subKeys.some((sk) => ymOv[`${isoMonth}:${sk}`] !== undefined && ymOv[`${isoMonth}:${sk}`] !== "");
+        if (!hasAct) continue;
+        const rawFcOvOe = readEntityMetaField(oe, "_forecastOverrideMonths");
+        const fcOvMap = rawFcOvOe && typeof rawFcOvOe === "object" ? rawFcOvOe : null;
+        if (fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)) continue;
+        recordUntaggedSig(
+          `idx:${oi}`,
+          isoMonth,
+          subKeys.map((sk) => ymOv[`${isoMonth}:${sk}`])
+        );
+      }
+    }
+
+    const inferredStandingFutureOverrides = computeStandingFutureSheetOverrideMap({
+      employeeOverrideSigsByYm: untaggedOverrideSigsByEmp,
+      allIsoMonths,
+    });
+
     const months = [];
     const prevMonthTarget = getPreviousCalendarMonthLabel().toLowerCase();
     let defaultMonthIndex = 0;
@@ -721,9 +785,13 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
         const rawFcOv = readEntityMetaField(relEmp, "_forecastOverrideMonths");
         const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
-        const isForecastOverride = Boolean(
+        const hasExplicitFcOv = Boolean(
           hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)
         );
+        const isStandingFutureOverride = Boolean(
+          hasAct && !hasExplicitFcOv && isoMonth && inferredStandingFutureOverrides.has(`idx:${i}::${isoMonth}`)
+        );
+        const isForecastOverride = Boolean(hasExplicitFcOv || isStandingFutureOverride);
         const isActual = Boolean(hasAct && !isForecastOverride);
 
         if (isActual) monthHasActuals = true;
@@ -883,8 +951,16 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const hasAct = isoMonth ? ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"].some((sk) => ymOv[`${isoMonth}:${sk}`] !== undefined && ymOv[`${isoMonth}:${sk}`] !== "") : false;
         const rawFcOvOe = readEntityMetaField(oe, "_forecastOverrideMonths");
         const fcOvMap = rawFcOvOe && typeof rawFcOvOe === "object" ? rawFcOvOe : null;
-        const isForecastOverride = Boolean(hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth));
+        const hasExplicitFcOvOe = Boolean(
+          hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)
+        );
+        const isStandingFutureOverrideOe = Boolean(
+          hasAct && !hasExplicitFcOvOe && isoMonth && inferredStandingFutureOverrides.has(`idx:${oi}::${isoMonth}`)
+        );
+        const isForecastOverride = Boolean(hasExplicitFcOvOe || isStandingFutureOverrideOe);
         const isActual = Boolean(hasAct && !isForecastOverride);
+        if (isActual) monthHasActuals = true;
+        if (isForecastOverride) monthHasForecastOverrides = true;
         const empSalaryNum = pickSub("salary");
         const empEeNicNum = pickSub("ee_nic");
         const empErNicNum = pickSub("er_nic");

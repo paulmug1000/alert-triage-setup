@@ -9,7 +9,7 @@ import EomCrossCheckStep3Payroll from "./eomCrossCheck/EomCrossCheckStep3Payroll
 import EomCrossCheckStep4Overheads from "./eomCrossCheck/EomCrossCheckStep4Overheads";
 import EomCrossCheckStep5ProfitSignoff from "./eomCrossCheck/EomCrossCheckStep5ProfitSignoff";
 import { useAuth } from "../hooks/useAuth";
-import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { eomWorkMonthToTargetMonth, formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 
 const PmaJobModalHost = dynamic(() => import("./jobs/PmaJobModalHost"), { ssr: false });
@@ -480,7 +480,7 @@ export default function RevenueCheckTab({
   }
 
   const currencySymbol = checkData?.currencySymbol || "£";
-  const accountingTool = checkData?.accountingTool || "Accounting";
+  const accountingTool = formatAccountingToolDisplay(checkData?.accountingTool, "Accounting");
   const preflight = checkData?.preflight || {};
   const stepChecklist = checkData?.stepChecklist || [
     { step: 1, key: "revenue", label: "Revenue", status: "missing" },

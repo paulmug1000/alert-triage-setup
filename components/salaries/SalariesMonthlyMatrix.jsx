@@ -267,7 +267,7 @@ export default function SalariesMonthlyMatrix({
         nonDelivery: nonDel,
         credits: eaUsage + statRec,
         profitShareRelease: psRel,
-        total: del + nonDel,
+        total: del + nonDel - psRel,
       };
     });
   }, [fyMonths, matrixRows, metric]);

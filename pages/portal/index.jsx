@@ -73,58 +73,58 @@ function resolvePortalTaxesCacheTypeForRole({ canManageTaxes = false, isSeniorRe
   return "portal_taxes_std";
 }
 
-const PerformanceFYView = dynamic(portalChunkLoaders.dashboard, {
+const PerformanceFYView = dynamic(() => import("../../components/portal/PerformanceFYView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
 });
-const PerformanceYTDView = dynamic(portalChunkLoaders.ytd, {
+const PerformanceYTDView = dynamic(() => import("../../components/portal/PerformanceYTDView"), {
   loading: () => <PerformanceSkeleton isYtd={true} />,
 });
-const PerformanceBreakdownView = dynamic(portalChunkLoaders.perfBreakdown, {
+const PerformanceBreakdownView = dynamic(() => import("../../components/portal/PerformanceBreakdownView"), {
   loading: () => <BreakdownViewSkeleton />,
 });
-const CashflowView = dynamic(portalChunkLoaders.cash, {
+const CashflowView = dynamic(() => import("../../components/portal/CashflowView"), {
   loading: () => <CashflowSkeleton />,
 });
-const CashflowBreakdownView = dynamic(portalChunkLoaders.cashBreakdown, {
+const CashflowBreakdownView = dynamic(() => import("../../components/portal/CashflowBreakdownView"), {
   loading: () => <BreakdownViewSkeleton isCashflow={true} />,
 });
-const PortalJobsView = dynamic(portalChunkLoaders.jobs, {
+const PortalJobsView = dynamic(() => import("../../components/portal/PortalJobsView"), {
   loading: () => <PortalTableSkeleton title="Jobs" columns={7} />,
 });
-const PortalJobsModalHost = dynamic(portalChunkLoaders.jobs, {
+const PortalJobsModalHost = dynamic(() => import("../../components/portal/PortalJobsView"), {
   loading: () => null,
 });
-const PortalInvoicesView = dynamic(portalChunkLoaders.invoices, {
+const PortalInvoicesView = dynamic(() => import("../../components/portal/PortalInvoicesView"), {
   loading: () => <PortalTableSkeleton title="Invoices" columns={8} />,
 });
-const PortalDirectCostsView = dynamic(portalChunkLoaders.passthrough, {
+const PortalDirectCostsView = dynamic(() => import("../../components/portal/PortalDirectCostsView"), {
   loading: () => <PortalTableSkeleton title="Pass-through costs" columns={8} />,
 });
-const PortalOutgoingsView = dynamic(portalChunkLoaders.outgoings, {
-  loading: () => <PortalTableSkeleton title="Outgoings" columns={6} />,
+const PortalOutgoingsView = dynamic(() => import("../../components/portal/PortalOutgoingsView"), {
+  loading: () => <PortalTableSkeleton title="Outgoings" columns={7} />,
 });
-const PortalSalariesView = dynamic(portalChunkLoaders.salaries, {
+const PortalSalariesView = dynamic(() => import("../../components/portal/PortalSalariesView"), {
   loading: () => <PortalTableSkeleton title="Salaries" columns={6} />,
 });
-const PortalCommissionsView = dynamic(portalChunkLoaders.commissions, {
+const PortalCommissionsView = dynamic(() => import("../../components/portal/PortalCommissionsView"), {
   loading: () => <PortalTableSkeleton title="Commissions" columns={6} />,
 });
-const PortalTaxesView = dynamic(portalChunkLoaders.taxes, {
+const PortalTaxesView = dynamic(() => import("../../components/portal/PortalTaxesView"), {
   loading: () => <PortalTableSkeleton title="Taxes" columns={7} />,
 });
-const PortalNBToFindView = dynamic(portalChunkLoaders.nbtofind, {
+const PortalNBToFindView = dynamic(() => import("../../components/portal/PortalNBToFindView"), {
   loading: () => <PortalTableSkeleton title="New business to find" columns={5} />,
 });
-const BudgetView = dynamic(portalChunkLoaders.viewBudget, {
+const BudgetView = dynamic(() => import("../../components/portal/BudgetView"), {
   loading: () => <BudgetSkeleton />,
 });
-const BudgetVarianceView = dynamic(portalChunkLoaders.budgetVariance, {
+const BudgetVarianceView = dynamic(() => import("../../components/portal/BudgetVarianceView"), {
   loading: () => <BudgetSkeleton />,
 });
-const ScenariosView = dynamic(portalChunkLoaders.scenarios, {
+const ScenariosView = dynamic(() => import("../../components/portal/ScenariosView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
 });
-const LeadSourceAnalysisView = dynamic(portalChunkLoaders.leadSourceAnalysis, {
+const LeadSourceAnalysisView = dynamic(() => import("../../components/portal/LeadSourceAnalysisView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
 });
 const SetupHoldingGate = dynamic(() => import("../../components/portal/SetupHoldingGate"), {
@@ -141,6 +141,42 @@ function portalEmailScopeKey(email) {
 function getScopedStorageKey(baseKey, email) {
   const scope = portalEmailScopeKey(email);
   return scope ? `${baseKey}:${scope}` : baseKey;
+}
+
+// Client-only helper (must only be called inside useEffect, never during SSR/render)
+function readPendingStoredPortalClient(userObj, routerQuery, currentClientId) {
+  if (typeof window === "undefined" || !userObj) return null;
+  try {
+    const urlParams = new URLSearchParams(window.location.search);
+    if (routerQuery?.choose === "true" || urlParams.get("choose") === "true") return null;
+    const queryClient =
+      (typeof routerQuery?.client === "string" && routerQuery.client) ||
+      urlParams.get("client") ||
+      "";
+    const scopedObjKey = getScopedStorageKey("pulse_portal_active_client_obj", userObj?.email);
+    const savedObj = localStorage.getItem(scopedObjKey) || localStorage.getItem("pulse_portal_active_client_obj");
+    if (!savedObj) return null;
+    const parsed = JSON.parse(savedObj);
+    if (!parsed?.clientId) return null;
+    const isAuthorized = Boolean(
+      userObj?.isAdmin ||
+      (Array.isArray(userObj?.assignedClients) &&
+        userObj.assignedClients.some(
+          (a) => String(a || "").trim().toLowerCase() === String(parsed.clientName || "").trim().toLowerCase()
+        ))
+    );
+    if (!isAuthorized) return null;
+    if (
+      queryClient &&
+      String(parsed.clientName || "").trim().toLowerCase() !== String(queryClient).trim().toLowerCase()
+    ) {
+      return null;
+    }
+    if (currentClientId && parsed.clientId === currentClientId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -843,10 +879,102 @@ export default function PortalPage({
     nbDetailData,
   ]);
 
+  const [clientStorageHydrated, setClientStorageHydrated] = useState(false);
+
+  // Fast client restore & cookie sync on mount from localStorage (declared before dataset fetch effects)
+  useEffect(() => {
+    if (typeof window === "undefined" || !isAuthenticated) return;
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (router.query.choose === "true" || urlParams.get("choose") === "true") {
+        setClientStorageHydrated(true);
+        return;
+      }
+      const queryClient =
+        (typeof router.query.client === "string" && router.query.client) ||
+        urlParams.get("client") ||
+        "";
+      const currSelected = selectedClientRef.current;
+      if (
+        queryClient &&
+        currSelected?.clientId &&
+        String(currSelected.clientName || "").trim().toLowerCase() === String(queryClient).trim().toLowerCase()
+      ) {
+        localStorage.setItem(getScopedStorageKey("pulse_portal_client", user?.email), currSelected.clientName);
+        localStorage.setItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email), JSON.stringify(currSelected));
+        document.cookie = `pulse_portal_client=${encodeURIComponent(currSelected.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
+        setClientStorageHydrated(true);
+        return;
+      }
+      const scopedObjKey = getScopedStorageKey("pulse_portal_active_client_obj", user?.email);
+      const savedObj = localStorage.getItem(scopedObjKey) || localStorage.getItem("pulse_portal_active_client_obj");
+      if (savedObj) {
+        const parsed = JSON.parse(savedObj);
+        if (parsed?.clientId) {
+          const isAuthorizedForCached = Boolean(
+            user?.isAdmin ||
+            (Array.isArray(user?.assignedClients) &&
+              user.assignedClients.some(
+                (a) => String(a || "").trim().toLowerCase() === String(parsed.clientName || "").trim().toLowerCase()
+              ))
+          );
+          if (isAuthorizedForCached) {
+            const matchesQuery =
+              !queryClient ||
+              String(parsed.clientName || "").trim().toLowerCase() === String(queryClient).trim().toLowerCase();
+            if (matchesQuery) {
+              if (parsed.clientName) {
+                localStorage.setItem(getScopedStorageKey("pulse_portal_client", user?.email), parsed.clientName);
+                document.cookie = `pulse_portal_client=${encodeURIComponent(parsed.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
+              }
+              activeClientIdRef.current = parsed.clientId;
+              if (parsed.setupStatus) {
+                setSetupStatus((prev) => prev || parsed.setupStatus);
+              }
+              setSelectedClient((curr) => {
+                if (!curr) return parsed;
+                if (
+                  String(curr.clientName || "").trim().toLowerCase() ===
+                  String(parsed.clientName || "").trim().toLowerCase()
+                ) {
+                  const nextSetupMode = Boolean(curr.setupMode ?? parsed.setupMode);
+                  const nextPulseLive = !nextSetupMode || Boolean(curr.pulseLive ?? parsed.pulseLive);
+                  const nextSetupStatus = curr.setupStatus || parsed.setupStatus || null;
+                  if (
+                    curr.clientId === parsed.clientId &&
+                    Boolean(curr.setupMode) === nextSetupMode &&
+                    Boolean(curr.pulseLive) === nextPulseLive &&
+                    curr.setupStatus === nextSetupStatus
+                  ) {
+                    return curr;
+                  }
+                  return {
+                    ...parsed,
+                    ...curr,
+                    clientId: curr.clientId || parsed.clientId,
+                    setupMode: nextSetupMode,
+                    pulseLive: nextPulseLive,
+                    setupStatus: nextSetupStatus
+                  };
+                }
+                if (curr.clientId !== parsed.clientId) return parsed;
+                return curr;
+              });
+            }
+          }
+        }
+      }
+    } catch (e) { }
+    setClientStorageHydrated(true);
+  }, [isAuthenticated, user, router.query.choose, router.query.client]);
+
   useEffect(() => {
     const activeCid = selectedClient?.clientId || null;
     if (!activeCid) {
       lastFetchedPayloadClientIdRef.current = null;
+      return;
+    }
+    if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, activeCid)) {
       return;
     }
     // Skip dashboard payload fetch for ClientUser when client is in setup holding gate (setupMode && !pulseLive)
@@ -921,7 +1049,7 @@ export default function PortalPage({
         fetchPayload(selectedClient, false, true);
       }
     }
-  }, [selectedClient, fetchPayload, portalUser, setupStatus?.setupMode, setupStatus?.pulseLive, initialHydratedPayload, performanceData, clearSwrFollowUpTimers, resetDatasetFetchedAt, restoreClientSnapshot]);
+  }, [selectedClient, clientStorageHydrated, user, router.query, fetchPayload, portalUser, setupStatus?.setupMode, setupStatus?.pulseLive, initialHydratedPayload, performanceData, clearSwrFollowUpTimers, resetDatasetFetchedAt, restoreClientSnapshot]);
 
   const fetchPerformance = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -985,11 +1113,15 @@ export default function PortalPage({
   // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it).
   // Wait for any in-flight payload request first because /api/portal/payload bundles performanceData in 1 round-trip.
   useEffect(() => {
-    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance", "nbtofind"].includes(activeView) && selectedClient?.clientId) {
+    if (!selectedClient?.clientId) return;
+    if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+      return;
+    }
+    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance", "nbtofind"].includes(activeView)) {
       if (!loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
-    } else if (activeView === "month" && selectedClient?.clientId) {
+    } else if (activeView === "month") {
       if (payload && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         const timer = setTimeout(() => {
           if (!inFlightPayloadRef.current && !dataStateRef.current.performanceData && !dataStateRef.current.loadingPerformance) {
@@ -999,7 +1131,7 @@ export default function PortalPage({
         return () => clearTimeout(timer);
       }
     }
-  }, [activeView, selectedClient, payload, loadingPayload, performanceData, loadingPerformance, perfError, fetchPerformance]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, payload, loadingPayload, performanceData, loadingPerformance, perfError, fetchPerformance]);
 
   const fetchCashflow = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -1062,11 +1194,14 @@ export default function PortalPage({
   // Fetch cashflow data when switching to a cash or scenarios view
   useEffect(() => {
     if (["cash", "cashBreakdown", "scenarios"].includes(activeView) && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (!cashflowData && !loadingCashflow && !cashError) {
         fetchCashflow(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, cashflowData, loadingCashflow, cashError, fetchCashflow]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, cashflowData, loadingCashflow, cashError, fetchCashflow]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -1140,6 +1275,9 @@ export default function PortalPage({
   // Fetch key data when switching to a dedicated key data view, or defer silently until primary view tables have painted
   useEffect(() => {
     if (!selectedClient?.clientId) return;
+    if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+      return;
+    }
     if (
       ["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView)
     ) {
@@ -1160,6 +1298,9 @@ export default function PortalPage({
   }, [
     activeView,
     selectedClient,
+    clientStorageHydrated,
+    user,
+    router.query,
     performanceData,
     loadingPerformance,
     loadingPayload,
@@ -1291,11 +1432,14 @@ export default function PortalPage({
 
   useEffect(() => {
     if (activeView === "invoices" && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if ((!invoicesData || invoicesData._schemaV !== 6) && !loadingInvoices && !invoicesError) {
         fetchInvoices(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, invoicesData, loadingInvoices, invoicesError, fetchInvoices]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, invoicesData, loadingInvoices, invoicesError, fetchInvoices]);
 
   const handleRefreshInvoices = () => {
     const activeClient = selectedClientRef.current || selectedClient;
@@ -1400,11 +1544,14 @@ export default function PortalPage({
   useEffect(() => {
     const needDirectCosts = activeView === "passthrough" || activeView === "contractors";
     if (needDirectCosts && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if ((!directCostsData || directCostsData._schemaV !== 2) && !loadingDirectCosts && !directCostsError) {
         fetchDirectCosts(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, directCostsData, loadingDirectCosts, directCostsError, fetchDirectCosts]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, directCostsData, loadingDirectCosts, directCostsError, fetchDirectCosts]);
 
   const handleRefreshDirectCosts = () => {
     const activeClient = selectedClientRef.current || selectedClient;
@@ -1549,21 +1696,27 @@ export default function PortalPage({
   // Fetch budget when switching to viewBudget or budgetVariance
   useEffect(() => {
     if (["viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (!budgetData && !loadingBudget && !budgetError) {
         fetchBudget(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, budgetData, loadingBudget, budgetError, fetchBudget]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, budgetData, loadingBudget, budgetError, fetchBudget]);
 
   // For Scenarios and Commissions, ensure key data is loaded so job details & modals open instantaneously
   useEffect(() => {
     if ((activeView === "scenarios" || activeView === "commissions") && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (activeView === "scenarios" && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
       if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
     }
-  }, [activeView, selectedClient, loadingPayload, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
+  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, loadingPayload, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
 
   const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -1626,11 +1779,14 @@ export default function PortalPage({
   useEffect(() => {
     const canShowLeadSource = payload ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis) : false;
     if (activeView === "leadSourceAnalysis" && canShowLeadSource && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (!leadSourceData && !loadingLeadSource && !leadSourceError) {
         fetchLeadSourceAnalysis(selectedClient, false);
       }
     }
-  }, [activeView, payload, selectedClient, leadSourceData, loadingLeadSource, leadSourceError, fetchLeadSourceAnalysis]);
+  }, [activeView, payload, selectedClient, clientStorageHydrated, user, router.query, leadSourceData, loadingLeadSource, leadSourceError, fetchLeadSourceAnalysis]);
 
   const fetchSalariesMatrix = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId || isSeniorRestricted) return;
@@ -1694,11 +1850,14 @@ export default function PortalPage({
 
   useEffect(() => {
     if (activeView === "salaries" && !isSeniorRestricted && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (!salariesMatrixData && !loadingSalariesMatrix && !salariesMatrixError) {
         fetchSalariesMatrix(selectedClient, false);
       }
     }
-  }, [activeView, isSeniorRestricted, selectedClient, salariesMatrixData, loadingSalariesMatrix, salariesMatrixError, fetchSalariesMatrix]);
+  }, [activeView, isSeniorRestricted, selectedClient, clientStorageHydrated, user, router.query, salariesMatrixData, loadingSalariesMatrix, salariesMatrixError, fetchSalariesMatrix]);
 
   const fetchNbDetail = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -1770,17 +1929,20 @@ export default function PortalPage({
         )
       : false;
     if (activeView === "nbtofind" && canShowNb && selectedClient?.clientId) {
+      if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
+        return;
+      }
       if (!nbDetailData && !loadingNbDetail && !nbDetailError) {
         fetchNbDetail(selectedClient, false);
       }
     }
-  }, [activeView, payload, selectedClient, nbDetailData, loadingNbDetail, nbDetailError, fetchNbDetail]);
+  }, [activeView, payload, selectedClient, clientStorageHydrated, user, router.query, nbDetailData, loadingNbDetail, nbDetailError, fetchNbDetail]);
 
   // Home-first readiness gate: wait until primary landing data has completely finished loading
   // before starting ANY background chunk pre-warming, dataset preloading, notes summary, or setup check.
   const hasHomeFullyLoaded = Boolean(payload && performanceData && !loadingPayload && !loadingPerformance);
   const isPrimaryViewReady = useMemo(() => {
-    if (!hasHomeFullyLoaded) return false;
+    if (!clientStorageHydrated || !hasHomeFullyLoaded) return false;
     if (activeView === "cash" || activeView === "cashBreakdown") return !loadingCashflow;
     if (activeView === "invoices") return !loadingInvoices;
     if (activeView === "passthrough") return !loadingDirectCosts;
@@ -1792,6 +1954,7 @@ export default function PortalPage({
     if (activeView === "leadSourceAnalysis") return !loadingLeadSource;
     return true;
   }, [
+    clientStorageHydrated,
     hasHomeFullyLoaded,
     activeView,
     loadingCashflow,
@@ -2471,79 +2634,6 @@ export default function PortalPage({
       }
     } catch { }
   }, [isAuthenticated, user, clients.length]);
-
-  // Fast client restore on mount from localStorage to eliminate waterfall delay
-  useEffect(() => {
-    if (typeof window === "undefined" || !isAuthenticated) return;
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (router.query.choose === "true" || urlParams.get("choose") === "true") return;
-      const queryClient =
-        (typeof router.query.client === "string" && router.query.client) ||
-        urlParams.get("client") ||
-        "";
-      const scopedObjKey = getScopedStorageKey("pulse_portal_active_client_obj", user?.email);
-      const savedObj = localStorage.getItem(scopedObjKey) || localStorage.getItem("pulse_portal_active_client_obj");
-      if (savedObj) {
-        const parsed = JSON.parse(savedObj);
-        if (parsed?.clientId) {
-          // Verify the logged-in user is permitted to access this cached client
-          const isAuthorizedForCached = Boolean(
-            user?.isAdmin ||
-            (Array.isArray(user?.assignedClients) &&
-              user.assignedClients.some(
-                (a) => String(a || "").trim().toLowerCase() === String(parsed.clientName || "").trim().toLowerCase()
-              ))
-          );
-          if (!isAuthorizedForCached) return;
-
-          // Restore immediately if no explicit ?client= is in URL, OR if cached client matches ?client=
-          const matchesQuery =
-            !queryClient ||
-            String(parsed.clientName || "").trim().toLowerCase() === String(queryClient).trim().toLowerCase();
-          if (matchesQuery) {
-            activeClientIdRef.current = parsed.clientId;
-            if (parsed.setupStatus) {
-              setSetupStatus((prev) => prev || parsed.setupStatus);
-            }
-            setSelectedClient((curr) => {
-              if (!curr) {
-                return parsed;
-              }
-              if (
-                String(curr.clientName || "").trim().toLowerCase() ===
-                String(parsed.clientName || "").trim().toLowerCase()
-              ) {
-                const nextSetupMode = Boolean(curr.setupMode ?? parsed.setupMode);
-                const nextPulseLive = !nextSetupMode || Boolean(curr.pulseLive ?? parsed.pulseLive);
-                const nextSetupStatus = curr.setupStatus || parsed.setupStatus || null;
-                if (
-                  curr.clientId === parsed.clientId &&
-                  Boolean(curr.setupMode) === nextSetupMode &&
-                  Boolean(curr.pulseLive) === nextPulseLive &&
-                  curr.setupStatus === nextSetupStatus
-                ) {
-                  return curr;
-                }
-                return {
-                  ...parsed,
-                  ...curr,
-                  clientId: curr.clientId || parsed.clientId,
-                  setupMode: nextSetupMode,
-                  pulseLive: nextPulseLive,
-                  setupStatus: nextSetupStatus
-                };
-              }
-              if (curr.clientId !== parsed.clientId) {
-                return parsed;
-              }
-              return curr;
-            });
-          }
-        }
-      }
-    } catch (e) { }
-  }, [isAuthenticated, user, router.query.choose, router.query.client]);
 
   const logWorkspaceAccess = useCallback((client) => {
     if (!client || !client.clientName) return;

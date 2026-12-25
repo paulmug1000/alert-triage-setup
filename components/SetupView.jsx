@@ -8,6 +8,7 @@ const OnboardClientModal = dynamic(() => import("./OnboardClientModal"), { ssr: 
 const OnboardingChecklistView = dynamic(() => import("./OnboardingChecklistView"), { ssr: false });
 const EditSetupProcessView = dynamic(() => import("./EditSetupProcessView"), { ssr: false });
 import { toast, dismissToast } from "../utils/toastManager";
+import { formatAccountingToolDisplay } from "../utils/helpers";
 
 export default function SetupView({
   allOutgoingsClients = [],
@@ -643,7 +644,7 @@ export default function SetupView({
                         </span>
                       </td>
                       <td style={{ padding: "14px 16px", color: "#475569" }}>
-                        {client.accountingTool || "None"}
+                        {formatAccountingToolDisplay(client.accountingTool, "None")}
                       </td>
                       <td style={{ padding: "14px 16px", color: "#475569" }}>
                         {client.crmTool || "None"}

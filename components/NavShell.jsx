@@ -390,6 +390,15 @@ if (typeof document !== "undefined") {
   el.textContent = GLOBAL_STYLES;
 }
 
+function portalEmailScopeKey(email) {
+  return String(email || "").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "_");
+}
+
+function getScopedStorageKey(baseKey, email) {
+  const scope = portalEmailScopeKey(email);
+  return scope ? `${baseKey}:${scope}` : baseKey;
+}
+
 // Persistent top bar - rendered around every screen
 export default function NavShell({
   activeNav, activeViewTab = "fyPerformance", onSelectViewTab = undefined,
@@ -480,6 +489,9 @@ export default function NavShell({
           setPortalClients(d.clients);
           try {
             localStorage.setItem("pulse_portal_clients_cache", JSON.stringify(d.clients));
+            if (user?.email) {
+              localStorage.setItem(getScopedStorageKey("pulse_portal_clients_cache", user.email), JSON.stringify(d.clients));
+            }
           } catch { }
         }
       })
@@ -543,6 +555,10 @@ export default function NavShell({
         const now = Date.now();
         localStorage.setItem("pulse_portal_client", client.clientName);
         localStorage.setItem("pulse_portal_active_client_obj", JSON.stringify(client));
+        if (user?.email) {
+          localStorage.setItem(getScopedStorageKey("pulse_portal_client", user.email), client.clientName);
+          localStorage.setItem(getScopedStorageKey("pulse_portal_active_client_obj", user.email), JSON.stringify(client));
+        }
         document.cookie = `pulse_portal_client=${encodeURIComponent(client.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
         window.__PULSE_SKELETON_T0__ = now;
         const handoffCid = resolveClientCacheKey ? resolveClientCacheKey(client) : String(client?.clientId || "").trim();

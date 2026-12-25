@@ -535,7 +535,7 @@ export function computePerformanceFyKpis({
       forceNoFyPct: true,
     });
     if (!ytdRes) return null;
-    const monthWord = ytdRes.endMonthIdx === 1 ? "month" : "months";
+    const monthWord = monthCount === 1 ? "month" : "months";
     return {
       mode,
       contextNote: `Showing year-to-date summary (${ytdRes.endMonthIdx} of ${monthCount} ${monthWord} through ${ytdRes.cutoffLabel}) while full-year bookings are still building.`,

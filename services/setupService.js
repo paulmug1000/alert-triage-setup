@@ -913,7 +913,7 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
 
     configuredTools.push({
       tool: cleanTool,
-      name: toolName,
+      name: formatToolDisplayName(toolName) || toolName,
       type,
       connected: isConnected,
       hasLinkedSpreadsheet,

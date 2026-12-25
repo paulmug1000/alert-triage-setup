@@ -5,7 +5,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaIntegrationsSkeleton } from "./Skeleton";
 import GoogleSheetLinkModal from "./integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "./integrations/ExcelLinkModal";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
 
@@ -15,7 +15,7 @@ import { toast, dismissToast } from "../utils/toastManager";
 const CRM_TOOLS_CONFIG = {
   googlesheet: {
     name: "Google Sheet",
-    subtitle: "Google Drive & Sheets Ingestion",
+    subtitle: "Google Drive & Sheets ingestion",
     color: "#0f9d58",
     bgColor: "rgba(15, 157, 88, 0.12)",
     icon: "GS",
@@ -27,43 +27,43 @@ const CRM_TOOLS_CONFIG = {
   },
   excel: {
     name: "Microsoft Excel",
-    subtitle: "OneDrive & SharePoint Workbook",
+    subtitle: "OneDrive & SharePoint workbook",
     color: "#0f6cbd",
     bgColor: "rgba(15, 108, 189, 0.12)",
     icon: "XL",
     description: "Read-only access via Microsoft 365 OAuth 2.0. Ingests workbook tables and ranges safely into Pulse.",
-    accountLabel: "Workbook / File",
+    accountLabel: "Workbook / file",
     getAccountValue: (m) => m?.fileName || m?.workbookName || m?.accountName,
-    idLabel: "File ID / Path",
+    idLabel: "File ID / path",
     getIdValue: (m) => m?.fileId || m?.filePath
   },
   clickup: {
     name: "ClickUp",
-    subtitle: "Workspaces, Lists & Task Pipeline",
+    subtitle: "Workspaces, lists & task pipeline",
     color: "#7b68ee",
     bgColor: "rgba(123, 104, 238, 0.12)",
     icon: "CU",
     description: "Connects ClickUp workspaces via OAuth 2.0. Synchronizes tasks, custom fields, and pipelines into Pulse.",
-    accountLabel: "Workspace / Team",
+    accountLabel: "Workspace / team",
     getAccountValue: (m) => m?.teamName || m?.companyName,
     idLabel: "Team ID",
     getIdValue: (m) => m?.teamId
   },
   capsule: {
     name: "Capsule CRM",
-    subtitle: "Contacts, Parties & Opportunities",
+    subtitle: "Contacts, parties & opportunities",
     color: "#1a4c6e",
     bgColor: "rgba(26, 76, 110, 0.12)",
     icon: "C",
     description: "Connects Capsule CRM via OAuth 2.0. Ingests opportunities, milestones, and expected values into Pulse.",
-    accountLabel: "Site Name",
+    accountLabel: "Site name",
     getAccountValue: (m) => m?.siteName || m?.tenantName,
     idLabel: "Site URL",
     getIdValue: (m) => m?.siteUrl
   },
   close: {
     name: "Close CRM",
-    subtitle: "Deals, Leads & Sales Pipelines",
+    subtitle: "Deals, leads & sales pipelines",
     color: "#2563eb",
     bgColor: "rgba(37, 99, 235, 0.12)",
     icon: "CL",
@@ -75,31 +75,31 @@ const CRM_TOOLS_CONFIG = {
   },
   hubspot: {
     name: "HubSpot CRM",
-    subtitle: "Deals, Pipelines & CRM Data",
+    subtitle: "Deals, pipelines & CRM data",
     color: "#ff7a59",
     bgColor: "rgba(255, 122, 89, 0.12)",
     icon: "H",
     description: "Connects HubSpot CRM via OAuth 2.0. Ingests deal amounts, pipelines, and stages into Pulse.",
-    accountLabel: "Portal / Account",
+    accountLabel: "Portal / account",
     getAccountValue: (m) => m?.accountName || m?.tenantName,
     idLabel: "Portal ID",
     getIdValue: (m) => m?.portalId
   },
   monday: {
     name: "Monday.com",
-    subtitle: "Work Management & Boards Sync",
+    subtitle: "Work management & boards sync",
     color: "#6161ff",
     bgColor: "rgba(97, 97, 255, 0.12)",
     icon: "M",
     description: "Connects Monday.com accounts via OAuth 2.0. Ingests board data and CRM pipelines directly into Pulse.",
-    accountLabel: "Account / Workspace",
+    accountLabel: "Account / workspace",
     getAccountValue: (m) => m?.accountName || m?.tenantName,
     idLabel: "Account ID",
     getIdValue: (m) => m?.accountId
   },
   pipedrive: {
     name: "Pipedrive CRM",
-    subtitle: "Deals, Pipelines & Opportunities",
+    subtitle: "Deals, pipelines & opportunities",
     color: "#00c261",
     bgColor: "rgba(0, 194, 97, 0.12)",
     icon: "P",
@@ -227,7 +227,15 @@ export default function IntegrationsView({
       const returnedUrl = urlParams.get("url") || "";
 
       if (integration) {
-        const toolTitle = integration === "googlesheet" ? "Google Sheet" : integration.charAt(0).toUpperCase() + integration.slice(1);
+        const toolTitleMap = {
+          googlesheet: "Google Sheet",
+          quickbooks: "QuickBooks",
+          hubspot: "HubSpot",
+          clickup: "ClickUp",
+        };
+        const toolTitle =
+          toolTitleMap[String(integration || "").toLowerCase()] ||
+          integration.charAt(0).toUpperCase() + integration.slice(1);
         const isPickerReturn = integration === "googlesheet" && (status === "oauth_authorized" || modalParam === "picker");
         if (status === "success" || status === "oauth_authorized") {
           setFeedback({
@@ -833,7 +841,7 @@ export default function IntegrationsView({
             }}
           >
             <span>{verifyingAll ? "⏳" : "⚡"}</span>
-            <span>{verifyingAll ? "Verifying All..." : "Verify All Active"}</span>
+            <span>{verifyingAll ? "Verifying all..." : "Verify all active"}</span>
           </button>
           <button
             onClick={() => fetchAllStatus(false, true)}
@@ -855,7 +863,7 @@ export default function IntegrationsView({
             }}
           >
             <span>{loading ? "⏳" : "🔄"}</span>
-            <span>{loading ? "Refreshing..." : "Refresh All"}</span>
+            <span>{loading ? "Refreshing..." : "Refresh all"}</span>
           </button>
         </div>
       </div>
@@ -882,7 +890,7 @@ export default function IntegrationsView({
             </div>
           ) : (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "12px", color: "#475569" }}>
-              <span>✓ All Active Tokens Healthy</span>
+              <span>✓ All active tokens healthy</span>
             </div>
           )}
         </div>
@@ -928,7 +936,7 @@ export default function IntegrationsView({
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", marginBottom: "4px" }}>
                 <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
-                  Central Advisor Xero Account
+                  Central advisor Xero account
                 </h2>
                 <span
                   style={{
@@ -940,7 +948,7 @@ export default function IntegrationsView({
                     color: sharedXero?.reconnectRequired ? "#dc2626" : sharedXero?.connected ? "#15803d" : "#64748b"
                   }}
                 >
-                  {sharedXero?.reconnectRequired ? "Re-auth Required" : sharedXero?.connected ? "Active & Auto-refreshing" : "Not Connected"}
+                  {sharedXero?.reconnectRequired ? "Re-auth required" : sharedXero?.connected ? "Active & auto-refreshing" : "Not connected"}
                 </span>
                 {sharedXero?.connected && sharedXero?.hasAttachmentScope && (
                   <span
@@ -980,7 +988,7 @@ export default function IntegrationsView({
               {sharedXero?.connected && sharedXero?.availableTenants && sharedXero.availableTenants.length > 0 && (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
                   <span style={{ fontSize: "11px", fontWeight: "600", color: "#475569" }}>
-                    Linked Organisations ({sharedXero.availableTenants.length}):
+                    Linked organisations ({sharedXero.availableTenants.length}):
                   </span>
                   {sharedXero.availableTenants.map((t) => (
                     <span
@@ -1025,7 +1033,7 @@ export default function IntegrationsView({
               {redirectingKey === "advisor_xero" ? (
                 <><Spinner size={12} color="#fff" /><span>Redirecting...</span></>
               ) : (
-                <><span>🔗</span><span>{sharedXero?.connected ? "Re-authorise Advisor Xero" : "Connect Advisor Xero"}</span></>
+                <><span>🔗</span><span>{sharedXero?.connected ? "Re-authorise advisor Xero" : "Connect advisor Xero"}</span></>
               )}
             </button>
           </div>
@@ -1085,7 +1093,7 @@ export default function IntegrationsView({
 
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <label htmlFor="jump-to-client" style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569", whiteSpace: "nowrap" }}>
-              Jump to Client:
+              Jump to client:
             </label>
             <select
               id="jump-to-client"
@@ -1189,7 +1197,7 @@ export default function IntegrationsView({
                             border: "1px solid #fde68a"
                           }}
                         >
-                          🛠️ Setup Mode
+                          🛠️ Setup mode
                         </span>
                       ) : (
                         <span
@@ -1202,7 +1210,7 @@ export default function IntegrationsView({
                             color: "#475569"
                           }}
                         >
-                          Active Client
+                          Active client
                         </span>
                       )}
 
@@ -1269,7 +1277,7 @@ export default function IntegrationsView({
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>📊</span>
                       <span>Accounting tool</span>
-                      <span style={{ color: "#94a3b8" }}>({client.accountingTool || "None"})</span>
+                      <span style={{ color: "#94a3b8" }}>({formatAccountingToolDisplay(client.accountingTool, "None")})</span>
                     </div>
 
                     {accToolType === "xero" ? (
@@ -1612,8 +1620,8 @@ function XeroCard({
               X
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>Xero Accounting</h3>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Financials, Invoices, P&L Sync</span>
+              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>Xero accounting</h3>
+              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Financials, invoices &amp; P&amp;L sync</span>
             </div>
           </div>
           <span
@@ -1627,12 +1635,12 @@ function XeroCard({
             }}
           >
             {xero.reconnectRequired
-              ? "Re-auth Needed"
+              ? "Re-auth needed"
               : isConnected
-                ? (xero.isSharedGrant ? "Connected (Advisor)" : "Connected")
+                ? (xero.isSharedGrant ? "Connected (advisor)" : "Connected")
                 : sharedXero?.connected
-                  ? "Not in Advisor Grant"
-                  : "Not Connected"}
+                  ? "Not in advisor grant"
+                  : "Not connected"}
           </span>
         </div>
 
@@ -1644,7 +1652,7 @@ function XeroCard({
         {!isConnected && sharedXero?.connected && (
           <div style={{ background: "#f0f9ff", borderRadius: "10px", padding: "10px 12px", border: "1px solid #bae6fd", marginBottom: "14px", fontSize: "12px" }}>
             <div style={{ fontWeight: "700", color: "#0369a1", marginBottom: "4px", display: "flex", alignItems: "center", gap: "5px" }}>
-              <span>ℹ️</span> Central Advisor Account Active
+              <span>ℹ️</span> Central advisor account active
             </div>
             <p style={{ margin: "0 0 6px 0", color: "#0c4a6e", lineHeight: "1.3" }}>
               To link <strong>{client.clientName}</strong>, click below to authorise this organisation in Xero.
@@ -1973,7 +1981,7 @@ function QuickBooksCard({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>QuickBooks Online</h3>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Invoices, Outgoings & Expenses</span>
+              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Invoices, outgoings &amp; expenses</span>
             </div>
           </div>
           <span
@@ -1986,7 +1994,7 @@ function QuickBooksCard({
               color: qb.reconnectRequired ? "#dc2626" : isConnected ? "#15803d" : "#64748b"
             }}
           >
-            {qb.reconnectRequired ? "Re-auth Needed" : isConnected ? "Connected" : "Not Connected"}
+            {qb.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
           </span>
         </div>
 
@@ -2041,7 +2049,7 @@ function QuickBooksCard({
                   cursor: "pointer"
                 }}
               >
-                {actionLoading ? "Disconnecting..." : "Disconnect & Revoke"}
+                {actionLoading ? "Disconnecting..." : "Disconnect & revoke"}
               </button>
               <button
                 onClick={onTestToken}
@@ -2280,7 +2288,7 @@ function CrmCard({
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Token status:</span>
               <span style={{ fontWeight: "600", color: toolData.reconnectRequired ? "#dc2626" : "#15803d" }}>
-                {toolData.reconnectRequired ? "Re-authorisation required" : "Connected (Auto-refreshes)"}
+                {toolData.reconnectRequired ? "Re-authorisation required" : "Connected (auto-refreshes)"}
               </span>
             </div>
             {toolData.lastRefreshedAt && (
@@ -2778,7 +2786,7 @@ function EmptyToolCard({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: "14.5px", fontWeight: "700", color: "#334155" }}>
-                No {category} Tool Configured
+                No {category === "CRM" ? "CRM" : category.toLowerCase()} tool configured
               </h3>
               <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>
                 {isAdmin ? `KeyInfo is set to "${displayVal}"` : `Currently set to "${displayVal}"`}

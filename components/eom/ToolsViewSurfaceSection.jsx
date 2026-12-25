@@ -6,7 +6,7 @@ import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
 import HelpTooltip from "../HelpTooltip";
 import Skeleton from "../Skeleton";
 import Spinner from "../Spinner";
-import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { eomWorkMonthToTargetMonth, formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function ToolsViewSurfaceSection({
   CashflowReconTab,
@@ -823,7 +823,7 @@ export default function ToolsViewSurfaceSection({
                                       marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
                                       color: "#0066cc", cursor: eomMarkActualRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
                                     }}>
-                                    {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} Actual`}
+                                    {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} actual`}
                                   </button>
                                 );
                               })()}
@@ -846,28 +846,28 @@ export default function ToolsViewSurfaceSection({
                                     marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
                                     color: "#0066cc", cursor: eomBackupRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
                                   }}>
-                                  {eomBackupRunning === t.taskId ? "Creating..." : `Create Backup`}
+                                  {eomBackupRunning === t.taskId ? "Creating..." : "Create backup"}
                                 </button>
                               )}
                               {t.linkedFunction === "cash_balance" && (
                                 <button onClick={() => { setEomCashPendingClient(c.clientName); setEomSubView("cash"); }}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Enter Cash Balance →
+                                  Enter cash balance →
                                 </button>
                               )}
                               {(t.linkedFunction === "cashflow_recon" || (!t.linkedFunction && t.name && t.name.toLowerCase().includes("reconcile cashflow forecast against actual"))) && (
                                 <button onClick={() => { setEomCashflowReconClient(c.clientName); setEomSubView("cashflow_recon"); }}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Reconcile Cashflow →
+                                  Reconcile cashflow →
                                 </button>
                               )}
                               {(t.linkedFunction === "push_outgoings" || (!t.linkedFunction && t.name && t.name.toLowerCase().includes("plcomp"))) && (
                                 <button onClick={() => { setEomPushOutgoingsClient(c.clientName); setEomSubView("push_outgoings"); }}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Push Outgoings →
+                                  Push outgoings →
                                 </button>
                               )}
                               {(t.linkedFunction === "revenue_check" || (!t.linkedFunction && t.name && (t.name.toLowerCase().includes("compare dashboard month to xero") || t.name.toLowerCase().includes("revenue comparison")))) && (
@@ -1519,7 +1519,7 @@ export default function ToolsViewSurfaceSection({
                     />
                     {detailRecon?.accountingTool && detailRecon.accountingTool !== "None" && (
                       <span style={{ color: "#64748b", fontSize: "11.5px" }}>
-                        {detailRecon.accountingTool}
+                        {formatAccountingToolDisplay(detailRecon.accountingTool)}
                         {detailRecon.lockDate ? ` · Locked to ${formatReconDate(detailRecon.lockDate)}` : " · Not locked"}
                       </span>
                     )}
@@ -1653,7 +1653,7 @@ export default function ToolsViewSurfaceSection({
                               marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
                               color: "#0066cc", cursor: eomMarkActualRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
                             }}>
-                            {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} Actual`}
+                            {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} actual`}
                           </button>
                         );
                       })()}
@@ -1676,28 +1676,28 @@ export default function ToolsViewSurfaceSection({
                             marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
                             color: "#0066cc", cursor: eomBackupRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
                           }}>
-                          {eomBackupRunning === t.taskId ? "Creating..." : `Create Backup`}
+                          {eomBackupRunning === t.taskId ? "Creating..." : "Create backup"}
                         </button>
                       )}
                       {t.linkedFunction === "cash_balance" && (
                         <button onClick={() => { setEomCashPendingClient(eomDetailClient); setEomSubView("cash"); }}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Enter Cash Balance →
+                          Enter cash balance →
                         </button>
                       )}
                       {(t.linkedFunction === "cashflow_recon" || (!t.linkedFunction && t.name && t.name.toLowerCase().includes("reconcile cashflow forecast against actual"))) && (
                         <button onClick={() => { setEomCashflowReconClient(eomDetailClient); setEomSubView("cashflow_recon"); }}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Reconcile Cashflow →
+                          Reconcile cashflow →
                         </button>
                       )}
                       {(t.linkedFunction === "push_outgoings" || (!t.linkedFunction && t.name && t.name.toLowerCase().includes("plcomp"))) && (
                         <button onClick={() => { setEomPushOutgoingsClient(eomDetailClient); setEomSubView("push_outgoings"); }}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Push Outgoings →
+                          Push outgoings →
                         </button>
                       )}
                       {(t.linkedFunction === "revenue_check" || (!t.linkedFunction && t.name && (t.name.toLowerCase().includes("compare dashboard month to xero") || t.name.toLowerCase().includes("revenue comparison")))) && (
@@ -2942,7 +2942,7 @@ export default function ToolsViewSurfaceSection({
         const clientFetched = eomCashAutofetchResults?.[eomCashEntryClient] || null;
         const isClientFetching = Boolean(eomCashClientFetching[`${eomCashMonthKey}::${eomCashEntryClient}`]);
         const toolLabel = clientFetched?.accountingTool && clientFetched.accountingTool !== "None"
-          ? clientFetched.accountingTool
+          ? formatAccountingToolDisplay(clientFetched.accountingTool)
           : "";
         const currencySymbol = eomCurrencySymbolByClient?.[eomCashEntryClient] || clientFetched?.currencySymbol || "£";
         const accountDetails = (eomBankAccountDetailsByClient && eomBankAccountDetailsByClient[eomCashEntryClient]) || [];

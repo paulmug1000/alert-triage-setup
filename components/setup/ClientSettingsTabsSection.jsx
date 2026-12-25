@@ -1,7 +1,7 @@
 // Extracted verbatim from components/ClientSettingsView.jsx (Settings sections 1–7).
 
 import React from "react";
-import { AUTOMATION_FREQUENCY_OPTIONS, toSheetDateFormat } from "../../utils/helpers";
+import { AUTOMATION_FREQUENCY_OPTIONS, formatAccountingToolDisplay, toSheetDateFormat } from "../../utils/helpers";
 import AdminSheetWindowCard from "../AdminSheetWindowCard";
 import AutomationSettingsPanel from "../AutomationSettingsPanel";
 import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
@@ -820,7 +820,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         >
                           {ACCOUNTING_TOOL_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
+                            <option key={opt} value={opt}>{formatAccountingToolDisplay(opt, opt)}</option>
                           ))}
                         </select>
                         {renderCellRef("KeyInfo!Q4")}

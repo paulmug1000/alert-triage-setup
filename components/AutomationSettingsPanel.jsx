@@ -3,6 +3,7 @@ import HelpTooltip from "./HelpTooltip";
 import {
   DEFAULT_DIRECT_COST_VAT,
   DEFAULT_DIRECT_COST_VAT_OPTIONS,
+  formatAccountingToolDisplay,
 } from "../utils/helpers";
 import {
   EXPENSE_SYNC_RULE_CATALOG,
@@ -564,7 +565,7 @@ export default function AutomationSettingsPanel({
   const isCrmExpanded = Boolean(expandedSections.crm || forcedExpandedSection === "crm");
 
   const contextTags = [
-    accountingTool && String(accountingTool).toLowerCase() !== "none" ? `Accounting: ${accountingTool}` : "Accounting: Not set",
+    accountingTool && String(accountingTool).toLowerCase() !== "none" ? `Accounting: ${formatAccountingToolDisplay(accountingTool)}` : "Accounting: Not set",
     crmConnected ? `CRM: ${crmTool} (${String(crmDrives || "").toLowerCase() === "pipeandconf" ? "Pipeline & Confirmed" : "Pipeline only"})` : "CRM: None",
     isJobCosting ? "Job costing mode" : "Standard costing mode",
     String(directCostsMode || "").toLowerCase().includes("pass") ? "Pass-through costs" : "Contractors mode",

@@ -8,6 +8,7 @@ import {
   ADMIN_ONLY_PROACTIVE_TYPES,
   getFlagName,
   computeClientVisibleAlertCount,
+  formatAccountingToolDisplay,
 } from "../utils/helpers";
 import { getCrmToolType } from "../utils/integrationsBadge";
 import { formatMoney as formatDeepMoney } from "../utils/formatMoney";
@@ -1429,7 +1430,7 @@ export default function HomeView({
                       )}
                     </div>
                     <div style={{ fontSize: "12px", color: "#92400E", lineHeight: "1.5" }}>
-                      <div>Accounting: {accTool} {accHealthy ? "● Connected" : accTool !== "None" ? "○ Needs connection" : ""}</div>
+                      <div>Accounting: {formatAccountingToolDisplay(accTool)} {accHealthy ? "● Connected" : accTool !== "None" ? "○ Needs connection" : ""}</div>
                       <div>
                         CRM: {crmInfo.displayCrm !== "None" ? crmInfo.displayCrm : "None"}{" "}
                         {crmInfo.hasCrm
@@ -1659,10 +1660,10 @@ export default function HomeView({
                                 color: accHealthy ? "#047857" : "#B91C1C",
                                 border: `1px solid ${accHealthy ? "#A7F3D0" : "#FECACA"}`,
                               }}
-                              title={`Accounting: ${accTool} (${accHealthy ? "Connected" : "Disconnected"})`}
+                              title={`Accounting: ${formatAccountingToolDisplay(accTool)} (${accHealthy ? "Connected" : "Disconnected"})`}
                             >
                               <span>{accHealthy ? "●" : "○"}</span>
-                              <span>{accTool}</span>
+                              <span>{formatAccountingToolDisplay(accTool)}</span>
                             </span>
                           ) : (
                             <span style={{ fontSize: "11px", color: "#94A3B8" }}>No accounting</span>

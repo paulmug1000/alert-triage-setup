@@ -2066,6 +2066,16 @@ export function calculateUkTieredCorpTax(
 }
 
 /**
+ * Formats a stored accounting tool enum value for UI display without altering stored values.
+ */
+export function formatAccountingToolDisplay(tool, fallback = "None") {
+  const clean = String(tool || "").trim();
+  if (!clean) return fallback;
+  if (clean.toLowerCase() === "quickbooks") return "QuickBooks";
+  return clean;
+}
+
+/**
  * Formats an accounting/CRM tool identifier into a human-friendly display label.
  */
 export function formatConnectionToolLabel(tool) {

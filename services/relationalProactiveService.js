@@ -22,6 +22,7 @@ import { getSheetsClient } from "./sheetsClient.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, formatInvoiceRefForDisplay } from "../utils/helpers.js";
+import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { checkPhase12Stage2SchemaStatus, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
@@ -511,6 +512,12 @@ export function buildSalaryCheckData_({
     nextSlot++;
   }
 
+  /** @type {Map<string, Map<string, string>>} */
+  const untaggedOverrideSigsByEmp = new Map();
+  const placedEntries = [];
+  const allSalYms =
+    salLookup?.baseYmToCol instanceof Map ? Array.from(salLookup.baseYmToCol.keys()) : [];
+
   for (const { emp, idx } of placedEmps) {
     const rawRowNum = emp.sheet_row_num !== null && emp.sheet_row_num !== undefined ? Number(emp.sheet_row_num) : NaN;
     employeeMetaBySlot[idx] = {
@@ -552,6 +559,39 @@ export function buildSalaryCheckData_({
         if (PROTOTYPE_KEYS.has(ym)) continue;
         const baseCol = salLookup.baseYmToCol.get(ym);
         if (Number.isInteger(baseCol) && baseCol >= 11) {
+          for (let sub = 0; sub < 7; sub++) {
+            forecastOverrideCols.add(baseCol + sub);
+          }
+        }
+      }
+    }
+
+    if (salLookup?.baseYmToCol instanceof Map) {
+      const empSigMap = new Map();
+      for (const [ym, baseCol] of salLookup.baseYmToCol.entries()) {
+        if (!Number.isInteger(baseCol) || baseCol < 11) continue;
+        if (fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, ym)) continue;
+        const raw7 = [0, 1, 2, 3, 4, 5, 6].map((sub) => monthlyOverrides[String(baseCol + sub)]);
+        if (raw7.some((v) => isNonEmptyCell_(v) && String(v).trim() !== "")) {
+          empSigMap.set(ym, buildPayrollOverrideSignature(raw7));
+        }
+      }
+      if (empSigMap.size > 0) untaggedOverrideSigsByEmp.set(`slot:${idx}`, empSigMap);
+    }
+
+    placedEntries.push({ emp, idx, rawScalars, useScalarFallback, monthlyOverrides, monthlyForecasts, forecastOverrideCols });
+  }
+
+  const inferredStandingFutureOverrides = computeStandingFutureSheetOverrideMap({
+    employeeOverrideSigsByYm: untaggedOverrideSigsByEmp,
+    allIsoMonths: allSalYms,
+  });
+
+  for (const { emp, idx, rawScalars, useScalarFallback, monthlyOverrides, monthlyForecasts, forecastOverrideCols } of placedEntries) {
+    if (salLookup?.baseYmToCol instanceof Map) {
+      for (const [ym, baseCol] of salLookup.baseYmToCol.entries()) {
+        if (!Number.isInteger(baseCol) || baseCol < 11) continue;
+        if (inferredStandingFutureOverrides.has(`slot:${idx}::${ym}`)) {
           for (let sub = 0; sub < 7; sub++) {
             forecastOverrideCols.add(baseCol + sub);
           }

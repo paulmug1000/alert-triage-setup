@@ -4,7 +4,7 @@ import HelpTooltip from "./HelpTooltip";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { useModalEscape } from "../hooks/useModalEscape";
-import { formatJobEndDateDisplay } from "../utils/helpers";
+import { formatAccountingToolDisplay, formatJobEndDateDisplay } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 
 const REASON_TAGS = [
@@ -941,7 +941,7 @@ export default function CrossCheckView({
                       style={{ borderBottom: "1px solid #f1f5f9", cursor: "pointer" }}
                     >
                       <td style={{ padding: "10px 14px", fontWeight: 600, color: "#0f172a" }}>{cl.clientName}</td>
-                      <td style={{ padding: "10px 12px", color: "#475569" }}>{cl.accountingTool || "None"}</td>
+                      <td style={{ padding: "10px 12px", color: "#475569" }}>{formatAccountingToolDisplay(cl.accountingTool, "None")}</td>
                       <td style={{ padding: "10px 12px", color: "#475569" }}>
                         {cl.closedMonthsCount} ({cl.plCoverageCount} P&amp;L / {cl.bsCoverageCount} BS)
                       </td>
@@ -1267,7 +1267,7 @@ export default function CrossCheckView({
             {cSummary.status && <StatusBadge status={cSummary.status} />}
           </div>
           <div style={{ marginTop: "6px", fontSize: "12px", color: "#64748b", display: "flex", gap: "16px", flexWrap: "wrap" }}>
-            <span><strong>Accounting tool:</strong> {clientData?.accountingTool || "Unknown"}</span>
+            <span><strong>Accounting tool:</strong> {formatAccountingToolDisplay(clientData?.accountingTool, "Unknown")}</span>
             <span><strong>P&amp;L synced:</strong> {fmtTimestamp(clientData?.plLastSyncedAt)}</span>
             <span><strong>Balance sheet synced:</strong> {fmtTimestamp(clientData?.bsLastPulledAt)}</span>
             <span><strong>Tolerance:</strong> ±{fmtMoney(clientData?.tolerance ?? 1, currency)}</span>

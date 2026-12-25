@@ -1509,6 +1509,19 @@ export default function SalariesPayrollModals({
                     <div style={{ fontSize: "11.5px", color: "#475569" }}>
                       Released in {m.label}: <strong>{formatSignedCurrency(monthPs?.releasedInMonth || 0, currencySymbol)}</strong>
                     </div>
+                    {(monthPs?.releasedInMonth || 0) > 0 && (
+                      <div style={{ fontSize: "11.5px", color: "#166534" }}>
+                        Net staff cost (after profit share release):{" "}
+                        <strong>
+                          {formatSignedCurrency(
+                            (Number(m.summaryNum?.totalDeliveryStaffCostPostEA) || 0) +
+                              (Number(m.summaryNum?.totalNonDeliveryStaffCostPostEA) || 0) -
+                              (Number(monthPs?.releasedInMonth) || 0),
+                            currencySymbol
+                          )}
+                        </strong>
+                      </div>
+                    )}
                     {canManagePayroll && (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <input type="number" step="0.01" min="0" value={psInput} onChange={(e) => setPsInput(e.target.value)} style={{ width: "120px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", fontWeight: 600 }} placeholder="0.00" />

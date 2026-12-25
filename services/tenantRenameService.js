@@ -15,7 +15,7 @@ import { invalidateUsersCache, getCanonicalAcSheetId } from "./userPermissions.j
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import { invalidateMasterEngineCache } from "./masterEngineService.js";
-import { invalidatePmaClientCache } from "./cacheService.js";
+import { invalidatePmaClientCache, invalidateSheetIdClientMetaCache } from "./cacheService.js";
 import { flushAllAlertMemoryCaches } from "./alertMemory.js";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { RELATIONAL_BACKUP_TABLES } from "./supabaseBackupService.js";
@@ -692,7 +692,19 @@ async function rewriteTriageRedisAndBustCaches_({
   invalidatePrecomputedMemoryCache();
   await invalidateUsersCache();
   await invalidateIntegrationsCache();
-  await invalidatePmaClientCache(clientRow.client_sheet_id, clientRow.master_sheet_id, ["all"]);
+  invalidateSheetIdClientMetaCache([
+    clientRow.id,
+    oldClientName,
+    newClientName,
+    clientRow.client_sheet_id,
+    clientRow.master_sheet_id,
+    `sb-client-${oldNormKey}`,
+    `sb-client-${newNormKey}`,
+  ]);
+  await invalidatePmaClientCache(clientRow.client_sheet_id || clientRow.id, clientRow.master_sheet_id, ["all"]);
+  if (!clientRow.client_sheet_id && oldNormKey) {
+    await invalidatePmaClientCache(`sb-client-${oldNormKey}`, clientRow.master_sheet_id, ["all"]).catch(() => {});
+  }
   await Promise.all([
     import("./relationalMasterService.js").then((m) => {
       m.invalidateClientRelationalMasterCache(oldClientName);
@@ -702,13 +714,38 @@ async function rewriteTriageRedisAndBustCaches_({
       m.invalidateClientRelationalReconCache(oldClientName);
       m.invalidateClientRelationalReconCache(newClientName);
     }).catch(() => {}),
-    import("./relationalJobsService.js").then((m) => {
-      /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(oldClientName);
-      /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(newClientName);
+    import("./relationalWorkspaceInputsService.js").then((m) => {
+      m.invalidateClientYmLookupsCache(clientRow.id);
     }).catch(() => {}),
-    import("./relationalInputsService.js").then((m) => {
-      /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(oldClientName);
-      /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(newClientName);
+    import("./relationalComparisonEngine.js").then((m) => {
+      m.invalidateClientRelationalDiscrepanciesCache(oldClientName);
+      m.invalidateClientRelationalDiscrepanciesCache(newClientName);
+    }).catch(() => {}),
+    import("./mgmtRepEngine.js").then((m) => {
+      m.invalidateMgmtRepCache(oldClientName);
+      m.invalidateMgmtRepCache(newClientName);
+    }).catch(() => {}),
+    import("./metricSeriesService.js").then((m) => {
+      m.invalidateClientMetricSeriesCache(clientRow.id);
+      m.invalidateClientMetricSeriesCache(oldClientName);
+      m.invalidateClientMetricSeriesCache(newClientName);
+    }).catch(() => {}),
+    import("./customerPaymentStatsService.js").then((m) => {
+      m.invalidateCustomerPaymentStatsCache(clientRow.id);
+    }).catch(() => {}),
+    import("./taxTransfersService.js").then((m) => {
+      m.invalidateTaxTransfersAccountingCache(clientRow.id);
+    }).catch(() => {}),
+    import("./bankReconciliationStatusService.js").then((m) => {
+      m.invalidateBankReconStatusCache(oldClientName);
+      m.invalidateBankReconStatusCache(newClientName);
+    }).catch(() => {}),
+    import("./setupService.js").then((m) => {
+      m.invalidatePortalLiveGateCache(oldClientName);
+      m.invalidatePortalLiveGateCache(newClientName);
+    }).catch(() => {}),
+    import("./clientSheetBridgeService.js").then((m) => {
+      m.invalidateBridgeClientNameCache(oldClientName);
     }).catch(() => {}),
     import("./relationalFinancialsService.js").then((m) => {
       m.invalidateClientRelationalFinancialsCache?.(oldClientName);

@@ -1147,9 +1147,7 @@ export async function getClientManagerClientMap(sheets, _ignoredAcId = DEFAULT_A
 }
 
 export function clearClientMappingCaches() {
-  clientSheetIdToNameCache.clear();
-  clientNameToMasterIdCache.clear();
-  clientNameToClientIdCache.clear();
+  clearUserPermissionsClientMappingCache();
 }
 
 export async function invalidateUsersCache() {

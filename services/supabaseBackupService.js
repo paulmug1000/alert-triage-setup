@@ -1734,17 +1734,29 @@ export async function restoreClientSnapshot({
     await Promise.all([
       import("./relationalMasterService.js").then((m) => m.invalidateClientRelationalMasterCache(canonicalClient)).catch(() => { }),
       import("./relationalReconService.js").then((m) => m.invalidateClientRelationalReconCache(canonicalClient)).catch(() => { }),
-      import("./relationalJobsService.js").then((m) => /** @type {any} */ (m).invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
-      import("./relationalInputsService.js").then((m) => /** @type {any} */ (m).invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
+      import("./relationalWorkspaceInputsService.js").then((m) => m.invalidateClientYmLookupsCache?.(clientId)).catch(() => { }),
+      import("./relationalComparisonEngine.js").then((m) => m.invalidateClientRelationalDiscrepanciesCache?.(canonicalClient)).catch(() => { }),
+      import("./mgmtRepEngine.js").then((m) => m.invalidateMgmtRepCache?.(canonicalClient)).catch(() => { }),
+      import("./metricSeriesService.js").then((m) => {
+        m.invalidateClientMetricSeriesCache?.(clientId);
+        m.invalidateClientMetricSeriesCache?.(canonicalClient);
+      }).catch(() => { }),
+      import("./customerPaymentStatsService.js").then((m) => m.invalidateCustomerPaymentStatsCache?.(clientId)).catch(() => { }),
+      import("./taxTransfersService.js").then((m) => m.invalidateTaxTransfersAccountingCache?.(clientId)).catch(() => { }),
+      import("./bankReconciliationStatusService.js").then((m) => m.invalidateBankReconStatusCache?.(canonicalClient)).catch(() => { }),
+      import("./setupService.js").then((m) => m.invalidatePortalLiveGateCache?.(canonicalClient)).catch(() => { }),
       import("./relationalFinancialsService.js").then((m) => m.invalidateClientRelationalFinancialsCache?.(canonicalClient)).catch(() => { }),
       import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientNativeMasterCompCache?.(canonicalClient)).catch(() => { }),
       import("./tenantKeyInfoService.js").then((m) => m.invalidateTenantKeyInfoCache?.(canonicalClient, clientId)).catch(() => { }),
       import("./tasksController.js").then((m) => m.invalidateTasksCache?.()).catch(() => { }),
       import("./alertMemory.js").then((m) => m.flushAllAlertMemoryCaches?.()).catch(() => { }),
       import("./activityService.js").then((m) => m.invalidateClientActivityCache?.(canonicalClient)).catch(() => { }),
-      cfgRow?.client_sheet_id
-        ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
-        : Promise.resolve(),
+      import("./cacheService.js").then((m) => {
+        m.invalidateSheetIdClientMetaCache?.([clientId, canonicalClient, cfgRow?.client_sheet_id, cfgRow?.master_sheet_id]);
+        return (cfgRow?.client_sheet_id || clientId)
+          ? m.invalidatePmaClientCache(cfgRow?.client_sheet_id || clientId, cfgRow?.master_sheet_id || null, ["all"])
+          : undefined;
+      }).catch(() => { }),
     ]);
 
     if (

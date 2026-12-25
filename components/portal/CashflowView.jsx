@@ -39,6 +39,7 @@ import {
   buildAvailableCashHorizons,
   sliceCashDataForHorizon,
   computeCashBasisSeries,
+  doesCashAdjustmentApplyToTableSection,
   doesCashPayloadUseNbToFind,
   getAvailableCashScenarioOptions,
   resolveEffectiveCashReserveAmount,
@@ -162,21 +163,7 @@ export default function CashflowView({
       if (!Array.isArray(listForCat)) continue;
       for (const it of listForCat) {
         if (!it || it.supersededByRecon) continue;
-        const scope = String(it.pipelineScope || "both").trim().toLowerCase();
-        const isCompareBasis = /** @type {string} */ (basisKey) === "compare";
-        const scopeMatch =
-          scope === "nb_only"
-            ? effectiveScenarioKey === "incl_new_business"
-            : scope === "excl_only"
-              ? isCompareBasis
-                ? !isIncl
-                : effectiveScenarioKey === "excl_pipeline"
-              : scope === "incl_only"
-                ? isCompareBasis
-                  ? isIncl
-                  : effectiveScenarioKey !== "excl_pipeline"
-                : true;
-        if (!scopeMatch) continue;
+        if (!doesCashAdjustmentApplyToTableSection(it, sectionKey)) continue;
         if (it.sourceKind === "tax_bill") {
           const isVatBill = it.targetRowKey === "vat_adjustment" || it.categoryKey === "vatCash";
           const slot = isVatBill ? monthTaxMeta?.vat : monthTaxMeta?.corpTax;

@@ -493,6 +493,51 @@ export async function resolvePortalCache({
 const _sheetIdClientMetaCache = new Map();
 const SHEET_META_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Evicts entries from the in-memory sheet/client metadata lookup cache.
+ * Clears all entries when `keys` is omitted or empty; otherwise removes any
+ * entry matching a candidate key or whose cached id/name/sheet ID matches.
+ */
+export function invalidateSheetIdClientMetaCache(keys = null) {
+  if (!keys) {
+    _sheetIdClientMetaCache.clear();
+    return;
+  }
+  const list = Array.isArray(keys) ? keys : [keys];
+  const exactSet = new Set();
+  const lowerSet = new Set();
+  for (const raw of list) {
+    const s = String(raw || "").trim();
+    if (!s) continue;
+    exactSet.add(s);
+    lowerSet.add(s.toLowerCase());
+    const unwrapped = unwrapSheetId(s);
+    if (unwrapped) {
+      exactSet.add(unwrapped);
+      lowerSet.add(unwrapped.toLowerCase());
+    }
+  }
+  if (exactSet.size === 0) return;
+  for (const k of exactSet) {
+    _sheetIdClientMetaCache.delete(k);
+  }
+  for (const [k, entry] of Array.from(_sheetIdClientMetaCache.entries())) {
+    if (!entry) {
+      _sheetIdClientMetaCache.delete(k);
+      continue;
+    }
+    const candidates = [k, entry.id, entry.client_sheet_id, entry.master_sheet_id, entry.client_name];
+    const matched = candidates.some((c) => {
+      if (!c) return false;
+      const s = String(c).trim();
+      return exactSet.has(s) || lowerSet.has(s.toLowerCase());
+    });
+    if (matched) {
+      _sheetIdClientMetaCache.delete(k);
+    }
+  }
+}
+
 export async function invalidatePmaClientCache(clientSheetId, masterSheetId, scopes = []) {
   const rawClient = clientSheetId
     ? String(clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")
@@ -578,7 +623,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     }
   }
 
-  import("./metricSeriesService.js")
+  await import("./metricSeriesService.js")
     .then(({ invalidateClientMetricSeriesCache }) => {
       if (cleanClientId) invalidateClientMetricSeriesCache(cleanClientId);
       if (resolvedClientUuid) invalidateClientMetricSeriesCache(resolvedClientUuid);

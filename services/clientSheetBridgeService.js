@@ -611,6 +611,26 @@ export function resetSheetBridgeBaselinesTableCache() {
   _baselinesTableCache = { checkedAt: 0, ready: null };
 }
 
+/**
+ * Evicts cached bridgeKey -> clientName mappings for a client (or all entries
+ * when `clientNameOrKey` is omitted).
+ */
+export function invalidateBridgeClientNameCache(clientNameOrKey = null) {
+  if (!clientNameOrKey) {
+    _clientNameByBridgeKey.clear();
+    return;
+  }
+  const clean = String(clientNameOrKey).trim();
+  if (!clean) return;
+  const lower = clean.toLowerCase();
+  _clientNameByBridgeKey.delete(clean);
+  for (const [bridgeKey, mappedName] of Array.from(_clientNameByBridgeKey.entries())) {
+    if (bridgeKey === clean || String(mappedName || "").trim().toLowerCase() === lower) {
+      _clientNameByBridgeKey.delete(bridgeKey);
+    }
+  }
+}
+
 async function withSupabaseBaselineRetry_(fn, label = "baseline query", { retries = 3, baseDelayMs = 400 } = {}) {
   let lastErr = null;
   const maxAttempts = Math.max(1, Number(retries) || 1);

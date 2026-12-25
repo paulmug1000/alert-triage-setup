@@ -136,6 +136,26 @@ export function parseBasisKeyToScenarioState(rawBasis = "") {
   return { scenarioKey: "excl_pipeline", pipelineSubKey: "weighted" };
 }
 
+/**
+ * Determines whether a cashflow adjustment item belongs to a base table section
+ * (`"excl"` = Excluding pipeline vs `"incl"` = Including pipeline).
+ *
+ * `excl_only` items are baked strictly into `excludingPipeline` (`"excl"`),
+ * `incl_only` items strictly into `includingPipeline` (`"incl"`), and `nb_only`
+ * items strictly into the synthetic `"New business forecast adjustments"` extra
+ * row (never inside base category rows).
+ */
+export function doesCashAdjustmentApplyToTableSection(itemOrScope, sectionKey = "excl") {
+  const rawScope =
+    typeof itemOrScope === "string"
+      ? itemOrScope
+      : itemOrScope?.pipelineScope || itemOrScope?.pipeline_scope || "both";
+  const scope = String(rawScope || "both").trim().toLowerCase();
+  if (scope === "nb_only") return false;
+  const isIncl = String(sectionKey || "excl").trim().toLowerCase() === "incl";
+  return isIncl ? scope !== "excl_only" : scope !== "incl_only";
+}
+
 function hasActiveNbOnlyAdjustment_(adjustmentItemsByMonth) {
   if (!adjustmentItemsByMonth || typeof adjustmentItemsByMonth !== "object") return false;
   for (const ym of Object.keys(adjustmentItemsByMonth)) {

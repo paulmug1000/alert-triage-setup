@@ -930,7 +930,7 @@ export async function getOrSeedEomRevenueChecksState_(sheets, automationCommande
   const nowIso = new Date().toISOString();
   const payload = { checks, seededAt: nowIso, updatedAt: nowIso };
   if (sb) {
-    await sb.from("system_config").upsert(
+    const { error: seedErr } = await sb.from("system_config").upsert(
       {
         key: EOM_REVENUE_CHECKS_STATE_KEY,
         value: payload,
@@ -939,6 +939,9 @@ export async function getOrSeedEomRevenueChecksState_(sheets, automationCommande
       },
       { onConflict: "key" }
     );
+    if (seedErr) {
+      console.warn("[getOrSeedEomRevenueChecksState_] Failed seeding revenue checks state:", seedErr.message);
+    }
   }
   return payload;
 }
@@ -973,7 +976,7 @@ async function saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clie
         targetMonthLabel: resultPayload.targetMonthLabel || "",
       };
       state.checks[makeRevCheckKey_(clientName, monthKey)] = record;
-      await sb.from("system_config").upsert(
+      const { error: saveErr } = await sb.from("system_config").upsert(
         {
           key: EOM_REVENUE_CHECKS_STATE_KEY,
           value: {
@@ -986,8 +989,12 @@ async function saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clie
         },
         { onConflict: "key" }
       );
+      if (saveErr) {
+        throw new Error(`Failed saving revenue check to Supabase system_config: ${saveErr.message}`);
+      }
     } catch (sbErr) {
       console.error("Failed to persist revenue check to Supabase system_config:", sbErr.message);
+      throw sbErr;
     }
   }
 

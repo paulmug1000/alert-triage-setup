@@ -100,17 +100,16 @@ export function isClientRecordInSetupMode(clientRow, setupStateRow) {
  */
 export async function mirrorAutomationFrequenciesToSyncSchedules(clientName, { invoices = undefined, crm = undefined, expenses = undefined } = {}) {
   if (!clientName) return;
-  try {
-    const sb = getSupabaseAdmin();
-    if (!sb) return;
-    const patch = { updated_at: new Date().toISOString() };
-    if (invoices !== undefined) patch.inv_freq = String(invoices ?? "").trim();
-    if (crm !== undefined) patch.crm_freq = String(crm ?? "").trim();
-    if (expenses !== undefined) patch.exp_freq = String(expenses ?? "").trim();
-    if (Object.keys(patch).length <= 1) return;
-    await sb.from("sync_schedules").update(patch).eq("client_name", clientName);
-  } catch (err) {
-    console.warn("⚠️ Failed to mirror automation frequencies to Supabase sync_schedules:", err.message);
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  const patch = { updated_at: new Date().toISOString() };
+  if (invoices !== undefined) patch.inv_freq = String(invoices ?? "").trim();
+  if (crm !== undefined) patch.crm_freq = String(crm ?? "").trim();
+  if (expenses !== undefined) patch.exp_freq = String(expenses ?? "").trim();
+  if (Object.keys(patch).length <= 1) return;
+  const { error } = await sb.from("sync_schedules").update(patch).eq("client_name", clientName);
+  if (error) {
+    throw new Error(`Failed to mirror automation frequencies to sync_schedules for ${clientName}: ${error.message}`);
   }
 }
 
@@ -838,7 +837,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
         if (prevMeta.btb_conversations_cell) {
           rawDestCell = prevMeta.btb_conversations_cell;
         }
-        await supabase
+        const { error: btbMetaErr } = await supabase
           .from("clients")
           .update({
             metadata: {
@@ -849,6 +848,9 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
             },
           })
           .eq("client_name", targetClient);
+        if (btbMetaErr) {
+          throw new Error(`Failed updating BTB conversations metadata for ${targetClient}: ${btbMetaErr.message}`);
+        }
       }
     }
 
@@ -979,11 +981,16 @@ async function clearInFlightFlagsSafe_(supabase, clientName, fallbackFlags) {
     }
   } catch (_) { }
   try {
-    await supabase
+    const { error: clearErr } = await supabase
       .from("sync_schedules")
       .update({ flags: { ...latestFlags, in_flight_since: null, in_flight_seqs: null } })
       .eq("client_name", clientName);
-  } catch (_) { }
+    if (clearErr) {
+      console.warn(`[clearInFlightFlagsSafe_] Failed clearing in-flight flags for ${clientName}:`, clearErr.message);
+    }
+  } catch (err) {
+    console.warn(`[clearInFlightFlagsSafe_] Failed clearing in-flight flags for ${clientName}:`, err?.message || err);
+  }
 }
 
 const VALID_TRACKED_SEQS = ["invoice", "crm", "expense"];
@@ -1192,7 +1199,7 @@ export async function runNativeMasterSync({
   const baseFlags = curSched?.flags && typeof curSched.flags === "object" ? curSched.flags : {};
 
   if (hasSchedRow) {
-    await supabase
+    const { error: inFlightErr } = await supabase
       .from("sync_schedules")
       .update({
         flags: {
@@ -1202,6 +1209,9 @@ export async function runNativeMasterSync({
         },
       })
       .eq("client_name", ctx.clientName);
+    if (inFlightErr) {
+      console.warn(`[masterSyncEngine] Failed stamping in_flight flags for ${ctx.clientName}:`, inFlightErr.message);
+    }
   }
 
   let invSeqRes = null;
@@ -1441,10 +1451,13 @@ export async function runNativeMasterSync({
           };
         }
       } catch (_) {}
-      await supabase
+      const { error: schedUpdErr } = await supabase
         .from("sync_schedules")
         .update(schedulePatch)
         .eq("client_name", ctx.clientName);
+      if (schedUpdErr) {
+        throw new Error(`Failed updating sync_schedules after native sync for ${ctx.clientName}: ${schedUpdErr.message}`);
+      }
     }
 
     const comparisons = await summarizeComparisonsDirect_(ctx);
@@ -1511,7 +1524,7 @@ export async function runNativeMasterSync({
         nowIso: new Date().toISOString(),
       });
       try {
-        await supabase
+        const { error: errTrackErr } = await supabase
           .from("sync_schedules")
           .update({
             flags: {
@@ -1523,7 +1536,12 @@ export async function runNativeMasterSync({
             },
           })
           .eq("client_name", ctx.clientName);
-      } catch (_) { }
+        if (errTrackErr) {
+          console.warn(`[masterSyncEngine] Failed persisting sync error flags for ${ctx.clientName}:`, errTrackErr.message);
+        }
+      } catch (errTrackCatch) {
+        console.warn(`[masterSyncEngine] Failed persisting sync error flags for ${ctx.clientName}:`, errTrackCatch?.message || errTrackCatch);
+      }
     }
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
     throw nativeSeqErr;
@@ -1787,7 +1805,7 @@ export async function dispatchDueNativeMasterSyncs({
           }
         }
 
-        await supabase
+        const { error: healErr } = await supabase
           .from("sync_schedules")
           .update({
             ...schedStatusPatch,
@@ -1799,6 +1817,10 @@ export async function dispatchDueNativeMasterSyncs({
             },
           })
           .eq("client_name", clientName);
+        if (healErr) {
+          console.warn(`[healStaleAutomatorLocks_] Failed clearing stale lock flags for ${clientName}:`, healErr.message);
+          continue;
+        }
 
         if (resetCrmControls) {
           try {
@@ -2212,11 +2234,16 @@ export async function dispatchDueNativeMasterSyncs({
             if (hasScheduleUpdate) {
               item.flags = nextFlags;
               try {
-                await supabase
+                const { error: preflightSchedErr } = await supabase
                   .from("sync_schedules")
                   .update({ ...schedPatch, flags: nextFlags })
                   .eq("client_name", item.clientName);
-              } catch (_) { }
+                if (preflightSchedErr) {
+                  console.warn(`[dispatchDueNativeMasterSyncs] Failed updating preflight schedule state for ${item.clientName}:`, preflightSchedErr.message);
+                }
+              } catch (preflightCatchErr) {
+                console.warn(`[dispatchDueNativeMasterSyncs] Failed updating preflight schedule state for ${item.clientName}:`, preflightCatchErr?.message || preflightCatchErr);
+              }
             }
           })
         );
@@ -2280,7 +2307,10 @@ export async function dispatchDueNativeMasterSyncs({
               data: batchData,
             },
           });
-          await supabase.from("sync_schedules").update(schedPatch).eq("client_name", sig.clientName);
+          const { error: sigSchedErr } = await supabase.from("sync_schedules").update(schedPatch).eq("client_name", sig.clientName);
+          if (sigSchedErr) {
+            throw new Error(`Failed updating sync_schedules after sheet signal for ${sig.clientName}: ${sigSchedErr.message}`);
+          }
           results.push({ clientName: sig.clientName, mode: "sheet", types: sig.types, success: true });
         } catch (sigErr) {
           console.warn(`dispatchDueNativeMasterSyncs: Sheet signal error for ${sig.clientName}:`, sigErr.message);
@@ -2351,7 +2381,7 @@ export async function dispatchDueNativeMasterSyncs({
     const executeItem = async (item) => {
       const itemStart = Date.now();
       const baseFlags = item.flags && typeof item.flags === "object" ? item.flags : {};
-      await supabase
+      const { error: execInFlightErr } = await supabase
         .from("sync_schedules")
         .update({
           flags: {
@@ -2361,6 +2391,9 @@ export async function dispatchDueNativeMasterSyncs({
           },
         })
         .eq("client_name", item.clientName);
+      if (execInFlightErr) {
+        console.warn(`[dispatchDueNativeMasterSyncs] Failed stamping in_flight flags for ${item.clientName}:`, execInFlightErr.message);
+      }
 
       const shouldSplitExpense = item.types.includes("expense") && item.types.length > 1;
       if (shouldSplitExpense) {
@@ -2422,7 +2455,7 @@ export async function dispatchDueNativeMasterSyncs({
           }
         }
 
-        await supabase
+        const { error: dispInFlightErr } = await supabase
           .from("sync_schedules")
           .update({
             flags: {
@@ -2432,6 +2465,9 @@ export async function dispatchDueNativeMasterSyncs({
             },
           })
           .eq("client_name", item.clientName);
+        if (dispInFlightErr) {
+          console.warn(`[dispatchDueNativeMasterSyncs] Failed stamping dispatch in_flight flags for ${item.clientName}:`, dispInFlightErr.message);
+        }
 
         try {
           const res = await fetch(`${baseUrl}/api/pma/master-engine`, {

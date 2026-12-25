@@ -491,7 +491,10 @@ export async function recordCrmFieldOverrides({
 
   if (isRowEmptyOfState_(nextRow)) {
     if (existing?.id) {
-      await sb.from("pulse_crm_overrides").delete().eq("id", existing.id).eq("client_id", clientId);
+      const { error: delErr } = await sb.from("pulse_crm_overrides").delete().eq("id", existing.id).eq("client_id", clientId);
+      if (delErr && !isMissingOverridesTableErr_(delErr)) {
+        throw new Error(`Failed deleting empty CRM override row: ${delErr.message}`);
+      }
     }
     return { recorded: false };
   }
@@ -984,7 +987,8 @@ export async function acknowledgeCrmOverrideAlert({
     superseded_events: nextSuperseded,
   };
   if (isRowEmptyOfState_(updatedRow)) {
-    await sb.from("pulse_crm_overrides").delete().eq("id", row.id).eq("client_id", clientId);
+    const { error: delErr } = await sb.from("pulse_crm_overrides").delete().eq("id", row.id).eq("client_id", clientId);
+    if (delErr) throw new Error(`Failed deleting empty CRM override row after acknowledge: ${delErr.message}`);
   } else {
     const { error } = await sb
       .from("pulse_crm_overrides")
@@ -1029,7 +1033,8 @@ export async function deleteCrmOverrideEntry({
   };
 
   if (isRowEmptyOfState_(updatedRow)) {
-    await sb.from("pulse_crm_overrides").delete().eq("id", row.id).eq("client_id", clientId);
+    const { error: delErr } = await sb.from("pulse_crm_overrides").delete().eq("id", row.id).eq("client_id", clientId);
+    if (delErr) throw new Error(`Failed deleting empty CRM override entry: ${delErr.message}`);
   } else {
     const { error } = await sb
       .from("pulse_crm_overrides")

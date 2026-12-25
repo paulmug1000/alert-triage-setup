@@ -944,11 +944,14 @@ export async function saveBudgetSetupData({
           ...(nbRec.budget_rollups && typeof nbRec.budget_rollups === "object" ? nbRec.budget_rollups : {}),
           perFyListsEnabled: true,
         };
-        await supabase
+        const { error: nbUpdErr } = await supabase
           .from("pulse_nb_to_find")
           .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
           .eq("id", nbRec.id)
           .eq("client_id", sbCtx.clientId);
+        if (nbUpdErr) {
+          throw new Error(`pulse_nb_to_find budget_rollups update failed: ${nbUpdErr.message}`);
+        }
       }
     }
     await invalidatePmaClientCache(cleanClientId, cleanMasterId, ["budget", "performance", "dashboard", "views", "all"]).catch(() => {});

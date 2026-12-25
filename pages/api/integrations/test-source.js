@@ -12,6 +12,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { getSheetsClient, extractSheetIdFromUrl, withRetry } from "../../../services/sheetsClient.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../services/vaultService.js";
 import { assertSetupClientSheetBinding, isReadOnlySession } from "../../../services/userPermissions.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../services/setupService.js";
 import { assertExternalCrmSpreadsheet, inspectGoogleSpreadsheet, refreshGoogleSheetTokens } from "../../../services/googleSheetService.js";
 import { assertSafeGraphId, refreshExcelTokens } from "../../../services/excelIntegrationService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -40,6 +41,9 @@ export default async function handler(req, res) {
   if (isReadOnlySession(sessionUser)) {
     return res.status(403).json({ success: false, error: "Read-only session cannot test integration sources." });
   }
+  if (sessionUser.isSenior || sessionUser.role === "Senior (Restricted)") {
+    return res.status(403).json({ success: false, error: "Restricted users cannot test or modify integrations." });
+  }
 
   const rl = await checkRateLimit("int-test-source", sessionUser.email || getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {
@@ -58,6 +62,7 @@ export default async function handler(req, res) {
   const sheets = await getSheetsClient();
   let authorizedClientName = clientKey || "";
   let masterSheetId = rawMasterSheetId || "";
+  let boundClientSheetId = "";
 
   try {
     const auth = await assertSetupClientSheetBinding(sessionUser, {
@@ -72,12 +77,22 @@ export default async function handler(req, res) {
     }
     if (auth.clientName) authorizedClientName = auth.clientName;
     if (!masterSheetId && auth.masterSheetId) masterSheetId = auth.masterSheetId;
+    if (auth.clientSheetId) boundClientSheetId = auth.clientSheetId;
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   const effectiveClientKey = authorizedClientName || clientKey;
   const toolClean = String(tool || "").trim().toLowerCase();
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: effectiveClientKey,
+    masterSheetId,
+    clientSheetId: boundClientSheetId,
+    tool: toolClean.includes("excel") ? "excel" : "googlesheet",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ success: false, error: connectGate.error });
+  }
   const sbCtx = await resolveSupabaseSheetContext({
     clientName: authorizedClientName || clientKey,
     spreadsheetId: masterSheetId,
@@ -122,7 +137,7 @@ export default async function handler(req, res) {
       if (!targetSheetId) {
         return res.status(200).json({
           success: false,
-          error: `Could not parse spreadsheet ID from URL: ${url}`
+          error: sessionUser.isAdmin ? `Could not parse spreadsheet ID from URL: ${url}` : "Invalid Google Sheet URL format."
         });
       }
 
@@ -194,15 +209,19 @@ export default async function handler(req, res) {
             error: `Tab "${tabName}" not found in remote sheet. Available tabs: ${availableTabs.slice(0, 5).join(", ")}${availableTabs.length > 5 ? "..." : ""}`
           });
         }
+        const resolvedTab = tabName || inspection.selectedTab || availableTabs[0] || "Sheet1";
+        const isSysAdmin = Boolean(sessionUser?.isAdmin);
         return res.status(200).json({
           success: true,
           verified: true,
           tool: "Google Sheet",
           sheetTitle: inspection.title || "Connected Sheet",
-          tabName: tabName || inspection.selectedTab || availableTabs[0] || "Sheet1",
+          tabName: resolvedTab,
           headerCount: (inspection.headers || []).length,
-          hasSystemId: Boolean(inspection.hasSystemId),
-          message: `Successfully connected to remote Google Sheet "${inspection.title || targetSheetId}" (Tab: "${tabName || inspection.selectedTab || availableTabs[0]}", ${(inspection.headers || []).length} columns detected${inspection.hasSystemId ? ", System ID header present" : ""}).`
+          ...(isSysAdmin ? { hasSystemId: Boolean(inspection.hasSystemId) } : {}),
+          message: isSysAdmin
+            ? `Successfully connected to remote Google Sheet "${inspection.title || targetSheetId}" (Tab: "${resolvedTab}", ${(inspection.headers || []).length} columns detected${inspection.hasSystemId ? ", System ID header present" : ""}).`
+            : `Successfully connected to Google Sheet "${inspection.title || "Connected Sheet"}" ("${resolvedTab}", ${(inspection.headers || []).length} columns detected).`
         });
       } catch (accessErr) {
         return res.status(200).json({
@@ -390,14 +409,17 @@ export default async function handler(req, res) {
       }
 
       const rowsCount = Array.isArray(graphData.values) ? graphData.values.length : 0;
+      const isSysAdmin = Boolean(sessionUser?.isAdmin);
       return res.status(200).json({
         success: true,
         verified: true,
         tool: "Excel",
         sheetName,
-        rangeAddress,
+        ...(isSysAdmin ? { rangeAddress } : {}),
         rowsCount,
-        message: `Successfully verified Microsoft Excel workbook via Azure Graph API (Worksheet: "${sheetName}", Range: "${rangeAddress}", ${rowsCount} rows accessible).`
+        message: isSysAdmin
+          ? `Successfully verified Microsoft Excel workbook via Azure Graph API (Worksheet: "${sheetName}", Range: "${rangeAddress}", ${rowsCount} rows accessible).`
+          : `Successfully verified Microsoft Excel workbook (worksheet: "${sheetName}", ${rowsCount} rows accessible).`
       });
     }
 

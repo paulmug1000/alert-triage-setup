@@ -23,7 +23,7 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
-import { isRestrictedPayrollOrDividendCategory } from "./userPermissions.js";
+import { canViewSalariesAndDividends, isRestrictedPayrollOrDividendCategory } from "./userPermissions.js";
 import {
   checkOutgoingFyVisibilitySchemaStatus,
   invalidateOutgoingFyVisibilitySchemaStatusCache,
@@ -64,6 +64,121 @@ export function buildOutgoingFyVisibilityDbColumns(existingRow, nextVisMap, sche
  * Updates `fy_visibility` / `raw_scalars._fyVisibility` for 1..250 contractor/expense items
  * belonging to the resolved client workspace.
  */
+/**
+ * Shared guard for Portal Outgoings mutation routes (Rule 15):
+ * Blocks `Senior (Restricted)` users from creating, modifying, renaming,
+ * categorizing, or deleting payroll/salary/director/dividend items or categories.
+ */
+export async function assertSeniorOutgoingsMutationAllowed(
+  sessionUser,
+  {
+    clientId = "",
+    clientSheetId = "",
+    clientName = "",
+    outgoingItemUuid = "",
+    sheetRow = null,
+    categoryUuid = "",
+    candidateNames = [],
+    supabase: injectedSb = null,
+  } = {}
+) {
+  if (canViewSalariesAndDividends(sessionUser)) {
+    return { allowed: true };
+  }
+
+  for (const rawName of Array.isArray(candidateNames) ? candidateNames : []) {
+    const clean = String(rawName || "").trim();
+    if (clean && isRestrictedPayrollOrDividendCategory(clean)) {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Forbidden: Senior users cannot modify salaries or dividends.",
+      };
+    }
+  }
+
+  const cleanItemUuid = String(outgoingItemUuid || "").trim();
+  const cleanCatUuid = String(categoryUuid || "").trim();
+  const parsedRow =
+    sheetRow !== null && sheetRow !== undefined && sheetRow !== "" ? Number(sheetRow) : NaN;
+  const hasRow = Number.isInteger(parsedRow) && parsedRow > 0;
+  if (!cleanItemUuid && !cleanCatUuid && !hasRow) {
+    return { allowed: true };
+  }
+
+  const supabase = injectedSb || getSupabaseAdmin();
+  if (!supabase) return { allowed: true };
+
+  const cleanSheetId = unwrapSheetId(clientSheetId) || extractSheetIdFromUrl(clientSheetId) || "";
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientId: String(clientId || "").trim() || undefined,
+    clientName: String(clientName || "").trim(),
+    spreadsheetId: cleanSheetId,
+  }).catch(() => null);
+  if (!sbCtx?.clientId) return { allowed: true };
+
+  if (cleanItemUuid && UUID_REGEX.test(cleanItemUuid)) {
+    const { data: itemRow } = await supabase
+      .from("pulse_outgoing_items")
+      .select("id, name, category_name")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", cleanItemUuid)
+      .maybeSingle();
+    if (
+      itemRow &&
+      (isRestrictedPayrollOrDividendCategory(itemRow.name) ||
+        isRestrictedPayrollOrDividendCategory(itemRow.category_name))
+    ) {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Forbidden: Senior users cannot modify salaries or dividends.",
+      };
+    }
+  } else if (hasRow) {
+    const { data: itemRows } = await supabase
+      .from("pulse_outgoing_items")
+      .select("id, name, category_name")
+      .eq("client_id", sbCtx.clientId)
+      .eq("sheet_row_num", parsedRow)
+      .limit(5);
+    for (const row of itemRows || []) {
+      if (
+        isRestrictedPayrollOrDividendCategory(row.name) ||
+        isRestrictedPayrollOrDividendCategory(row.category_name)
+      ) {
+        return {
+          allowed: false,
+          status: 403,
+          error: "Forbidden: Senior users cannot modify salaries or dividends.",
+        };
+      }
+    }
+  }
+
+  if (cleanCatUuid && UUID_REGEX.test(cleanCatUuid)) {
+    const { data: catRow } = await supabase
+      .from("pulse_outgoing_items")
+      .select("id, name, category_name")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", cleanCatUuid)
+      .maybeSingle();
+    if (
+      catRow &&
+      (isRestrictedPayrollOrDividendCategory(catRow.name) ||
+        isRestrictedPayrollOrDividendCategory(catRow.category_name))
+    ) {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Forbidden: Senior users cannot modify salaries or dividends.",
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
 export async function setOutgoingItemsFyVisibilityDirect({
   clientId = "",
   clientSheetId = "",

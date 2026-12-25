@@ -3231,6 +3231,13 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
             metadata: redactMetaObj(aMeta, true),
           };
         }
+        if (copy.crmStatus && typeof copy.crmStatus === "object") {
+          const { availableTenants: _cat, suggestedTenant: _cst, lastError: _cle, metadata: cMeta, ...cRest } = copy.crmStatus;
+          copy.crmStatus = {
+            ...cRest,
+            ...(cMeta !== undefined ? { metadata: redactMetaObj(cMeta, false) } : {}),
+          };
+        }
         if (copy.automationHealth) {
           copy.automationHealth = {
             crm: copy.automationHealth.crm ? {

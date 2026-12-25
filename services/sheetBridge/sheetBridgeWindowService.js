@@ -1643,7 +1643,7 @@ export async function executeReanchorClientFinancialYear({
     const prevSi = inputs._dagState.statement_inputs && typeof inputs._dagState.statement_inputs === "object"
       ? inputs._dagState.statement_inputs
       : {};
-    await supabase
+    const { error: dagUpdErr } = await supabase
       .from("pulse_calc_dag_states")
       .update({
         statement_inputs: {
@@ -1655,6 +1655,7 @@ export async function executeReanchorClientFinancialYear({
       })
       .eq("id", inputs._dagState.id)
       .eq("client_id", ctx.clientId);
+    if (dagUpdErr) throw new Error(`Failed updating DAG state during window re-anchor: ${dagUpdErr.message}`);
   }
 
   await recalculateClientPureRelational({

@@ -11,6 +11,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { inspectGoogleSpreadsheet, refreshGoogleSheetTokens, extractCanonicalGoogleSheetId_ } from "../../../../services/googleSheetService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
 export const config = {
@@ -45,7 +46,9 @@ export default async function handler(req, res) {
   const reqClientId = String(rawClientId || "").trim();
   let clientKey = String(rawClientKey || "").trim();
 
-  if (reqClientId) {
+  let boundMasterSheetId = "";
+  let boundClientSheetId = "";
+  if (reqClientId || clientKey) {
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: clientKey,
@@ -54,6 +57,18 @@ export default async function handler(req, res) {
       return res.status(bindAuth.status || 403).json({ success: false, error: "Access denied to this client." });
     }
     clientKey = bindAuth.clientName || clientKey;
+    boundMasterSheetId = bindAuth.masterSheetId || "";
+    boundClientSheetId = bindAuth.clientSheetId || "";
+  }
+
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: clientKey,
+    masterSheetId: boundMasterSheetId,
+    clientSheetId: boundClientSheetId,
+    tool: "googlesheet",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ success: false, error: connectGate.error });
   }
 
   if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {

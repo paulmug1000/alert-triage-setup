@@ -139,11 +139,14 @@ export async function markCategoryChecked_(sheets, automationCommanderSheetId, c
             lastCheckedAt: nowISO,
           },
         };
-        await sb.from("system_config").upsert({
+        const { error: schedErr } = await sb.from("system_config").upsert({
           key: "sweep_schedule",
           value: updatedSchedule,
           description: "Background alert sweep frequencies and last checked timestamps",
         });
+        if (schedErr) {
+          console.warn("[markCategoryChecked_] Failed persisting sweep_schedule:", schedErr.message);
+        }
       }
     } catch (_) { }
   }
@@ -283,18 +286,21 @@ export async function getOrSeedClaudeUsageState_(sheets, automationCommanderShee
     seededAt: nowIso,
     updatedAt: nowIso,
   };
-  await sb.from("system_config").upsert({
+  const { error: seedUsageErr } = await sb.from("system_config").upsert({
     key: CLAUDE_USAGE_STATE_KEY,
     value: payload,
     description: "Claude API budget limits and usage telemetry migrated from ClaudeUsage tab",
     updated_by: "System (Migration Seed)",
   });
+  if (seedUsageErr) {
+    console.warn("[getOrSeedClaudeUsageState_] Failed seeding claude_usage_state:", seedUsageErr.message);
+  }
   return payload;
 }
 
 async function saveClaudeUsageState_(sb, state) {
   if (!sb) return;
-  await sb.from("system_config").upsert({
+  const { error: saveUsageErr } = await sb.from("system_config").upsert({
     key: CLAUDE_USAGE_STATE_KEY,
     value: {
       config: state.config,
@@ -305,6 +311,9 @@ async function saveClaudeUsageState_(sb, state) {
     description: "Claude API budget limits and usage telemetry migrated from ClaudeUsage tab",
     updated_by: "System (Claude Usage)",
   });
+  if (saveUsageErr) {
+    throw new Error(`Failed saving claude_usage_state: ${saveUsageErr.message}`);
+  }
 }
 
 export async function logClaudeUsage_(sheets, automationCommanderSheetId, clientName, alertType, inputTokens, outputTokens, source) {
@@ -323,7 +332,9 @@ export async function logClaudeUsage_(sheets, automationCommanderSheetId, client
   if (sb) {
     const state = await getOrSeedClaudeUsageState_(sheets, acIdClean);
     state.usageRows = [...(state.usageRows || []), entry].slice(-MAX_CLAUDE_USAGE_ROWS);
-    await saveClaudeUsageState_(sb, state);
+    await saveClaudeUsageState_(sb, state).catch((e) =>
+      console.warn("[logClaudeUsage_] Failed saving Claude usage telemetry:", e?.message || e)
+    );
   }
 
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
@@ -481,7 +492,7 @@ export async function handleLogClaudeUsage(req, res, sheets) {
     return res.status(200).json({ success: true });
   } catch (err) {
     console.error("❌ log_claude_usage route error:", err);
-    return res.status(200).json({ success: false });
+    return res.status(200).json({ success: false, error: err?.message || "Failed to log Claude usage." });
   }
 }
 
@@ -542,24 +553,25 @@ export async function handleSaveSweepFrequency(req, res, sheets) {
     const schedule = await readSweepSchedule_(sheets, acIdSaveFreq);
     const entry = schedule[normalisedCategory];
     if (isSupabaseConfigured()) {
-      try {
-        const sb = getSupabaseAdmin();
-        if (sb) {
-          const updatedSchedule = {
-            ...schedule,
-            [normalisedCategory]: {
-              ...(entry || {}),
-              frequencyMinutes: freqNum,
-              lastCheckedAt: entry?.lastCheckedAt || "",
-            },
-          };
-          await sb.from("system_config").upsert({
-            key: "sweep_schedule",
-            value: updatedSchedule,
-            description: "Background alert sweep frequencies and last checked timestamps",
-          });
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const updatedSchedule = {
+          ...schedule,
+          [normalisedCategory]: {
+            ...(entry || {}),
+            frequencyMinutes: freqNum,
+            lastCheckedAt: entry?.lastCheckedAt || "",
+          },
+        };
+        const { error: schedErr } = await sb.from("system_config").upsert({
+          key: "sweep_schedule",
+          value: updatedSchedule,
+          description: "Background alert sweep frequencies and last checked timestamps",
+        });
+        if (schedErr) {
+          throw new Error(`Failed saving sweep_schedule: ${schedErr.message}`);
         }
-      } catch (_) { }
+      }
     }
 
     if (!cpActive && sheets && acIdSaveFreq) {

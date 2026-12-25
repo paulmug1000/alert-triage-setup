@@ -1991,13 +1991,14 @@ export async function setMakingUpCosZeroDirect({
         const cleaned = stripZeroedMakingUpCosPlaceholderNotes_(row111Existing, zeroedCols, ymLookups.Outgoings);
         if (cleaned.changed) {
           row111NotesChanged = true;
-          await supabase
+          const { error: r111Err } = await supabase
             .from("pulse_outgoing_items")
             .update({
               cell_notes: cleaned.cellNotes,
               field_notes: cleaned.fieldNotes,
             })
             .eq("id", row111Existing.id);
+          if (r111Err) throw new Error(`Failed clearing Making up CoS row 111 notes: ${r111Err.message}`);
         }
       }
     }
@@ -2207,13 +2208,14 @@ export async function setMakingUpCosTargetDirect({
         const cleaned = stripZeroedMakingUpCosPlaceholderNotes_(row111Existing, null, ymLookups.Outgoings);
         if (cleaned.changed) {
           row111NotesChanged = true;
-          await supabase
+          const { error: r111Err } = await supabase
             .from("pulse_outgoing_items")
             .update({
               cell_notes: cleaned.cellNotes,
               field_notes: cleaned.fieldNotes,
             })
             .eq("id", row111Existing.id);
+          if (r111Err) throw new Error(`Failed clearing Making up CoS row 111 notes: ${r111Err.message}`);
         }
       }
     }
@@ -3687,12 +3689,13 @@ export async function writeOutgoingsExpenseDirect({
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed saving out-of-window Outgoings expense (${ymKey}): ${updErr.message}`);
 
-    await supabase
+    const { error: delCeErr } = await supabase
       .from("pulse_contractor_entries")
       .delete()
       .eq("client_id", sbCtx.clientId)
       .eq("outgoing_item_id", matchedItem.id)
       .eq("period_ym", ymKey);
+    if (delCeErr) throw new Error(`Failed clearing out-of-window contractor entries (${ymKey}): ${delCeErr.message}`);
     if (resultingBlocks.length > 0) {
       const ceInserts = resultingBlocks.map((b, idx) => ({
         client_id: sbCtx.clientId,

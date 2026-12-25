@@ -179,7 +179,7 @@ export async function checkAndNotifySystemHealth({
   const shouldPersist = persistState !== null ? Boolean(persistState) : !dryRunEmail;
   if (sb && shouldPersist) {
     try {
-      await sb.from("system_config").upsert({
+      const { error: wdStateErr } = await sb.from("system_config").upsert({
         key: WATCHDOG_STATE_KEY,
         value: {
           lastCheckedAt: nowIso,
@@ -190,6 +190,9 @@ export async function checkAndNotifySystemHealth({
         description: "Deduplication and cooldown state for Pulse system health watchdog alerts",
         updated_by: "System (Cron)",
       });
+      if (wdStateErr) {
+        console.warn("[checkAndNotifySystemHealth] Failed persisting watchdog state:", wdStateErr.message);
+      }
     } catch (err) {
       console.warn("[checkAndNotifySystemHealth] Failed persisting watchdog state:", err.message);
     }

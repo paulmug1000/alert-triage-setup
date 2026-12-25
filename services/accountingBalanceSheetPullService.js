@@ -849,9 +849,12 @@ export async function saveClientBalanceSheetSnapshots(ctx, snapshots = [], { sup
   const merged = Object.values(byYm).sort((a, b) => String(a.period_ym).localeCompare(String(b.period_ym)));
   const cfgKey = `${BS_SYSTEM_CONFIG_PREFIX}${normalizeClientKeyForConfig_(ctx.clientId, ctx.clientName)}`;
   if (cfgKey && cfgKey !== BS_SYSTEM_CONFIG_PREFIX) {
-    await sb
+    const { error } = await sb
       .from("system_config")
       .upsert({ key: cfgKey, value: JSON.stringify(merged), updated_at: nowIso }, { onConflict: "key" });
+    if (error) {
+      throw new Error(`system_config balance sheet snapshot upsert failed: ${error.message}`);
+    }
   }
   return merged;
 }

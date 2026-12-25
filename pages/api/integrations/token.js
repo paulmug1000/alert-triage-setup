@@ -43,6 +43,7 @@ import { assertTrustedOrigin } from "../../../utils/helpers.js";
 import {
   resolveClientNameBySheetId,
   resolveMasterSheetIdByClientName,
+  assertSetupClientSheetBinding,
   verifyUserAuthorizedForSheet,
   isUserAuthorizedForClient,
   matchesClientName,
@@ -219,16 +220,24 @@ export default async function handler(req, res) {
     if (!shouldVerify) {
       return res.status(403).json({ success: false, error: "Forbidden: Browser sessions may only invoke live connection verification (verify=true)." });
     }
-    if (canonicalSpreadsheetId) {
+    if (reqClientId || canonicalSpreadsheetId || clientKey) {
       const sheets = await getSheetsClient();
-      const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, canonicalSpreadsheetId, clientKey, sheets);
-      if (!sheetAuth.authorized) {
-        return res.status(sheetAuth.status || 403).json({ success: false, error: sheetAuth.error });
+      const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
+        clientName: clientKey,
+        masterSheetId: canonicalSpreadsheetId,
+        sheets,
+      });
+      if (!bindAuth.authorized) {
+        return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error });
       }
-      if (!authoritativeClientKey && sheetAuth.clientName) {
-        authoritativeClientKey = sheetAuth.clientName;
+      if (!authoritativeClientKey && bindAuth.clientName) {
+        authoritativeClientKey = bindAuth.clientName;
       }
-    } else if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
+      if (!canonicalSpreadsheetId && bindAuth.masterSheetId) {
+        canonicalSpreadsheetId = bindAuth.masterSheetId;
+      }
+    } else if (!sessionUser.isAdmin) {
       return res.status(403).json({ success: false, error: "Forbidden: Not authorized for this client." });
     }
     isAuthorized = true;
@@ -1345,7 +1354,9 @@ export default async function handler(req, res) {
               clientKey: record.clientKey,
               clientName: record.clientName,
               accountName: record.metadata?.accountName || "Google Sheet",
-              message: `Verified successfully via Google Sheets Service Account for "${record.metadata?.accountName || 'Google Sheet'}"!`
+              message: callerIsAdmin
+                ? `Verified successfully via Google Sheets Service Account for "${record.metadata?.accountName || "Google Sheet"}"!`
+                : `Verified connection for "${record.metadata?.accountName || "Google Sheet"}".`
             });
           }
           let testRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {

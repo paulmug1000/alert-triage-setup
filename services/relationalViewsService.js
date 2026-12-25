@@ -2014,11 +2014,12 @@ export async function updateCellNoteDirect({
         record: { ...invRow, cell_notes: notesMap },
         tabName: targetTab,
       });
-      await supabase
+      const { error: invNoteUpdErr } = await supabase
         .from("pulse_job_invoices")
         .update({ cell_notes: notesMap, field_notes: sp.fieldNotes })
         .eq("id", invRow.id)
         .eq("client_id", sbCtx.clientId);
+      if (invNoteUpdErr) throw new Error(`Failed updating invoice note (${invRow.id}): ${invNoteUpdErr.message}`);
     } else if (expRowDirect?.id || (colIdx >= 75 && colIdx <= 95)) {
       const slotIdx = expRowDirect ? Number(expRowDirect.slot_index) : (colIdx < 82 ? 0 : colIdx < 89 ? 1 : 2);
       const startC = slotIdx === 0 ? 75 : slotIdx === 1 ? 82 : 89;
@@ -2062,11 +2063,12 @@ export async function updateCellNoteDirect({
         record: { ...expRow, cell_notes: notesMap },
         tabName: targetTab,
       });
-      await supabase
+      const { error: expNoteUpdErr } = await supabase
         .from("pulse_job_expenses")
         .update({ cell_notes: notesMap, field_notes: sp.fieldNotes })
         .eq("id", expRow.id)
         .eq("client_id", sbCtx.clientId);
+      if (expNoteUpdErr) throw new Error(`Failed updating expense note (${expRow.id}): ${expNoteUpdErr.message}`);
     } else if (rowOffset >= 0) {
       const notesMap = job.cell_notes && typeof job.cell_notes === "object" ? { ...job.cell_notes } : {};
       if (cleanNote) notesMap[`${rowOffset}:${colIdx}`] = cleanNote;
@@ -2079,11 +2081,12 @@ export async function updateCellNoteDirect({
         record: { ...job, cell_notes: notesMap },
         tabName: targetTab,
       });
-      await supabase
+      const { error: jobNoteUpdErr } = await supabase
         .from("pulse_jobs")
         .update({ cell_notes: notesMap, field_notes: sp.fieldNotes })
         .eq("id", job.id)
         .eq("client_id", sbCtx.clientId);
+      if (jobNoteUpdErr) throw new Error(`Failed updating job note (${job.id}): ${jobNoteUpdErr.message}`);
     } else {
       return { handled: false };
     }

@@ -563,7 +563,7 @@ export default function DbView({
         setAmManualHash("");
         setFeedbackMsg({
           type: "success",
-          text: `Deleted alert memory entry "${cleanHash}" from Supabase, Google Sheet (${data.deletedSheetRows || 0} row${data.deletedSheetRows === 1 ? "" : "s"}), and Redis cache.`,
+          text: `Deleted alert memory entry "${cleanHash}" from Supabase and Redis cache.`,
         });
       } else {
         setFeedbackMsg({ type: "error", text: data.error || "Could not delete alert memory entry." });
@@ -587,11 +587,16 @@ export default function DbView({
           automationCommanderSheetId,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
         setFeedbackMsg({
           type: "success",
           text: "Cleared all Redis and in-memory alert caches. Fresh alert memory will now be read directly from Supabase.",
+        });
+      } else {
+        setFeedbackMsg({
+          type: "error",
+          text: data?.error || "Could not clear alert caches.",
         });
       }
     } catch (err) {

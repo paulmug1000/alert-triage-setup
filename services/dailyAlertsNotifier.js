@@ -1057,12 +1057,15 @@ export async function checkAndNotifyTabErrors({
   if (sb && stateNeedsSave && shouldPersistState) {
     try {
       notifState.updatedAt = new Date().toISOString();
-      await sb.from("system_config").upsert({
+      const { error: stateErr } = await sb.from("system_config").upsert({
         key: "amd_tab_error_notifications",
         value: notifState,
         description: "Confirmed & Pipeline tab error notification tracking (replaces AutoUpdates!CE:CF)",
         updated_by: "System (Cron)",
       });
+      if (stateErr) {
+        console.warn("[checkAndNotifyTabErrors] Failed persisting amd_tab_error_notifications:", stateErr.message);
+      }
     } catch (err) {
       console.warn("[checkAndNotifyTabErrors] Failed persisting amd_tab_error_notifications:", err.message);
     }
@@ -2894,12 +2897,16 @@ export async function recordParityMonitorTelemetry_(sb, patch = {}) {
       ...patch,
       updatedAt: new Date().toISOString(),
     };
-    await sb.from("system_config").upsert({
+    const { error: telemetryErr } = await sb.from("system_config").upsert({
       key: PARITY_MONITOR_TELEMETRY_KEY,
       value: nextValue,
       description: "Hourly parity monitor run attempt, completion, duration, and error telemetry",
       updated_by: "System (Cron)",
     });
+    if (telemetryErr) {
+      console.warn("[recordParityMonitorTelemetry_] Non-fatal telemetry write failed:", telemetryErr.message);
+      return null;
+    }
     return nextValue;
   } catch (err) {
     console.warn("[recordParityMonitorTelemetry_] Non-fatal telemetry write failed:", err?.message || err);
@@ -3296,7 +3303,7 @@ export async function checkAndNotifyClientParity({
 
     if (sb && shouldPersistState) {
       try {
-        await sb.from("system_config").upsert({
+        const { error: parityStateErr } = await sb.from("system_config").upsert({
           key: "client_parity_monitor_state",
           value: {
             lastCheckedAt: nowIso,
@@ -3317,6 +3324,9 @@ export async function checkAndNotifyClientParity({
           description: "Hourly Dashboard, Cashflow, and zero-grid health/parity monitor state",
           updated_by: "System (Cron)",
         });
+        if (parityStateErr) {
+          console.warn("[checkAndNotifyClientParity] Failed persisting state:", parityStateErr.message);
+        }
       } catch (err) {
         console.warn("[checkAndNotifyClientParity] Failed persisting state:", err.message);
       }

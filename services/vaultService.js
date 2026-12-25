@@ -1355,19 +1355,21 @@ export async function deleteIntegrationTokens(arg1, arg2, arg3) {
   }
 
   if (isSupabaseConfigured()) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        if (clientKey) {
-          const cleanClient = normalizeKey(clientKey);
-          await sb.from("tenant_integrations").delete().eq("client_key", cleanClient).eq("tool", cleanTool);
-        }
-        if (masterSheetId) {
-          await sb.from("tenant_integrations").delete().eq("master_sheet_id", masterSheetId).eq("tool", cleanTool);
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      if (clientKey) {
+        const cleanClient = normalizeKey(clientKey);
+        const { error: delByClientErr } = await sb.from("tenant_integrations").delete().eq("client_key", cleanClient).eq("tool", cleanTool);
+        if (delByClientErr) {
+          throw new Error(`Vault failed deleting integration tokens for ${cleanClient} [${cleanTool}]: ${delByClientErr.message}`);
         }
       }
-    } catch (sbDelErr) {
-      console.warn("⚠️ Vault Supabase delete warning:", sbDelErr.message);
+      if (masterSheetId) {
+        const { error: delBySheetErr } = await sb.from("tenant_integrations").delete().eq("master_sheet_id", masterSheetId).eq("tool", cleanTool);
+        if (delBySheetErr) {
+          throw new Error(`Vault failed deleting integration tokens for sheet ${masterSheetId} [${cleanTool}]: ${delBySheetErr.message}`);
+        }
+      }
     }
   }
 
@@ -1388,13 +1390,12 @@ export async function deleteSharedXeroGrant() {
   clearVaultL1_(SHARED_XERO_KEY);
 
   if (isSupabaseConfigured()) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        await sb.from("tenant_integrations").delete().eq("client_key", "__shared_xero__").eq("tool", "xero");
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const { error: delSharedErr } = await sb.from("tenant_integrations").delete().eq("client_key", "__shared_xero__").eq("tool", "xero");
+      if (delSharedErr) {
+        throw new Error(`Vault failed deleting shared Xero grant: ${delSharedErr.message}`);
       }
-    } catch (sbDelErr) {
-      console.warn("⚠️ Vault Supabase shared Xero delete warning:", sbDelErr.message);
     }
   }
 

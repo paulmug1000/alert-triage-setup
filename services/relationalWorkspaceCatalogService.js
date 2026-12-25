@@ -3742,11 +3742,8 @@ export async function deleteJobDirect({
       .eq("client_id", sbCtx.clientId)
       .eq("retainer_series_id", job.retainer_series_id);
     if ((count || 0) === 0) {
-      await supabase
-        .from("pulse_retainer_series")
-        .delete()
-        .eq("client_id", sbCtx.clientId)
-        .eq("id", job.retainer_series_id);
+      const { error: delSerErr } = await supabase.from("pulse_retainer_series").delete().eq("client_id", sbCtx.clientId).eq("id", job.retainer_series_id);
+      if (delSerErr) throw new Error(`Failed deleting orphan retainer series: ${delSerErr.message}`);
     }
   }
 
@@ -4023,11 +4020,8 @@ export async function deleteVariableRetainerSeriesDirect({
       .eq("client_id", sbCtx.clientId)
       .eq("retainer_series_id", sId);
     if ((count || 0) === 0) {
-      await supabase
-        .from("pulse_retainer_series")
-        .delete()
-        .eq("client_id", sbCtx.clientId)
-        .eq("id", sId);
+      const { error: delSerErr } = await supabase.from("pulse_retainer_series").delete().eq("client_id", sbCtx.clientId).eq("id", sId);
+      if (delSerErr) throw new Error(`Failed deleting orphan retainer series: ${delSerErr.message}`);
     }
   }
 

@@ -91,11 +91,15 @@ export async function recordUserRevokedAt(email, revokedAtSec = Math.floor(Date.
           if (Number.isFinite(num) && num >= cutoff) nextMap[k] = num;
         }
         nextMap[norm] = ts;
-        await sb
+        const { error: upRevErr } = await sb
           .from("system_config")
           .upsert({ key: SYSTEM_CONFIG_REVOCATIONS_KEY, value: nextMap }, { onConflict: "key" });
-        _dbRevocationsCache = nextMap;
-        _dbRevocationsCachedAt = Date.now();
+        if (upRevErr) {
+          console.warn("[sessionRevocationStore] Failed persisting revocation map:", upRevErr.message);
+        } else {
+          _dbRevocationsCache = nextMap;
+          _dbRevocationsCachedAt = Date.now();
+        }
       }
     } catch { }
   }

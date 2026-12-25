@@ -874,11 +874,15 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     });
     if (!createRes?.success || !createRes?.jobUuid) {
       // Best-effort rollback of retainer invoice amount
-      await supabase
+      const { error: rbInvErr } = await supabase
         .from("pulse_job_invoices")
         .update({ amount: liveInvTotal, raw_cells: targetInv.raw_cells, field_formulas: targetInv.field_formulas, custom_formulas: targetInv.custom_formulas })
         .eq("client_id", sbCtx.clientId)
         .eq("id", targetInv.id);
+      if (rbInvErr) {
+        console.error("[proactiveAdvisoryAndActionChecks] Rollback failed for split retainer invoice:", rbInvErr.message);
+        return { success: false, statusCode: 500, error: `Could not create split ad-hoc project (rollback failed: ${rbInvErr.message}).` };
+      }
       return { success: false, statusCode: 500, error: "Could not create split ad-hoc project." };
     }
 
@@ -897,7 +901,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
       3: dateConfSheet,
       ...(cleanProductLine ? { 36: cleanProductLine } : {}),
     };
-    await supabase
+    const { error: newJobUpdErr } = await supabase
       .from("pulse_jobs")
       .update({
         date_confirmed: dateConfSheet,
@@ -906,12 +910,18 @@ export async function handleQuickAdjustProactiveJob(sheets, {
       })
       .eq("client_id", sbCtx.clientId)
       .eq("id", newJobId);
+    if (newJobUpdErr) {
+      return { success: false, statusCode: 500, error: `Could not update split ad-hoc project metadata: ${newJobUpdErr.message}` };
+    }
     if (targetInv.accounting_invoice_id) {
-      await supabase
+      const { error: newInvLinkErr } = await supabase
         .from("pulse_job_invoices")
         .update({ accounting_invoice_id: targetInv.accounting_invoice_id })
         .eq("client_id", sbCtx.clientId)
         .eq("job_id", newJobId);
+      if (newInvLinkErr) {
+        return { success: false, statusCode: 500, error: `Could not link accounting invoice on split ad-hoc project: ${newInvLinkErr.message}` };
+      }
     }
 
     const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
@@ -1497,9 +1507,18 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         });
         const toInsert = nextExps.filter((e) => !e?.id || !exIds.has(e.id));
         const toDelete = existingExpRows.filter((e) => e?.id && !nxIds.has(e.id)).map((e) => e.id);
-        if (toUpsert.length > 0) await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
-        if (toInsert.length > 0) await supabase.from("pulse_job_expenses").insert(toInsert);
-        if (toDelete.length > 0) await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", toDelete);
+        if (toUpsert.length > 0) {
+          const { error: upErr } = await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+          if (upErr) return { success: false, statusCode: 500, error: `Failed updating rebalanced retainer direct costs: ${upErr.message}` };
+        }
+        if (toInsert.length > 0) {
+          const { error: insErr } = await supabase.from("pulse_job_expenses").insert(toInsert);
+          if (insErr) return { success: false, statusCode: 500, error: `Failed inserting rebalanced retainer direct costs: ${insErr.message}` };
+        }
+        if (toDelete.length > 0) {
+          const { error: delErr } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", toDelete);
+          if (delErr) return { success: false, statusCode: 500, error: `Failed deleting obsolete rebalanced retainer direct costs: ${delErr.message}` };
+        }
         if (toUpsert.length > 0 || toInsert.length > 0 || toDelete.length > 0) {
           const { syncJobBridgeLayoutAfterDirectWrite } = await import("./phase8BridgeLayoutService.js");
           await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {

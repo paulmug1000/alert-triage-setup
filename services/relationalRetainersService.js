@@ -540,11 +540,12 @@ export async function changeRetainerEndDateDirect({
         if (Object.keys(nextRevOverrides).length > 0) nextExtra._periodRevenueOverrides = nextRevOverrides;
         else delete nextExtra._periodRevenueOverrides;
       }
-      await supabase
+      const { error: endTrimUpdErr } = await supabase
         .from("pulse_jobs")
         .update({ extra_fields: nextExtra })
         .eq("id", job.id)
         .eq("client_id", sbCtx.clientId);
+      if (endTrimUpdErr) throw new Error(`Failed updating retainer end-trim overrides (${job.id}): ${endTrimUpdErr.message}`);
       endTrimmedJob = { ...reconcRes.job, extra_fields: nextExtra };
     }
 
@@ -1232,11 +1233,12 @@ export async function changeRetainerStartDateDirect({
         if (Object.keys(nextRevOverrides).length > 0) nextExtra._periodRevenueOverrides = nextRevOverrides;
         else delete nextExtra._periodRevenueOverrides;
       }
-      await supabase
+      const { error: startShiftUpdErr } = await supabase
         .from("pulse_jobs")
         .update({ extra_fields: nextExtra })
         .eq("id", job.id)
         .eq("client_id", sbCtx.clientId);
+      if (startShiftUpdErr) throw new Error(`Failed updating retainer start-shift overrides (${job.id}): ${startShiftUpdErr.message}`);
       startShiftedJob = { ...reconcRes.job, extra_fields: nextExtra };
     }
 
@@ -1746,11 +1748,12 @@ export async function changeRetainerMonthlyAmountDirect({
     ) {
       const nextExtra = { ...reconcRes.job.extra_fields };
       delete nextExtra._periodRevenueOverrides;
-      await supabase
+      const { error: clrRevOvrErr } = await supabase
         .from("pulse_jobs")
         .update({ extra_fields: nextExtra })
         .eq("id", job.id)
         .eq("client_id", sbCtx.clientId);
+      if (clrRevOvrErr) throw new Error(`Failed clearing retainer period revenue overrides (${job.id}): ${clrRevOvrErr.message}`);
       reconcRes.job = { ...reconcRes.job, extra_fields: nextExtra };
     }
 
@@ -2435,7 +2438,7 @@ export async function changeRetainerMonthlyAmountDirect({
       return false;
     });
     if (matchedNotes.length > 0) {
-      await Promise.all(
+      const noteRelinkRes = await Promise.all(
         matchedNotes.map((n) => {
           let nextKey = String(n.entity_key || "");
           if (nextKey.startsWith(`invoice:job:${oldSplitJobKey}:slot:`)) {
@@ -2454,6 +2457,8 @@ export async function changeRetainerMonthlyAmountDirect({
             .eq("client_id", sbCtx.clientId);
         })
       );
+      const noteRelinkErr = noteRelinkRes.find((r) => r?.error)?.error;
+      if (noteRelinkErr) throw new Error(`Failed relinking notes on retainer split: ${noteRelinkErr.message}`);
     }
   }
 
@@ -2585,11 +2590,12 @@ export async function changeRetainerMonthlyAmountDirect({
         .eq("client_id", sbCtx.clientId)
         .eq("retainer_series_id", sourceJobToDelete.retainer_series_id);
       if ((count || 0) === 0) {
-        await supabase
+        const { error: delSerErr } = await supabase
           .from("pulse_retainer_series")
           .delete()
           .eq("client_id", sbCtx.clientId)
           .eq("id", sourceJobToDelete.retainer_series_id);
+        if (delSerErr) throw new Error(`Failed deleting orphan retainer series (${sourceJobToDelete.retainer_series_id}): ${delSerErr.message}`);
       }
     }
   }

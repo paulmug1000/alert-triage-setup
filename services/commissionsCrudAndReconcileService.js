@@ -1256,11 +1256,12 @@ export async function deleteClientJobCommission({ clientId = undefined, clientNa
   );
   const instIds = (existingInsts || []).map((i) => i.id).filter(Boolean);
   if (instIds.length > 0) {
-    await supabase
+    const { error: delEntErr } = await supabase
       .from("pulse_contractor_entries")
       .delete()
       .eq("client_id", clientId)
       .in("commission_instalment_id", instIds);
+    if (delEntErr) throw new Error(`Failed deleting commission contractor entries: ${delEntErr.message}`);
   }
 
   const { error: delErr } = await supabase
@@ -2785,11 +2786,12 @@ export async function reconcileClientContractorCommissionBills({
         .eq("id", inst.id);
       if (updErr) throw new Error(`Failed linking external commission bill: ${updErr.message}`);
 
-      await supabase
+      const { error: delEntErr } = await supabase
         .from("pulse_contractor_entries")
         .delete()
         .eq("client_id", clientId)
         .eq("commission_instalment_id", inst.id);
+      if (delEntErr) throw new Error(`Failed deleting linked commission contractor entry: ${delEntErr.message}`);
     }
 
     inst.status = nextStatus;
@@ -4153,19 +4155,21 @@ export async function reconcileClientCrmCommissions({
         );
         const staleInstIds = (staleInsts || []).map((i) => i?.id).filter(Boolean);
         for (let i = 0; i < staleInstIds.length; i += 200) {
-          await supabase
+          const { error: delEntErr } = await supabase
             .from("pulse_contractor_entries")
             .delete()
             .eq("client_id", clientId)
             .in("commission_instalment_id", staleInstIds.slice(i, i + 200));
+          if (delEntErr) throw new Error(`Failed removing stale CRM split contractor entries: ${delEntErr.message}`);
         }
         for (let i = 0; i < staleIds.length; i += 200) {
           const chunkIds = staleIds.slice(i, i + 200);
-          await supabase
+          const { error: delInstErr } = await supabase
             .from("pulse_job_commission_instalments")
             .delete()
             .eq("client_id", clientId)
             .in("commission_id", chunkIds);
+          if (delInstErr) throw new Error(`Failed removing stale CRM split commission instalments: ${delInstErr.message}`);
           const { error: delAgrErr } = await supabase
             .from("pulse_job_commissions")
             .delete()

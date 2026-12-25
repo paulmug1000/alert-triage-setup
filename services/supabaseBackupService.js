@@ -1536,8 +1536,10 @@ export async function restoreClientSnapshot({
         const chunk = stamped.slice(i, i + 200);
         let { error: insErr } = await sb.from(table).insert(chunk);
         if (insErr && i === 0 && /duplicate key/i.test(String(insErr.message || ""))) {
-          await sb.from(table).delete().eq("client_id", clientId);
-          ({ error: insErr } = await sb.from(table).insert(chunk));
+          const { error: retryDelErr } = await sb.from(table).delete().eq("client_id", clientId);
+          if (retryDelErr) throw new Error(`Format v2 restore duplicate-key cleanup failed on ${table}: ${retryDelErr.message}`);
+          const retryInsRes = await sb.from(table).insert(chunk);
+          insErr = retryInsRes.error;
         }
         if (insErr) {
           if (optionalTable && isMissingBackupTableErr_(insErr)) break;
@@ -1591,7 +1593,7 @@ export async function restoreClientSnapshot({
             nextConId !== note.contractor_entry_id ||
             nextJobId || nextEmpId || nextOutId || nextConId
           ) {
-            await sb
+            const { error: noteFkErr } = await sb
               .from("pulse_notes")
               .update({
                 job_id: nextJobId,
@@ -1600,6 +1602,7 @@ export async function restoreClientSnapshot({
                 contractor_entry_id: nextConId,
               })
               .eq("id", note.id);
+            if (noteFkErr) throw new Error(`Format v2 restore failed relinking pulse_notes (${note.id}): ${noteFkErr.message}`);
           }
         }
       }
@@ -1609,17 +1612,20 @@ export async function restoreClientSnapshot({
     if (allowedDomains.has("client") && !allowedDomains.has("master")) {
       for (const row of preservedCrmDealsJobFks) {
         if (restoredParentIds.pulse_jobs.has(row.matched_job_id)) {
-          await sb.from("crm_deals_raw").update({ matched_job_id: row.matched_job_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("crm_deals_raw").update({ matched_job_id: row.matched_job_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking crm_deals_raw (${row.id}): ${fkErr.message}`);
         }
       }
       for (const row of preservedCrmOverridesJobFks) {
         if (restoredParentIds.pulse_jobs.has(row.job_id)) {
-          await sb.from("pulse_crm_overrides").update({ job_id: row.job_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("pulse_crm_overrides").update({ job_id: row.job_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_crm_overrides (${row.id}): ${fkErr.message}`);
         }
       }
       for (const row of preservedTimeEntriesEmpFks) {
         if (restoredParentIds.pulse_employees.has(row.employee_id)) {
-          await sb.from("time_entries_raw").update({ employee_id: row.employee_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("time_entries_raw").update({ employee_id: row.employee_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking time_entries_raw (${row.id}): ${fkErr.message}`);
         }
       }
       for (const row of preservedDiscrepanciesClientFks) {
@@ -1631,24 +1637,28 @@ export async function restoreClientSnapshot({
         if (row.outgoing_item_id && restoredParentIds.pulse_outgoing_items.has(row.outgoing_item_id)) patch.outgoing_item_id = row.outgoing_item_id;
         if (row.contractor_entry_id && restoredParentIds.pulse_contractor_entries.has(row.contractor_entry_id)) patch.contractor_entry_id = row.contractor_entry_id;
         if (Object.keys(patch).length > 0) {
-          await sb.from("pulse_discrepancies").update(patch).eq("id", row.id);
+          const { error: fkErr } = await sb.from("pulse_discrepancies").update(patch).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_discrepancies (${row.id}): ${fkErr.message}`);
         }
       }
     }
     if (allowedDomains.has("master") && !allowedDomains.has("client")) {
       for (const row of preservedJobInvAccFks) {
         if (restoredParentIds.accounting_invoices.has(row.accounting_invoice_id)) {
-          await sb.from("pulse_job_invoices").update({ accounting_invoice_id: row.accounting_invoice_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("pulse_job_invoices").update({ accounting_invoice_id: row.accounting_invoice_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_job_invoices (${row.id}): ${fkErr.message}`);
         }
       }
       for (const row of preservedJobExpDcFks) {
         if (restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id)) {
-          await sb.from("pulse_job_expenses").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("pulse_job_expenses").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_job_expenses (${row.id}): ${fkErr.message}`);
         }
       }
       for (const row of preservedContractorDcFks) {
         if (restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id)) {
-          await sb.from("pulse_contractor_entries").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
+          const { error: fkErr } = await sb.from("pulse_contractor_entries").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
+          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_contractor_entries (${row.id}): ${fkErr.message}`);
         }
       }
     }

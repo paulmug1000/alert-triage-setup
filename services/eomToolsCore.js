@@ -576,37 +576,36 @@ export async function mutateEomClientMonthStatuses_(sheets, acSheetId, monthKey,
 
 export async function syncEomTaskStatusToSupabase_(clientName, monthKey, taskId, status, completedAt = "") {
   if (!isSupabaseConfigured() || !clientName || !monthKey || !taskId) return;
-  try {
-    const sb = getSupabaseAdmin();
-    if (!sb) return;
-    const { data: existing, error: selErr } = await sb
-      .from("eom_cycles_and_tasks")
-      .select("tasks_payload")
-      .eq("work_month_key", monthKey)
-      .eq("client_name", clientName)
-      .eq("record_type", "client_tasks")
-      .maybeSingle();
-    if (selErr) throw new Error(`Failed loading EOM task statuses: ${selErr.message}`);
-    const payload = (existing?.tasks_payload && typeof existing.tasks_payload === "object")
-      ? { ...existing.tasks_payload }
-      : {};
-    const statuses = (payload.statuses && typeof payload.statuses === "object")
-      ? { ...payload.statuses }
-      : {};
-    statuses[taskId] = {
-      ...(statuses[taskId] || {}),
-      status,
-      completedAt,
-    };
-    payload.statuses = statuses;
-    await sb.from("eom_cycles_and_tasks").upsert({
-      work_month_key: monthKey,
-      client_name: clientName,
-      record_type: "client_tasks",
-      tasks_payload: payload,
-    }, { onConflict: "work_month_key,client_name,record_type" });
-    invalidateEomMemoryCache_();
-  } catch (_) { }
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  const { data: existing, error: selErr } = await sb
+    .from("eom_cycles_and_tasks")
+    .select("tasks_payload")
+    .eq("work_month_key", monthKey)
+    .eq("client_name", clientName)
+    .eq("record_type", "client_tasks")
+    .maybeSingle();
+  if (selErr) throw new Error(`Failed loading EOM task statuses: ${selErr.message}`);
+  const payload = (existing?.tasks_payload && typeof existing.tasks_payload === "object")
+    ? { ...existing.tasks_payload }
+    : {};
+  const statuses = (payload.statuses && typeof payload.statuses === "object")
+    ? { ...payload.statuses }
+    : {};
+  statuses[taskId] = {
+    ...(statuses[taskId] || {}),
+    status,
+    completedAt,
+  };
+  payload.statuses = statuses;
+  const { error: upErr } = await sb.from("eom_cycles_and_tasks").upsert({
+    work_month_key: monthKey,
+    client_name: clientName,
+    record_type: "client_tasks",
+    tasks_payload: payload,
+  }, { onConflict: "work_month_key,client_name,record_type" });
+  if (upErr) throw new Error(`Failed syncing EOM task status: ${upErr.message}`);
+  invalidateEomMemoryCache_();
 }
 
 export function mirrorEomStatusSheetUpdate_(..._retiredArgs) {

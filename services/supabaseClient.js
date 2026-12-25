@@ -271,7 +271,7 @@ export async function setControlPlaneSource(mode, updatedBy = "Admin") {
 
   const sb = getSupabaseAdmin();
   if (sb) {
-    await sb.from("system_config").upsert({
+    const { error: cpErr } = await sb.from("system_config").upsert({
       key: "control_plane_source",
       value: {
         mode: cleanMode,
@@ -281,6 +281,9 @@ export async function setControlPlaneSource(mode, updatedBy = "Admin") {
       description: "Active primary data source for Control Plane reads (sheets vs supabase)",
       updated_by: updatedBy,
     });
+    if (cpErr) {
+      throw new Error(`Failed persisting control_plane_source: ${cpErr.message}`);
+    }
   }
 
   return cleanMode;

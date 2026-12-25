@@ -2951,7 +2951,7 @@ export async function saveLiveSalaryIncreaseRules({
     }
 
     if (budRulesMutated && budNb?.id) {
-      await supabase
+      const { error: budNbErr } = await supabase
         .from("pulse_nb_to_find")
         .update({
           budget_rollups: {
@@ -2964,6 +2964,7 @@ export async function saveLiveSalaryIncreaseRules({
         })
         .eq("id", budNb.id)
         .eq("client_id", sbCtx.clientId);
+      if (budNbErr) throw new Error(`Failed updating Budget salary increase rules: ${budNbErr.message}`);
       await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
         deferComparisonRecompute: true,
       });

@@ -930,9 +930,29 @@ async function syncNormalizedOutgoingsPeriodActualsFromGrid_(supabase, clientId,
       }
     } catch (replaceErr) {
       if (Array.isArray(prevRows) && prevRows.length > 0) {
-        await supabase.from("pulse_outgoing_period_transactions").delete().eq("client_id", clientId).in("period_ym", ymsToReplace);
-        for (let i = 0; i < prevRows.length; i += 200) {
-          await supabase.from("pulse_outgoing_period_transactions").insert(prevRows.slice(i, i + 200));
+        const rbErrors = [];
+        const { error: rbDelErr } = await supabase
+          .from("pulse_outgoing_period_transactions")
+          .delete()
+          .eq("client_id", clientId)
+          .in("period_ym", ymsToReplace);
+        if (rbDelErr) {
+          console.error(`[relationalInputsService] Rollback delete failed for ${clientId}:`, rbDelErr.message);
+          rbErrors.push(`rollback delete: ${rbDelErr.message}`);
+        } else {
+          for (let i = 0; i < prevRows.length; i += 200) {
+            const { error: rbInsErr } = await supabase
+              .from("pulse_outgoing_period_transactions")
+              .insert(prevRows.slice(i, i + 200));
+            if (rbInsErr) {
+              console.error(`[relationalInputsService] Rollback insert failed for ${clientId} (chunk ${i}):`, rbInsErr.message);
+              rbErrors.push(`rollback insert (chunk ${i}): ${rbInsErr.message}`);
+              break;
+            }
+          }
+        }
+        if (rbErrors.length > 0) {
+          throw new Error(`${replaceErr?.message || replaceErr} [Rollback failed: ${rbErrors.join("; ")}]`);
         }
       }
       throw replaceErr;
@@ -2949,7 +2969,15 @@ async function syncPulseNotesInputIdsForClient_(supabase, clientId) {
       if (parentId && n.outgoing_item_id !== parentId) patch.outgoing_item_id = parentId;
     }
     if (Object.keys(patch).length > 0) {
-      updates.push(supabase.from("pulse_notes").update(patch).eq("id", n.id));
+      updates.push(
+        supabase
+          .from("pulse_notes")
+          .update(patch)
+          .eq("id", n.id)
+          .then(({ error }) => {
+            if (error) console.warn(`[relationalInputsService] pulse_notes FK backfill warning (${n.id}): ${error.message}`);
+          })
+      );
     }
   }
   if (updates.length > 0) {

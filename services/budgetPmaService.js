@@ -1298,11 +1298,14 @@ export async function reorderBudgetSalaryRows({
         });
         if (rulesChanged) {
           const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
-          await supabase
+          const { error: nbUpdErr } = await supabase
             .from("pulse_nb_to_find")
             .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
             .eq("id", nbRow.id)
             .eq("client_id", sbCtx.clientId);
+          if (nbUpdErr) {
+            throw new Error(`pulse_nb_to_find budget_rollups update failed: ${nbUpdErr.message}`);
+          }
         }
       }
     }
@@ -1324,13 +1327,18 @@ export async function reorderBudgetSalaryRows({
           (Number.isInteger(Number(adj?.sheet_row_num)) && rowMoveMap.get(Number(adj.sheet_row_num))) ??
           null;
         if (newRow !== null && newRow !== adj.sheet_row_num) {
-          await Promise.resolve(
-            supabase
+          try {
+            const { error: adjUpdErr } = await supabase
               .from("pulse_employee_adjustments")
               .update({ sheet_row_num: newRow })
               .eq("id", adj.id)
-              .eq("client_id", sbCtx.clientId)
-          ).catch(() => {});
+              .eq("client_id", sbCtx.clientId);
+            if (adjUpdErr) {
+              console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", adjUpdErr.message || adjUpdErr);
+            }
+          } catch (err) {
+            console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", err?.message || err);
+          }
         }
       }
     }
@@ -1846,11 +1854,14 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       }
       const nextSalRollups = { ...prevSalRollups, salaryIncreaseRules: existingLiveRules };
       if (liveNbRes?.data?.id) {
-        await supabase
+        const { error: nbSalErr } = await supabase
           .from("pulse_nb_to_find")
           .update({ salaries_rollups: nextSalRollups, updated_at: new Date().toISOString() })
           .eq("id", liveNbRes.data.id)
           .eq("client_id", sbCtx.clientId);
+        if (nbSalErr) {
+          throw new Error(`pulse_nb_to_find salaries_rollups update failed: ${nbSalErr.message}`);
+        }
       }
       await syncLiveSalaryIncreaseRulesToEmployees_({
         supabase,
@@ -2614,11 +2625,14 @@ export async function applyPullLatestEmployees({
               }
             : {}),
         };
-        await supabase
+        const { error: nbUpdErr } = await supabase
           .from("pulse_nb_to_find")
           .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
           .eq("id", nbRow.id)
           .eq("client_id", sbCtx.clientId);
+        if (nbUpdErr) {
+          throw new Error(`pulse_nb_to_find budget_rollups update failed: ${nbUpdErr.message}`);
+        }
       }
     }
 

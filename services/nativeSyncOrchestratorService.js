@@ -220,7 +220,10 @@ async function pruneClientAutomationLogs_(supabase, clientId, maxRows = 2500) {
     .range(maxRows, maxRows + 500);
   const ids = (overflow || []).map((r) => r.id).filter(Boolean);
   for (let i = 0; i < ids.length; i += 200) {
-    await supabase.from("pulse_automation_logs").delete().in("id", ids.slice(i, i + 200));
+    const { error } = await supabase.from("pulse_automation_logs").delete().in("id", ids.slice(i, i + 200));
+    if (error) {
+      console.warn(`[pruneClientAutomationLogs_] Failed pruning automation logs for ${clientId}:`, error.message);
+    }
   }
 }
 
@@ -235,7 +238,10 @@ async function pruneClientExecutionLogs_(supabase, clientId, maxRows = 50) {
     .range(maxRows, maxRows + 200);
   const ids = (overflow || []).map((r) => r.id).filter(Boolean);
   for (let i = 0; i < ids.length; i += 200) {
-    await supabase.from("pulse_execution_logs").delete().in("id", ids.slice(i, i + 200));
+    const { error } = await supabase.from("pulse_execution_logs").delete().in("id", ids.slice(i, i + 200));
+    if (error) {
+      console.warn(`[pruneClientExecutionLogs_] Failed pruning execution logs for ${clientId}:`, error.message);
+    }
   }
 }
 

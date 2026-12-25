@@ -26,6 +26,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 
 const APP_ROOT = fs.existsSync(path.join(process.cwd(), "pages"))
   ? process.cwd()
@@ -163,8 +164,8 @@ function collectRouteContractGraph(apiFilePath) {
   const tokens = new Set();
   const stringLiterals = new Set();
   let hasReqBody = false;
-  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 400 : 250;
-  const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 7 : 5;
+  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 800 : 500;
+  const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 10 : 8;
 
   while (queue.length > 0) {
     const { file: cur, depth } = queue.shift();
@@ -299,6 +300,126 @@ function isAllowedPortalLiteral(txt, lineText) {
     return true;
   }
   return false;
+}
+
+const BUILTIN_RESP_PROPS = new Set([
+  "length", "map", "filter", "forEach", "find", "findIndex", "some", "every",
+  "slice", "includes", "join", "keys", "values", "entries", "toString", "valueOf",
+  "hasOwnProperty", "reduce", "concat", "sort", "flat", "flatMap", "at",
+  // Standard HTTP / error envelope properties produced by shared helpers
+  "success", "error", "message", "statusCode", "handled", "code", "data",
+]);
+
+function scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract) {
+  const mismatches = [];
+  const seen = new Set();
+
+  for (const f of uiFiles) {
+    const src = fs.readFileSync(f, "utf8");
+    if (!src.includes("fetch(") || !src.includes(".json(")) continue;
+    const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
+    const sf = ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true);
+
+    const checkScope = (fnNode) => {
+      const resVarToUrl = new Map();
+      const jsonVarToUrl = new Map();
+      const propReads = [];
+
+      const scanDecls = (n) => {
+        if (n !== fnNode && (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n))) return;
+        if (ts.isVariableDeclaration(n) && n.initializer) {
+          let init = n.initializer;
+          while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+          if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "fetch" && init.arguments.length >= 1) {
+            const arg0 = init.arguments[0];
+            let urlText = null;
+            if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) urlText = arg0.text;
+            else if (ts.isTemplateExpression(arg0)) urlText = arg0.head.text + arg0.templateSpans.map((s) => "${x}" + s.literal.text).join("");
+            if (urlText && urlText.startsWith("/api/") && ts.isIdentifier(n.name)) {
+              resVarToUrl.set(n.name.text, urlText);
+            }
+          }
+          // Track direct `<resVar>.json(...)` or `<resVar>.json().catch(...)`
+          const jsonCalls = [];
+          const findJsonCalls = (expr) => {
+            if (!expr) return;
+            if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "json") {
+              jsonCalls.push(expr);
+            }
+            ts.forEachChild(expr, findJsonCalls);
+          };
+          findJsonCalls(n.initializer);
+          for (const jc of jsonCalls) {
+            const recv = jc.expression.expression;
+            if (ts.isIdentifier(recv) && resVarToUrl.has(recv.text)) {
+              const apiUrl = resVarToUrl.get(recv.text);
+              if (ts.isIdentifier(n.name)) {
+                jsonVarToUrl.set(n.name.text, apiUrl);
+              } else if (ts.isObjectBindingPattern(n.name)) {
+                for (const el of n.name.elements) {
+                  if (!el.dotDotDotToken) {
+                    const p = el.propertyName || el.name;
+                    if (ts.isIdentifier(p)) {
+                      propReads.push({ prop: p.text, apiUrl, line: sf.getLineAndCharacterOfPosition(p.getStart(sf)).line + 1 });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        ts.forEachChild(n, scanDecls);
+      };
+      scanDecls(fnNode);
+      if (jsonVarToUrl.size === 0 && propReads.length === 0) return;
+
+      const scanReads = (n) => {
+        if ((ts.isPropertyAccessExpression(n) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(n))) && ts.isIdentifier(n.expression) && jsonVarToUrl.has(n.expression.text)) {
+          const prop = n.name.text;
+          const apiUrl = jsonVarToUrl.get(n.expression.text);
+          const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+          propReads.push({ prop, apiUrl, line });
+        }
+        if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer && ts.isIdentifier(n.initializer) && jsonVarToUrl.has(n.initializer.text)) {
+          const apiUrl = jsonVarToUrl.get(n.initializer.text);
+          for (const el of n.name.elements) {
+            if (!el.dotDotDotToken) {
+              const p = el.propertyName || el.name;
+              if (ts.isIdentifier(p)) {
+                propReads.push({ prop: p.text, apiUrl, line: sf.getLineAndCharacterOfPosition(p.getStart(sf)).line + 1 });
+              }
+            }
+          }
+        }
+        ts.forEachChild(n, scanReads);
+      };
+      scanReads(fnNode);
+
+      for (const item of propReads) {
+        if (BUILTIN_RESP_PROPS.has(item.prop)) continue;
+        const cleanUrl = item.apiUrl.split("?")[0];
+        const resolved = getResolvedRoute(cleanUrl);
+        if (!resolved) continue;
+        const routeGraph = getRouteContract(resolved);
+        if (!routeGraph.tokens.has(item.prop)) {
+          const key = `${rel}:${item.line}:${cleanUrl}:${item.prop}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            mismatches.push({ file: rel, line: item.line, url: cleanUrl, prop: item.prop });
+          }
+        }
+      }
+    };
+
+    const walkFns = (n) => {
+      if (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n)) {
+        checkScope(n);
+      }
+      ts.forEachChild(n, walkFns);
+    };
+    walkFns(sf);
+  }
+  return mismatches;
 }
 
 function run() {
@@ -502,6 +623,8 @@ function run() {
     }
   }
 
+  const responseKeyMismatches = scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract);
+
   const out = {
     generatedAt: new Date().toISOString(),
     uiFilesScanned: uiFiles.length,
@@ -511,6 +634,7 @@ function run() {
     methodMismatches,
     actionMismatches,
     payloadKeyMismatches,
+    responseKeyMismatches,
     retiredBackupSheetHits: retiredFieldHits,
     mutationWithoutRefreshHints,
     portalSpreadLeaks,
@@ -526,6 +650,7 @@ function run() {
   console.log(`HTTP method mismatches: ${methodMismatches.length}`);
   console.log(`Action mismatches: ${actionMismatches.length}`);
   console.log(`Payload key mismatches: ${payloadKeyMismatches.length}`);
+  console.log(`Response key mismatches: ${responseKeyMismatches.length}`);
   console.log(`Retired backupSheetUrl/Id hits: ${retiredFieldHits.length}`);
   console.log(`Mutations without refresh/state hints: ${mutationWithoutRefreshHints.length}`);
   console.log(`Portal spreadsheet-jargon literal hits: ${portalSpreadLeaks.length}`);
@@ -533,6 +658,7 @@ function run() {
   if (methodMismatches.length > 0) console.log("Method mismatches:", methodMismatches);
   if (actionMismatches.length > 0) console.log("Action mismatches:", actionMismatches);
   if (payloadKeyMismatches.length > 0) console.log("Payload key mismatches:", payloadKeyMismatches);
+  if (responseKeyMismatches.length > 0) console.log("Response key mismatches:", responseKeyMismatches);
   if (retiredFieldHits.length > 0) console.log("Retired backup refs:", retiredFieldHits);
   if (portalSpreadLeaks.length > 0) console.log("Portal leaks:", portalSpreadLeaks);
   console.log(`Report written to: ${outFile}`);
@@ -542,6 +668,7 @@ function run() {
     methodMismatches.length > 0 ||
     actionMismatches.length > 0 ||
     payloadKeyMismatches.length > 0 ||
+    responseKeyMismatches.length > 0 ||
     retiredFieldHits.length > 0 ||
     mutationWithoutRefreshHints.length > 0 ||
     portalSpreadLeaks.length > 0

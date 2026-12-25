@@ -348,11 +348,12 @@ async function disableStalePushToken(email, pushToken) {
   if (sb) {
     const schema = await checkMobileSchemaStatus(sb);
     if (schema.pushDevicesReady) {
-      await sb
+      const { error } = await sb
         .from("mobile_push_devices")
         .update({ notifications_enabled: false, disabled_at: nowIso })
         .eq("push_token", pushToken);
-      return;
+      if (!error) return;
+      console.warn("[mobilePushService] Failed disabling stale push token in Supabase:", error.message);
     }
   }
   const map = await readRedisUserPushMap(normalizeEmail(email));

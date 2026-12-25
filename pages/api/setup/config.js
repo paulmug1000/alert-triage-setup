@@ -42,6 +42,13 @@ function redactSetupConfigForNonAdmin_(config, isAdmin) {
       : aMeta;
     copy.accountingStatus = { ...aRest, ...(nextMeta !== undefined ? { metadata: nextMeta } : {}) };
   }
+  if (copy.crmStatus && typeof copy.crmStatus === "object") {
+    const { availableTenants: _cat, suggestedTenant: _cst, lastError: _cle, metadata: cMeta, ...cRest } = copy.crmStatus;
+    const nextMeta = cMeta && typeof cMeta === "object"
+      ? (({ availableTenants: _mcat, suggestedTenant: _mcst, azureTenantId: _cazT, azureClientId: _cazC, lastError: _cmle, ...mRest }) => mRest)(cMeta)
+      : cMeta;
+    copy.crmStatus = { ...cRest, ...(nextMeta !== undefined ? { metadata: nextMeta } : {}) };
+  }
   return copy;
 }
 

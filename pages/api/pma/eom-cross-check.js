@@ -95,7 +95,7 @@ async function persistCustomerComparisonSnapshot(clientName, monthKey, customerC
       updatedBy: userEmail || "User",
       targetMonthLabel: customerComparison.targetMonthLabel || "",
     };
-    await sb.from("system_config").upsert(
+    const { error: eomRevErr } = await sb.from("system_config").upsert(
       {
         key: EOM_REVENUE_CHECKS_STATE_KEY,
         value: {
@@ -108,6 +108,9 @@ async function persistCustomerComparisonSnapshot(clientName, monthKey, customerC
       },
       { onConflict: "key" }
     );
+    if (eomRevErr) {
+      console.warn("[eom-cross-check] Snapshot persist warning:", eomRevErr.message);
+    }
   } catch (err) {
     console.warn("[eom-cross-check] Snapshot persist warning:", err?.message || err);
   }

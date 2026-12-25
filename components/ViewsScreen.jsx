@@ -224,25 +224,26 @@ export default function ViewsScreen({
     try {
       const url = `/api/portal/payload?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
-      const data = await res.json();
-      if (data.success && data.payload) {
-        cacheRef.current.payload[cid] = data.payload;
-        setCachedClientData(cid, "portal_payload", data.payload);
-        setPayloadCache((prev) => ({ ...prev, [cid]: data.payload }));
-        if (data.performanceData) {
-          cacheRef.current.perf[cid] = data.performanceData;
-          cacheMetaRef.current.perf[cid] = Date.now();
-          setCachedClientData(cid, "portal_perf", data.performanceData);
-          setPerfCache((prev) => ({ ...prev, [cid]: data.performanceData }));
-        }
-        if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
-          cacheMetaRef.current.payload[cid] = 0;
-          scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
-        } else {
-          cacheMetaRef.current.payload[cid] = Date.now();
-        }
-        return data.payload;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.payload) {
+        throw new Error(data?.error || "Failed to load client payload");
       }
+      cacheRef.current.payload[cid] = data.payload;
+      setCachedClientData(cid, "portal_payload", data.payload);
+      setPayloadCache((prev) => ({ ...prev, [cid]: data.payload }));
+      if (data.performanceData) {
+        cacheRef.current.perf[cid] = data.performanceData;
+        cacheMetaRef.current.perf[cid] = Date.now();
+        setCachedClientData(cid, "portal_perf", data.performanceData);
+        setPerfCache((prev) => ({ ...prev, [cid]: data.performanceData }));
+      }
+      if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
+        cacheMetaRef.current.payload[cid] = 0;
+        scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
+      } else {
+        cacheMetaRef.current.payload[cid] = Date.now();
+      }
+      return data.payload;
     } catch (err) {
       console.error("Payload fetch error:", err);
       if (!effectiveSilent) setPayloadError(err.message || "Failed to load client payload");

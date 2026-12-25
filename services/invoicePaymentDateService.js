@@ -769,13 +769,16 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
 
   if (lapsedAcctIds.size > 0 && timingStatus.accountingInvoicesTimingReady) {
     try {
-      await sb
+      const { error: lapseErr } = await sb
         .from("accounting_invoices")
         .update({ override_status: "lapsed" })
         .eq("client_id", cid)
         .in("id", Array.from(lapsedAcctIds));
-    } catch {
-      // Non-fatal best-effort sync of lapsed status back onto accounting_invoices
+      if (lapseErr) {
+        console.warn("[reconcileClientUnpaidInvoiceEffectiveDates] Failed syncing lapsed status to accounting_invoices:", lapseErr.message);
+      }
+    } catch (lapseCatchErr) {
+      console.warn("[reconcileClientUnpaidInvoiceEffectiveDates] Failed syncing lapsed status to accounting_invoices:", lapseCatchErr?.message || lapseCatchErr);
     }
   }
 

@@ -9,6 +9,7 @@ import {
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertSeniorOutgoingsMutationAllowed } from "../../../services/outgoingFyVisibilityService.js";
 import { handleUpdateOutgoingNote, parseOutgoingsNoteParts_ } from "../../../services/workspaces.js";
 import { getOutgoingsCellDirect, loadClientYmLookups_ } from "../../../services/relationalWorkspaceInputsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -105,6 +106,17 @@ export default async function handler(req, res) {
 
     const cellInfo = /** @type {any} */ (directCellInfo);
     const resolvedRow = cellInfo?.handled && cellInfo.sheetRow ? cellInfo.sheetRow : parseInt(sheetRow, 10);
+    const seniorGate = await assertSeniorOutgoingsMutationAllowed(sessionUser, {
+      clientId: auth.clientId || reqClientId,
+      clientSheetId: cleanSheetId,
+      clientName: verifiedClientName,
+      outgoingItemUuid: effItemUuid,
+      sheetRow: Number.isInteger(resolvedRow) ? resolvedRow : null,
+      candidateNames: [contractorName, cellInfo?.item?.name, cellInfo?.item?.category_name],
+    });
+    if (!seniorGate.allowed) {
+      return res.status(seniorGate.status || 403).json({ success: false, error: seniorGate.error });
+    }
     const resolvedColLetter =
       cellInfo?.handled && cellInfo.colLetter
         ? cellInfo.colLetter

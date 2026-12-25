@@ -2223,11 +2223,14 @@ export async function repackIdleBridgedClientSheetsIfDue({
         Boolean(targetCtx.clientSheetId) &&
         !isVirtualSupabaseSheetId(targetCtx.clientSheetId);
       if (!isLiveBridged) {
-        await supabase
+        const { error: clearStaleErr } = await supabase
           .from("pulse_sheet_bridge_layout_map")
           .update({ needs_repack: false })
           .eq("client_id", targetCtx.clientId)
           .eq("needs_repack", true);
+        if (clearStaleErr) {
+          throw new Error(`Failed clearing stale needs_repack for ${targetCtx.clientName}: ${clearStaleErr.message}`);
+        }
         results.push({ clientName: target.clientName, repacked: false, clearedStaleRepack: true });
         continue;
       }
@@ -2257,11 +2260,14 @@ export async function repackIdleBridgedClientSheetsIfDue({
         await releaseRedisBridgeLock_(bridgeKey, lockOk);
       }
       await pushSupabaseClientToSheet(target.clientName);
-      await supabase
+      const { error: clearRepackErr } = await supabase
         .from("pulse_sheet_bridge_layout_map")
         .update({ needs_repack: false })
         .eq("client_id", target.clientId)
         .eq("needs_repack", true);
+      if (clearRepackErr) {
+        throw new Error(`Failed clearing needs_repack after repack for ${targetCtx.clientName}: ${clearRepackErr.message}`);
+      }
       results.push({ clientName: target.clientName, repacked: true });
     } catch (err) {
       results.push({ clientName: target.clientName, repacked: false, error: err.message });

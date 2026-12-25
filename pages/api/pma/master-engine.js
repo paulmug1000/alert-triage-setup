@@ -1292,7 +1292,7 @@ export default async function handler(req, res) {
                   .maybeSingle();
                 const prevFlags = sRow?.flags && typeof sRow.flags === "object" ? sRow.flags : null;
                 if (prevFlags && (prevFlags.in_flight_since || prevFlags.in_flight_seqs)) {
-                  await sb
+                  const { error: clrFlagErr } = await sb
                     .from("sync_schedules")
                     .update({
                       flags: {
@@ -1302,6 +1302,7 @@ export default async function handler(req, res) {
                       },
                     })
                     .eq("client_name", cleanClient);
+                  if (clrFlagErr) console.warn(`[master-engine] Failed clearing in-flight flags (${cleanClient}):`, clrFlagErr.message);
                 }
               }
             } catch (_) { }
@@ -1348,7 +1349,7 @@ export default async function handler(req, res) {
                   .eq("client_name", cleanClient)
                   .maybeSingle();
                 const prevFlags = sRow?.flags && typeof sRow.flags === "object" ? sRow.flags : {};
-                await sb
+                const { error: clrFlagErr } = await sb
                   .from("sync_schedules")
                   .update({
                     flags: {
@@ -1358,6 +1359,7 @@ export default async function handler(req, res) {
                     },
                   })
                   .eq("client_name", cleanClient);
+                if (clrFlagErr) console.warn(`[master-engine asyncDispatch] Failed clearing in-flight flags (${cleanClient}):`, clrFlagErr.message);
               }
             } catch (_) { }
           }

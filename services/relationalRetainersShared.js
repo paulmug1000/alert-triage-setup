@@ -149,16 +149,18 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
         const nextRaw = Array.isArray(primary.raw_cells) ? [...primary.raw_cells] : [];
         while (nextRaw.length < 7) nextRaw.push("");
         nextRaw[1] = gap;
-        await supabase
+        const { error: upAutoExpErr } = await supabase
           .from("pulse_job_expenses")
           .update({ amount: gap, raw_cells: nextRaw })
           .eq("id", primary.id)
           .eq("client_id", sbCtx.clientId);
+        if (upAutoExpErr) throw new Error(`Failed updating auto placeholder expense (${primary.id}): ${upAutoExpErr.message}`);
       }
       if (autoExps.length > 1) {
         const extraIds = autoExps.slice(1).map((e) => e.id).filter(Boolean);
         if (extraIds.length > 0) {
-          await supabase.from("pulse_job_expenses").delete().in("id", extraIds).eq("client_id", sbCtx.clientId);
+          const { error: delExtraErr } = await supabase.from("pulse_job_expenses").delete().in("id", extraIds).eq("client_id", sbCtx.clientId);
+          if (delExtraErr) throw new Error(`Failed deleting duplicate auto placeholder expenses: ${delExtraErr.message}`);
         }
       }
     } else {
@@ -182,7 +184,7 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
         defaultDirectCostVat,
         jobVat: vatClean || job?.vat_applicable || "Yes",
       });
-      await supabase.from("pulse_job_expenses").insert({
+      const { error: insAutoExpErr } = await supabase.from("pulse_job_expenses").insert({
         job_id: job.id,
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName,
@@ -203,11 +205,13 @@ async function rebalanceVariableRetainerAutoPlaceholderExpense_(
         cell_notes: {},
         field_notes: {},
       });
+      if (insAutoExpErr) throw new Error(`Failed inserting auto placeholder expense for job ${job.id}: ${insAutoExpErr.message}`);
     }
   } else if (autoExps.length > 0) {
     const autoIds = autoExps.map((e) => e.id).filter(Boolean);
     if (autoIds.length > 0) {
-      await supabase.from("pulse_job_expenses").delete().in("id", autoIds).eq("client_id", sbCtx.clientId);
+      const { error: delAutoExpErr } = await supabase.from("pulse_job_expenses").delete().in("id", autoIds).eq("client_id", sbCtx.clientId);
+      if (delAutoExpErr) throw new Error(`Failed deleting obsolete auto placeholder expenses: ${delAutoExpErr.message}`);
     }
   }
 }

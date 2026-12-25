@@ -4018,10 +4018,13 @@ export async function saveClientSettings({
             tkiPatch.key_info_extra = nextExtra;
           }
           if (Object.keys(tkiPatch).length > 0) {
-            await sb
+            const { error: tkiUpdErr } = await sb
               .from("tenant_key_info")
               .update(tkiPatch)
               .eq("client_name", clientName);
+            if (tkiUpdErr) {
+              throw new Error(`Failed to persist tenant_key_info settings for ${clientName}: ${tkiUpdErr.message}`);
+            }
             invalidateTenantKeyInfoCache(clientName, existingTki?.client_id || null);
             if (hasTaxReserveUpdate) {
               invalidateClientRelationalReconCache(clientName);
@@ -4055,6 +4058,7 @@ export async function saveClientSettings({
         }
       } catch (err) {
         console.warn("⚠️ Failed to persist tenant_key_info settings:", err.message);
+        throw err;
       }
     })());
   }

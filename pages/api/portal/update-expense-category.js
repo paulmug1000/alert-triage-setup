@@ -8,6 +8,7 @@ import {
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertSeniorOutgoingsMutationAllowed } from "../../../services/outgoingFyVisibilityService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { saveExpenseMetadata } from "../../../services/expensesService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -109,6 +110,18 @@ export default async function handler(req, res) {
 
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    const seniorGate = await assertSeniorOutgoingsMutationAllowed(sessionUser, {
+      clientId: tenantAuth.clientId || reqClientId,
+      clientSheetId: resolvedClientSheetId,
+      clientName: verifiedClientName,
+      outgoingItemUuid: cleanUuid,
+      sheetRow: hasRowNum ? parsedRow : null,
+      candidateNames: [cleanCategory],
+    });
+    if (!seniorGate.allowed) {
+      return res.status(seniorGate.status || 403).json({ success: false, error: seniorGate.error });
+    }
 
     const result = await saveExpenseMetadata({
       clientName: verifiedClientName || "Client",

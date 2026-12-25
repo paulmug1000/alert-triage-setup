@@ -8,6 +8,7 @@ import {
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertSeniorOutgoingsMutationAllowed } from "../../../services/outgoingFyVisibilityService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { handleManageContractorCategories } from "../../../services/workspacesOutgoingsService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -96,6 +97,23 @@ export default async function handler(req, res) {
 
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    const seniorGate = await assertSeniorOutgoingsMutationAllowed(sessionUser, {
+      clientId: tenantAuth.clientId || reqClientId,
+      clientSheetId: resolvedClientSheetId,
+      clientName: verifiedClientName,
+      categoryUuid: req.body?.categoryUuid || "",
+      outgoingItemUuid: req.body?.contractorUuid || "",
+      candidateNames: [
+        req.body?.name,
+        req.body?.newName,
+        req.body?.reassignToCategoryName,
+        req.body?.targetCategoryName,
+      ],
+    });
+    if (!seniorGate.allowed) {
+      return res.status(seniorGate.status || 403).json({ success: false, error: seniorGate.error });
+    }
 
     req.body.clientId = tenantAuth.clientId || reqClientId;
     req.body.clientSheetId = resolvedClientSheetId;

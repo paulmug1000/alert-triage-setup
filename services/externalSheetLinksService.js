@@ -1194,11 +1194,14 @@ export async function syncAllExternalSheetLinks({
     }
 
     if (metaChanged) {
-      await sb
+      const { error: jobMetaErr } = await sb
         .from("pulse_jobs")
         .update({ extra_fields: { ...prevExtra, _externalLinks: nextLinks } })
         .eq("id", job.id)
         .eq("client_id", cl.id);
+      if (jobMetaErr) {
+        throw new Error(`Failed updating external link metadata on job ${job.id}: ${jobMetaErr.message}`);
+      }
       dirtyMetaClients.set(cl.id, cl);
     }
 

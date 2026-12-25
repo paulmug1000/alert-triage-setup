@@ -901,10 +901,12 @@ export async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain
       chunk = rows.slice(i, i + CHUNK_SIZE).map((r) =>
         normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt, { includeEntityCols: false })
       );
-      ({ error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk));
+      const retryRes = await supabase.from("pulse_discrepancies").insert(chunk);
+      insErr = retryRes.error;
     } else if (insErr) {
       await new Promise((r) => setTimeout(r, 300));
-      ({ error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk));
+      const retryRes = await supabase.from("pulse_discrepancies").insert(chunk);
+      insErr = retryRes.error;
     }
     if (insErr) throw new Error(`Failed inserting pulse_discrepancies (${domain}/${crmMode}): ${insErr.message}`);
   }
@@ -1093,11 +1095,16 @@ export async function computeAndPersistRelationalDiscrepancies(
                 .eq("id", u.id)
                 .eq("client_id", ctx.clientId);
               if (updErr && u.nextKey) {
-                await supabase
+                const { error: fbUpdErr } = await supabase
                   .from("crm_deals_raw")
                   .update(u.patch)
                   .eq("id", u.id)
                   .eq("client_id", ctx.clientId);
+                if (fbUpdErr) {
+                  throw new Error(`Failed updating crm_deals_raw row ${u.id}: ${fbUpdErr.message}`);
+                }
+              } else if (updErr) {
+                throw new Error(`Failed updating crm_deals_raw row ${u.id}: ${updErr.message}`);
               }
             }
             invalidateClientRelationalMasterCache(ctx.clientName);
@@ -1130,7 +1137,7 @@ export async function computeAndPersistRelationalDiscrepancies(
       const prev7a = prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
         ? prevMeta.phase7a_discrepancies_state
         : {};
-      await supabase
+      const { error: metaUpdErr } = await supabase
         .from("clients")
         .update({
           metadata: {
@@ -1144,6 +1151,9 @@ export async function computeAndPersistRelationalDiscrepancies(
           },
         })
         .eq("id", ctx.clientId);
+      if (metaUpdErr) {
+        console.warn(`[relationalComparisonPersistenceService] Failed updating phase7a_discrepancies_state (${ctx.clientName}): ${metaUpdErr.message}`);
+      }
     }
 
     invalidateClientRelationalDiscrepanciesCache(ctx.clientName);

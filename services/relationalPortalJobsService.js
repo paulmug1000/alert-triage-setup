@@ -851,11 +851,14 @@ async function cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, seriesId
     .eq("client_id", sbCtx.clientId)
     .eq("retainer_series_id", seriesId);
   if ((count || 0) === 0) {
-    await supabase
+    const { error: delSerErr } = await supabase
       .from("pulse_retainer_series")
       .delete()
       .eq("id", seriesId)
       .eq("client_id", sbCtx.clientId);
+    if (delSerErr) {
+      throw new Error(`Failed deleting orphan fixed retainer series (${seriesId}): ${delSerErr.message}`);
+    }
   }
 }
 
@@ -1387,7 +1390,7 @@ export async function savePortalJobDirect({
         }),
       }).catch(() => { });
       const oldSeriesId = sourceJob.retainer_series_id;
-      await Promise.all([
+      const [delEntRes, delParRes] = await Promise.all([
         supabase
           .from("pulse_sheet_bridge_layout_map")
           .delete()
@@ -1401,7 +1404,10 @@ export async function savePortalJobDirect({
           .eq("tab_name", expectedSourceTab)
           .eq("parent_entity_id", sourceJob.id),
       ]);
-      await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
+      if (delEntRes.error) throw new Error(`Failed deleting layout map entity row (${sourceJob.id}): ${delEntRes.error.message}`);
+      if (delParRes.error) throw new Error(`Failed deleting layout map child rows (${sourceJob.id}): ${delParRes.error.message}`);
+      const { error: delSrcJobErr } = await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
+      if (delSrcJobErr) throw new Error(`Failed deleting source job (${sourceJob.id}): ${delSrcJobErr.message}`);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
       await repackClientBridgeLayoutMap(sbCtx, { tabNames: [expectedSourceTab], recompute: false, forceForOffBridge: true });
       const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [expectedSourceTab], {
@@ -2296,7 +2302,8 @@ export async function savePortalJobDirect({
       toTabType: sheetName === "Pipeline" ? "pipeline" : "confirmed",
       clearRetainerSeriesIfAbsent: true,
     }).catch(() => { });
-    await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
+    const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
+    if (delOldJobErr) throw new Error(`Failed deleting moved source job (${sourceJob.id}): ${delOldJobErr.message}`);
     await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
   }
 
@@ -2562,11 +2569,20 @@ export async function savePortalJobDirect({
             );
           });
           const toInsert = nextExps.filter((e) => !e?.id || !exIds.has(e.id));
-          if (toUpsert.length > 0) await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
-          if (toInsert.length > 0) await supabase.from("pulse_job_expenses").insert(toInsert);
-          if (delIds.length > 0) await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", delIds);
+          if (toUpsert.length > 0) {
+            const { error: upExpErr } = await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+            if (upExpErr) throw new Error(`Failed updating rebalanced fixed retainer expenses: ${upExpErr.message}`);
+          }
+          if (toInsert.length > 0) {
+            const { error: insExpErr } = await supabase.from("pulse_job_expenses").insert(toInsert);
+            if (insExpErr) throw new Error(`Failed inserting rebalanced fixed retainer expenses: ${insExpErr.message}`);
+          }
+          if (delIds.length > 0) {
+            const { error: delExpErr } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).in("id", delIds);
+            if (delExpErr) throw new Error(`Failed deleting obsolete rebalanced fixed retainer expenses: ${delExpErr.message}`);
+          }
         } catch (rebErr) {
-          console.warn("[savePortalJobDirect] Non-fatal fixed retainer DC rebalance warning:", rebErr?.message || rebErr);
+          throw rebErr;
         }
       }
     }
@@ -2894,7 +2910,8 @@ export async function confirmPortalJobDirect({
     const sp = splitEntityFormulasAndNotes({ entityType: "job", record: { ...pipeJob, ...patch }, tabName: "Pipeline" });
     patch.field_formulas = sp.fieldFormulas;
     patch.field_notes = sp.fieldNotes;
-    await supabase.from("pulse_jobs").update(patch).eq("id", pipeJob.id).eq("client_id", sbCtx.clientId);
+    const { error: pipeUpdErr } = await supabase.from("pulse_jobs").update(patch).eq("id", pipeJob.id).eq("client_id", sbCtx.clientId);
+    if (pipeUpdErr) throw new Error(`Failed updating pipeline job (${pipeJob.id}): ${pipeUpdErr.message}`);
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Pipeline", jobId: pipeJob.id, repackSlots: false });
   };
 

@@ -125,7 +125,7 @@ export function useAuth(initialUser = null) {
         }
         return true;
       } else {
-        setAuthError(data.message || "Failed to send verification code");
+        setAuthError(data.message || data.error || "Failed to send verification code");
         if (data.adminOtpBlocked) {
           setAuthStep("email");
           setCodeInput("");
@@ -172,7 +172,7 @@ export function useAuth(initialUser = null) {
         setIsAuthenticated(true);
         return true;
       } else {
-        setAuthError(data.message || "Invalid verification code");
+        setAuthError(data.message || data.error || "Invalid verification code");
         if (data.adminOtpBlocked) {
           setAuthStep("email");
         }

@@ -1331,7 +1331,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         tabHeaders: { ...liveHeaders, ...updatedTabHeaders },
         deltaStats,
       };
-      await supabase
+      const { error: bgMetaErr } = await supabase
         .from("clients")
         .update({
           metadata: {
@@ -1340,6 +1340,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           },
         })
         .eq("id", ctx.clientId);
+      if (bgMetaErr) {
+        console.warn(`[relationalInputsReconcileAndParityService] Deferred metadata update warning (${ctx.clientName}): ${bgMetaErr.message}`);
+      }
     })().catch(() => { });
     try {
       waitUntil(bgMetaPromise);
@@ -1347,7 +1350,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       await bgMetaPromise;
     }
   } else if (hasValidClMeta) {
-    await supabase
+    const { error: metaErr } = await supabase
       .from("clients")
       .update({
         metadata: {
@@ -1356,6 +1359,9 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         },
       })
       .eq("id", ctx.clientId);
+    if (metaErr) {
+      throw new Error(`Failed updating relational_inputs_state for ${ctx.clientName}: ${metaErr.message}`);
+    }
   }
 
   return summary;

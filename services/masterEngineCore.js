@@ -1725,7 +1725,7 @@ export async function syncReconPeriodAndItemsFromGrid_(ctx, monthKey, grid) {
     };
   }
 
-  await supabase.from("bank_recon_periods").upsert(
+  const { error: reconPeriodErr } = await supabase.from("bank_recon_periods").upsert(
     {
       client_id: ctx.clientId,
       client_name: ctx.clientName,
@@ -1738,6 +1738,9 @@ export async function syncReconPeriodAndItemsFromGrid_(ctx, monthKey, grid) {
     },
     { onConflict: "client_id,month_key" }
   );
+  if (reconPeriodErr) {
+    throw new Error(`Failed upserting bank_recon_periods for ${monthKey}: ${reconPeriodErr.message}`);
+  }
 
   // Extract reconciled bank transactions (A3:Q200 -> rows 2..199) and unreconciled items (CD4:CN60 -> rows 3..59, cols 81..91)
   const itemsToInsert = [];
@@ -1838,11 +1841,23 @@ export async function syncReconPeriodAndItemsFromGrid_(ctx, monthKey, grid) {
         }
       }
     } catch (reconReplaceErr) {
+      const rbErrors = [];
       if (Array.isArray(prevReconItems) && prevReconItems.length > 0) {
-        await supabase.from("bank_recon_items").delete().eq("client_name", ctx.clientName).eq("month_key", monthKey);
-        for (let i = 0; i < prevReconItems.length; i += 200) {
-          await supabase.from("bank_recon_items").insert(prevReconItems.slice(i, i + 200));
+        const { error: rbDelErr } = await supabase.from("bank_recon_items").delete().eq("client_name", ctx.clientName).eq("month_key", monthKey);
+        if (rbDelErr) {
+          console.error(`[masterEngineCore] Rollback delete bank_recon_items failed for ${ctx.clientName}/${monthKey}:`, rbDelErr.message);
+          rbErrors.push(`delete: ${rbDelErr.message}`);
         }
+        for (let i = 0; i < prevReconItems.length; i += 200) {
+          const { error: rbInsErr } = await supabase.from("bank_recon_items").insert(prevReconItems.slice(i, i + 200));
+          if (rbInsErr) {
+            console.error(`[masterEngineCore] Rollback insert bank_recon_items chunk ${i} failed for ${ctx.clientName}/${monthKey}:`, rbInsErr.message);
+            rbErrors.push(`insert[${i}]: ${rbInsErr.message}`);
+          }
+        }
+      }
+      if (rbErrors.length > 0) {
+        throw new Error(`${reconReplaceErr?.message || String(reconReplaceErr)} (rollback failures: ${rbErrors.join("; ")})`);
       }
       throw reconReplaceErr;
     }

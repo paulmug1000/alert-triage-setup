@@ -501,7 +501,7 @@ export default async function handler(req, res) {
           force: forceAll,
         });
         if (sbSnap && !snapRes?.skipped && (snapRes?.errors?.length || 0) === 0) {
-          await sbSnap.from("system_config").upsert({
+          const { error: snapCfgErr } = await sbSnap.from("system_config").upsert({
             key: PIPELINE_SNAPSHOTS_STATE_KEY,
             value: {
               lastCapturedWeekStart: snapRes.weekStartDate,
@@ -514,6 +514,7 @@ export default async function handler(req, res) {
             description: "Tracks once-per-week Monday 02:00-04:00 UK open pipeline snapshot capture",
             updated_by: "System (Cron)",
           });
+          if (snapCfgErr) console.warn("⚠️ CRON (isolated): Failed persisting pipeline snapshots state:", snapCfgErr.message);
         }
         console.log(
           `CRON (isolated): Weekly pipeline snapshot sweep week=${snapRes?.weekStartDate || ""} checked=${snapRes?.clientsChecked || 0} captured=${snapRes?.snapshotsCaptured || 0} skipped=${snapRes?.skippedExisting || 0} errors=${snapRes?.errors?.length || 0}.`
@@ -548,7 +549,7 @@ export default async function handler(req, res) {
           force: forceAll,
         });
         if (sbCf && !cfRes?.skipped && (cfRes?.errors?.length || 0) === 0) {
-          await sbCf.from("system_config").upsert({
+          const { error: cfCfgErr } = await sbCf.from("system_config").upsert({
             key: CASHFLOW_SNAPSHOTS_STATE_KEY,
             value: {
               lastCapturedYm: cfRes.periodYm,
@@ -561,6 +562,7 @@ export default async function handler(req, res) {
             description: "Tracks monthly start-of-month cashflow forecast snapshot capture (days 1-5 UK time)",
             updated_by: "System (Cron)",
           });
+          if (cfCfgErr) console.warn("⚠️ CRON (isolated): Failed persisting cashflow snapshots state:", cfCfgErr.message);
         }
         console.log(
           `CRON (isolated): Monthly cashflow snapshot sweep ym=${cfRes?.periodYm || ""} checked=${cfRes?.clientsChecked || 0} captured=${cfRes?.snapshotsCaptured || 0} skipped=${cfRes?.skippedExisting || 0} errors=${cfRes?.errors?.length || 0}.`
@@ -624,7 +626,7 @@ export default async function handler(req, res) {
             .eq("key", "supabase_cron_clock")
             .maybeSingle();
           if (cfgRow) {
-            await sb.from("system_config").upsert({
+            const { error: clockErr } = await sb.from("system_config").upsert({
               key: "supabase_cron_clock",
               value: {
                 ...(cfgRow.value || {}),
@@ -634,6 +636,7 @@ export default async function handler(req, res) {
               description: cfgRow.description || "Supabase pg_cron 30-minute wake-up clock configuration and telemetry",
               updated_by: "System (Cron)",
             });
+            if (clockErr) console.warn("⚠️ CRON: Failed updating supabase_cron_clock:", clockErr.message);
           }
         }
       } catch (_) { }
@@ -1018,7 +1021,7 @@ export default async function handler(req, res) {
               );
 
               if (sbDaily && digestRes?.success) {
-                await sbDaily.from("system_config").upsert({
+                const { error: dailyStateErr } = await sbDaily.from("system_config").upsert({
                   key: "daily_alerts_email_state",
                   value: {
                     lastSentDate: ukDateStr,
@@ -1030,6 +1033,7 @@ export default async function handler(req, res) {
                   description: "Tracks once-per-day 05:00 UK daily alerts summary email delivery",
                   updated_by: "System (Cron)",
                 });
+                if (dailyStateErr) console.error("❌ CRON: Failed persisting daily_alerts_email_state:", dailyStateErr.message);
               }
             }
           }
@@ -1241,7 +1245,7 @@ export default async function handler(req, res) {
                       force: forceAll,
                     });
                     if (!inlineSnapRes?.skipped && (inlineSnapRes?.errors?.length || 0) === 0) {
-                      await sbSnap.from("system_config").upsert({
+                      const { error: snapCfgErr } = await sbSnap.from("system_config").upsert({
                         key: PIPELINE_SNAPSHOTS_STATE_KEY,
                         value: {
                           lastCapturedWeekStart: inlineSnapRes.weekStartDate,
@@ -1254,6 +1258,7 @@ export default async function handler(req, res) {
                         description: "Tracks once-per-week Monday 02:00-04:00 UK open pipeline snapshot capture",
                         updated_by: "System (Cron)",
                       });
+                      if (snapCfgErr) console.warn("⚠️ CRON (inline): Failed persisting pipeline snapshots state:", snapCfgErr.message);
                     }
                   } finally {
                     if (redisClient?.isOpen) {
@@ -1332,7 +1337,7 @@ export default async function handler(req, res) {
                       force: forceAll,
                     });
                     if (!inlineCfRes?.skipped && (inlineCfRes?.errors?.length || 0) === 0) {
-                      await sbCfSnap.from("system_config").upsert({
+                      const { error: cfCfgErr } = await sbCfSnap.from("system_config").upsert({
                         key: CASHFLOW_SNAPSHOTS_STATE_KEY,
                         value: {
                           lastCapturedYm: inlineCfRes.periodYm,
@@ -1345,6 +1350,7 @@ export default async function handler(req, res) {
                         description: "Tracks monthly start-of-month cashflow forecast snapshot capture (days 1-5 UK time)",
                         updated_by: "System (Cron)",
                       });
+                      if (cfCfgErr) console.warn("⚠️ CRON (inline): Failed persisting cashflow snapshots state:", cfCfgErr.message);
                     }
                   } finally {
                     if (redisClient?.isOpen) {
@@ -1511,7 +1517,7 @@ export default async function handler(req, res) {
               }));
 
               if (sbRetention) {
-                await sbRetention.from("system_config").upsert({
+                const { error: retStateErr } = await sbRetention.from("system_config").upsert({
                   key: "daily_log_retention_state",
                   value: {
                     lastRunDate: ukDateRetStr,
@@ -1529,6 +1535,7 @@ export default async function handler(req, res) {
                   description: "Tracks once-per-day activity_logs (180d), alert_memory, and pulse_alerts retention sweep",
                   updated_by: "System (Cron)",
                 });
+                if (retStateErr) console.warn("⚠️ CRON: Failed persisting daily_log_retention_state:", retStateErr.message);
               }
 
               console.log(

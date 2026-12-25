@@ -730,11 +730,14 @@ export async function commitInboundBridgeMergesDirect({
             if (lj?.extra_fields?._matchContractorToBills === true) {
               const nextExtra = { ...lj.extra_fields };
               delete nextExtra._matchContractorToBills;
-              await supabase
+              const { error: clrLockErr } = await supabase
                 .from("pulse_jobs")
                 .update({ extra_fields: nextExtra })
                 .eq("id", lj.id)
                 .eq("client_id", ctx.clientId);
+              if (clrLockErr) {
+                throw new Error(`Failed clearing Col K lock on job ${lj.id}: ${clrLockErr.message}`);
+              }
             }
           }
         }
@@ -767,12 +770,15 @@ export async function commitInboundBridgeMergesDirect({
           const tbSchema = await checkTaxBillsSchemaStatus(supabase);
           if (tbSchema?.cashManagedColsReady) {
             for (const ch of taxAdjChanges) {
-              await supabase
+              const { error: clrTaxErr } = await supabase
                 .from("pulse_cash_adjustments")
                 .update({ managed_by_tax_bills: false, managed_tax_bill_ids: [] })
                 .eq("client_id", ctx.clientId)
                 .eq("sheet_row_num", ch.row0 + 1)
                 .eq("sheet_col_idx", ch.col0);
+              if (clrTaxErr) {
+                throw new Error(`Failed clearing tax bill lock on cash adjustment (${ch.row0 + 1}:${ch.col0}): ${clrTaxErr.message}`);
+              }
             }
           }
         } catch { }

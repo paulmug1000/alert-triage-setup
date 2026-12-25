@@ -37,7 +37,7 @@ export async function logPulseActivity(_sheets, {
       try {
         const sb = getSupabaseAdmin();
         if (sb) {
-          await sb.from("activity_logs").insert({
+          const { error: sbLogErr } = await sb.from("activity_logs").insert({
             logged_at: nowISO,
             source: "PULSE",
             client_name: cleanClient,
@@ -47,6 +47,9 @@ export async function logPulseActivity(_sheets, {
             details: detailsObj,
             user_email: cleanUser,
           });
+          if (sbLogErr) {
+            console.warn("⚠️ Supabase activity_logs insert warning in logPulseActivity:", sbLogErr.message);
+          }
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase activity_logs insert warning in logPulseActivity:", sbErr.message);

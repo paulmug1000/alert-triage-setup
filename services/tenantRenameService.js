@@ -363,10 +363,11 @@ async function renameKeyedTenantTables_({
     if (byNameErr) throw new Error(`Failed to update ${table} by client_name: ${byNameErr.message}`);
 
     if (oldNormKey) {
-      await sb
+      const { error: byNormErr } = await sb
         .from(table)
         .update({ client_name: newClientName, normalized_key: newNormKey })
         .eq("normalized_key", oldNormKey);
+      if (byNormErr) throw new Error(`Failed to update ${table} by normalized_key: ${byNormErr.message}`);
     }
     summary.tablesUpdated.push(table);
   }
@@ -632,8 +633,13 @@ async function renameSystemConfigReferences_({ sb, oldClientName, newClientName,
         if (upErr) {
           summary.warnings.push(`system_config[${newBdKey}] upsert warning: ${upErr.message}`);
         } else {
-          await sb.from("system_config").delete().eq("key", oldBdKey);
-          summary.systemConfigKeysUpdated.push(newBdKey);
+          const { error: delErr } = await sb.from("system_config").delete().eq("key", oldBdKey);
+          if (delErr) {
+            console.warn(`[tenantRenameService] system_config[${oldBdKey}] delete warning: ${delErr.message}`);
+            summary.warnings.push(`system_config[${oldBdKey}] delete warning: ${delErr.message}`);
+          } else {
+            summary.systemConfigKeysUpdated.push(newBdKey);
+          }
         }
       }
     } catch (bdErr) {

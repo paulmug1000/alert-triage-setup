@@ -2318,7 +2318,15 @@ export async function syncPulseNotesJobIdsForClient_(supabase, clientId) {
 
     const matchedJobId = candidates[0]?.id || null;
     if (matchedJobId && n.job_id !== matchedJobId) {
-      updates.push(supabase.from("pulse_notes").update({ job_id: matchedJobId }).eq("id", n.id));
+      updates.push(
+        supabase
+          .from("pulse_notes")
+          .update({ job_id: matchedJobId })
+          .eq("id", n.id)
+          .then(({ error }) => {
+            if (error) console.warn(`[relationalJobsService] pulse_notes.job_id backfill warning (${n.id}): ${error.message}`);
+          })
+      );
     }
   }
   if (updates.length > 0) {
@@ -2889,24 +2897,26 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
             });
           }
         }
-        const remapResults = await Promise.all(
-          promoRemap.flatMap(({ oldId, newId, oldExternalLinks, newExtraFields }) => [
+        const remapPromises = [];
+        for (const { oldId, newId, oldExternalLinks, newExtraFields } of promoRemap) {
+          remapPromises.push(
             supabase
               .from("pulse_notes")
               .update({ job_id: newId })
               .eq("client_id", ctx.clientId)
-              .eq("job_id", oldId),
-            ...(oldExternalLinks
-              ? [
-                supabase
-                  .from("pulse_jobs")
-                  .update({ extra_fields: { ...(newExtraFields || {}), _externalLinks: oldExternalLinks } })
-                  .eq("client_id", ctx.clientId)
-                  .eq("id", newId),
-              ]
-              : []),
-          ])
-        );
+              .eq("job_id", oldId)
+          );
+          if (oldExternalLinks) {
+            remapPromises.push(
+              supabase
+                .from("pulse_jobs")
+                .update({ extra_fields: { ...(newExtraFields || {}), _externalLinks: oldExternalLinks } })
+                .eq("client_id", ctx.clientId)
+                .eq("id", newId)
+            );
+          }
+        }
+        const remapResults = await Promise.all(remapPromises);
         const remapErr = remapResults.find((r) => r?.error)?.error;
         if (remapErr) {
           throw new Error(`Failed remapping promoted Pipeline notes/links before obsolete job deletion: ${remapErr.message}`);
@@ -2977,10 +2987,13 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     .filter((ep) => !desiredPeriodKeys.has(`${ep.job_id}:${ep.period_index}`))
     .map((ep) => ep.id);
   for (let i = 0; i < obsoletePeriodIds.length; i += 200) {
-    await supabase
+    const { error: delPerErr } = await supabase
       .from("pulse_retainer_periods")
       .delete()
       .in("id", obsoletePeriodIds.slice(i, i + 200));
+    if (delPerErr) {
+      throw new Error(`Failed deleting obsolete pulse_retainer_periods (${ctx.clientName}): ${delPerErr.message}`);
+    }
   }
 
   // 3. Reconcile Invoices & Expenses for affected tabs (preserving UUIDs by Bridge layout -> ref/appId -> slot)
@@ -3445,14 +3458,16 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       .filter((lr) => !desiredLayoutKeys.has(`${lr.tab_name}:${lr.entity_type}:${lr.entity_id}`))
       .map((lr) => lr.id);
     for (let i = 0; i < staleLayoutIds.length; i += 200) {
-      await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleLayoutIds.slice(i, i + 200));
+      const { error: delLayoutErr } = await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleLayoutIds.slice(i, i + 200));
+      if (delLayoutErr) throw new Error(`Failed deleting stale pulse_sheet_bridge_layout_map rows (${ctx.clientName}): ${delLayoutErr.message}`);
     }
     for (let i = 0; i < desiredLayoutRows.length; i += 250) {
-      await supabase
+      const { error: upLayoutErr } = await supabase
         .from("pulse_sheet_bridge_layout_map")
         .upsert(desiredLayoutRows.slice(i, i + 250), {
           onConflict: "client_id,tab_name,entity_type,entity_id",
         });
+      if (upLayoutErr) throw new Error(`Failed upserting pulse_sheet_bridge_layout_map rows (${ctx.clientName}): ${upLayoutErr.message}`);
     }
   } catch (layoutErr) {
     const msg = String(layoutErr?.message || "");
@@ -3547,8 +3562,14 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         },
       })
       .eq("id", ctx.clientId)
-      .then(() => { })
-      .catch(() => { });
+      .then(({ error }) => {
+        if (error) {
+          if (options.updateBackfillTimestamp) {
+            throw new Error(`Failed updating relational_jobs_state (${ctx.clientName}): ${error.message}`);
+          }
+          console.warn(`[relationalJobsService] Deferred relational_jobs_state update warning (${ctx.clientName}): ${error.message}`);
+        }
+      });
     if (options.updateBackfillTimestamp) {
       await metaUpdatePromise;
     } else {

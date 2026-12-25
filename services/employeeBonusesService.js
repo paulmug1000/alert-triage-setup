@@ -1567,7 +1567,7 @@ export async function saveEmployeeBonusesBatch({
       }
       if (additions.length > 0 && nbBudRes?.data?.id) {
         const nextPlanned = normalizeBudgetPlannedBonuses([...existingPlanned, ...additions]);
-        await sb
+        const { error: nbUpdErr } = await sb
           .from("pulse_nb_to_find")
           .update({
             budget_rollups: { ...prevRollups, plannedBonuses: nextPlanned },
@@ -1575,6 +1575,9 @@ export async function saveEmployeeBonusesBatch({
           })
           .eq("id", nbBudRes.data.id)
           .eq("client_id", sbCtx.clientId);
+        if (nbUpdErr) {
+          throw new Error(`Failed saving planned bonuses to pulse_nb_to_find: ${nbUpdErr.message}`);
+        }
         await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
           deferBackgroundRecompute: true,
           deferComparisonRecompute: true,

@@ -164,13 +164,16 @@ async function autoClearRequestConnectionsIfReady_({ clientName, redisKey, confi
         .eq("normalized_key", norm)
         .maybeSingle();
       if (existingClient?.id && existingClient.metadata?.requestConnections !== false) {
-        await sb
+        const { error: reqConnErr } = await sb
           .from("clients")
           .update({
             metadata: { ...(existingClient.metadata || {}), requestConnections: false },
             updated_at: now,
           })
           .eq("id", existingClient.id);
+        if (reqConnErr) {
+          console.warn("[setupService] clearRequestConnectionsIfComplete update warning:", reqConnErr.message);
+        }
       }
     } catch (_) { }
   }
@@ -595,8 +598,9 @@ export async function saveClientSetupConfig({
           crmTool: record.crmTool || "None",
           crmDrives: record.crmDrives || "NA",
         };
-        await sb.from("clients").update({ metadata: nextMeta, updated_at: now }).eq("id", existingClient.id);
-        await sb
+        const { error: clMetaErr } = await sb.from("clients").update({ metadata: nextMeta, updated_at: now }).eq("id", existingClient.id);
+        if (clMetaErr) throw new Error(`Failed updating client setup metadata: ${clMetaErr.message}`);
+        const { error: tkiErr } = await sb
           .from("tenant_key_info")
           .update({
             accounting_tool: record.accountingTool || "None",
@@ -605,6 +609,7 @@ export async function saveClientSetupConfig({
             updated_at: now,
           })
           .eq("client_id", existingClient.id);
+        if (tkiErr) throw new Error(`Failed updating tenant_key_info setup metadata: ${tkiErr.message}`);
 
         await Promise.allSettled([
           import("./tenantKeyInfoService.js").then(({ invalidateTenantKeyInfoCache }) =>
@@ -620,6 +625,7 @@ export async function saveClientSetupConfig({
       }
     } catch (sbSyncErr) {
       console.warn("Supabase saveClientSetupConfig metadata sync notice:", sbSyncErr.message);
+      throw sbSyncErr;
     }
   }
 
@@ -1382,7 +1388,7 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
         };
         if (norm.changed) {
           try {
-            await sb.from("system_config").upsert({
+            const { error: catSyncErr } = await sb.from("system_config").upsert({
               key: SETUP_PROCESS_TEMPLATE_CONFIG_KEY,
               value: {
                 ...cfgRow.value,
@@ -1393,7 +1399,12 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
               description: "Client onboarding setup phases and task checklist catalog",
               updated_by: "System (Catalog Sync)",
             });
-          } catch (_) { }
+            if (catSyncErr) {
+              console.warn("Supabase setup_process_template catalog sync warning:", catSyncErr.message);
+            }
+          } catch (catErr) {
+            console.warn("Supabase setup_process_template catalog sync warning:", catErr?.message || catErr);
+          }
           try {
             const keys = await scanRedisKeys("pulse:setup:checklist:*");
             if (keys?.length) await redisClient.del(keys);
@@ -1414,7 +1425,7 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
 
   if (sb) {
     try {
-      await sb.from("system_config").upsert({
+      const { error: seedErr } = await sb.from("system_config").upsert({
         key: SETUP_PROCESS_TEMPLATE_CONFIG_KEY,
         value: {
           phases: templateData.phases,
@@ -1425,7 +1436,12 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
         description: "Client onboarding setup phases and task checklist catalog",
         updated_by: "System (Migration Seed)"
       });
-    } catch (_) { }
+      if (seedErr) {
+        console.warn("Supabase setup_process_template seed warning:", seedErr.message);
+      }
+    } catch (seedCatchErr) {
+      console.warn("Supabase setup_process_template seed warning:", seedCatchErr?.message || seedCatchErr);
+    }
   }
 
   await redisClient.set(cacheKey, JSON.stringify(templateData), { EX: 86400 }).catch(() => { });
@@ -1447,7 +1463,7 @@ export async function saveSetupProcessTemplate(sheets, { phases, tasks }, userEm
 
   const sb = getSupabaseAdmin();
   if (sb) {
-    await sb.from("system_config").upsert({
+    const { error: tplSaveErr } = await sb.from("system_config").upsert({
       key: SETUP_PROCESS_TEMPLATE_CONFIG_KEY,
       value: {
         phases: templateData.phases,
@@ -1458,6 +1474,7 @@ export async function saveSetupProcessTemplate(sheets, { phases, tasks }, userEm
       description: "Client onboarding setup phases and task checklist catalog",
       updated_by: userEmail || "admin@pulse"
     });
+    if (tplSaveErr) throw new Error(`Failed saving setup process template: ${tplSaveErr.message}`);
   }
 
   await redisClient.set("pulse:setup:process_template", JSON.stringify(templateData), { EX: 86400 }).catch(() => { });
@@ -1948,13 +1965,15 @@ export async function updateClientChecklistTask(sheets, { clientName, taskId, is
         completedBy: String(userEmail || "Admin"),
         metadata: String(metadata || ""),
       };
-      await sb.from("client_setup_state").upsert({
+      const { error: taskUpErr } = await sb.from("client_setup_state").upsert({
         client_name: clientName,
         normalized_key: norm,
         tasks_map: tasksMap,
       }, { onConflict: "normalized_key" });
+      if (taskUpErr) throw new Error(`Failed updating client checklist task: ${taskUpErr.message}`);
     } catch (sbErr) {
       console.warn("⚠️ Supabase updateClientChecklistTask warning:", sbErr.message);
+      throw sbErr;
     }
   }
 
@@ -2031,7 +2050,7 @@ export async function updateClientSetupOverviewRow(sheets, {
           .maybeSingle();
         if (existingClient) {
           const nextSetupMode = status === "IN_PROGRESS";
-          await sb
+          const { error: clModeErr } = await sb
             .from("clients")
             .update({
               metadata: {
@@ -2041,10 +2060,14 @@ export async function updateClientSetupOverviewRow(sheets, {
               },
             })
             .eq("normalized_key", norm);
+          if (clModeErr) throw new Error(`Failed updating client setup mode: ${clModeErr.message}`);
         }
       }
-      await sb.from("client_setup_state").upsert(upsertPayload, { onConflict: "normalized_key" });
-    } catch (_) { }
+      const { error: stateUpErr } = await sb.from("client_setup_state").upsert(upsertPayload, { onConflict: "normalized_key" });
+      if (stateUpErr) throw new Error(`Failed updating client setup overview state: ${stateUpErr.message}`);
+    } catch (sbErr) {
+      throw sbErr;
+    }
   }
 }
 
@@ -2313,10 +2336,11 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
         const normKey = normalizeKey(targetClientName);
         const { data: curClient } = await sb.from("clients").select("metadata").eq("id", supaCtx.clientId).maybeSingle();
         const existingMeta = curClient?.metadata && typeof curClient.metadata === "object" ? curClient.metadata : {};
-        await sb
+        const { error: clMetaErr } = await sb
           .from("clients")
           .update({ metadata: { ...existingMeta, revenueFocus: nextRevFocus, directCostsMode: nextDcMode } })
           .eq("id", supaCtx.clientId);
+        if (clMetaErr) throw new Error(`Failed updating client revenue/direct costs settings: ${clMetaErr.message}`);
         if (redisClient?.isOpen) {
           const setupKey = getSetupRedisKey(targetClientName);
           let existingSetup = {};
@@ -2533,15 +2557,19 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
         const existingMeta = curClient?.metadata && typeof curClient.metadata === "object" ? curClient.metadata : {};
         const rf = settings.revenueFocus || existingMeta.revenueFocus || "Revenue";
         const dcm = rf === "Income" ? "Pass-through" : (settings.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors");
-        await sb
+        const { error: clMetaErr } = await sb
           .from("clients")
           .update({ metadata: { ...existingMeta, revenueFocus: rf, directCostsMode: dcm } })
           .eq("normalized_key", normKey);
-        await sb
+        if (clMetaErr) throw new Error(`Failed updating client metadata for ${normKey}: ${clMetaErr.message}`);
+        const { error: tkiErr } = await sb
           .from("tenant_key_info")
           .update({ revenue_or_income_mode: rf, direct_costs_mode: dcm, updated_at: new Date().toISOString() })
           .eq("normalized_key", normKey);
-      } catch (_) { }
+        if (tkiErr) throw new Error(`Failed updating tenant_key_info for ${normKey}: ${tkiErr.message}`);
+      } catch (sbErr) {
+        throw sbErr;
+      }
     }
     await updateClientChecklistTask(activeSheets, {
       clientName,
@@ -2632,10 +2660,11 @@ export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptI
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
     if (clientScriptId !== undefined) {
-      await sb
+      const { error: scriptIdErr } = await sb
         .from("clients")
         .update({ client_script_id: String(clientScriptId || "") })
         .eq("normalized_key", norm);
+      if (scriptIdErr) throw new Error(`Failed saving client script ID for ${clientName}: ${scriptIdErr.message}`);
     }
   }
 
@@ -2984,7 +3013,7 @@ export async function provisionNewClientSystem({
         fyStartDate,
       });
 
-      await sb.from("client_setup_state").upsert({
+      const { error: initStateErr } = await sb.from("client_setup_state").upsert({
         client_id: insertedClient?.id || null,
         client_name: cleanClientName,
         normalized_key: norm,
@@ -3005,6 +3034,7 @@ export async function provisionNewClientSystem({
           startedAt: now,
         },
       }, { onConflict: "normalized_key" });
+      if (initStateErr) throw new Error(`Failed initializing client_setup_state for ${cleanClientName}: ${initStateErr.message}`);
     } catch (sbErr) {
       console.warn("⚠️ Supabase provisionNewClientSystem warning:", sbErr.message);
       throw sbErr;

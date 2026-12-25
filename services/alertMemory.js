@@ -1294,12 +1294,14 @@ async function syncPmaTaskRowsToSupabase_(sb, sbRows) {
     }
     if (tasksToUpsert.length > 0) {
       for (let i = 0; i < tasksToUpsert.length; i += 200) {
-        await sb.from("pma_tasks").upsert(tasksToUpsert.slice(i, i + 200), { onConflict: "fingerprint_hash" });
+        const { error: upErr } = await sb.from("pma_tasks").upsert(tasksToUpsert.slice(i, i + 200), { onConflict: "fingerprint_hash" });
+        if (upErr) console.warn("[syncPmaTaskRowsToSupabase_] pma_tasks upsert warning:", upErr.message);
       }
     }
     if (hashesToRemoveFromTasks.length > 0) {
       for (let i = 0; i < hashesToRemoveFromTasks.length; i += 200) {
-        await sb.from("pma_tasks").delete().in("fingerprint_hash", hashesToRemoveFromTasks.slice(i, i + 200));
+        const { error: delErr } = await sb.from("pma_tasks").delete().in("fingerprint_hash", hashesToRemoveFromTasks.slice(i, i + 200));
+        if (delErr) console.warn("[syncPmaTaskRowsToSupabase_] pma_tasks delete warning:", delErr.message);
       }
     }
   } catch (err) {
@@ -1384,15 +1386,16 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
           data_snapshot: dataSnapshot || "",
           category: normalizedCategory,
         };
-        /** @type {Promise<any>[]} */
-        const tasks = [syncPmaTaskRowsToSupabase_(sb, [sbRow])];
         if (!isRelOnly) {
-          tasks.unshift(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));
-        }
-        const results = await Promise.all(tasks);
-        const upsertRes = !isRelOnly ? results[0] : null;
-        if (upsertRes?.error) {
-          throw new Error(upsertRes.error.message || "alert_memory upsert failed");
+          const [{ error: upsertErr }] = await Promise.all([
+            sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }),
+            syncPmaTaskRowsToSupabase_(sb, [sbRow]),
+          ]);
+          if (upsertErr) {
+            throw new Error(upsertErr.message || "alert_memory upsert failed");
+          }
+        } else {
+          await syncPmaTaskRowsToSupabase_(sb, [sbRow]);
         }
         if (!skipPulseAlertsMirror) {
           await syncAlertMemoryRowsToPulseAlerts({ sb, rows: [sbRow] });
@@ -2129,7 +2132,8 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
           const sb = getSupabaseAdmin();
           if (sb) {
             const cutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-            await sb.from("mobile_device_sessions").delete().lt("expires_at", cutoffIso);
+            const { error: delErr } = await sb.from("mobile_device_sessions").delete().lt("expires_at", cutoffIso);
+            if (delErr) console.warn("[compactAlertMemory] mobile_device_sessions cleanup warning:", delErr.message);
           }
         } catch { }
       }
@@ -2152,7 +2156,8 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
           .filter(h => h && !keptHashSet.has(h));
         if (prunedHashes.length > 0) {
           for (let i = 0; i < prunedHashes.length; i += 200) {
-            await sb.from("alert_memory").delete().in("fingerprint_hash", prunedHashes.slice(i, i + 200));
+            const { error: pruneErr } = await sb.from("alert_memory").delete().in("fingerprint_hash", prunedHashes.slice(i, i + 200));
+            if (pruneErr) throw new Error(`alert_memory prune delete failed: ${pruneErr.message}`);
           }
         }
         const fpCounts = new Map();
@@ -2164,7 +2169,8 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
         const dupHashes = Array.from(fpCounts.entries()).filter(([, c]) => c > 1).map(([fp]) => fp);
         if (dupHashes.length > 0) {
           for (let i = 0; i < dupHashes.length; i += 200) {
-            await sb.from("alert_memory").delete().in("fingerprint_hash", dupHashes.slice(i, i + 200));
+            const { error: dupErr } = await sb.from("alert_memory").delete().in("fingerprint_hash", dupHashes.slice(i, i + 200));
+            if (dupErr) throw new Error(`alert_memory duplicate delete failed: ${dupErr.message}`);
           }
         }
         const sbRows = kept
@@ -2185,11 +2191,13 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
             sheet_row_index: r.rowIndex,
           }));
         for (let i = 0; i < sbRows.length; i += 500) {
-          await sb.from("alert_memory").upsert(sbRows.slice(i, i + 500), { onConflict: "fingerprint_hash" });
+          const { error: upsertErr } = await sb.from("alert_memory").upsert(sbRows.slice(i, i + 500), { onConflict: "fingerprint_hash" });
+          if (upsertErr) throw new Error(`alert_memory upsert failed: ${upsertErr.message}`);
         }
       }
     } catch (sbErr) {
       console.warn(`[compactAlertMemory] Supabase sync warning:`, sbErr.message);
+      throw sbErr;
     }
   }
 
@@ -2282,9 +2290,11 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
       if (sb) {
         for (let i = 0; i < directHashes.length; i += 200) {
           const chunk = directHashes.slice(i, i + 200);
-          await sb.from("alert_memory").delete().in("fingerprint_hash", chunk);
+          const { error: amDelErr } = await sb.from("alert_memory").delete().in("fingerprint_hash", chunk);
+          if (amDelErr) throw new Error(`alert_memory delete failed: ${amDelErr.message}`);
           if (shouldSyncPmaTasksMirror_()) {
-            await sb.from("pma_tasks").delete().in("fingerprint_hash", chunk);
+            const { error: taskDelErr } = await sb.from("pma_tasks").delete().in("fingerprint_hash", chunk);
+            if (taskDelErr) throw new Error(`pma_tasks delete failed: ${taskDelErr.message}`);
           }
         }
 
@@ -2298,7 +2308,8 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
             for (const r of matched || []) {
               if (r?.fingerprint_hash) candidateHashesFromRows.add(r.fingerprint_hash);
             }
-            await sb.from("alert_memory").delete().in("sheet_row_index", chunk);
+            const { error: rowDelErr } = await sb.from("alert_memory").delete().in("sheet_row_index", chunk);
+            if (rowDelErr) throw new Error(`alert_memory row delete failed: ${rowDelErr.message}`);
           }
 
           const rowCandidateList = Array.from(candidateHashesFromRows).filter(h => !hashesToEvict.has(h));
@@ -2318,7 +2329,8 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
             const orphanedHashes = rowCandidateList.filter(h => !remainingSet.has(h));
             if (shouldSyncPmaTasksMirror_()) {
               for (let i = 0; i < orphanedHashes.length; i += 200) {
-                await sb.from("pma_tasks").delete().in("fingerprint_hash", orphanedHashes.slice(i, i + 200));
+                const { error: orphanDelErr } = await sb.from("pma_tasks").delete().in("fingerprint_hash", orphanedHashes.slice(i, i + 200));
+                if (orphanDelErr) throw new Error(`pma_tasks orphan delete failed: ${orphanDelErr.message}`);
               }
             }
             for (const h of orphanedHashes) {
@@ -2329,6 +2341,7 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase deleteAlertMemoryRows warning:", sbErr.message);
+      throw sbErr;
     }
   } else {
     for (const h of candidateHashesFromRows) hashesToEvict.add(h);
@@ -2472,15 +2485,18 @@ export async function deleteAlertMemoryEntryByHash(sheets, automationCommanderSh
         if (existing?.status) {
           deletedStatus = String(existing.status).trim().toLowerCase();
         }
-        await Promise.all([
+        const [amDelRes, taskDelRes] = await Promise.all([
           sb.from("alert_memory").delete().eq("fingerprint_hash", cleanHash),
           sb.from("pma_tasks").delete().eq("fingerprint_hash", cleanHash),
         ]);
+        if (amDelRes?.error) throw new Error(`alert_memory delete failed: ${amDelRes.error.message}`);
+        if (taskDelRes?.error) throw new Error(`pma_tasks delete failed: ${taskDelRes.error.message}`);
         const { mirrorDeleteAlertToPulseAlerts } = await import("./relationalAlertsService.js");
         await mirrorDeleteAlertToPulseAlerts({ sb, fingerprintHash: cleanHash, clientName: deletedClientName });
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase deleteAlertMemoryEntryByHash warning:", sbErr.message);
+      throw sbErr;
     }
   }
 

@@ -203,12 +203,16 @@ export async function recordCircuitBreakerTripTelemetry({
       totalTrips: (Number(prev.totalTrips) || 0) + 1,
       recentTrips: [nextEvent, ...prevEvents].slice(0, 25),
     };
-    await sb.from("system_config").upsert({
+    const { error: cbErr } = await sb.from("system_config").upsert({
       key: CIRCUIT_BREAKER_TELEMETRY_KEY,
       value: nextValue,
       description: "Tracks pre-write circuit-breaker trips and fail-closed automator/bridge aborts",
       updated_by: "System (Watchdog)",
     });
+    if (cbErr) {
+      console.warn("[SystemHealthWatchdog] Failed recording circuit-breaker telemetry:", cbErr.message);
+      return null;
+    }
     invalidateSystemHealthCache();
     return nextValue;
   } catch (err) {
@@ -2298,12 +2302,15 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     telemetryErrors,
   };
 
-  await client.from("system_config").upsert({
+  const { error: intErr } = await client.from("system_config").upsert({
     key: INTEGRITY_TELEMETRY_KEY,
     value: nextValue,
     description: "Cached structural/formula/bloat/drift integrity telemetry for systemHealthWatchdog",
     updated_by: "System (Watchdog)",
   });
+  if (intErr) {
+    console.warn("[SystemHealthWatchdog] Failed persisting integrity telemetry:", intErr.message);
+  }
   invalidateSystemHealthCache();
   return nextValue;
 }
@@ -2355,12 +2362,16 @@ export async function recordSweepRunTelemetry({
         : (completedFullSweep ? 0 : (Number(prev.consecutiveIncompleteRuns) || 0)),
     };
 
-    await sb.from("system_config").upsert({
+    const { error: swErr } = await sb.from("system_config").upsert({
       key: SWEEP_TELEMETRY_KEY,
       value: nextValue,
       description: "Tracks alert sweep completion counts, client errors, and consecutive failure streaks",
       updated_by: "System (Sweep)",
     });
+    if (swErr) {
+      console.warn("[SystemHealthWatchdog] Failed recording sweep telemetry:", swErr.message);
+      return null;
+    }
 
     invalidateSystemHealthCache();
     return nextValue;

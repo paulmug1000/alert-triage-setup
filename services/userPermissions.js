@@ -155,10 +155,13 @@ export async function updateUserLastLogin(email, sheets, _ignoredAcId = DEFAULT_
       try {
         const sb = getSupabaseAdmin();
         if (sb) {
-          await sb
+          const { error: loginUpdErr } = await sb
             .from("users")
             .update({ last_login_at: nowIso })
             .eq("email", normalizedEmail);
+          if (loginUpdErr) {
+            console.warn("⚠️ Supabase updateUserLastLogin warning:", loginUpdErr.message);
+          }
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase updateUserLastLogin warning:", sbErr.message);
@@ -189,16 +192,15 @@ export async function updateUserDailyAlertsEmail(email, dailyAlertsEmail, sheets
 
     const val = String(dailyAlertsEmail).trim().toLowerCase() === "no" ? "No" : "Yes";
     if (isSupabaseConfigured()) {
-      try {
-        const sb = getSupabaseAdmin();
-        if (sb) {
-          await sb
-            .from("users")
-            .update({ daily_alerts_email: val })
-            .eq("email", String(email || "").toLowerCase().trim());
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { error: digestUpdErr } = await sb
+          .from("users")
+          .update({ daily_alerts_email: val })
+          .eq("email", String(email || "").toLowerCase().trim());
+        if (digestUpdErr) {
+          throw new Error(`Failed updating daily_alerts_email in Supabase: ${digestUpdErr.message}`);
         }
-      } catch (sbErr) {
-        console.warn("⚠️ Supabase updateUserDailyAlertsEmail warning:", sbErr.message);
       }
     }
 

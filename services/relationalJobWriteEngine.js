@@ -1083,7 +1083,7 @@ export async function syncRetainerPeriodsFromJobSave_(
   if (!hasMutatedChildGrid && !custChanged && !nameChanged && !vatChanged) return;
 
   const ef = childGridExtraFields || savedJobPayload.extra_fields || {};
-  await Promise.all(
+  const retPeriodResults = await Promise.all(
     existingRetPeriods.map((rp) => {
       const prevChildCols = rp.metadata?.childCols && typeof rp.metadata.childCols === "object" ? rp.metadata.childCols : {};
       const nextChildCols = { ...prevChildCols };
@@ -1140,6 +1140,10 @@ export async function syncRetainerPeriodsFromJobSave_(
         .eq("client_id", sbCtx.clientId);
     })
   );
+  const retPeriodErr = retPeriodResults.find((r) => r?.error)?.error;
+  if (retPeriodErr) {
+    throw new Error(`Failed syncing pulse_retainer_periods on job save: ${retPeriodErr.message}`);
+  }
 }
 
 async function syncRetainerSeriesAndPeriodsOnJobSave_(
@@ -1163,7 +1167,7 @@ async function syncRetainerSeriesAndPeriodsOnJobSave_(
     .maybeSingle();
   if (serErr || !ser?.id) return;
   if (String(ser.series_type || "").trim().toLowerCase() !== "fixed") return;
-  await supabase
+  const { error: serUpdErr } = await supabase
     .from("pulse_retainer_series")
     .update({
       customer_name: savedJobPayload.customer_name,
@@ -1177,6 +1181,9 @@ async function syncRetainerSeriesAndPeriodsOnJobSave_(
     })
     .eq("id", oldJob.retainer_series_id)
     .eq("client_id", sbCtx.clientId);
+  if (serUpdErr) {
+    throw new Error(`Failed updating fixed pulse_retainer_series on job save: ${serUpdErr.message}`);
+  }
 }
 
 /**

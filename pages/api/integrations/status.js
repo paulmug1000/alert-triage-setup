@@ -476,6 +476,15 @@ export default async function handler(req, res) {
                 : aMeta
             };
           }
+          if (copy.crmStatus && typeof copy.crmStatus === "object") {
+            const { availableTenants: _cat, suggestedTenant: _cst, lastError: _cle, metadata: cMeta, ...cRest } = copy.crmStatus;
+            copy.crmStatus = {
+              ...cRest,
+              metadata: cMeta && typeof cMeta === "object"
+                ? (({ availableTenants: _mcat, suggestedTenant: _mcst, azureTenantId: _cazT, azureClientId: _cazC, lastError: _cmle, ...mRest }) => mRest)(cMeta)
+                : cMeta
+            };
+          }
           if (copy.automationHealth) {
             copy.automationHealth = {
               crm: copy.automationHealth.crm ? {

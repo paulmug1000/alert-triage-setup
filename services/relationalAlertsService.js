@@ -2608,7 +2608,7 @@ export async function syncAlertMemoryRowsToPulseAlerts({
             .eq("subject_key", tl.subjectKey)
             .maybeSingle();
           if (savedRow?.id) {
-            await sb
+            const { error: taskLinkErr } = await sb
               .from("pma_tasks")
               .update({
                 client_id: tl.clientId,
@@ -2617,6 +2617,9 @@ export async function syncAlertMemoryRowsToPulseAlerts({
                 snoozed_until_ts: tl.snoozedUntil,
               })
               .eq("fingerprint_hash", tl.fingerprintHash);
+            if (taskLinkErr) {
+              throw new Error(`syncAlertMemoryRowsToPulseAlerts pma_tasks link failed (${cl.clientName}): ${taskLinkErr.message}`);
+            }
           }
         }
       }

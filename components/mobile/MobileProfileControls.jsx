@@ -114,6 +114,8 @@ export default function MobileProfileControls({ user }) {
             if (res.ok && data?.success) {
               setPushEnabled(true);
               toast.success("Push notifications enabled.");
+            } else {
+              toast.error(data?.error || "Unable to enable push notifications.");
             }
           },
           onError: () => {
@@ -139,9 +141,12 @@ export default function MobileProfileControls({ user }) {
             enabled: false,
           }),
         });
-        if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success !== false) {
           setPushEnabled(false);
           toast.success("Push notifications turned off.");
+        } else {
+          toast.error(data?.error || "Unable to turn off push notifications.");
         }
       }
     } finally {

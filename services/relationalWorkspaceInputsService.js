@@ -1138,11 +1138,12 @@ export async function deleteEmployeeDataDirect({
     }
     if (rulesChanged) {
       const nextRollups = { ...nbRow.salaries_rollups, salaryIncreaseRules: nextRules };
-      await supabase
+      const { error: nbUpdErr } = await supabase
         .from("pulse_nb_to_find")
         .update({ salaries_rollups: nextRollups, updated_at: new Date().toISOString() })
         .eq("id", nbRow.id)
         .eq("client_id", sbCtx.clientId);
+      if (nbUpdErr) throw new Error(`Failed updating salary increase rule exclusions: ${nbUpdErr.message}`);
     }
   }
 

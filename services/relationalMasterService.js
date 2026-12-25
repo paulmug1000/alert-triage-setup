@@ -2169,7 +2169,15 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId, { domains = 
     if (targetId !== (cd.matched_job_id || null)) {
       if (targetId) linkedCrmDeals++;
       updatePromises.push(
-        supabase.from("crm_deals_raw").update({ matched_job_id: targetId }).eq("client_id", clientId).eq("id", cd.id)
+        supabase
+          .from("crm_deals_raw")
+          .update({ matched_job_id: targetId })
+          .eq("client_id", clientId)
+          .eq("id", cd.id)
+          .then((res) => {
+            if (res?.error) throw new Error(`Failed linking CRM deal (${cd.id}): ${res.error.message}`);
+            return res;
+          })
       );
     } else if (cd.matched_job_id) {
       linkedCrmDeals++;
@@ -2180,7 +2188,15 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId, { domains = 
     if (targetId !== (te.employee_id || null)) {
       if (targetId) linkedTimeEntries++;
       updatePromises.push(
-        supabase.from("time_entries_raw").update({ employee_id: targetId }).eq("client_id", clientId).eq("id", te.id)
+        supabase
+          .from("time_entries_raw")
+          .update({ employee_id: targetId })
+          .eq("client_id", clientId)
+          .eq("id", te.id)
+          .then((res) => {
+            if (res?.error) throw new Error(`Failed linking time entry (${te.id}): ${res.error.message}`);
+            return res;
+          })
       );
     } else if (te.employee_id) {
       linkedTimeEntries++;
@@ -2188,7 +2204,11 @@ async function linkRelationalMasterForeignKeys_(supabase, clientId, { domains = 
   }
 
   for (let i = 0; i < updatePromises.length; i += 25) {
-    await Promise.all(updatePromises.slice(i, i + 25));
+    const batchRes = await Promise.all(updatePromises.slice(i, i + 25));
+    const batchErr = batchRes.find((r) => r?.error)?.error;
+    if (batchErr) {
+      throw new Error(`Failed linking CRM deals / time entries in relational master: ${batchErr.message}`);
+    }
   }
 
   return {
@@ -2447,7 +2467,10 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
           ...fkLinks,
         },
       };
-      await supabase.from("clients").update({ metadata: nextMeta }).eq("id", ctx.clientId);
+      const { error: metaUpdErr } = await supabase.from("clients").update({ metadata: nextMeta }).eq("id", ctx.clientId);
+      if (metaUpdErr) {
+        throw new Error(`Failed updating relational_master_state for ${ctx.clientName}: ${metaUpdErr.message}`);
+      }
     }
   }
 

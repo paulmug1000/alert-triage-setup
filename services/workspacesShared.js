@@ -484,7 +484,7 @@ export async function getOrSeedAssignedExpensesState_(sheets, automationCommande
   const nowIso = new Date().toISOString();
   const state = { entries, seededAt: nowIso, updatedAt: nowIso };
   if (sb) {
-    await sb.from("system_config").upsert(
+    const { error: seedAeErr } = await sb.from("system_config").upsert(
       {
         key: ASSIGNED_EXPENSES_STATE_KEY,
         value: state,
@@ -493,13 +493,16 @@ export async function getOrSeedAssignedExpensesState_(sheets, automationCommande
       },
       { onConflict: "key" }
     );
+    if (seedAeErr) {
+      console.warn("[getOrSeedAssignedExpensesState_] Failed seeding assigned_expenses_state:", seedAeErr.message);
+    }
   }
   return state;
 }
 
 async function saveAssignedExpensesState_(sb, entries, seededAt) {
   if (!sb) return;
-  await sb.from("system_config").upsert(
+  const { error: saveAeErr } = await sb.from("system_config").upsert(
     {
       key: ASSIGNED_EXPENSES_STATE_KEY,
       value: {
@@ -512,6 +515,9 @@ async function saveAssignedExpensesState_(sb, entries, seededAt) {
     },
     { onConflict: "key" }
   );
+  if (saveAeErr) {
+    throw new Error(`Failed saving assigned_expenses_state: ${saveAeErr.message}`);
+  }
 }
 
 export async function handleGetAssignedExpenses(req, res, sheets) {

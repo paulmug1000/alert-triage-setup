@@ -857,7 +857,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     lastAlertEmailSentAt = null;
   }
 
-  await sb.from("system_config").upsert(
+  const { error: telErr } = await sb.from("system_config").upsert(
     {
       key: ALERTS_BURNIN_TELEMETRY_KEY,
       value: {
@@ -879,6 +879,9 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     },
     { onConflict: "key" }
   );
+  if (telErr) {
+    throw new Error(`Failed persisting alerts burn-in telemetry: ${telErr.message}`);
+  }
 
   return {
     skipped: false,
@@ -1004,7 +1007,7 @@ export async function notifyShadowAlertsRuntimeError({
       }
     }
 
-    await sb.from("system_config").upsert(
+    const { error: telErr } = await sb.from("system_config").upsert(
       {
         key: ALERTS_BURNIN_TELEMETRY_KEY,
         value: {
@@ -1021,6 +1024,9 @@ export async function notifyShadowAlertsRuntimeError({
       },
       { onConflict: "key" }
     );
+    if (telErr) {
+      throw new Error(`Failed persisting alerts burn-in telemetry: ${telErr.message}`);
+    }
 
     return { skipped: false, emailed, emailSubject };
   } catch (err) {

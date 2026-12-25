@@ -97,7 +97,12 @@ export default async function handler(req, res) {
 
     const isContractor = secLower.includes("contractor");
     const nameClean = sanitizeFormulaInput(String(name).trim());
-    if (isSenior && isRestrictedPayrollOrDividendCategory(nameClean)) {
+    const cleanCategoryName = String(categoryName || "").trim();
+    if (
+      isSenior &&
+      (isRestrictedPayrollOrDividendCategory(nameClean) ||
+        (cleanCategoryName && isRestrictedPayrollOrDividendCategory(cleanCategoryName)))
+    ) {
       return res.status(403).json({
         success: false,
         error: "Forbidden: Senior users cannot modify salaries or dividends",

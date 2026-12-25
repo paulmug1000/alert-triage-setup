@@ -279,10 +279,14 @@ export async function applyMovedInvoiceSlotMetadataDirect(
         );
       }
       if (Object.keys(metaPatch).length > 0) {
-        await supabase.from("pulse_job_invoices").update(metaPatch).eq("client_id", clientId).eq("id", placedRow.id);
+        const { error: metaErr } = await supabase.from("pulse_job_invoices").update(metaPatch).eq("client_id", clientId).eq("id", placedRow.id);
+        if (metaErr) throw metaErr;
       }
     }
-  } catch { /* non-blocking metadata copy */ }
+  } catch (err) {
+    if (isMissingLineAllocationsColumnError(err)) return;
+    throw err;
+  }
 }
 
 function parseMoneyVal_(raw) {

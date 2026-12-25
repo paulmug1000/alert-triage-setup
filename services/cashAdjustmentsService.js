@@ -1287,10 +1287,16 @@ export async function saveTimingShiftCashAdjustment({
   delete scheduleRow._prevLegsBackup;
   const { error: legsErr } = await supabase.from("pulse_cash_adjustment_items").insert(legRows);
   if (legsErr) {
+    const rollbackErrs = [];
     if (Array.isArray(prevLegsBackup) && prevLegsBackup.length > 0) {
-      await supabase.from("pulse_cash_adjustment_items").insert(prevLegsBackup);
+      const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevLegsBackup);
+      if (rbErr) {
+        console.error("[cashAdjustmentsService] Rollback insert timing shift legs failed:", rbErr.message);
+        rollbackErrs.push(rbErr.message);
+      }
     }
-    throw new Error(`Failed inserting timing shift legs: ${legsErr.message}`);
+    const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
+    throw new Error(`Failed inserting timing shift legs: ${legsErr.message}${rbSuffix}`);
   }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
@@ -1473,12 +1479,18 @@ export async function saveRecurringCashAdjustment({
   delete scheduleRow._prevItemsBackup;
   const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
   if (insErr) {
+    const rollbackErrs = [];
     if (Array.isArray(prevItemsBackup) && prevItemsBackup.length > 0) {
       for (let i = 0; i < prevItemsBackup.length; i += 200) {
-        await supabase.from("pulse_cash_adjustment_items").insert(prevItemsBackup.slice(i, i + 200));
+        const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevItemsBackup.slice(i, i + 200));
+        if (rbErr) {
+          console.error(`[cashAdjustmentsService] Rollback insert recurring chunk ${i} failed:`, rbErr.message);
+          rollbackErrs.push(`chunk ${i}: ${rbErr.message}`);
+        }
       }
     }
-    throw new Error(`Failed creating recurring occurrences: ${insErr.message}`);
+    const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
+    throw new Error(`Failed creating recurring occurrences: ${insErr.message}${rbSuffix}`);
   }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
@@ -1526,16 +1538,22 @@ export async function toggleCashAdjustmentActive({
     for (const it of items || []) {
       affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
     }
-    await supabase
+    const { error: schedUpdErr } = await supabase
       .from("pulse_cash_adjustment_schedules")
       .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
       .eq("client_id", sbCtx.clientId)
       .eq("id", scheduleId);
-    await supabase
+    if (schedUpdErr) {
+      throw new Error(`Failed updating adjustment schedule status: ${schedUpdErr.message}`);
+    }
+    const { error: itemsUpdErr } = await supabase
       .from("pulse_cash_adjustment_items")
       .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
       .eq("client_id", sbCtx.clientId)
       .eq("schedule_id", scheduleId);
+    if (itemsUpdErr) {
+      throw new Error(`Failed updating adjustment items status: ${itemsUpdErr.message}`);
+    }
   } else if (id && !String(id).startsWith("legacy_")) {
     const { data: target, error: fErr } = await supabase
       .from("pulse_cash_adjustment_items")
@@ -1915,7 +1933,7 @@ export async function upsertReconPinCashAdjustment({
   await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, ym, userEmail);
 
   // Deactivate any forecast `pin_total` on this pair; keep all `delta` items intact!
-  await supabase
+  const { error: deactPinErr } = await supabase
     .from("pulse_cash_adjustment_items")
     .update({ is_active: false, updated_by: userEmail || "system" })
     .eq("client_id", sbCtx.clientId)
@@ -1923,6 +1941,9 @@ export async function upsertReconPinCashAdjustment({
     .eq("period_ym", ym)
     .eq("is_active", true)
     .eq("effect_mode", "pin_total");
+  if (deactPinErr) {
+    throw new Error(`Failed deactivating forecast pin adjustment: ${deactPinErr.message}`);
+  }
 
   const { data: existingPins } = await supabase
     .from("pulse_cash_adjustment_items")
@@ -2020,7 +2041,7 @@ export async function upsertReconPinCashAdjustment({
         const baseSnap = Number(m.modelledBaseSnapshot) || 0;
         const permFx = Number(m.permanentFxImpact) || 0;
         const nextCarryAmt = round2(-(amount - baseSnap - permFx));
-        await supabase
+        const { error: carryUpdErr } = await supabase
           .from("pulse_cash_adjustment_items")
           .update({
             amount: Math.abs(nextCarryAmt) < 0.005 ? 0 : nextCarryAmt,
@@ -2028,6 +2049,9 @@ export async function upsertReconPinCashAdjustment({
           })
           .eq("client_id", sbCtx.clientId)
           .eq("id", ni.id);
+        if (carryUpdErr) {
+          throw new Error(`Failed updating linked carry-over adjustment: ${carryUpdErr.message}`);
+        }
         affectedPairs.push({ targetRowKey: meta.targetRowKey, periodYm: nextYm });
       }
     }
@@ -2078,11 +2102,14 @@ export async function applyReconCarryoverCashAdjustment({
 
   if (clearOnly || Math.abs(amount) < 0.005) {
     if (existingCarry?.id) {
-      await supabase
+      const { error: delCarryErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .delete()
         .eq("client_id", sbCtx.clientId)
         .eq("id", existingCarry.id);
+      if (delCarryErr) {
+        throw new Error(`Failed clearing carry-over adjustment: ${delCarryErr.message}`);
+      }
     }
     await recompileClientCashCells({
       supabase,
@@ -2344,12 +2371,15 @@ export async function syncDirectReconCellToComposable_({
   const preserveExplicitSemantic_ = async () => {
     const sem = String(compiledSemanticFormula || "").trim();
     if (!sem.startsWith("=")) return;
-    await supabase
+    const { error: semErr } = await supabase
       .from("pulse_cash_adjustments")
       .update({ semantic_formula: sem })
       .eq("client_id", sbCtx.clientId)
       .eq("sheet_row_num", Number(rowNum))
       .eq("period_ym", ym);
+    if (semErr) {
+      throw new Error(`Failed preserving semantic cash adjustment formula: ${semErr.message}`);
+    }
   };
 
   const trimmedF = String(rawFormula || "").trim();
@@ -2382,7 +2412,7 @@ export async function syncDirectReconCellToComposable_({
       activeItems[0] ||
       null;
     if (targetItem?.id) {
-      await supabase
+      const { error: noteUpdErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .update({
           client_note: parsedNote.clientNote,
@@ -2391,6 +2421,9 @@ export async function syncDirectReconCellToComposable_({
         })
         .eq("client_id", sbCtx.clientId)
         .eq("id", targetItem.id);
+      if (noteUpdErr) {
+        throw new Error(`Failed updating cash adjustment note: ${noteUpdErr.message}`);
+      }
       await recompileClientCashCells({
         supabase,
         sbCtx,
@@ -2424,17 +2457,23 @@ export async function syncDirectReconCellToComposable_({
       }
     }
     if (siblingIds.length > 0) {
-      await supabase
+      const { error: sibErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .update({ is_active: false, updated_by: userEmail || "eom_recon" })
         .eq("client_id", sbCtx.clientId)
         .in("id", siblingIds);
+      if (sibErr) {
+        throw new Error(`Failed deactivating timing shift legs: ${sibErr.message}`);
+      }
     }
-    await supabase
+    const { error: shiftSchedErr } = await supabase
       .from("pulse_cash_adjustment_schedules")
       .update({ is_active: false, updated_by: userEmail || "eom_recon" })
       .eq("client_id", sbCtx.clientId)
       .in("id", shiftSchedIds);
+    if (shiftSchedErr) {
+      throw new Error(`Failed deactivating timing shift schedules: ${shiftSchedErr.message}`);
+    }
   };
 
   // Recon pin formulaSpec -> first-class recon_pin item preserving pre-close deltas
@@ -2504,11 +2543,14 @@ export async function syncDirectReconCellToComposable_({
     if (activeItems.length > 0) {
       const idsToDeactivate = activeItems.map((it) => it.id).filter(Boolean);
       if (idsToDeactivate.length > 0) {
-        await supabase
+        const { error: deactErr } = await supabase
           .from("pulse_cash_adjustment_items")
           .update({ is_active: false, updated_by: userEmail || "eom_recon" })
           .eq("client_id", sbCtx.clientId)
           .in("id", idsToDeactivate);
+        if (deactErr) {
+          throw new Error(`Failed deactivating cleared cash adjustments: ${deactErr.message}`);
+        }
       }
       await deactivateTimingShiftSchedulesForItems_(activeItems, affectedPairs);
       await recompileClientCashCells({
@@ -2538,24 +2580,30 @@ export async function syncDirectReconCellToComposable_({
       updated_by: userEmail || "eom_recon",
     };
     if (activeItems.length === 1 && !activeItems[0].schedule_id) {
-      await supabase
+      const { error: formUpdErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .update(nextItemPayload)
         .eq("client_id", sbCtx.clientId)
         .eq("id", activeItems[0].id);
+      if (formUpdErr) {
+        throw new Error(`Failed updating formula cash adjustment: ${formUpdErr.message}`);
+      }
     } else {
       if (activeItems.length > 0) {
         const idsToDeactivate = activeItems.map((it) => it.id).filter(Boolean);
         if (idsToDeactivate.length > 0) {
-          await supabase
+          const { error: deactErr } = await supabase
             .from("pulse_cash_adjustment_items")
             .update({ is_active: false, updated_by: userEmail || "eom_recon" })
             .eq("client_id", sbCtx.clientId)
             .in("id", idsToDeactivate);
+          if (deactErr) {
+            throw new Error(`Failed deactivating replaced cash adjustments: ${deactErr.message}`);
+          }
         }
         await deactivateTimingShiftSchedulesForItems_(activeItems, affectedPairs);
       }
-      await supabase.from("pulse_cash_adjustment_items").insert({
+      const { error: formInsErr } = await supabase.from("pulse_cash_adjustment_items").insert({
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName || "",
         schedule_id: null,
@@ -2570,6 +2618,9 @@ export async function syncDirectReconCellToComposable_({
         created_by: userEmail || "eom_recon",
         ...nextItemPayload,
       });
+      if (formInsErr) {
+        throw new Error(`Failed inserting formula cash adjustment: ${formInsErr.message}`);
+      }
     }
     await recompileClientCashCells({
       supabase,
@@ -2587,11 +2638,14 @@ export async function syncDirectReconCellToComposable_({
   if (nonDeltaActive.length > 0) {
     const nonDeltaIds = nonDeltaActive.map((it) => it.id).filter(Boolean);
     if (nonDeltaIds.length > 0) {
-      await supabase
+      const { error: deactNonDeltaErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .update({ is_active: false, updated_by: userEmail || "eom_recon" })
         .eq("client_id", sbCtx.clientId)
         .in("id", nonDeltaIds);
+      if (deactNonDeltaErr) {
+        throw new Error(`Failed deactivating non-delta cash adjustments: ${deactNonDeltaErr.message}`);
+      }
     }
     await deactivateTimingShiftSchedulesForItems_(nonDeltaActive, affectedPairs);
   }
@@ -2602,7 +2656,7 @@ export async function syncDirectReconCellToComposable_({
     ["manual", "legacy_cell", "legacy_backfill"].includes(String(remainingDeltas[0].source_kind || "manual"));
 
   if (remainingDeltas.length === 0) {
-    await supabase.from("pulse_cash_adjustment_items").insert({
+    const { error: insManualErr } = await supabase.from("pulse_cash_adjustment_items").insert({
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || "",
       schedule_id: null,
@@ -2623,8 +2677,11 @@ export async function syncDirectReconCellToComposable_({
       created_by: userEmail || "eom_recon",
       updated_by: userEmail || "eom_recon",
     });
+    if (insManualErr) {
+      throw new Error(`Failed inserting manual cash adjustment: ${insManualErr.message}`);
+    }
   } else if (singleSimpleManual) {
-    await supabase
+    const { error: updManualErr } = await supabase
       .from("pulse_cash_adjustment_items")
       .update({
         effect_mode: "delta",
@@ -2640,6 +2697,9 @@ export async function syncDirectReconCellToComposable_({
       })
       .eq("client_id", sbCtx.clientId)
       .eq("id", remainingDeltas[0].id);
+    if (updManualErr) {
+      throw new Error(`Failed updating manual cash adjustment: ${updManualErr.message}`);
+    }
   } else {
     // Preserve multi-item / protected stacks by applying only the residual manual delta
     const residualItem =
@@ -2655,15 +2715,18 @@ export async function syncDirectReconCellToComposable_({
 
     if (Math.abs(residualDelta) < 0.005) {
       if (residualItem?.id) {
-        await supabase
+        const { error: deactResErr } = await supabase
           .from("pulse_cash_adjustment_items")
           .update({ is_active: false, updated_by: userEmail || "eom_recon" })
           .eq("client_id", sbCtx.clientId)
           .eq("id", residualItem.id);
+        if (deactResErr) {
+          throw new Error(`Failed deactivating residual cash adjustment: ${deactResErr.message}`);
+        }
       }
       if (parsedNote && protectedDeltas.length > 0) {
         const primaryProtected = protectedDeltas.find((it) => isCarryoverItem_(it)) || protectedDeltas[0];
-        await supabase
+        const { error: protNoteErr } = await supabase
           .from("pulse_cash_adjustment_items")
           .update({
             client_note: parsedNote.clientNote,
@@ -2672,9 +2735,12 @@ export async function syncDirectReconCellToComposable_({
           })
           .eq("client_id", sbCtx.clientId)
           .eq("id", primaryProtected.id);
+        if (protNoteErr) {
+          throw new Error(`Failed updating protected cash adjustment note: ${protNoteErr.message}`);
+        }
       }
     } else if (residualItem?.id) {
-      await supabase
+      const { error: updResErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .update({
           amount: residualDelta,
@@ -2685,8 +2751,11 @@ export async function syncDirectReconCellToComposable_({
         })
         .eq("client_id", sbCtx.clientId)
         .eq("id", residualItem.id);
+      if (updResErr) {
+        throw new Error(`Failed updating residual cash adjustment: ${updResErr.message}`);
+      }
     } else {
-      await supabase.from("pulse_cash_adjustment_items").insert({
+      const { error: insResErr } = await supabase.from("pulse_cash_adjustment_items").insert({
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName || "",
         schedule_id: null,
@@ -2708,6 +2777,9 @@ export async function syncDirectReconCellToComposable_({
         updated_by: userEmail || "eom_recon",
         ...(schema.itemsMetadataReady ? { metadata: { isReconResidual: true } } : {}),
       });
+      if (insResErr) {
+        throw new Error(`Failed inserting residual cash adjustment: ${insResErr.message}`);
+      }
     }
   }
 

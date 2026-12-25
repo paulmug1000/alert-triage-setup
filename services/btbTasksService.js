@@ -636,7 +636,7 @@ async function saveMonthlyClosePatch(supabase, monthYm, patch, userEmail = "Admi
     updatedAt: new Date().toISOString(),
     updatedBy: userEmail || "Admin",
   };
-  await supabase.from("system_config").upsert(
+  const { error } = await supabase.from("system_config").upsert(
     {
       key,
       value: next,
@@ -645,6 +645,9 @@ async function saveMonthlyClosePatch(supabase, monthYm, patch, userEmail = "Admi
     },
     { onConflict: "key" }
   );
+  if (error) {
+    throw new Error(`Failed saving Beyond the Blueprint monthly close state: ${error.message}`);
+  }
   return next;
 }
 
@@ -1629,7 +1632,16 @@ export async function createXeroWinFeeDraftBills({
     }).catch(() => { });
   }
 
-  return { success: errors.length === 0, created, errors, bdUpdatedCount };
+  if (created.length === 0 && errors.length > 0) {
+    return {
+      success: false,
+      error: errors.map((e) => `${e.partnerKey}: ${e.error}`).join("; "),
+      created,
+      errors,
+      bdUpdatedCount,
+    };
+  }
+  return { success: true, created, errors, bdUpdatedCount };
 }
 
 /**
@@ -2135,7 +2147,7 @@ export async function updateConversationsConfig({ targetCell = "", syncNow = fal
   }
 
   const prevMeta = curClient.metadata && typeof curClient.metadata === "object" ? curClient.metadata : {};
-  await supabase
+  const { error: updErr } = await supabase
     .from("clients")
     .update({
       metadata: {
@@ -2144,6 +2156,9 @@ export async function updateConversationsConfig({ targetCell = "", syncNow = fal
       },
     })
     .eq("id", ctx.clientId);
+  if (updErr) {
+    throw new Error(`Failed updating Beyond the Blueprint conversations cell: ${updErr.message}`);
+  }
 
   if (syncNow) {
     await syncBeyondTheBlueprintConversations_({

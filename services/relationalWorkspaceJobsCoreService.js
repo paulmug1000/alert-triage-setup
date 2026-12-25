@@ -187,7 +187,11 @@ async function syncRetainerPeriodMetadataOnParentEdit_(supabase, sbCtx, jobId, m
         .from("pulse_retainer_periods")
         .update(patch)
         .eq("id", rp.id)
-        .eq("client_id", sbCtx.clientId);
+        .eq("client_id", sbCtx.clientId)
+        .then((res) => {
+          if (res?.error) throw new Error(`Failed syncing pulse_retainer_periods parent metadata (${rp.id}): ${res.error.message}`);
+          return res;
+        });
     })
   );
 }
@@ -252,7 +256,7 @@ async function syncRetainerPeriodChildEdits_(supabase, sbCtx, jobId, childEdits 
   }
 
   if (updatesByRpId.size === 0) return;
-  await Promise.all(
+  const rpResults = await Promise.all(
     [...updatesByRpId.values()]
       .filter((e) => e.touched)
       .map((e) =>
@@ -266,6 +270,8 @@ async function syncRetainerPeriodChildEdits_(supabase, sbCtx, jobId, childEdits 
           .eq("client_id", sbCtx.clientId)
       )
   );
+  const rpUpdErr = rpResults.find((r) => r?.error)?.error;
+  if (rpUpdErr) throw new Error(`Failed syncing pulse_retainer_periods child edits: ${rpUpdErr.message}`);
 }
 
 async function syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, mergedPatch) {
@@ -290,11 +296,12 @@ async function syncRetainerSeriesOnParentEdit_(supabase, sbCtx, job, mergedPatch
   if (serErr || !ser?.id) return;
   if (String(ser.series_type || "").trim().toLowerCase() !== "fixed") return;
 
-  await supabase
+  const { error: serUpdErr } = await supabase
     .from("pulse_retainer_series")
     .update(seriesPatch)
     .eq("id", job.retainer_series_id)
     .eq("client_id", sbCtx.clientId);
+  if (serUpdErr) throw new Error(`Failed updating pulse_retainer_series (${job.retainer_series_id}): ${serUpdErr.message}`);
 }
 
 function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValue, rowOffset }) {

@@ -53,7 +53,7 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
       try {
         const sb = getSupabaseAdmin();
         if (sb) {
-          await sb.from("activity_logs").insert({
+          const { error: sbLogErr } = await sb.from("activity_logs").insert({
             logged_at: nowISO,
             source: "PMA",
             client_name: cleanClient,
@@ -65,6 +65,9 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
             fingerprint_hash: String(options?.fingerprintHash || ""),
             alert_key: String(options?.alertKey || ""),
           });
+          if (sbLogErr) {
+            console.warn("⚠️ Supabase activity_logs insert warning in logPmaActivity:", sbLogErr.message);
+          }
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase activity_logs insert warning in logPmaActivity:", sbErr.message);

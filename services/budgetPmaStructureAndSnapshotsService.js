@@ -377,11 +377,14 @@ export async function deleteBudgetSalaryEmployee({
             }
           : {}),
       };
-      await supabase
+      const { error: nbUpdErr } = await supabase
         .from("pulse_nb_to_find")
         .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
         .eq("id", nbRow.id)
         .eq("client_id", sbCtx.clientId);
+      if (nbUpdErr) {
+        throw new Error(`pulse_nb_to_find budget_rollups update failed: ${nbUpdErr.message}`);
+      }
     }
   }
 
@@ -2191,14 +2194,19 @@ export async function copyBudgetSectionFromPrevFy({
           .range(0, 999)
       ).catch(() => ({ data: [] }));
       if (replaceExisting) {
-        await Promise.resolve(
-          supabase
+        try {
+          const { error: delAdjErr } = await supabase
             .from("pulse_employee_adjustments")
             .delete()
             .eq("client_id", sbCtx.clientId)
             .eq("scope", "budget")
-            .eq("fy_start_ym", targetFyStartYm)
-        ).catch(() => {});
+            .eq("fy_start_ym", targetFyStartYm);
+          if (delAdjErr) {
+            console.warn("[budgetPmaStructureAndSnapshotsService] pulse_employee_adjustments delete warning:", delAdjErr.message || delAdjErr);
+          }
+        } catch (err) {
+          console.warn("[budgetPmaStructureAndSnapshotsService] pulse_employee_adjustments delete warning:", err?.message || err);
+        }
       }
       const clonedAdjs = [];
       for (const sa of srcAdjs || []) {
@@ -2229,7 +2237,16 @@ export async function copyBudgetSectionFromPrevFy({
         });
       }
       if (clonedAdjs.length > 0) {
-        await Promise.resolve(supabase.from("pulse_employee_adjustments").insert(clonedAdjs)).catch(() => {});
+        try {
+          const { error: insAdjErr } = await supabase
+            .from("pulse_employee_adjustments")
+            .insert(clonedAdjs);
+          if (insAdjErr) {
+            console.warn("[budgetPmaStructureAndSnapshotsService] pulse_employee_adjustments clone insert warning:", insAdjErr.message || insAdjErr);
+          }
+        } catch (err) {
+          console.warn("[budgetPmaStructureAndSnapshotsService] pulse_employee_adjustments clone insert warning:", err?.message || err);
+        }
       }
     }
   }
@@ -3722,11 +3739,14 @@ export async function revertBudgetFyToApprovedSnapshot({
       })
       .map((a) => a.id);
     if (toDeleteAdjIds.length > 0) {
-      await supabase
+      const { error: delAdjErr } = await supabase
         .from("pulse_employee_adjustments")
         .delete()
         .eq("client_id", sbCtx.clientId)
         .in("id", toDeleteAdjIds);
+      if (delAdjErr) {
+        throw new Error(`pulse_employee_adjustments delete failed: ${delAdjErr.message}`);
+      }
     }
 
     const snapAdjs = (Array.isArray(snap.adjustments) ? snap.adjustments : []).map((a) => ({

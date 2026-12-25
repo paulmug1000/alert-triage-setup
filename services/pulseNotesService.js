@@ -1162,7 +1162,9 @@ export async function createPulseNote({
     delete insertRow.employee_id;
     delete insertRow.outgoing_item_id;
     delete insertRow.contractor_entry_id;
-    ({ data: created, error } = await sb.from("pulse_notes").insert(insertRow).select("*").single());
+    const retryRes = await sb.from("pulse_notes").insert(insertRow).select("*").single();
+    created = retryRes.data;
+    error = retryRes.error;
   }
 
   if (error) {
@@ -1526,12 +1528,14 @@ export async function editPulseNote({ sessionUser, noteId, body, expectedClientN
     .single();
   if (error && isEmbeddedRelationError(error)) {
     usedFallback = true;
-    ({ data: updated, error } = await sb
+    const retryRes = await sb
       .from("pulse_notes")
       .update({ body: cleanBody })
       .eq("id", existing.id)
       .select("*")
-      .single());
+      .single();
+    updated = retryRes.data;
+    error = retryRes.error;
   }
   if (error) throw error;
 
@@ -1618,7 +1622,7 @@ export async function relinkNotesForJobChange({
 
     // 1. Relink job notes & child parent_entity_key if job key changed, or refresh entity_label when job renamed
     if (oldJobKey && newJobKey && oldJobKey !== newJobKey) {
-      await sb
+      const { error: relinkJobErr } = await sb
         .from("pulse_notes")
         .update({
           entity_key: newJobKey,
@@ -1628,6 +1632,7 @@ export async function relinkNotesForJobChange({
         .eq("entity_type", "job")
         .eq("entity_key", oldJobKey)
         .is("deleted_at", null);
+      if (relinkJobErr) throw relinkJobErr;
 
       const { data: oldChildren } = await fetchAllPagedRows((from, to) =>
         sb
@@ -1647,16 +1652,17 @@ export async function relinkNotesForJobChange({
         } else if (String(nextKey).startsWith(`job_expense:job:${oldJobKey}:slot:`)) {
           nextKey = nextKey.replace(`job_expense:job:${oldJobKey}:slot:`, `job_expense:job:${newJobKey}:slot:`);
         }
-        await sb
+        const { error: chUpdErr } = await sb
           .from("pulse_notes")
           .update({
             parent_entity_key: newJobKey,
             entity_key: nextKey,
           })
           .eq("id", ch.id);
+        if (chUpdErr) throw chUpdErr;
       }
     } else if (newJobLabel) {
-      await sb
+      const { error: lblUpdErr } = await sb
         .from("pulse_notes")
         .update({
           entity_label: String(newJobLabel).slice(0, MAX_LABEL_LEN),
@@ -1665,6 +1671,7 @@ export async function relinkNotesForJobChange({
         .eq("entity_type", "job")
         .eq("entity_key", activeJobKey)
         .is("deleted_at", null);
+      if (lblUpdErr) throw lblUpdErr;
     }
 
     // 2. Re-sync slot & fingerprint metadata for child invoice / expense notes under activeJobKey
@@ -1723,10 +1730,11 @@ export async function relinkNotesForJobChange({
             sendDate: normalizeDateFingerprint(inv?.sendDate),
           };
           if (nextEntityKey !== note.entity_key || nextMeta.slotNum !== meta.slotNum || nextMeta.ref !== meta.ref) {
-            await sb
+            const { error: invNoteErr } = await sb
               .from("pulse_notes")
               .update({ entity_key: nextEntityKey, context_meta: nextMeta })
               .eq("id", note.id);
+            if (invNoteErr) throw invNoteErr;
           }
         }
       } else if (note.entity_type === "job_expense" && Array.isArray(directExpenses) && directExpenses.length > 0) {
@@ -1776,10 +1784,11 @@ export async function relinkNotesForJobChange({
             recDate: normalizeDateFingerprint(exp?.recDate || exp?.sendDate),
           };
           if (nextEntityKey !== note.entity_key || nextMeta.slotNum !== meta.slotNum || nextMeta.appId !== meta.appId) {
-            await sb
+            const { error: expNoteErr } = await sb
               .from("pulse_notes")
               .update({ entity_key: nextEntityKey, context_meta: nextMeta })
               .eq("id", note.id);
+            if (expNoteErr) throw expNoteErr;
           }
         }
       }

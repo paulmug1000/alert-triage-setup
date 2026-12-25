@@ -6,6 +6,10 @@ import { installApi500TelemetryHook } from "../../../../services/apiErrorTelemet
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
+  if (req.method !== "GET") {
+    res.setHeader("Allow", "GET");
+    return res.status(405).json({ error: "Method not allowed" });
+  }
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const rl = await checkRateLimit("oauth-init", getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {
@@ -14,7 +18,8 @@ export default async function handler(req, res) {
 
   const clientId = process.env.AZURE_CLIENT_ID;
   if (!clientId) {
-    return res.status(500).json({ error: "Missing AZURE_CLIENT_ID environment variable" });
+    console.error("Microsoft OAuth SSO error: Missing AZURE_CLIENT_ID environment variable");
+    return res.status(500).json({ error: "Single sign-on is temporarily unavailable." });
   }
 
   const { host, proto } = resolveCanonicalOAuthHost(req);

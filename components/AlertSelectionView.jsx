@@ -1695,12 +1695,25 @@ export default function AlertSelectionView({
         recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
       }
 
-      const hashesToRemove = new Set(alerts.map(a => getDiscrepancyAlertIdentityKey(a)));
+      const resultsArr = Array.isArray(data.results) ? data.results : null;
+      const succeededAlerts = resultsArr
+        ? alerts.filter((a, idx) => {
+            const byHash = a?.fingerprintHash ? resultsArr.find((r) => r?.fingerprintHash === a.fingerprintHash) : null;
+            const r = byHash || (resultsArr.length === alerts.length ? resultsArr[idx] : null);
+            return Boolean(r && !r.error);
+          })
+        : alerts;
+      if (resultsArr && succeededAlerts.length === 0) {
+        const firstErr = resultsArr.find((r) => r?.error)?.error;
+        throw new Error(firstErr || "Failed to snooze selected alerts.");
+      }
+
+      const hashesToRemove = new Set(succeededAlerts.map(a => getDiscrepancyAlertIdentityKey(a)));
       const updatedAlerts = clientAlerts.filter(a => !hashesToRemove.has(getDiscrepancyAlertIdentityKey(a)));
 
       if (sessionId) {
         setProcessedAlerts(prev => new Set([...prev, ...hashesToRemove]));
-        const alertIds = alerts.flatMap(a => buildAlertRemovalIds(a));
+        const alertIds = succeededAlerts.flatMap(a => buildAlertRemovalIds(a));
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1709,7 +1722,7 @@ export default function AlertSelectionView({
       }
 
       const countDeltas = {};
-      for (const a of alerts) {
+      for (const a of succeededAlerts) {
         let ft = a.flagType || a.alertType || a.type || "";
         if (ft === "invoice") ft = "invoiceDashboardDiscr";
         if (ft === "expense" || ft === "expenseDashboardDiscr") {
@@ -1733,11 +1746,11 @@ export default function AlertSelectionView({
         return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
       }));
 
-      const tasksAdded = (data.results || []).filter(r => !r.error).length;
+      const tasksAdded = succeededAlerts.length;
       setSnoozedTaskCount(prev => prev + tasksAdded);
       refreshTaskCount?.(true);
 
-      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: alerts.length });
+      const snoozeFb = formatSnoozeFeedback({ snoozedUntil, count: tasksAdded });
       setBulkSelected(new Set());
       setBulkMode(false);
       setShowBulkTaskModal(false);
@@ -1745,7 +1758,7 @@ export default function AlertSelectionView({
       setBulkTaskSnoozeDate(computeSnoozePresetIso("1_week").slice(0, 10));
       setBulkTaskSnoozeTime("07:00");
 
-      await animateAlertExit(alerts, {
+      await animateAlertExit(succeededAlerts, {
         kind: "snoozed",
         label: snoozeFb.badgeLabel,
         toastMessage: snoozeFb.toastMessage,
@@ -2324,18 +2337,30 @@ export default function AlertSelectionView({
         throw new Error(data?.error || "Failed to snooze selected alerts.");
       }
 
-      const succeededResults = (Array.isArray(data.results) ? data.results : []).filter(r => r && !r.error);
-      const countCreated = succeededResults.length || Number(data.tasksAdded || alerts.length);
-      alerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
+      const resultsArr = Array.isArray(data.results) ? data.results : null;
+      const succeededAlerts = resultsArr
+        ? alerts.filter((a, idx) => {
+            const byHash = a?.fingerprintHash ? resultsArr.find((r) => r?.fingerprintHash === a.fingerprintHash) : null;
+            const r = byHash || (resultsArr.length === alerts.length ? resultsArr[idx] : null);
+            return Boolean(r && !r.error);
+          })
+        : alerts;
+      if (resultsArr && succeededAlerts.length === 0) {
+        const firstErr = resultsArr.find((r) => r?.error)?.error;
+        throw new Error(firstErr || "Failed to snooze selected alerts.");
+      }
+
+      const countCreated = succeededAlerts.length;
+      succeededAlerts.forEach(a => markProactiveAlertDismissed?.(a, a.rowIndex));
       const snoozeFb = formatSnoozeFeedback({ snoozedUntil: snoozedUntilIso, count: countCreated });
 
-      const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
+      const selectedBulkKeys = new Set(succeededAlerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
       setSnoozedTaskCount(prev => prev + countCreated);
       refreshTaskCount?.(true);
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
 
-      await animateAlertExit(alerts, {
+      await animateAlertExit(succeededAlerts, {
         kind: "snoozed",
         label: snoozeFb.badgeLabel,
         toastMessage: snoozeFb.toastMessage,

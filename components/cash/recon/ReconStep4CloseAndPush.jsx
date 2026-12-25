@@ -227,8 +227,9 @@ export default function ReconStep4CloseAndPush({
         }),
       });
       const json = await resp.json().catch(() => ({}));
-      if (json?.requiresFormulaOverride || json?.requiresConfirmation) {
-        setConfirmFormulaOverride(json.message || "Some figures have custom overrides. Confirm to mark this month as actual.");
+      if (json?.requiresFormulaOverride) {
+        const rawWarn = json.error || json.message || "Some figures have custom overrides. Confirm to mark this month as actual.";
+        setConfirmFormulaOverride(isAdmin ? rawWarn : sanitizeSpreadsheetTerms(rawWarn));
         return;
       }
       if (!resp.ok || !json.success) {

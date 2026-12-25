@@ -208,11 +208,12 @@ async function syncReportsFolderToEomConfig_(sb, savedClients, actorEmail = "Adm
 
     if (changed) {
       state.configsByClient = configsByClient;
-      await sb.from("system_config").upsert({
+      const { error: eomCfgErr } = await sb.from("system_config").upsert({
         key: "eom_reporting_control_state",
         value: state,
         updated_by: actorEmail || "Admin",
       });
+      if (eomCfgErr) console.warn("syncReportsFolderToEomConfig_ upsert warning:", eomCfgErr.message);
     }
   } catch (err) {
     console.warn("syncReportsFolderToEomConfig_ warning:", err.message);
@@ -278,7 +279,7 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
       (error.code === "23514" || String(error.message || "").includes("clients_status_check")) &&
       payload.status === "suspended"
     ) {
-      ({ data, error } = await sb
+      const retryRes = await sb
         .from("clients")
         .update({
           ...payload,
@@ -287,7 +288,9 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
         })
         .eq("id", existingId)
         .select("*")
-        .single());
+        .single();
+      data = retryRes.data;
+      error = retryRes.error;
     }
 
     if (error) throw new Error(error.message);
@@ -323,7 +326,7 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
     (error.code === "23514" || String(error.message || "").includes("clients_status_check")) &&
     payload.status === "suspended"
   ) {
-    ({ data, error } = await sb
+    const retryRes = await sb
       .from("clients")
       .upsert(
         {
@@ -334,7 +337,9 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
         { onConflict: "normalized_key" }
       )
       .select("*")
-      .single());
+      .single();
+    data = retryRes.data;
+    error = retryRes.error;
   }
 
   if (error) throw new Error(error.message);
@@ -759,9 +764,9 @@ export default async function handler(req, res) {
           resolvedNormKey = String(existingClient.normalized_key).trim();
         }
       }
-      let query = sb.from("clients").delete();
-      query = cleanId ? query.eq("id", cleanId) : query.eq("client_name", cleanName);
-      const { error: delErr } = await query;
+      const { error: delErr } = await (cleanId
+        ? sb.from("clients").delete().eq("id", cleanId)
+        : sb.from("clients").delete().eq("client_name", cleanName));
       if (delErr) throw new Error(delErr.message);
 
       if (resolvedClientName) {
@@ -814,7 +819,8 @@ export default async function handler(req, res) {
           if (!Array.isArray(u.assigned_clients)) continue;
           const filtered = u.assigned_clients.filter((c) => String(c || "").trim().toLowerCase() !== targetLower);
           if (filtered.length !== u.assigned_clients.length) {
-            await sb.from("users").update({ assigned_clients: filtered }).eq("id", u.id);
+            const { error: uUpdErr } = await sb.from("users").update({ assigned_clients: filtered }).eq("id", u.id);
+            if (uUpdErr) console.warn(`users.assigned_clients delete cleanup warning (${u.id}):`, uUpdErr.message);
           }
         }
       }

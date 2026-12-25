@@ -130,7 +130,7 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
           const crmFreq = String(vGrid[2]?.[24] || "").trim();
           const expFreq = String(vGrid[3]?.[24] || "").trim();
           try {
-            await supabase
+            const { error: schedUpdErr } = await supabase
               .from("sync_schedules")
               .update({
                 inv_freq: invFreq || "Not Used",
@@ -139,8 +139,11 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
                 updated_at: new Date().toISOString(),
               })
               .eq("client_name", ctx.clientName);
-          } catch (_) {
-            // ignore non-critical sync_schedules update warning
+            if (schedUpdErr) {
+              console.warn(`[masterEngineAdmin] sync_schedules update warning for ${ctx.clientName}:`, schedUpdErr.message);
+            }
+          } catch (schedErr) {
+            console.warn(`[masterEngineAdmin] sync_schedules update warning for ${ctx.clientName}:`, schedErr?.message || schedErr);
           }
         } else if (
           tabName === "InvFromApp" ||
@@ -302,11 +305,23 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
           if (insLearningErr) throw new Error(`Failed inserting bank_recon_learning_map: ${insLearningErr.message}`);
         }
       } catch (learningErr) {
+        const rbErrors = [];
         if (Array.isArray(prevLearning) && prevLearning.length > 0) {
-          await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
-          for (let i = 0; i < prevLearning.length; i += 200) {
-            await supabase.from("bank_recon_learning_map").insert(prevLearning.slice(i, i + 200));
+          const { error: rbDelErr } = await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
+          if (rbDelErr) {
+            console.error(`[masterEngineAdmin] Rollback delete bank_recon_learning_map failed for ${ctx.clientName}:`, rbDelErr.message);
+            rbErrors.push(`delete: ${rbDelErr.message}`);
           }
+          for (let i = 0; i < prevLearning.length; i += 200) {
+            const { error: rbInsErr } = await supabase.from("bank_recon_learning_map").insert(prevLearning.slice(i, i + 200));
+            if (rbInsErr) {
+              console.error(`[masterEngineAdmin] Rollback insert bank_recon_learning_map chunk ${i} failed for ${ctx.clientName}:`, rbInsErr.message);
+              rbErrors.push(`insert[${i}]: ${rbInsErr.message}`);
+            }
+          }
+        }
+        if (rbErrors.length > 0) {
+          throw new Error(`${learningErr?.message || String(learningErr)} (rollback failures: ${rbErrors.join("; ")})`);
         }
         throw learningErr;
       }
@@ -685,11 +700,23 @@ async function syncPLLinesTableFromGrid_(ctx, grid) {
       if (insPlErr) throw new Error(`Failed inserting accounting_pl_lines: ${insPlErr.message}`);
     }
   } catch (plReplaceErr) {
+    const rbErrors = [];
     if (Array.isArray(prevPlRows) && prevPlRows.length > 0) {
-      await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
-      for (let i = 0; i < prevPlRows.length; i += 200) {
-        await supabase.from("accounting_pl_lines").insert(prevPlRows.slice(i, i + 200));
+      const { error: rbDelErr } = await supabase.from("accounting_pl_lines").delete().eq("client_name", ctx.clientName);
+      if (rbDelErr) {
+        console.error(`[masterEngineAdmin] Rollback delete accounting_pl_lines failed for ${ctx.clientName}:`, rbDelErr.message);
+        rbErrors.push(`delete: ${rbDelErr.message}`);
       }
+      for (let i = 0; i < prevPlRows.length; i += 200) {
+        const { error: rbInsErr } = await supabase.from("accounting_pl_lines").insert(prevPlRows.slice(i, i + 200));
+        if (rbInsErr) {
+          console.error(`[masterEngineAdmin] Rollback insert accounting_pl_lines chunk ${i} failed for ${ctx.clientName}:`, rbInsErr.message);
+          rbErrors.push(`insert[${i}]: ${rbInsErr.message}`);
+        }
+      }
+    }
+    if (rbErrors.length > 0) {
+      throw new Error(`${plReplaceErr?.message || String(plReplaceErr)} (rollback failures: ${rbErrors.join("; ")})`);
     }
     throw plReplaceErr;
   }
@@ -751,11 +778,23 @@ async function syncCrmDealsTableFromGrid_(ctx, grid) {
       if (insCrmErr) throw new Error(`Failed inserting crm_deals_raw: ${insCrmErr.message}`);
     }
   } catch (crmReplaceErr) {
+    const rbErrors = [];
     if (Array.isArray(prevCrmRows) && prevCrmRows.length > 0) {
-      await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
-      for (let i = 0; i < prevCrmRows.length; i += 200) {
-        await supabase.from("crm_deals_raw").insert(prevCrmRows.slice(i, i + 200));
+      const { error: rbDelErr } = await supabase.from("crm_deals_raw").delete().eq("client_name", ctx.clientName);
+      if (rbDelErr) {
+        console.error(`[masterEngineAdmin] Rollback delete crm_deals_raw failed for ${ctx.clientName}:`, rbDelErr.message);
+        rbErrors.push(`delete: ${rbDelErr.message}`);
       }
+      for (let i = 0; i < prevCrmRows.length; i += 200) {
+        const { error: rbInsErr } = await supabase.from("crm_deals_raw").insert(prevCrmRows.slice(i, i + 200));
+        if (rbInsErr) {
+          console.error(`[masterEngineAdmin] Rollback insert crm_deals_raw chunk ${i} failed for ${ctx.clientName}:`, rbInsErr.message);
+          rbErrors.push(`insert[${i}]: ${rbInsErr.message}`);
+        }
+      }
+    }
+    if (rbErrors.length > 0) {
+      throw new Error(`${crmReplaceErr?.message || String(crmReplaceErr)} (rollback failures: ${rbErrors.join("; ")})`);
     }
     throw crmReplaceErr;
   }
@@ -818,11 +857,23 @@ async function syncTimeEntriesTableFromGrid_(ctx, grid) {
       if (insTimeErr) throw new Error(`Failed inserting time_entries_raw: ${insTimeErr.message}`);
     }
   } catch (timeReplaceErr) {
+    const rbErrors = [];
     if (Array.isArray(prevTimeRows) && prevTimeRows.length > 0) {
-      await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
-      for (let i = 0; i < prevTimeRows.length; i += 200) {
-        await supabase.from("time_entries_raw").insert(prevTimeRows.slice(i, i + 200));
+      const { error: rbDelErr } = await supabase.from("time_entries_raw").delete().eq("client_name", ctx.clientName);
+      if (rbDelErr) {
+        console.error(`[masterEngineAdmin] Rollback delete time_entries_raw failed for ${ctx.clientName}:`, rbDelErr.message);
+        rbErrors.push(`delete: ${rbDelErr.message}`);
       }
+      for (let i = 0; i < prevTimeRows.length; i += 200) {
+        const { error: rbInsErr } = await supabase.from("time_entries_raw").insert(prevTimeRows.slice(i, i + 200));
+        if (rbInsErr) {
+          console.error(`[masterEngineAdmin] Rollback insert time_entries_raw chunk ${i} failed for ${ctx.clientName}:`, rbInsErr.message);
+          rbErrors.push(`insert[${i}]: ${rbInsErr.message}`);
+        }
+      }
+    }
+    if (rbErrors.length > 0) {
+      throw new Error(`${timeReplaceErr?.message || String(timeReplaceErr)} (rollback failures: ${rbErrors.join("; ")})`);
     }
     throw timeReplaceErr;
   }
@@ -1159,13 +1210,16 @@ export async function materializeClientSheetFromMaster(sheets, clientName = "APP
   });
   await formatKeyInfoPayrollCurrencyCells_(sheets, ctx.clientSheetId);
 
-  await supabase
+  const { error: matErr } = await supabase
     .from("tenant_key_info")
     .update({
       client_importrange_backup: finalBackupToSave,
       client_materialized_at: new Date().toISOString(),
     })
     .eq("client_id", ctx.clientId);
+  if (matErr) {
+    throw new Error(`Failed recording client_materialized_at for ${ctx.clientName}: ${matErr.message}`);
+  }
 
   return {
     success: true,
@@ -1222,10 +1276,13 @@ export async function restoreClientSheetImportranges(sheets, clientName = "APPTE
     _bypassSupabaseVirtualSheet: true,
   });
 
-  await supabase
+  const { error: restErr } = await supabase
     .from("tenant_key_info")
     .update({ client_materialized_at: null })
     .eq("client_id", ctx.clientId);
+  if (restErr) {
+    throw new Error(`Failed clearing client_materialized_at for ${ctx.clientName}: ${restErr.message}`);
+  }
 
   return {
     success: true,
@@ -2203,12 +2260,15 @@ export async function getSupabaseClockStatusAndSyncConfig(updatedBy = "System", 
     };
     delete cfgVal.cronSecret;
     delete cfgVal.bypassToken;
-    await supabase.from("system_config").upsert({
+    const { error: cfgErr } = await supabase.from("system_config").upsert({
       key: "supabase_cron_clock",
       value: cfgVal,
       description: "Supabase pg_cron 30-minute wake-up clock configuration and telemetry",
       updated_by: updatedBy,
     });
+    if (cfgErr) {
+      console.warn("[masterEngineAdmin] Failed persisting supabase_cron_clock config:", cfgErr.message);
+    }
   }
 
   let rpcStatus = null;
@@ -3440,7 +3500,7 @@ export async function seedNewClientTemplatesToSupabase(
     existingClientRow?.metadata && typeof existingClientRow.metadata === "object"
       ? existingClientRow.metadata
       : {};
-  await supabase
+  const { error: flagStampErr } = await supabase
     .from("clients")
     .update({
       updated_at: nowIso,
@@ -3459,6 +3519,9 @@ export async function seedNewClientTemplatesToSupabase(
       },
     })
     .eq("id", clientId);
+  if (flagStampErr) {
+    throw new Error(`Failed stamping pure-relational metadata flags for ${clientName}: ${flagStampErr.message}`);
+  }
 
   invalidateTenantKeyInfoCache(clientName, clientId);
   _sheetContextCache.expiresAt = 0;
@@ -3518,7 +3581,7 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     if (!row?.id) return { skipped: true };
     const nowIso = new Date().toISOString();
     const existingMeta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
-    await supabase
+    const { error: stampErr } = await supabase
       .from("clients")
       .update({
         updated_at: nowIso,
@@ -3531,6 +3594,9 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
         },
       })
       .eq("id", row.id);
+    if (stampErr) {
+      throw new Error(`Failed stamping pure-relational flags for ${cleanName}: ${stampErr.message}`);
+    }
     return { stamped: true };
   });
 

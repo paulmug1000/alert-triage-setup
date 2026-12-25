@@ -405,10 +405,12 @@ export async function autoSeedInitialTaxEstimatesFromYear0_({
     }
 
     if (adjToUpsert.length > 0) {
-      await sb.from("pulse_cash_adjustments").upsert(adjToUpsert, { onConflict: "id" });
+      const { error: adjUpErr } = await sb.from("pulse_cash_adjustments").upsert(adjToUpsert, { onConflict: "id" });
+      if (adjUpErr) throw new Error(`Failed upserting initial tax cash adjustments: ${adjUpErr.message}`);
     }
     if (adjToInsert.length > 0) {
-      await sb.from("pulse_cash_adjustments").insert(adjToInsert);
+      const { error: adjInsErr } = await sb.from("pulse_cash_adjustments").insert(adjToInsert);
+      if (adjInsErr) throw new Error(`Failed inserting initial tax cash adjustments: ${adjInsErr.message}`);
     }
 
     if (vatSeeded) {
@@ -457,7 +459,8 @@ export async function autoSeedInitialTaxEstimatesFromYear0_({
         if (vr.id) rowOut.id = vr.id;
         return rowOut;
       });
-      await sb.from("pulse_vat_schedules").upsert(vatPayload, { onConflict: "client_id,row_index" });
+      const { error: vatUpErr } = await sb.from("pulse_vat_schedules").upsert(vatPayload, { onConflict: "client_id,row_index" });
+      if (vatUpErr) throw new Error(`Failed upserting initial VAT schedule rows: ${vatUpErr.message}`);
     }
 
     await persistInitialTaxState_({
@@ -1888,20 +1891,26 @@ async function syncInitialTaxSetupToTaxBills_({
 
     if (deletePeriodTargets.length > 0) {
       for (const target of deletePeriodTargets) {
-        await supabase
+        const { error: delTbErr } = await supabase
           .from("pulse_tax_bills")
           .delete()
           .eq("client_id", clientId)
           .eq("tax_type", target.taxType)
           .eq("period_key", target.periodKey)
           .in("source", ["Initial setup", "Onboarding setup"]);
+        if (delTbErr) {
+          throw new Error(`Failed deleting cleared initial tax bill (${target.taxType}/${target.periodKey}): ${delTbErr.message}`);
+        }
       }
     }
 
     if (billPayloads.length > 0) {
-      await supabase
+      const { error: upTbErr } = await supabase
         .from("pulse_tax_bills")
         .upsert(billPayloads, { onConflict: "client_id,tax_type,period_key" });
+      if (upTbErr) {
+        throw new Error(`Failed upserting initial tax bills: ${upTbErr.message}`);
+      }
     }
   } catch {
     // Non-fatal: `pulse_cash_adjustments` already persisted

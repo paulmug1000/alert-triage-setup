@@ -715,9 +715,28 @@ export async function captureClientWeeklyPipelineSnapshot({
       }
     } catch (snapInsErr) {
       if (Array.isArray(prevSnapItems) && prevSnapItems.length > 0) {
-        await supabase.from("pulse_pipeline_snapshot_items").delete().eq("snapshot_id", snapshotId);
-        for (let i = 0; i < prevSnapItems.length; i += CHUNK) {
-          await supabase.from("pulse_pipeline_snapshot_items").insert(prevSnapItems.slice(i, i + CHUNK));
+        const rbErrors = [];
+        const { error: rbDelErr } = await supabase
+          .from("pulse_pipeline_snapshot_items")
+          .delete()
+          .eq("snapshot_id", snapshotId);
+        if (rbDelErr) {
+          console.error(`[pipelineSnapshotsService] Rollback delete failed for snapshot ${snapshotId}:`, rbDelErr.message);
+          rbErrors.push(`rollback delete: ${rbDelErr.message}`);
+        } else {
+          for (let i = 0; i < prevSnapItems.length; i += CHUNK) {
+            const { error: rbInsErr } = await supabase
+              .from("pulse_pipeline_snapshot_items")
+              .insert(prevSnapItems.slice(i, i + CHUNK));
+            if (rbInsErr) {
+              console.error(`[pipelineSnapshotsService] Rollback insert failed for snapshot ${snapshotId} (chunk ${i}):`, rbInsErr.message);
+              rbErrors.push(`rollback insert (chunk ${i}): ${rbInsErr.message}`);
+              break;
+            }
+          }
+        }
+        if (rbErrors.length > 0) {
+          throw new Error(`${snapInsErr?.message || snapInsErr} [Rollback failed: ${rbErrors.join("; ")}]`);
         }
       }
       throw snapInsErr;

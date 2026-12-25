@@ -1520,7 +1520,10 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
           ...summary,
         },
       };
-      await supabase.from("clients").update({ metadata: nextMeta }).eq("id", ctx.clientId);
+      const { error: metaUpdErr } = await supabase.from("clients").update({ metadata: nextMeta }).eq("id", ctx.clientId);
+      if (metaUpdErr) {
+        throw new Error(`Failed updating relational_recon_state for ${ctx.clientName}: ${metaUpdErr.message}`);
+      }
     }
   }
 

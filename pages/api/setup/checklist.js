@@ -24,34 +24,43 @@ function redactNestedConfigForUser_(cfg) {
     out.keyInfoSettings = cleanKeyInfo;
   }
   if (out.integrations && typeof out.integrations === "object") {
-    out.integrations = { ...out.integrations };
-    if (out.integrations.xero && typeof out.integrations.xero === "object") {
-      const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = out.integrations.xero;
-      const cleanXMeta = xMeta && typeof xMeta === "object" ? { ...xMeta } : xMeta;
-      if (cleanXMeta && typeof cleanXMeta === "object") {
-        delete cleanXMeta.availableTenants;
-        delete cleanXMeta.suggestedTenant;
+    const nextInts = { ...out.integrations };
+    for (const [k, v] of Object.entries(nextInts)) {
+      if (!v || typeof v !== "object") continue;
+      const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: iMeta, ...iRest } = v;
+      const cleanMeta = iMeta && typeof iMeta === "object" ? { ...iMeta } : iMeta;
+      if (cleanMeta && typeof cleanMeta === "object") {
+        delete cleanMeta.availableTenants;
+        delete cleanMeta.suggestedTenant;
+        delete cleanMeta.azureTenantId;
+        delete cleanMeta.azureClientId;
+        delete cleanMeta.lastError;
       }
-      out.integrations.xero = { ...xRest, ...(cleanXMeta !== undefined ? { metadata: cleanXMeta } : {}) };
+      nextInts[k] = { ...iRest, ...(cleanMeta !== undefined ? { metadata: cleanMeta } : {}) };
     }
+    out.integrations = nextInts;
   }
   if (out.accountingStatus && typeof out.accountingStatus === "object") {
-    const { availableTenants: _at2, suggestedTenant: _st2, metadata: aMeta, ...aRest } = out.accountingStatus;
+    const { availableTenants: _at2, suggestedTenant: _st2, lastError: _ale, metadata: aMeta, ...aRest } = out.accountingStatus;
     const cleanAMeta = aMeta && typeof aMeta === "object" ? { ...aMeta } : aMeta;
     if (cleanAMeta && typeof cleanAMeta === "object") {
       delete cleanAMeta.availableTenants;
       delete cleanAMeta.suggestedTenant;
       delete cleanAMeta.azureTenantId;
       delete cleanAMeta.azureClientId;
+      delete cleanAMeta.lastError;
     }
     out.accountingStatus = { ...aRest, ...(cleanAMeta !== undefined ? { metadata: cleanAMeta } : {}) };
   }
   if (out.crmStatus && typeof out.crmStatus === "object") {
-    const { metadata: cMeta, ...cRest } = out.crmStatus;
+    const { availableTenants: _cat, suggestedTenant: _cst, lastError: _cle, metadata: cMeta, ...cRest } = out.crmStatus;
     const cleanCMeta = cMeta && typeof cMeta === "object" ? { ...cMeta } : cMeta;
     if (cleanCMeta && typeof cleanCMeta === "object") {
+      delete cleanCMeta.availableTenants;
+      delete cleanCMeta.suggestedTenant;
       delete cleanCMeta.azureTenantId;
       delete cleanCMeta.azureClientId;
+      delete cleanCMeta.lastError;
     }
     out.crmStatus = { ...cRest, ...(cleanCMeta !== undefined ? { metadata: cleanCMeta } : {}) };
   }

@@ -1940,11 +1940,35 @@ export async function loadPureAutomatorRepo(
                 if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
               }
             } catch (txReplaceErr) {
+              const rollbackErrs = [];
               if (Array.isArray(prevTxRows) && prevTxRows.length > 0) {
-                await supabase.from("pulse_outgoing_period_transactions").delete().eq("client_id", clientId).in("period_ym", changedTxYms);
-                for (let i = 0; i < prevTxRows.length; i += COMMIT_CHUNK_SIZE) {
-                  await supabase.from("pulse_outgoing_period_transactions").insert(prevTxRows.slice(i, i + COMMIT_CHUNK_SIZE));
+                const { error: rbDelErr } = await supabase
+                  .from("pulse_outgoing_period_transactions")
+                  .delete()
+                  .eq("client_id", clientId)
+                  .in("period_ym", changedTxYms);
+                if (rbDelErr) {
+                  console.error(
+                    "[relationalAutomatorRepo] Rollback delete pulse_outgoing_period_transactions failed:",
+                    rbDelErr.message
+                  );
+                  rollbackErrs.push(`delete: ${rbDelErr.message}`);
                 }
+                for (let i = 0; i < prevTxRows.length; i += COMMIT_CHUNK_SIZE) {
+                  const { error: rbInsErr } = await supabase
+                    .from("pulse_outgoing_period_transactions")
+                    .insert(prevTxRows.slice(i, i + COMMIT_CHUNK_SIZE));
+                  if (rbInsErr) {
+                    console.error(
+                      `[relationalAutomatorRepo] Rollback insert pulse_outgoing_period_transactions chunk ${i} failed:`,
+                      rbInsErr.message
+                    );
+                    rollbackErrs.push(`insert[${i}]: ${rbInsErr.message}`);
+                  }
+                }
+              }
+              if (rollbackErrs.length > 0) {
+                throw new Error(`${txReplaceErr.message} (rollback errors: ${rollbackErrs.join("; ")})`);
               }
               throw txReplaceErr;
             }

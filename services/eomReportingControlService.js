@@ -135,31 +135,31 @@ export async function getEomReportingControlState(_sheets) {
     narrativeDrafts: {},
   };
 
-  await saveEomReportingControlState(state);
+  await saveEomReportingControlState(state).catch((err) => {
+    console.warn("[getEomReportingControlState] Lazy seed write note:", err?.message || err);
+  });
   return state;
 }
 
 export async function saveEomReportingControlState(state) {
   const sb = getSupabaseAdmin();
   if (!sb || !state) return false;
-  try {
-    await sb.from("system_config").upsert(
-      {
-        key: EOM_REPORTING_STATE_KEY,
-        value: {
-          ...state,
-          seededAt: state.seededAt || new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        updated_at: new Date().toISOString(),
+  const { error } = await sb.from("system_config").upsert(
+    {
+      key: EOM_REPORTING_STATE_KEY,
+      value: {
+        ...state,
+        seededAt: state.seededAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       },
-      { onConflict: "key" }
-    );
-    return true;
-  } catch (err) {
-    console.warn("[saveEomReportingControlState] Supabase write note:", err.message);
-    return false;
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "key" }
+  );
+  if (error) {
+    throw new Error(`Failed saving EOM reporting control state: ${error.message}`);
   }
+  return true;
 }
 
 function findClientKeyCaseInsensitive_(objMap, clientName) {

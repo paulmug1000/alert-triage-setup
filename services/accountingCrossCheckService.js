@@ -464,9 +464,12 @@ export async function saveCrossCheckSignoff(
   const filtered = existing.filter((r) => makeSignoffMapKey_(r.period_ym, r.check_domain, r.item_key) !== targetK);
   filtered.push(record);
   const cfgKey = `${SIGNOFF_SYSTEM_CONFIG_PREFIX}${normalizeConfigClientKey_(clientId, clientName)}`;
-  await sb
+  const { error: cfgErr } = await sb
     .from("system_config")
     .upsert({ key: cfgKey, value: JSON.stringify(filtered), updated_at: nowIso }, { onConflict: "key" });
+  if (cfgErr) {
+    throw new Error(`system_config cross-check signoff upsert failed: ${cfgErr.message}`);
+  }
   return record;
 }
 
@@ -504,12 +507,15 @@ export async function clearCrossCheckSignoff(
   const filtered = existing.filter((r) => makeSignoffMapKey_(r.period_ym, r.check_domain, r.item_key) !== targetK);
   const cfgKey = `${SIGNOFF_SYSTEM_CONFIG_PREFIX}${normalizeConfigClientKey_(clientId, clientName)}`;
   if (cfgKey && cfgKey !== SIGNOFF_SYSTEM_CONFIG_PREFIX) {
-    await sb
+    const { error: cfgErr } = await sb
       .from("system_config")
       .upsert(
         { key: cfgKey, value: JSON.stringify(filtered), updated_at: new Date().toISOString() },
         { onConflict: "key" }
       );
+    if (cfgErr) {
+      throw new Error(`system_config cross-check signoff clear failed: ${cfgErr.message}`);
+    }
   }
   return { cleared: true };
 }

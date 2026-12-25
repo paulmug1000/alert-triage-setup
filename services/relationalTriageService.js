@@ -869,7 +869,11 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
             .eq("client_id", sbCtx.clientId)
         );
       }
-      if (mergeUpds.length > 0) await Promise.all(mergeUpds);
+      if (mergeUpds.length > 0) {
+        const mergeResults = await Promise.all(mergeUpds);
+        const mergeErr = mergeResults.find((r) => r?.error)?.error;
+        if (mergeErr) throw new Error(`Failed persisting merged job updates: ${mergeErr.message}`);
+      }
     }
   }
 

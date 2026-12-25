@@ -521,7 +521,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 String(sched.crm_freq ?? "").trim() !== effectiveCrmFreq ||
                 String(sched.exp_freq ?? "").trim() !== effectiveExpFreq)
             ) {
-              await sb
+              const { error: schedSyncErr } = await sb
                 .from("sync_schedules")
                 .update({
                   inv_freq: effectiveInvFreq,
@@ -530,6 +530,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   updated_at: new Date().toISOString(),
                 })
                 .eq("client_name", supaCtx.clientName);
+              if (schedSyncErr) {
+                console.warn(`[triageFlagSweepRunnerService] sync_schedules frequency mirror warning (${supaCtx.clientName}): ${schedSyncErr.message}`);
+              }
             }
 
             hasInvoice = isValidFrequency(effectiveInvFreq);

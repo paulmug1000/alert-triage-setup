@@ -947,10 +947,13 @@ async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntrie
             const nextMeta = { ...clRow.metadata };
             if (Object.keys(nextByTab).length > 0) nextMeta.bridge_formula_overrides = nextByTab;
             else delete nextMeta.bridge_formula_overrides;
-            await supabase
+            const { error: metaErr } = await supabase
               .from("clients")
               .update({ metadata: nextMeta })
               .eq("id", clientId);
+            if (metaErr) {
+              console.warn(`[clientSheetBridge] Failed clearing formula overrides metadata for ${clientId}:`, metaErr.message);
+            }
           }
         }
       }
@@ -986,11 +989,14 @@ async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntrie
         } else {
           delete nextExtra._formulaOverrides;
         }
-        await supabase
+        const { error: jobErr } = await supabase
           .from("pulse_jobs")
           .update({ extra_fields: nextExtra })
           .eq("id", row.id)
           .eq("client_id", clientId);
+        if (jobErr) {
+          console.warn(`[clientSheetBridge] Failed clearing formula overrides on job ${row.id}:`, jobErr.message);
+        }
       }
     }
   } catch (err) {
@@ -1180,10 +1186,13 @@ export async function clearConsumedAuthorizedRowReorders_(supabase, clientId, co
     } else {
       delete nextMeta.bridge_authorized_row_reorders;
     }
-    await supabase
+    const { error: reorderErr } = await supabase
       .from("clients")
       .update({ metadata: nextMeta })
       .eq("id", clientId);
+    if (reorderErr) {
+      console.warn(`[clientSheetBridge] Failed clearing consumed row-reorder permits for ${clientId}:`, reorderErr.message);
+    }
   } catch (err) {
     console.warn(`[clientSheetBridge] Failed clearing consumed row-reorder permits:`, err?.message || err);
   }
@@ -3540,10 +3549,13 @@ export async function updateClientBridgeState_(supabase, clientName, patchState 
     nextMeta.sheet_bridge_mode = overrideMode;
   }
 
-  await supabase
+  const { error: bridgeStateErr } = await supabase
     .from("clients")
     .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
     .eq("id", curRow.id);
+  if (bridgeStateErr) {
+    throw new Error(`Failed updating sheet bridge state for ${clientName}: ${bridgeStateErr.message}`);
+  }
 
   invalidateSheetContextCache();
   return nextMeta;
@@ -3865,7 +3877,7 @@ export async function seedSheetBridgeBaselineFromSheetSeed(ctx, gridsByTab = {})
       lastSuccessAt: new Date().toISOString(),
       lastError: "",
       lastSummary: `Baseline seeded (${Object.keys(baselineTabs).length} tabs${driveVersion ? `, Drive v${driveVersion}` : ""})`,
-    });
+    }).catch(() => {});
     return { driveVersion, tabsCount: Object.keys(baselineTabs).length };
   } catch (err) {
     console.warn(`[clientSheetBridge] Baseline seed warning (${ctx?.clientName}):`, err.message);

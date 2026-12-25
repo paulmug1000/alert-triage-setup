@@ -1321,11 +1321,12 @@ async function projectExternalCommissionsToExpenses_({
   let outgoingsChanged = false;
   if (orphanManagedEntryIds.length > 0) {
     for (let i = 0; i < orphanManagedEntryIds.length; i += 200) {
-      await supabase
+      const { error: delOrphanErr } = await supabase
         .from("pulse_contractor_entries")
         .delete()
         .eq("client_id", clientId)
         .in("id", orphanManagedEntryIds.slice(i, i + 200));
+      if (delOrphanErr) throw new Error(`Failed deleting orphan managed contractor entries: ${delOrphanErr.message}`);
     }
     outgoingsChanged = true;
   }
@@ -3059,11 +3060,12 @@ async function syncCommissionCashAdjustments_({
             if (Math.abs(amt) < 0.005) {
               if (exComm?.id) {
                 if (exComm.source_kind === "commission_auto" || /^commission payout timing adjustment$/i.test(String(exComm.title || "").trim())) {
-                  await supabase
+                  const { error: delAdjErr } = await supabase
                     .from("pulse_cash_adjustment_items")
                     .delete()
                     .eq("client_id", clientId)
                     .eq("id", exComm.id);
+                  if (delAdjErr) throw new Error(`Failed deleting commission cash adjustment item: ${delAdjErr.message}`);
                   changedPairs.push({ targetRowKey, periodYm: ym });
                 } else {
                   const decomposed = decomposeAutoCommissionItem({
@@ -3075,20 +3077,23 @@ async function syncCommissionCashAdjustments_({
                   if (decomposed?.action === "replace") {
                     const keepItems = decomposed.items.filter((x) => x.source_kind !== "commission_auto");
                     if (keepItems.length > 0) {
-                      await supabase.from("pulse_cash_adjustment_items").insert(keepItems);
+                      const { error: insKeepErr } = await supabase.from("pulse_cash_adjustment_items").insert(keepItems);
+                      if (insKeepErr) throw new Error(`Failed inserting retained cash adjustment items: ${insKeepErr.message}`);
                     }
-                    await supabase
+                    const { error: delOldErr } = await supabase
                       .from("pulse_cash_adjustment_items")
                       .delete()
                       .eq("client_id", clientId)
                       .eq("id", exComm.id);
+                    if (delOldErr) throw new Error(`Failed deleting decomposed commission cash adjustment item: ${delOldErr.message}`);
                     changedPairs.push({ targetRowKey, periodYm: ym });
                   } else if (decomposed?.action === "update_in_place") {
-                    await supabase
+                    const { error: delUpdErr } = await supabase
                       .from("pulse_cash_adjustment_items")
                       .delete()
                       .eq("client_id", clientId)
                       .eq("id", exComm.id);
+                    if (delUpdErr) throw new Error(`Failed deleting commission cash adjustment item: ${delUpdErr.message}`);
                     changedPairs.push({ targetRowKey, periodYm: ym });
                   }
                 }
@@ -3110,7 +3115,7 @@ async function syncCommissionCashAdjustments_({
                   String(exComm.client_note || "") !== "" ||
                   rawHasMarker;
                 if (needsUpdate) {
-                  await supabase
+                  const { error: updAdjErr } = await supabase
                     .from("pulse_cash_adjustment_items")
                     .update({
                       amount: amt,
@@ -3122,6 +3127,7 @@ async function syncCommissionCashAdjustments_({
                     })
                     .eq("client_id", clientId)
                     .eq("id", exComm.id);
+                  if (updAdjErr) throw new Error(`Failed updating commission cash adjustment item: ${updAdjErr.message}`);
                   changedPairs.push({ targetRowKey, periodYm: ym });
                 }
               } else {
@@ -3135,15 +3141,17 @@ async function syncCommissionCashAdjustments_({
                   const nextRows = decomposed.items.map((x) =>
                     x.source_kind === "commission_auto" ? { ...x, amount: amt, source_kind: commSourceKind } : x
                   );
-                  await supabase.from("pulse_cash_adjustment_items").insert(nextRows);
-                  await supabase
+                  const { error: insNextErr } = await supabase.from("pulse_cash_adjustment_items").insert(nextRows);
+                  if (insNextErr) throw new Error(`Failed inserting decomposed commission cash adjustment items: ${insNextErr.message}`);
+                  const { error: delOldErr } = await supabase
                     .from("pulse_cash_adjustment_items")
                     .delete()
                     .eq("client_id", clientId)
                     .eq("id", exComm.id);
+                  if (delOldErr) throw new Error(`Failed deleting previous commission cash adjustment item: ${delOldErr.message}`);
                   changedPairs.push({ targetRowKey, periodYm: ym });
                 } else {
-                  await supabase
+                  const { error: updAdjErr } = await supabase
                     .from("pulse_cash_adjustment_items")
                     .update({
                       amount: amt,
@@ -3155,6 +3163,7 @@ async function syncCommissionCashAdjustments_({
                     })
                     .eq("client_id", clientId)
                     .eq("id", exComm.id);
+                  if (updAdjErr) throw new Error(`Failed updating commission cash adjustment item: ${updAdjErr.message}`);
                   changedPairs.push({ targetRowKey, periodYm: ym });
                 }
               }
@@ -3165,7 +3174,7 @@ async function syncCommissionCashAdjustments_({
                   pipelineScope: "both",
                 });
                 if (legacyBase) {
-                  await supabase.from("pulse_cash_adjustment_items").insert({
+                  const { error: insLegacyErr } = await supabase.from("pulse_cash_adjustment_items").insert({
                     client_id: clientId,
                     client_name: clientName || tenantKeyInfo?.client_name || "",
                     schedule_id: null,
@@ -3186,9 +3195,10 @@ async function syncCommissionCashAdjustments_({
                     created_by: "commission_auto",
                     updated_by: "commission_auto",
                   });
+                  if (insLegacyErr) throw new Error(`Failed inserting legacy backfill cash adjustment item: ${insLegacyErr.message}`);
                 }
               }
-              await supabase.from("pulse_cash_adjustment_items").insert({
+              const { error: insCommErr } = await supabase.from("pulse_cash_adjustment_items").insert({
                 client_id: clientId,
                 client_name: clientName || tenantKeyInfo?.client_name || "",
                 schedule_id: null,
@@ -3209,6 +3219,7 @@ async function syncCommissionCashAdjustments_({
                 created_by: "commission_auto",
                 updated_by: "commission_auto",
               });
+              if (insCommErr) throw new Error(`Failed inserting commission cash adjustment item: ${insCommErr.message}`);
               changedPairs.push({ targetRowKey, periodYm: ym });
             }
           }
@@ -3453,16 +3464,17 @@ async function syncCommissionCashAdjustments_({
             const ex = byYm.get(ym) || null;
             if (Math.abs(amt) < 0.005) {
               if (ex?.id) {
-                await supabase
+                const { error: delAdjErr } = await supabase
                   .from("pulse_cash_adjustment_items")
                   .delete()
                   .eq("client_id", clientId)
                   .eq("id", ex.id);
+                if (delAdjErr) throw new Error(`Failed deleting commission cash adjustment item: ${delAdjErr.message}`);
               }
               continue;
             }
             if (ex?.id) {
-              await supabase
+              const { error: updAdjErr } = await supabase
                 .from("pulse_cash_adjustment_items")
                 .update({
                   amount: amt,
@@ -3472,8 +3484,9 @@ async function syncCommissionCashAdjustments_({
                 })
                 .eq("client_id", clientId)
                 .eq("id", ex.id);
+              if (updAdjErr) throw new Error(`Failed updating commission cash adjustment item: ${updAdjErr.message}`);
             } else {
-              await supabase.from("pulse_cash_adjustment_items").insert({
+              const { error: insAdjErr } = await supabase.from("pulse_cash_adjustment_items").insert({
                 client_id: clientId,
                 client_name: clientName || tenantKeyInfo?.client_name || "",
                 schedule_id: null,
@@ -3494,6 +3507,7 @@ async function syncCommissionCashAdjustments_({
                 created_by: "commission_auto",
                 updated_by: "commission_auto",
               });
+              if (insAdjErr) throw new Error(`Failed inserting commission cash adjustment item: ${insAdjErr.message}`);
             }
           }
         }
@@ -3837,11 +3851,12 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
   if (instIdsToDelete.length > 0) {
     for (let i = 0; i < instIdsToDelete.length; i += 200) {
       const chunk = instIdsToDelete.slice(i, i + 200);
-      await supabase
+      const { error: delEntErr } = await supabase
         .from("pulse_contractor_entries")
         .delete()
         .eq("client_id", clientId)
         .in("commission_instalment_id", chunk);
+      if (delEntErr) throw new Error(`Failed deleting obsolete commission contractor entries: ${delEntErr.message}`);
       const { error: delInstErr } = await supabase
         .from("pulse_job_commission_instalments")
         .delete()

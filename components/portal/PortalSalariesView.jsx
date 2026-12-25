@@ -345,7 +345,7 @@ export default function PortalSalariesView({
       });
       const res = await fetch(`/api/portal/salaries?${qs.toString()}`);
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json?.error || "Failed to load monthly payroll data.");
+      if (!res.ok || json?.success === false) throw new Error(json?.error || "Failed to load monthly payroll data.");
       setFetchedMatrixData(json?.data || json);
     } catch (err) {
       const msg = err?.message || "Failed to load monthly payroll data.";
@@ -1116,14 +1116,13 @@ export default function PortalSalariesView({
       const resData = await res.json().catch(() => ({}));
       if (
         res.status === 409 &&
-        (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+        resData?.requiresFormulaOverride &&
         confirmFormulaOverride !== true
       ) {
         const rawMsg =
           resData?.error ||
-          resData?.formulaOverrideWarning ||
           "This change will overwrite an automatically linked value. Do you want to continue?";
-        const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+        const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
         if (typeof window !== "undefined" && window.confirm(promptMsg)) {
           return await applyDirectSalaryChanges(rawChanges, {
             recordUndo,
@@ -1167,6 +1166,7 @@ export default function PortalSalariesView({
     headers.length,
     showGridNotice,
     isAdmin,
+    isSysAdmin,
     thousandsSeparator,
     currencySymbol,
     serializeSalaryForSave,
@@ -1923,14 +1923,13 @@ export default function PortalSalariesView({
         const resData = await res.json().catch(() => ({}));
         if (
           res.status === 409 &&
-          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          resData?.requiresFormulaOverride &&
           confirmFormulaOverride !== true
         ) {
           const rawMsg =
             resData?.error ||
-            resData?.formulaOverrideWarning ||
             "This change will overwrite an automatically linked value. Do you want to continue?";
-          const promptMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+          const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
           if (typeof window !== "undefined" && window.confirm(promptMsg)) {
             return await handleSaveData(true);
           }

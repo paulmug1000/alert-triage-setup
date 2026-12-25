@@ -12,6 +12,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession } from "../../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken } from "../../../../services/vaultService.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { refreshGoogleSheetTokens } from "../../../../services/googleSheetService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
@@ -48,23 +49,32 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Missing clientId, clientKey or masterSheetId parameter" });
   }
 
-  if (reqClientId || masterSheetId) {
-    try {
-      const sheets = await getSheetsClient();
-      const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
-        clientId: reqClientId,
-        clientName: targetClient,
-        masterSheetId,
-        sheets,
-      });
-      if (!bindAuth.authorized) {
-        return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
-      }
-      targetClient = bindAuth.clientName || targetClient;
-      masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
-    } catch {
-      return res.status(403).json({ success: false, error: "Failed to verify client authorization." });
+  let boundClientSheetId = "";
+  try {
+    const sheets = await getSheetsClient();
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient,
+      masterSheetId,
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    targetClient = bindAuth.clientName || targetClient;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    boundClientSheetId = bindAuth.clientSheetId || "";
+  } catch {
+    return res.status(403).json({ success: false, error: "Failed to verify client authorization." });
+  }
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: targetClient,
+    masterSheetId,
+    clientSheetId: boundClientSheetId,
+    tool: "googlesheet",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ success: false, error: connectGate.error });
   }
   if (!sessionUser.isAdmin && (!targetClient || !isUserAuthorizedForClient(sessionUser, targetClient))) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });

@@ -232,13 +232,16 @@ export async function readRelationalSequenceLocksForClient(
       nextLocks[dom] = { locked: false, locked_at: "" };
     }
     try {
-      await sb
+      const { error } = await sb
         .from("sync_schedules")
         .update({
           flags: { ...existingFlags, sequence_locks: nextLocks },
           updated_at: new Date(nowMs).toISOString(),
         })
         .eq("id", row.id);
+      if (error) {
+        console.warn("[sequenceLockService] Auto force-clear update warning:", error.message);
+      }
     } catch (_) { }
   }
   return evalRes;

@@ -25,6 +25,7 @@ import {
   WIDE_JSONB_TABLES,
 } from "./lib/supabaseSchemaParser.mjs";
 import { scanAstCallAndReturnShapes } from "./lib/astCallSignatureGuards.mjs";
+import { scanUncheckedSupabaseMutations } from "./lib/astSupabaseMutationGuards.mjs";
 import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
 import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
 
@@ -1519,6 +1520,85 @@ export function scanMaxSourceFileLines(appRoot, { fileCache = null, dirCache = n
   return violations;
 }
 
+export function validateForeignKeyCoveringIndexes(appRoot, schema) {
+  const migDir = path.join(appRoot, "supabase", "migrations");
+  if (!fs.existsSync(migDir)) return [];
+  const migFiles = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort();
+  const stripComments = (sql) =>
+    String(sql || "")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/--[^\n]*/g, "");
+
+  const allSql = migFiles.map((f) => stripComments(fs.readFileSync(path.join(migDir, f), "utf8"))).join("\n");
+  const indexedLeading = new Set();
+
+  for (const m of allSql.matchAll(
+    /\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"?[a-z0-9_]+"?\s+)?ON\s+(?:ONLY\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s*(?:USING\s+[a-z]+\s*)?\(\s*"?([a-z0-9_]+)"?/gi
+  )) {
+    indexedLeading.add(`${m[1].toLowerCase()}.${m[2].toLowerCase()}`);
+  }
+
+  const fks = [];
+  for (const f of migFiles) {
+    const sql = stripComments(fs.readFileSync(path.join(migDir, f), "utf8"));
+    for (const tm of sql.matchAll(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s*\(([\s\S]*?)\);/gi)) {
+      const tbl = tm[1].toLowerCase();
+      const body = tm[2];
+      for (const rawLine of body.split(/\r?\n/)) {
+        const clean = rawLine.trim();
+        if (!clean) continue;
+        const colMatch = clean.match(/^"?([a-z0-9_]+)"?\s+[a-z0-9_()]+/i);
+        if (colMatch && !/^(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|LIKE)\b/i.test(colMatch[1])) {
+          const col = colMatch[1].toLowerCase();
+          if (/\b(PRIMARY\s+KEY|UNIQUE)\b/i.test(clean)) indexedLeading.add(`${tbl}.${col}`);
+          const refM = clean.match(/\bREFERENCES\s+(?:public\.)?"?([a-z0-9_]+)"?/i);
+          if (refM) fks.push({ table: tbl, col, ref: refM[1].toLowerCase(), file: f });
+        }
+        const tblPkUk = clean.match(/\b(?:PRIMARY\s+KEY|UNIQUE)\s*\(\s*"?([a-z0-9_]+)"?/i);
+        if (tblPkUk) indexedLeading.add(`${tbl}.${tblPkUk[1].toLowerCase()}`);
+        const tblFk = clean.match(/\bFOREIGN\s+KEY\s*\(\s*"?([a-z0-9_]+)"?\s*\)\s*REFERENCES\s+(?:public\.)?"?([a-z0-9_]+)"?/i);
+        if (tblFk) fks.push({ table: tbl, col: tblFk[1].toLowerCase(), ref: tblFk[2].toLowerCase(), file: f });
+      }
+    }
+    for (const am of sql.matchAll(
+      /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s+ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?)?"?([a-z0-9_]+)"?\s+[^,;]*?\bREFERENCES\s+(?:public\.)?"?([a-z0-9_]+)"?/gi
+    )) {
+      if (!/^(CONSTRAINT|FOREIGN|PRIMARY|UNIQUE|CHECK)\b/i.test(am[2])) {
+        fks.push({ table: am[1].toLowerCase(), col: am[2].toLowerCase(), ref: am[3].toLowerCase(), file: f });
+      }
+    }
+    for (const amFk of sql.matchAll(
+      /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s+ADD\s+(?:CONSTRAINT\s+"?[a-z0-9_]+"?\s+)?FOREIGN\s+KEY\s*\(\s*"?([a-z0-9_]+)"?\s*\)\s*REFERENCES\s+(?:public\.)?"?([a-z0-9_]+)"?/gi
+    )) {
+      fks.push({ table: amFk[1].toLowerCase(), col: amFk[2].toLowerCase(), ref: amFk[3].toLowerCase(), file: f });
+    }
+    for (const amUk of sql.matchAll(
+      /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s+ADD\s+(?:CONSTRAINT\s+"?[a-z0-9_]+"?\s+)?(?:PRIMARY\s+KEY|UNIQUE)\s*\(\s*"?([a-z0-9_]+)"?/gi
+    )) {
+      indexedLeading.add(`${amUk[1].toLowerCase()}.${amUk[2].toLowerCase()}`);
+    }
+  }
+
+  const seen = new Set();
+  const violations = [];
+  for (const fk of fks) {
+    const key = `${fk.table}.${fk.col}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cols = schema.tables.get(fk.table);
+    if (!cols || !cols.has(fk.col)) continue;
+    if (!indexedLeading.has(key)) {
+      violations.push({
+        rule: "UNINDEXED_FOREIGN_KEY",
+        file: `supabase/migrations/${fk.file}`,
+        line: 1,
+        message: `Active foreign key "${fk.table}.${fk.col}" -> "${fk.ref}" lacks a covering index with "${fk.col}" as the leading column.`,
+      });
+    }
+  }
+  return violations;
+}
+
 const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
@@ -1562,7 +1642,9 @@ export function runStaticStageGuards() {
   violations.push(...validateConnectorContextCfgRowColumns(appRoot, { fileCache, dirCache }));
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
+  violations.push(...validateForeignKeyCoveringIndexes(appRoot, schema));
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
+  violations.push(...scanUncheckedSupabaseMutations(appRoot, { fileCache }));
   const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache });
   violations.push(...astRes.violations);
 

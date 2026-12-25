@@ -11,6 +11,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { inspectExcelWorkbook, refreshExcelTokens } from "../../../../services/excelIntegrationService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
+import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
 export const config = {
@@ -56,7 +57,9 @@ export default async function handler(req, res) {
 
   let clientKey = String(rawClientKey || "").trim();
   const cleanPulseClientId = String(pulseClientId || "").trim();
-  if (cleanPulseClientId) {
+  let boundMasterSheetId = "";
+  let boundClientSheetId = "";
+  if (cleanPulseClientId || clientKey) {
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: cleanPulseClientId,
       clientName: clientKey,
@@ -65,6 +68,18 @@ export default async function handler(req, res) {
       return res.status(bindAuth.status || 403).json({ success: false, error: "Access denied to this client." });
     }
     clientKey = bindAuth.clientName || clientKey;
+    boundMasterSheetId = bindAuth.masterSheetId || "";
+    boundClientSheetId = bindAuth.clientSheetId || "";
+  }
+
+  const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
+    clientName: clientKey,
+    masterSheetId: boundMasterSheetId,
+    clientSheetId: boundClientSheetId,
+    tool: "excel",
+  });
+  if (!connectGate.allowed) {
+    return res.status(connectGate.status || 403).json({ success: false, error: connectGate.error });
   }
 
   if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {

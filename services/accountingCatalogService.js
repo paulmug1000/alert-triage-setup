@@ -1433,10 +1433,13 @@ export async function refreshAccountingCatalogSource({
             .maybeSingle();
           if (!freshErr && freshSched) {
             const latestFlags = freshSched.flags && typeof freshSched.flags === "object" ? freshSched.flags : baseFlags;
-            await sb
+            const { error: updErr } = await sb
               .from("sync_schedules")
               .update({ flags: { ...latestFlags, [flagKey]: pf.state } })
               .eq("client_name", supaCtx.clientName);
+            if (updErr) {
+              console.warn("[refreshAccountingCatalogSource] Baseline update note:", updErr.message);
+            }
           }
         }
       } catch (pfErr) {

@@ -148,7 +148,7 @@ export default function AuthGateView({
         setLocalCooldown(60);
         setLocalStatus(data.message || `Verification code sent to ${mail}`);
       } else {
-        setError(data.message || "Failed to send verification code");
+        setError(data.message || data.error || "Failed to send verification code");
       }
     } catch (e) {
       setError("Network error. Please try again.");
@@ -182,7 +182,7 @@ export default function AuthGateView({
       if (data.success) {
         window.location.reload();
       } else {
-        setError(data.message || "Invalid verification code");
+        setError(data.message || data.error || "Invalid verification code");
       }
     } catch (e) {
       setError("Network error verifying code. Please try again.");

@@ -1918,12 +1918,15 @@ export async function recomputeClientFinancialsForDateRollover(
       const { checkStage5SchemaStatus } = await import("./stage5SchemaStatus.js");
       const st5 = await checkStage5SchemaStatus({ supabase: sb }).catch(() => ({ stage5Ready: false }));
       if (!st5?.stage5Ready) {
-        await sb
+        const { error: stampErr } = await sb
           .from("pulse_financial_statements")
           .update({ updated_at: new Date().toISOString() })
           .eq("client_id", ctx.clientId)
           .eq("statement_type", "dashboard")
           .eq("row_index", 1);
+        if (stampErr) {
+          console.warn(`[masterEngineRecompute] Failed stamping dashboard updated_at for ${ctx.clientName}:`, stampErr.message);
+        }
       }
     } catch (_) { }
   }

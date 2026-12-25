@@ -1779,12 +1779,11 @@ export default function PortalOutgoingsView({
         const resData = await res.json().catch(() => ({}));
         if (
           res.status === 409 &&
-          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          resData?.requiresFormulaOverride &&
           confirmFormulaOverride !== true
         ) {
           const rawMsg =
             resData?.error ||
-            resData?.formulaOverrideWarning ||
             "This change will overwrite an automatically linked value. Do you want to continue?";
           const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
           setFormulaOverridePrompt({
@@ -2588,12 +2587,11 @@ export default function PortalOutgoingsView({
         const resData = await res.json().catch(() => ({}));
         if (
           res.status === 409 &&
-          (resData?.requiresFormulaOverride || resData?.formulaOverrideWarning) &&
+          resData?.requiresFormulaOverride &&
           confirmFormulaOverride !== true
         ) {
           const rawMsg =
             resData?.error ||
-            resData?.formulaOverrideWarning ||
             "This change will overwrite an automatically linked value. Do you want to continue?";
           const promptMsg = isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
           setFormulaOverridePrompt({

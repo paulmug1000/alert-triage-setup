@@ -15,7 +15,7 @@ export default async function handler(req, res) {
   try {
     const { email, code } = req.body || {};
     if (!email || !code) {
-      return res.status(400).json({ success: false, message: "Email and code are required" });
+      return res.status(400).json({ success: false, message: "Email and code are required", error: "Email and code are required" });
     }
 
     const clientIp = getTrustedClientIp(req);
@@ -52,9 +52,13 @@ export default async function handler(req, res) {
         }
       } catch (_) {}
     }
-    return res.status(result.success ? 200 : 401).json(result);
+    const payload = result && !result.success && result.message && !result.error
+      ? { ...result, error: result.message }
+      : result;
+    return res.status(result.success ? 200 : 401).json(payload);
   } catch (error) {
     console.error("❌ /api/auth/verify-code error:", error);
-    return res.status(500).json({ success: false, message: "An error occurred verifying code. Please try again." });
+    const msg = "An error occurred verifying code. Please try again.";
+    return res.status(500).json({ success: false, message: msg, error: msg });
   }
 }

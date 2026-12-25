@@ -521,10 +521,15 @@ export async function ignoreAccountingItemsForClient({
 
   // Keep relational `pulse_alerts` (Migration 0061) synchronized with ignored inbox items
   if (!skipAlertSync && clientId && (invKeys.size > 0 || invExts.size > 0 || dcKeys.size > 0 || dcExts.size > 0)) {
+    let isRelationalAlertsMode = false;
     try {
       const sb = getSupabaseAdmin();
       const paStatus = sb ? await checkPulseAlertsSchemaStatus(sb).catch(() => ({ alertsTableReady: false })) : { alertsTableReady: false };
       if (sb && paStatus.alertsTableReady) {
+        const { loadClientsAlertsExecModeMap } = await import("./relationalAlertsService.js");
+        const modeMap = await loadClientsAlertsExecModeMap(sb).catch(() => null);
+        const execMode = modeMap?.byClientId?.get(clientId)?.mode || "legacy";
+        isRelationalAlertsMode = execMode === "relational_read" || execMode === "relational_only";
         const alertTypes = [
           ...(hasInv ? INVOICE_ALERT_TYPES : []),
           ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
@@ -557,7 +562,7 @@ export async function ignoreAccountingItemsForClient({
               ignoredByName,
               permanentlyIgnoredInInbox: true,
             };
-            await sb
+            const { error: paUpdErr } = await sb
               .from("pulse_alerts")
               .update({
                 status: "ignored",
@@ -574,11 +579,24 @@ export async function ignoreAccountingItemsForClient({
               })
               .eq("client_id", clientId)
               .eq("id", pr.id);
+            if (paUpdErr) {
+              throw new Error(`Failed syncing ignored status to pulse_alerts (${pr.id}): ${paUpdErr.message}`);
+            }
           }
         }
       }
     } catch (paSyncErr) {
+      if (isRelationalAlertsMode) throw paSyncErr;
       console.warn("[ignoreAccountingItemsForClient] pulse_alerts sync warning:", paSyncErr?.message || paSyncErr);
+      await import("./alertsParityWatchdogService.js")
+        .then(({ notifyShadowAlertsRuntimeError }) =>
+          notifyShadowAlertsRuntimeError({
+            clientName,
+            source: "ignoreAccountingItemsForClient",
+            errorMessage: paSyncErr?.message || String(paSyncErr),
+          })
+        )
+        .catch(() => {});
     }
   }
 
@@ -799,10 +817,15 @@ export async function unignoreAccountingItemsForClient({
 
   // Keep relational `pulse_alerts` (Migration 0061) synchronized when restoring ignored inbox items
   if (clientId && (effectiveKeys.size > 0 || effectiveExts.size > 0)) {
+    let isRelationalAlertsMode = false;
     try {
       const sb = getSupabaseAdmin();
       const paStatus = sb ? await checkPulseAlertsSchemaStatus(sb).catch(() => ({ alertsTableReady: false })) : { alertsTableReady: false };
       if (sb && paStatus.alertsTableReady) {
+        const { loadClientsAlertsExecModeMap } = await import("./relationalAlertsService.js");
+        const modeMap = await loadClientsAlertsExecModeMap(sb).catch(() => null);
+        const execMode = modeMap?.byClientId?.get(clientId)?.mode || "legacy";
+        isRelationalAlertsMode = execMode === "relational_read" || execMode === "relational_only";
         const alertTypes = [
           ...(hasInv ? INVOICE_ALERT_TYPES : []),
           ...(hasDc ? DIRECT_COST_ALERT_TYPES : []),
@@ -834,7 +857,7 @@ export async function unignoreAccountingItemsForClient({
             delete nextPayload.ignoredAt;
             delete nextPayload.ignoredByEmail;
             delete nextPayload.ignoredByName;
-            await sb
+            const { error: paReopenErr } = await sb
               .from("pulse_alerts")
               .update({
                 status: "auto_resolved",
@@ -847,11 +870,24 @@ export async function unignoreAccountingItemsForClient({
               })
               .eq("client_id", clientId)
               .eq("id", pr.id);
+            if (paReopenErr) {
+              throw new Error(`Failed reopening ignored alert in pulse_alerts (${pr.id}): ${paReopenErr.message}`);
+            }
           }
         }
       }
     } catch (paReopenErr) {
+      if (isRelationalAlertsMode) throw paReopenErr;
       console.warn("[unignoreAccountingItemsForClient] pulse_alerts reopen warning:", paReopenErr?.message || paReopenErr);
+      await import("./alertsParityWatchdogService.js")
+        .then(({ notifyShadowAlertsRuntimeError }) =>
+          notifyShadowAlertsRuntimeError({
+            clientName,
+            source: "unignoreAccountingItemsForClient",
+            errorMessage: paReopenErr?.message || String(paReopenErr),
+          })
+        )
+        .catch(() => {});
     }
   }
 

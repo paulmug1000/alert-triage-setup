@@ -2885,7 +2885,7 @@ export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
 
     const sbCtxForExt = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean, clientName: req.body?.clientName || "" }).catch(() => null);
     const extLinksForRow = sbCtxForExt?.clientId
-      ? await getJobExternalSheetLinks(/** @type {any} */ ({ clientId: sbCtxForExt.clientId, tabName: "Confirmed", rowNum: rNum })).catch(() => null)
+      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, tabName: "Confirmed", rowNum: rNum }).catch(() => null)
       : null;
 
     const curRevNum = Math.round(retParseMoney(row[32]) * 100) / 100;
@@ -4072,7 +4072,7 @@ export async function handleConvertJobToVariableRetainer(req, res, sheets) {
     const hasCrmCode = Boolean(String(parentRow[2] || "").trim());
     const isCrmBlocked = Boolean(hasCrmCode && hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(effectiveTab.toLowerCase(), crmDrives));
     const extLinks = sbCtxForExt?.clientId
-      ? await getJobExternalSheetLinks(/** @type {any} */ ({ clientId: sbCtxForExt.clientId, jobUuid, tabName: effectiveTab, rowNum: targetRow })).catch(() => null)
+      ? await getJobExternalSheetLinks({ clientId: sbCtxForExt.clientId, jobUuid, tabName: effectiveTab, rowNum: targetRow }).catch(() => null)
       : null;
     const hasExternalSheetLinks = Boolean(
       extLinks?.revenue?.spreadsheetId || extLinks?.directCosts?.spreadsheetId || extLinks?.revenue?.linked || extLinks?.directCosts?.linked

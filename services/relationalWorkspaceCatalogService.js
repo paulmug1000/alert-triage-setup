@@ -3267,7 +3267,7 @@ export async function moveAccountingItemToJobDirect({
         const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
           group,
           "directCost",
-          /** @type {any} */ ({ updateJobBudget, newJobBudget, formulaRow: formulaRowCase2 })
+          { updateJobBudget, newJobBudget, formulaRow: formulaRowCase2 }
         );
         if (budgetWrites.length > 0) {
           const isJC = isJobCostingStyle({ headers: headerRow });

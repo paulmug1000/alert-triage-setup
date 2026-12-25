@@ -1552,12 +1552,12 @@ export async function updateVariableRetainerMonthDirect({
     };
   }
 
-  const extLinksForRow = await getJobExternalSheetLinks(/** @type {any} */ ({
+  const extLinksForRow = await getJobExternalSheetLinks({
     clientId: sbCtx.clientId,
     jobUuid: job.id,
     tabName: "Confirmed",
     rowNum: job.sheet_row_num,
-  })).catch(() => null);
+  }).catch(() => null);
 
   const retMod = await import("./retainers.js");
   const curRevNum = Math.round(safeMoneyCell_(retMod, row, 32, 8, isJobCosting) * 100) / 100;

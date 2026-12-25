@@ -898,7 +898,7 @@ export async function fetchExpenseDetailsForClient({
   accountingDirectCostId = "",
   reference = "",
   description = "",
-  bypassCache = false,
+  bypassCache = /** @type {boolean | string} */ (false),
   includeLive = true,
   isAdmin = false,
   _deps = /** @type {Record<string, any>} */ ({}),
@@ -939,7 +939,8 @@ export async function fetchExpenseDetailsForClient({
   const cacheGet = _deps.cacheGet || get2TierCache;
   const cacheSet = _deps.cacheSet || set2TierCache;
 
-  if (cacheKey && !bypassCache && /** @type {any} */ (bypassCache) !== "true" && !_deps.skipCache) {
+  const shouldBypassCache = Boolean(bypassCache && String(bypassCache).trim().toLowerCase() !== "false");
+  if (cacheKey && !shouldBypassCache && !_deps.skipCache) {
     const cached = await cacheGet(cacheKey);
     if (cached && cached.success) {
       return redactPayloadForCaller(cached, isAdmin);

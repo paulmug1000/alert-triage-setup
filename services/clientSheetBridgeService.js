@@ -1003,6 +1003,9 @@ async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntrie
  * `clients.metadata.bridge_authorized_row_reorders[tabName]` so intentional
  * PMA row reorders (e.g. Budget Other Expenses drag-and-drop) can project
  * to Google Sheets without tripping `detectOutboundRowShiftHazard_`.
+ * @param {any} supabase
+ * @param {string} clientId
+ * @param {{ tabName?: string, minRow0?: number, maxRow0?: number, reason?: string, ttlMs?: number }} [opts]
  */
 export async function recordAuthorizedBridgeRowReorder(
   supabase,

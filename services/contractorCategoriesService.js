@@ -889,12 +889,12 @@ export async function applyContractorCategoryLayoutUpdates_({
   }
 
   if (reordered) {
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, /** @type {any} */ ({
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
       tabName: "Outgoings",
       minRow0: MIN_CONTRACTOR_ROW - 1,
       maxRow0: MAX_CONTRACTOR_ROW - 1,
       reason: "outgoings_contractor_category_reorder",
-    }));
+    });
   }
 }
 

@@ -2060,12 +2060,12 @@ export async function savePortalJobDirect({
   // Check external links if editing existing job
   let extLinks = null;
   if (!isEffectiveNewTarget && sourceJob?.id) {
-    extLinks = await getJobExternalSheetLinks(/** @type {any} */ ({
+    extLinks = await getJobExternalSheetLinks({
       clientId: sbCtx.clientId,
       jobUuid: sourceJob.id,
       tabName: sheetName,
       rowNum: Number(sourceJob.sheet_row_num),
-    })).catch(() => null);
+    }).catch(() => null);
     if (extLinks) {
       if ((extLinks.revenue || extLinks.directCosts) && incomingSplitStr.toLowerCase().startsWith("[split]")) {
         return {

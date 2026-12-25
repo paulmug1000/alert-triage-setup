@@ -2162,12 +2162,12 @@ export async function handleUpdateJobFields(req, res, sheets) {
       }).catch(() => null);
       if (sbCtx?.clientId) {
         const checkRow = targetRowNum || normalizedUpdates[0]?._coord?.rowNum || null;
-        const extLinks = await getJobExternalSheetLinks(/** @type {any} */ ({
+        const extLinks = await getJobExternalSheetLinks({
           clientId: sbCtx.clientId,
           jobUuid: jobUuid || null,
           tabName,
           rowNum: checkRow,
-        })).catch(() => null);
+        }).catch(() => null);
         if (extLinks) {
           if (extLinks.revenue && normalizedUpdates.some((u) => u._coord.colLetters === "AG" || u._coord.colLetters === "I")) {
             return res.status(400).json({

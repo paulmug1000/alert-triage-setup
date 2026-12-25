@@ -443,6 +443,7 @@ export async function getExternalSheetLinksMapForClient(clientId) {
 
 /**
  * Loads `_externalLinks` for a single job row (matching `jobUuid` or `(tabName, rowNum)`).
+ * @param {{ clientId?: string | null, jobUuid?: string | null, tabName?: string, rowNum?: number | string | null }} [opts]
  */
 export async function getJobExternalSheetLinks({ clientId = undefined, jobUuid = null, tabName = "Confirmed", rowNum = null } = {}) {
   if (!clientId) return null;

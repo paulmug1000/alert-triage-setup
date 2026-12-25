@@ -1319,7 +1319,7 @@ export async function extractBonusesWithAi({
     });
   }
 
-  const aiRes = await invokeClaude(/** @type {any} */ ({
+  const aiRes = await invokeClaude({
     tier: mode === "text" ? "FAST" : "STANDARD",
     system: systemPrompt,
     messages: [{ role: "user", content: contentBlocks }],
@@ -1330,7 +1330,7 @@ export async function extractBonusesWithAi({
     feature: "salary_bonuses_extract",
     source: mode,
     userEmail: sessionUser?.email || "",
-  }));
+  });
 
   const extractedRows = Array.isArray(aiRes?.toolInput?.rows) ? aiRes.toolInput.rows : [];
   const validEmpIds = new Set(previewContext.employees.map((e) => e.id));

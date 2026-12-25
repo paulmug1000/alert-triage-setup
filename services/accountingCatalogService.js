@@ -1873,7 +1873,12 @@ export function syncPostMoveInvoiceRechargedInGroup_(group) {
   return { bumpedRecharged: undefined, write: null };
 }
 
-export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue, newJobRevenue, updateJobBudget, newJobBudget, formulaRow = null, isCreditNotePlacement = false }) {
+/**
+ * @param {any} group
+ * @param {string} itemType
+ * @param {{ updateJobRevenue?: any, newJobRevenue?: any, updateJobBudget?: any, newJobBudget?: any, formulaRow?: any, isCreditNotePlacement?: boolean }} [opts]
+ */
+export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue = false, newJobRevenue = undefined, updateJobBudget = false, newJobBudget = undefined, formulaRow = null, isCreditNotePlacement = false } = {}) {
   const writes = [];
   const parentRowNum = group.parentRowNum;
   const parentRow = group.parentRow || group.allRows?.[parentRowNum - 1] || [];
@@ -3127,7 +3132,7 @@ export async function moveAccountingItemToJob({
     const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
       targetGroup,
       "directCost",
-      /** @type {any} */ ({ updateJobBudget, newJobBudget })
+      { updateJobBudget, newJobBudget }
     );
     if (budgetWrites.length > 0) confWriteData.push(...budgetWrites);
 

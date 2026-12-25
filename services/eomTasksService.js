@@ -2128,12 +2128,12 @@ export async function handleEomCreateDashboardBackup(req, res, sheets) {
   try {
     const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName: backupClientName }).catch(() => null);
     const { createClientSnapshot } = await import("./supabaseBackupService.js");
-    const snap = await createClientSnapshot(/** @type {any} */ ({
+    const snap = await createClientSnapshot({
       clientName: clientCtx?.clientName || backupClientName,
       triggerType: "manual",
       label: `EOM backup (${backupWorkMonthKey})`,
       createdBy: sessionUser?.email || "EOM",
-    }));
+    });
     await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, backupClientName, "create_backup", backupWorkMonthKey);
     logPmaActivity(sheets, {
       automationCommanderSheetId,

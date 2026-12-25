@@ -993,12 +993,12 @@ export async function reorderBudgetExpenseRows({
     await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
       toUpdate: updates.map(({ id, patch }) => ({ id, patch })),
     });
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, /** @type {any} */ ({
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
       tabName: "Budget",
       minRow0: 148,
       maxRow0: 250,
       reason: "budget_expense_reorder",
-    }));
+    });
 await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
@@ -1335,12 +1335,12 @@ export async function reorderBudgetSalaryRows({
       }
     }
 
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, /** @type {any} */ ({
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
       tabName: "Budget",
       minRow0: 57,
       maxRow0: 111,
       reason: "budget_salary_reorder",
-    }));
+    });
 await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
@@ -2622,12 +2622,12 @@ export async function applyPullLatestEmployees({
       }
     }
 
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, /** @type {any} */ ({
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
       tabName: "Budget",
       minRow0: 57,
       maxRow0: 111,
       reason: "budget_salary_overwrite_all",
-    }));
+    });
 await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,

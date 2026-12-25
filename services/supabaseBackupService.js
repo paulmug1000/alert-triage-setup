@@ -646,6 +646,7 @@ export async function listClientSnapshots({ clientName = null } = {}) {
 /**
  * Captures a full snapshot of a client's Supabase workbooks (`master`, `recon`, `client`)
  * and `client_master_config`, compresses it with GZIP, and stores it in `pulse-backups`.
+ * @param {{ clientName?: string, triggerType?: string, label?: string, createdBy?: string }} [opts]
  */
 export async function createClientSnapshot({
   clientName = undefined,

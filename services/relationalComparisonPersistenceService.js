@@ -453,7 +453,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
         });
         for (const p of placed) {
           if (!p?.job?.id || !Number.isInteger(p.baseRow) || p.baseRow < 2) continue;
-          const spanEnd = p.baseRow + Math.max(0, Number(/** @type {any} */ (p).childCount) || 0);
+          const spanEnd = p.baseRow + Math.max(0, Number(p.maxChild) || 0);
           for (let rNum = p.baseRow; rNum <= spanEnd; rNum++) {
             const key = `${tabLower}:${rNum}`;
             if (!jobsByRow.has(key)) jobsByRow.set(key, p.job);

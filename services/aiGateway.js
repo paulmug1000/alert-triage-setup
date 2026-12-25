@@ -239,6 +239,7 @@ export async function recordAiUsage({
 /**
  * Invokes Claude via unified gateway with model tiering, ephemeral system prompt caching,
  * optional structured tool_choice output, USD budget enforcement, and telemetry logging.
+ * @param {{ tier?: string, model?: string, system?: any, cacheSystem?: boolean, messages?: any[], tools?: any[], toolChoice?: any, maxTokens?: number, clientName?: string, feature?: string, source?: string, userEmail?: string, sheets?: any, automationCommanderSheetId?: string | null, enforceBudget?: boolean }} [opts]
  */
 export async function invokeClaude({
   tier = "STANDARD",

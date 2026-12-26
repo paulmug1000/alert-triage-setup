@@ -248,7 +248,8 @@ async function step2RepullXeroInvoices(supabase, apply) {
     .from("accounting_invoices")
     .select("client_name, invoice_number, status, total")
     .in("client_name", XERO_REPULL_CLIENTS)
-    .in("invoice_number", XERO_CHECK_INVOICE_NOS);
+    .in("invoice_number", XERO_CHECK_INVOICE_NOS)
+    .limit(20);
   if (checkErr) throw new Error(`Failed checking accounting_invoices: ${checkErr.message}`);
   console.log(
     `  Verification rows for [${XERO_CHECK_INVOICE_NOS.join(", ")}] (${(checkRows || []).length} found):`
@@ -288,7 +289,8 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
     .select("id, client_name, alert_type, fingerprint_hash, status, alert_summary")
     .eq("client_name", INCREDIBBLE_ERR_CLIENT)
     .eq("alert_type", "autolog_error")
-    .eq("fingerprint_hash", INCREDIBBLE_ERR_FP);
+    .eq("fingerprint_hash", INCREDIBBLE_ERR_FP)
+    .limit(20);
   if (memErr) throw new Error(`Failed reading alert_memory: ${memErr.message}`);
 
   const { data: paRows, error: paErr } = await supabase
@@ -296,7 +298,8 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
     .select("id, client_name, alert_type, subject_key, status, alert_summary")
     .eq("client_name", INCREDIBBLE_ERR_CLIENT)
     .eq("alert_type", "autolog_error")
-    .eq("subject_key", INCREDIBBLE_ERR_SUBJECT);
+    .eq("subject_key", INCREDIBBLE_ERR_SUBJECT)
+    .limit(20);
   if (paErr) throw new Error(`Failed reading pulse_alerts: ${paErr.message}`);
 
   console.log(`  alert_memory matches: ${(memRows || []).length}`);

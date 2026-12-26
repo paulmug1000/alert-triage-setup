@@ -586,8 +586,10 @@ export function normalizePercentPoints(rawVal, displayVal = "") {
       if (Number.isFinite(dispNum) && Math.abs(rawVal * 100 - dispNum) < Math.abs(rawVal - dispNum)) {
         return round2(rawVal * 100);
       }
+      return round2(rawVal);
     }
-    return Math.abs(rawVal) <= 1.5 && !disp ? round2(rawVal * 100) : round2(rawVal);
+    // B02b-04: Do not multiply already-percentage-point values (when disp is "" on Q1-Q4 / FY totals) by 100
+    return round2(rawVal);
   }
   const parsed = parseFloat(String(rawVal || disp).replace(/[%,\s]/g, ""));
   return Number.isFinite(parsed) ? round2(parsed) : 0;

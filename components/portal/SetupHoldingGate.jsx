@@ -327,7 +327,7 @@ export default function SetupHoldingGate({
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               
               <span style={{ fontWeight: 600 }}>
-                Setup Mode Preview — Viewing as {user?.role || "Staff"} for {clientName}
+                Setup mode preview — viewing as {user?.role || "Staff"} for {clientName}
               </span>
             </div>
             {onExitPreview && (
@@ -1110,7 +1110,7 @@ export default function SetupHoldingGate({
                   }}
                 >
                   <div style={{ fontSize: "11px", fontWeight: 700, color: "#166534", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Active Connections:
+                    Active connections:
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                     {connectedTools.map((t) => (

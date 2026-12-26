@@ -279,7 +279,7 @@ export default async function handler(req, res) {
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
         });
         if (result?.requiresFormulaOverride) {
-          return res.status(result.statusCode || 409).json(result);
+          return res.status(result.statusCode || 409).json(sanitizeExpResult(result));
         }
         return res.status(200).json(sanitizeExpResult(result));
       }

@@ -381,9 +381,9 @@ export function computeScenarioCashRunway({
   const rawPsPay = keyData?.outgoingsMeta?.profitSharePayment;
   const psPayMode =
     rawPsPay !== undefined && rawPsPay !== null && String(rawPsPay).trim() !== ""
-      ? String(rawPsPay).trim().toLowerCase()
+      ? String(rawPsPay).trim().toLowerCase().replace(/\s+/g, "")
       : "monthly";
-  const psYearlyMatch = /^yearlym(1[2-8])$/.exec(psPayMode);
+  const psYearlyMatch = /^yearlym(1[2-9]|2[0-4])$/.exec(psPayMode);
   const psYearlyMonthIdxInFy = psYearlyMatch ? Number(psYearlyMatch[1]) - 1 : -1;
   const mCosVatRate =
     String(keyData?.outgoingsMeta?.makingUpCosVat ?? "Yes").trim().toLowerCase() === "no"

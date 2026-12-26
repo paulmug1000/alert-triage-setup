@@ -427,6 +427,7 @@ export function BudgetLowerSections({ ctx }) {
                             colIdx={activeMetaCols.nameCol}
                             value={name}
                             align="left"
+                            isSysAdmin={isSysAdmin}
                             isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
                             editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
                             note={row[activeMetaCols.nameCol]?.note || ""}
@@ -447,6 +448,7 @@ export function BudgetLowerSections({ ctx }) {
                             value={delPct}
                             align="center"
                             isPercent={true}
+                            isSysAdmin={isSysAdmin}
                             isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
                             editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
                             note={row[activeMetaCols.delCol]?.note || ""}
@@ -1312,6 +1314,7 @@ export function BudgetLowerSections({ ctx }) {
                               compactVarPrefix="exp"
                               truncate={true}
                               truncateFullWidth={true}
+                              isSysAdmin={isSysAdmin}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
                               note={row[activeMetaCols.nameCol]?.note || ""}
@@ -1334,6 +1337,7 @@ export function BudgetLowerSections({ ctx }) {
                               isPercent={true}
                               compact={true}
                               compactVarPrefix="exp"
+                              isSysAdmin={isSysAdmin}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
                               note={row[activeMetaCols.delCol]?.note || ""}
@@ -2420,17 +2424,21 @@ export function BudgetLowerSections({ ctx }) {
           .budget-contractors-table :global(tbody td:first-child) {
             background: #ffffff;
           }
-          .budget-expenses-table :global(th:nth-child(2)),
-          .budget-expenses-table :global(td:nth-child(2)) {
+          .budget-expenses-table :global(th.budget-drag-grip-col + th),
+          .budget-expenses-table :global(td.budget-drag-grip-col + td),
+          .budget-expenses-table :global(th:first-child:not(.budget-drag-grip-col)),
+          .budget-expenses-table :global(td:first-child:not(.budget-drag-grip-col)) {
             position: sticky;
             left: 0;
             z-index: 2;
           }
-          .budget-expenses-table :global(thead th:nth-child(2)) {
+          .budget-expenses-table :global(thead th.budget-drag-grip-col + th),
+          .budget-expenses-table :global(thead th:first-child:not(.budget-drag-grip-col)) {
             background: #334155;
             z-index: 3;
           }
-          .budget-expenses-table :global(tbody td:nth-child(2)) {
+          .budget-expenses-table :global(tbody td.budget-drag-grip-col + td),
+          .budget-expenses-table :global(tbody td:first-child:not(.budget-drag-grip-col)) {
             background: #ffffff;
           }
           .budget-targets-table :global(thead th:first-child),
@@ -3374,6 +3382,7 @@ export function BudgetModalsAndMenus({ ctx }) {
             isOpen={Boolean(tempAdjustmentsOpen)}
             onClose={() => setTempAdjustmentsOpen(null)}
             selectedClient={selectedClient}
+            readOnly={!canEditSalaries}
             employees={activeSalaryEmployees}
             salaryIncreaseRules={salaryIncreaseRules}
             payrollTaxTables={budgetData?.payrollTaxTables || null}

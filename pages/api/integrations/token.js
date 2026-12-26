@@ -498,9 +498,15 @@ export default async function handler(req, res) {
           expiresIn = refreshResult.expiresIn;
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Pipedrive refresh failed for ${record.clientKey}:`, refreshErr.message);
-          if (refreshErr.message.includes("invalid_grant") || refreshErr.message.includes("unauthorized") || refreshErr.message.includes("revoked")) {
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "pipedrive", error: refreshErr.message });
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Pipedrive token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
           }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "pipedrive", error: refreshErr.message });
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Pipedrive connection (${refreshErr.message}). Re-authorization required.`,
@@ -539,9 +545,15 @@ export default async function handler(req, res) {
           expiresIn = refreshResult.expiresIn;
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Monday refresh failed for ${record.clientKey}:`, refreshErr.message);
-          if (refreshErr.message.includes("invalid_grant") || refreshErr.message.includes("unauthorized") || refreshErr.message.includes("revoked")) {
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: refreshErr.message });
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Monday.com token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
           }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: refreshErr.message });
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Monday.com connection (${refreshErr.message}). Re-authorization required.`,
@@ -580,9 +592,15 @@ export default async function handler(req, res) {
           expiresIn = refreshResult.expiresIn;
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Capsule refresh failed for ${record.clientKey}:`, refreshErr.message);
-          if (refreshErr.message.includes("invalid_grant") || refreshErr.message.includes("unauthorized") || refreshErr.message.includes("revoked")) {
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "capsule", error: refreshErr.message });
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Capsule token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
           }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "capsule", error: refreshErr.message });
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Capsule connection (${refreshErr.message}). Re-authorization required.`,
@@ -621,9 +639,15 @@ export default async function handler(req, res) {
           expiresIn = refreshResult.expiresIn;
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Close refresh failed for ${record.clientKey}:`, refreshErr.message);
-          if (refreshErr.message.includes("invalid_grant") || refreshErr.message.includes("unauthorized") || refreshErr.message.includes("revoked")) {
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: refreshErr.message });
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Close token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
           }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: refreshErr.message });
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Close connection (${refreshErr.message}). Re-authorization required.`,
@@ -662,9 +686,15 @@ export default async function handler(req, res) {
           expiresIn = refreshResult.expiresIn;
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: HubSpot refresh failed for ${record.clientKey}:`, refreshErr.message);
-          if (refreshErr.message.includes("invalid_grant") || refreshErr.message.includes("unauthorized") || refreshErr.message.includes("revoked")) {
-            await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "hubspot", error: refreshErr.message });
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary HubSpot token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
           }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "hubspot", error: refreshErr.message });
           return res.status(401).json({
             success: false,
             error: `Failed to refresh HubSpot connection (${refreshErr.message}). Re-authorization required.`,
@@ -686,6 +716,14 @@ export default async function handler(req, res) {
           console.log(`✅ Token Broker: Successfully refreshed Google Sheet token for ${record.clientKey}.`);
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Google Sheet refresh failed for ${record.clientKey}:`, refreshErr.message);
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Google Sheet token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
+          }
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Google Sheet connection (${refreshErr.message}). Re-authorization required.`,
@@ -711,6 +749,14 @@ export default async function handler(req, res) {
           console.log(`✅ Token Broker: Successfully refreshed Excel token for ${record.clientKey}.`);
         } catch (refreshErr) {
           console.error(`🚨 Token Broker: Excel refresh failed for ${record.clientKey}:`, refreshErr.message);
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary Excel token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
+          }
           return res.status(401).json({
             success: false,
             error: `Failed to refresh Excel connection (${refreshErr.message}). Re-authorization required.`,
@@ -1223,7 +1269,8 @@ export default async function handler(req, res) {
 
           if (hasError) {
             const errDetails = monData?.errors?.[0]?.message || monData?.error_message || rawMonText || "Unknown error";
-            if (testRes.status === 401 || errDetails.includes("unauthorized") || errDetails.includes("not authenticated")) {
+            const errDetailsLower = String(errDetails).toLowerCase();
+            if (testRes.status === 401 || errDetailsLower.includes("unauthorized") || errDetailsLower.includes("not authenticated")) {
               await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: errDetails });
             }
             return res.status(testRes.status === 401 ? 401 : 502).json({
@@ -1231,7 +1278,7 @@ export default async function handler(req, res) {
               verified: false,
               status: testRes.status,
               error: `Monday.com API Error: ${errDetails}. Re-authorization required.`,
-              reconnectRequired: testRes.status === 401 || errDetails.includes("unauthorized")
+              reconnectRequired: testRes.status === 401 || errDetailsLower.includes("unauthorized")
             });
           }
 

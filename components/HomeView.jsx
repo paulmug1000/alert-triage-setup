@@ -122,7 +122,7 @@ export default function HomeView({
     ? propIntegrationsData
     : localIntegrationsData;
   const [integrationsLoading, setIntegrationsLoading] = useState(
-    !(Array.isArray(propIntegrationsData) && propIntegrationsData.length > 0)
+    !Array.isArray(propIntegrationsData)
   );
 
   // Clean up legacy alert cache keys to prevent stale flashes
@@ -154,7 +154,7 @@ export default function HomeView({
   // Fetch integration and setup statuses only if not already provided by parent TriageSystem
   useEffect(() => {
     if (Array.isArray(propIntegrationsData)) {
-      if (propIntegrationsData.length > 0) setIntegrationsLoading(false);
+      setIntegrationsLoading(false);
       return;
     }
     let isMounted = true;
@@ -346,7 +346,7 @@ export default function HomeView({
     };
   }, [stalePipelineClientRows]);
 
-  if (effectiveClients.length === 0 && !managedClient) {
+  if (effectiveClients.length === 0 && !managedClient && integrationsLoading) {
     return <PmaHomeSkeleton />;
   }
 
@@ -1327,7 +1327,7 @@ export default function HomeView({
               )}
             </div>
             <p style={{ margin: "4px 0 0 0", fontSize: "13px", color: "#64748B" }}>
-              Clients that are in Setup Mode or have missing tool connections.
+              Clients that are in setup mode or have missing tool connections.
             </p>
           </div>
 

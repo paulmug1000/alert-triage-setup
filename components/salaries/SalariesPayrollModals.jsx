@@ -694,8 +694,10 @@ export default function SalariesPayrollModals({
         return (
           <div
             style={{ position: "fixed",
+        inset: 0,
+        overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        overscrollBehavior: "contain", inset: 0, background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "16px" }}
             onClick={() => !savingActuals && onCloseActuals?.()}
           >
             <div
@@ -1008,8 +1010,10 @@ export default function SalariesPayrollModals({
       {forecastDraft && (
         <div
           style={{ position: "fixed",
+        inset: 0,
+        overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        overscrollBehavior: "contain", inset: 0, background: "rgba(0, 0, 0, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "20px" }}
+        background: "rgba(0, 0, 0, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "20px" }}
           onClick={() => !savingForecast && onCloseForecast?.()}
         >
           <div
@@ -1194,8 +1198,10 @@ export default function SalariesPayrollModals({
           <div
             onClick={() => !copyingMonth && onCloseCopyMonth?.()}
             style={{ position: "fixed",
+        inset: 0,
+        overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        overscrollBehavior: "contain", inset: 0, background: "rgba(15, 23, 42, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, padding: "16px" }}
           >
             <div onClick={(e) => e.stopPropagation()} style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)", width: "100%", maxWidth: "520px", overflow: "hidden", border: "1px solid #cbd5e1" }}>
               <div style={{ padding: "14px 20px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -1319,8 +1325,10 @@ export default function SalariesPayrollModals({
           <div
             onClick={() => onCloseMonthSummary?.()}
             style={{ position: "fixed",
+        inset: 0,
+        overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        overscrollBehavior: "contain", inset: 0, background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9998, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9998, padding: "16px" }}
           >
             <div
               role="dialog"

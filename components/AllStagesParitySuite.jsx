@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from "react";
+import React, { useState, useRef, useMemo, useEffect } from "react";
 import Spinner from "./Spinner";
 
 export const PARITY_STAGES = [
@@ -143,6 +143,12 @@ export default function AllStagesParitySuite({
 
   const cancelRef = useRef(false);
   const abortControllerRef = useRef(null);
+
+  useEffect(() => {
+    setStageOutcomes({});
+    setExpandedDetailsId(null);
+    setRunMeta({ startedAt: null, finishedAt: null, cancelled: false });
+  }, [activeClientName]);
 
   const visibleStages = PARITY_STAGES;
 

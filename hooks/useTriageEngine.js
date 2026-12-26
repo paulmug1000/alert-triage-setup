@@ -655,6 +655,10 @@ export function useTriageEngine({
         clientId: client.clientId || flagsMatch.clientId || mapMatch.clientId || "",
       };
       setSelectedClient(enrichedClient);
+      setClientAlerts([]);
+      setClientNoActionAlerts([]);
+      setNoActionAnalysis({});
+      setResolvedNoActionFlags(new Set());
       setCurrentClientAlertIndex(0);
       setAcceptError("");
 
@@ -1016,9 +1020,10 @@ export function useTriageEngine({
             )
           );
         }
+        const errText = isAdminUser ? (data.error || "Unknown error") : sanitizeSpreadsheetTerms(data.error || "Unknown error");
         setAcceptError(isStale
-          ? `⚠ ${data.error}`
-          : `Failed to apply update: ${data.error || "Unknown error"}`);
+          ? errText
+          : `Failed to apply update: ${errText}`);
         return;
       }
 
@@ -1390,6 +1395,7 @@ export function useTriageEngine({
     const targetClientId = clientInfo.clientId || selectedClient?.clientId || na.pulseClientId || undefined;
     const targetLine = na.flagDetail || na.detail || na.alertSummary;
 
+    const seqAtStart = selectClientSeqRef.current;
     try {
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1403,11 +1409,13 @@ export function useTriageEngine({
         }),
       });
       const data = await resp.json();
+      if (selectClientSeqRef.current !== seqAtStart || !isMountedRef.current) return;
       setNoActionAnalysis(prev => ({ ...prev, [key]: data }));
     } catch (e) {
+      if (selectClientSeqRef.current !== seqAtStart || !isMountedRef.current) return;
       setNoActionAnalysis(prev => ({ ...prev, [key]: { success: false, error: e.message } }));
     } finally {
-      setNoActionAnalysisLoading(prev => ({ ...prev, [key]: false }));
+      if (isMountedRef.current) setNoActionAnalysisLoading(prev => ({ ...prev, [key]: false }));
     }
   };
 
@@ -1514,7 +1522,9 @@ export function useTriageEngine({
     }
   };
 
+  const proactiveReqSeqRef = useRef(0);
   const loadProactiveAlerts = async () => {
+    const reqSeq = ++proactiveReqSeqRef.current;
     try {
       setProactiveLoading(true);
       const response = await fetch("/api/triage", {
@@ -1523,6 +1533,7 @@ export function useTriageEngine({
         body: JSON.stringify({ action: "get_proactive_alerts" }),
       });
       const data = await response.json();
+      if (proactiveReqSeqRef.current !== reqSeq || !isMountedRef.current) return;
       if (data.success) {
         const scopedProactive = scopeProactive(data.alerts || []);
         const pCounts = {};
@@ -1538,9 +1549,10 @@ export function useTriageEngine({
       }
       setProactiveLoadedAt(Date.now());
     } catch (err) {
+      if (proactiveReqSeqRef.current !== reqSeq || !isMountedRef.current) return;
       console.error("Failed to load proactive alerts:", err);
     } finally {
-      setProactiveLoading(false);
+      if (proactiveReqSeqRef.current === reqSeq && isMountedRef.current) setProactiveLoading(false);
     }
   };
 

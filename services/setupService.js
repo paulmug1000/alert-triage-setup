@@ -615,6 +615,16 @@ export async function saveClientSetupConfig({
           import("./tenantKeyInfoService.js").then(({ invalidateTenantKeyInfoCache }) =>
             invalidateTenantKeyInfoCache(clientName, existingClient.id)
           ),
+          import("./clientSettingsService.js").then(({ invalidateClientSettingsOnlyCache }) =>
+            invalidateClientSettingsOnlyCache(clientName, { includeCrmPreview: true })
+          ),
+          import("./cacheService.js").then(({ invalidatePmaClientCache }) =>
+            invalidatePmaClientCache(
+              existingClient.client_sheet_id || existingClient.id,
+              existingClient.master_sheet_id || masterSheetId || null,
+              ["setup", "settings", "jobs", "views"]
+            )
+          ),
           import("./masterEngineService.js").then(({ invalidateSheetContextCache }) => {
             invalidateSheetContextCache();
           }),
@@ -2431,11 +2441,21 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
   if (settings.vatScheme !== undefined) updates.push({ range: "KeyInfo!B8", values: [[sanitizeFormulaInput(String(settings.vatScheme))]] });
   if (settings.vatRate !== undefined) updates.push({ range: "KeyInfo!B9", values: [[sanitizeFormulaInput(String(settings.vatRate))]] });
   if (settings.payeCycle !== undefined) updates.push({ range: "KeyInfo!B12", values: [[sanitizeFormulaInput(String(settings.payeCycle))]] });
+  if (settings.taxPaymentMethod !== undefined) updates.push({ range: "KeyInfo!B10", values: [[sanitizeFormulaInput(String(settings.taxPaymentMethod))]] });
   if (settings.revenueFocus !== undefined) updates.push({ range: "KeyInfo!B15", values: [[sanitizeFormulaInput(String(settings.revenueFocus))]] });
   if (settings.invoiceMethod !== undefined) updates.push({ range: "KeyInfo!F8", values: [["Whole"]] });
   if (settings.directCostsMode !== undefined || settings.revenueFocus !== undefined) {
-    const rf = settings.revenueFocus || "Revenue";
-    const dcm = rf === "Income" ? "Pass-through" : (settings.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors");
+    let existingRf = "";
+    if (!settings.revenueFocus && masterSheetId) {
+      try {
+        const rfResp = await withRetry(() =>
+          activeSheets.spreadsheets.values.get({ spreadsheetId: masterSheetId, range: "KeyInfo!B15", valueRenderOption: "FORMATTED_VALUE" })
+        );
+        existingRf = String(rfResp?.data?.values?.[0]?.[0] || "").trim();
+      } catch {}
+    }
+    const rf = settings.revenueFocus || existingRf || "Revenue";
+    const dcm = rf.toLowerCase() === "income" ? "Pass-through" : (settings.directCostsMode === "Pass-through" ? "Pass-through" : "Contractors");
     updates.push({ range: "KeyInfo!D8", values: [[sanitizeFormulaInput(String(dcm))]] });
   }
   if (settings.profitShare !== undefined) updates.push({ range: "KeyInfo!F11", values: [[sanitizeFormulaInput(String(settings.profitShare))]] });

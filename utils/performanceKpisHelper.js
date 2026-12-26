@@ -366,7 +366,7 @@ export function computePerformanceYtdKpis({
   const ytdOp = sumMonths(core.opProfitRow, 0, count, thousandsSeparator);
 
   const fyRev = sumMonths(core.totalRevRow, 0, maxMonths, thousandsSeparator);
-  const hasRev = ytdRev > 0.005;
+  const hasRev = Math.abs(ytdRev) > 0.005;
   const ytdGpMargin = hasRev ? ytdGp / ytdRev : 0;
   const ytdOvhPct = hasRev ? ytdOvh / ytdRev : 0;
   const ytdOpMargin = hasRev ? ytdOp / ytdRev : 0;

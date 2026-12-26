@@ -566,7 +566,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
   }
 }
 
-function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
+function buildReconTabsMapDirectlyFromBundle_(reconBundle, tenantKeyInfo = null) {
   const reconTabsMap = {};
   if (!(reconBundle?.periodByMonth instanceof Map)) return reconTabsMap;
   for (const [mTab, period] of reconBundle.periodByMonth.entries()) {
@@ -646,7 +646,9 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
           const gross = Number(leg.gross_amount) || 0;
           const signedForPlatform = isQbPlatform ? -gross : gross;
           const legVat = String(leg.vat_applies || "No").trim() || "No";
-          const legCp = Math.round(-(legVat.toLowerCase() === "yes" ? signedForPlatform / 1.2 : signedForPlatform) * 100) / 100;
+          const rawSplitVatRate = Number(tenantKeyInfo?.vat_rate);
+          const effSplitVatRate = Number.isFinite(rawSplitVatRate) && rawSplitVatRate >= 0 && rawSplitVatRate < 1 ? rawSplitVatRate : 0.2;
+          const legCp = Math.round(-(legVat.toLowerCase() === "yes" ? signedForPlatform / (1 + effSplitVatRate) : signedForPlatform) * 100) / 100;
           writeUnrecSlice_(
             destR0,
             [
@@ -954,7 +956,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       reconBundle =
         reconBundleOverride ||
         (await preloadClientRelationalReconBundle(ctx, { source: "db" }));
-      reconTabsMap = buildReconTabsMapDirectlyFromBundle_(reconBundle);
+      reconTabsMap = buildReconTabsMapDirectlyFromBundle_(reconBundle, repo?.tenantKeyInfo);
     } catch (recErr) {
       const errMsg = `Recon bundle load failed (${recErr?.message || recErr}); aborting to preserve Outgoings Row 300/304/305.`;
       if (!dryRun) {

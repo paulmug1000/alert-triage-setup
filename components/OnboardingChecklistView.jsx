@@ -14,7 +14,7 @@ import SelectBankAccountsModal from "./setup/SelectBankAccountsModal";
 import CashOpeningModal from "./setup/CashOpeningModal";
 import InitialTaxPaymentsModal from "./setup/InitialTaxPaymentsModal";
 import SetupAutomationFlagsPanel from "./setup/SetupAutomationFlagsPanel";
-import { buildConnectionEmailContent } from "../utils/helpers";
+import { buildConnectionEmailContent, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 
 const FINAL_DATA_CAPTURE_ITEMS = [
@@ -737,7 +737,7 @@ export default function OnboardingChecklistView({
       <div style={{ marginTop: "10px", paddingTop: "10px", borderTop: "1px solid #E2E8F0" }}>
         {task.description && (
           <p style={{ margin: "0 0 10px", fontSize: "12px", color: "#475569", lineHeight: "1.5" }}>
-            {task.description}
+            {isUserAdmin ? task.description : sanitizeSpreadsheetTerms(task.description)}
           </p>
         )}
 
@@ -1620,7 +1620,7 @@ export default function OnboardingChecklistView({
                   color: checklist?.pulseLive ? "#1D4ED8" : "#B45309",
                 }}
               >
-                {checklist?.pulseLive ? "PULSE LIVE (IN SETUP)" : "SETUP MODE ACTIVE"}
+                {checklist?.pulseLive ? "Pulse live (in setup)" : "Setup mode active"}
               </span>
               {isUserAdmin && (
                 <>

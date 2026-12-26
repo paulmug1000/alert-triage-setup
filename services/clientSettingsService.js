@@ -2187,7 +2187,7 @@ async function saveClientSettingsRelational_({
   } else if (settings.customisation?.kpiColouring) {
     const k = settings.customisation.kpiColouring;
     const prevRules = Array.isArray(kpiColourRules) ? {} : (kpiColourRules || {});
-    kpiColourRules = {
+    const nextKpiColourRules = {
       grossProfit: {
         greenAbove: parsePercentOrDecimal(sTrim(k.grossProfit?.greenAbove), prevRules.grossProfit?.greenAbove ?? DEFAULT_KPI_COLOUR_RULES.grossProfit.greenAbove),
         orangeAbove: parsePercentOrDecimal(sTrim(k.grossProfit?.orangeAbove), prevRules.grossProfit?.orangeAbove ?? DEFAULT_KPI_COLOUR_RULES.grossProfit.orangeAbove),
@@ -2206,7 +2206,17 @@ async function saveClientSettingsRelational_({
         greenAbove: parsePercentOrDecimal(sTrim(k.staffCostsRatio?.greenAbove), prevRules.staffCostsRatio?.greenAbove ?? DEFAULT_KPI_COLOUR_RULES.staffCostsRatio.greenAbove),
       },
     };
-    kpiParentFormula = false;
+    const kpiChanged =
+      !kpiParentFormula ||
+      ["grossProfit", "overheads", "operatingProfit", "staffCostsRatio"].some((grp) =>
+        Object.keys(nextKpiColourRules[grp]).some((field) => {
+          const prevV = Number(prevRules?.[grp]?.[field] ?? DEFAULT_KPI_COLOUR_RULES[grp][field]);
+          const nextV = Number(nextKpiColourRules[grp][field]);
+          return Math.abs(nextV - prevV) > 1e-6;
+        })
+      );
+    kpiColourRules = nextKpiColourRules;
+    if (kpiChanged) kpiParentFormula = false;
   }
 
   // Merge Section 3: ACCOUNTING
@@ -2800,11 +2810,18 @@ async function saveClientSettingsRelational_({
     ? Boolean((await checkApPhase1SchemaStatus({ supabase: sb }))?.tenantKeyInfoRunConfigReady)
     : false;
   const hasDepreciationTreatmentUpdate = settings.accounting?.depreciationTreatment !== undefined;
+  const rawFyCountInput = settings.main?.fyCount ?? settings.fyCount;
+  const parsedFyCount =
+    rawFyCountInput !== undefined && rawFyCountInput !== null && String(rawFyCountInput).trim() !== ""
+      ? Math.max(3, Math.min(12, Math.round(Number(rawFyCountInput))))
+      : NaN;
+  const nextFyCount = Number.isFinite(parsedFyCount) ? parsedFyCount : undefined;
   const nextTki = {
     ...tki,
     client_id: sbCtx.clientId,
     client_name: resolvedName,
     normalized_key: sbCtx.normalizedKey || tki.normalized_key,
+    ...(nextFyCount !== undefined ? { fy_count: nextFyCount } : {}),
     fy_start_date: fyStartDate,
     sheet_fy_start_date: nextSheetFyStartDate,
     corp_tax_deadline: derived.corp_tax_deadline,
@@ -2888,6 +2905,7 @@ async function saveClientSettingsRelational_({
     },
   };
 
+  const warnings = [];
   await upsertTenantKeyInfo(sbCtx, nextTki, { supabase: sb });
   if (hasExpectedPaymentModeUpdate && prevExpectedPaymentDateMode !== nextExpectedPaymentDateMode && sbCtx?.clientId) {
     try {
@@ -2898,7 +2916,9 @@ async function saveClientSettingsRelational_({
         supabase: sb,
       });
     } catch (err) {
-      console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", err?.message || err);
+      const msg = err?.message || String(err);
+      console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", msg);
+      warnings.push(`Invoice payment dates could not be refreshed: ${msg}`);
     }
   }
   if (hasApRunConfigUpdate && JSON.stringify(prevApPaymentRunConfig) !== JSON.stringify(nextApPaymentRunConfig) && sbCtx?.clientId) {
@@ -2906,20 +2926,89 @@ async function saveClientSettingsRelational_({
       const { reconcileClientUnpaidExpensesEffectiveDates } = await import("./expensePaymentDateService.js");
       await reconcileClientUnpaidExpensesEffectiveDates({ clientId: sbCtx.clientId, clientName: resolvedName, supabase: sb });
     } catch (err) {
-      console.warn("⚠️ Failed reconciling unpaid expense payment dates after schedule change:", err?.message || err);
+      const msg = err?.message || String(err);
+      console.warn("⚠️ Failed reconciling unpaid expense payment dates after schedule change:", msg);
+      warnings.push(`Expense payment dates could not be refreshed: ${msg}`);
     }
   }
   if (fyStartChanged) {
     const newDual = computeDualFyCalendars(nextTki);
+    const prevExtraForHist =
+      existingExtra && typeof existingExtra === "object" ? { ...existingExtra } : {};
+    const prevOriginHist =
+      prevExtraForHist.reanchor_origin_history && typeof prevExtraForHist.reanchor_origin_history === "object"
+        ? { ...prevExtraForHist.reanchor_origin_history }
+        : {};
+    const prevPerfHist =
+      prevExtraForHist.perf_editable_ym_history && typeof prevExtraForHist.perf_editable_ym_history === "object"
+        ? { ...prevExtraForHist.perf_editable_ym_history }
+        : { actualMonths: {}, perfManualByYm: {} };
+    let nextOpeningCash = nextTki.opening_cash_balance;
+    let pulseDm = 0;
+
     if (prevDual?.bridgeFyCalendar && newDual?.bridgeFyCalendar) {
       const bridgeDm =
         (newDual.bridgeFyCalendar.fyStartYear - prevDual.bridgeFyCalendar.fyStartYear) * 12 +
         (newDual.bridgeFyCalendar.fyStartMonth1 - prevDual.bridgeFyCalendar.fyStartMonth1);
-      const pulseDm =
+      pulseDm =
         prevDual?.pulseFyCalendar && newDual?.pulseFyCalendar
           ? (newDual.pulseFyCalendar.fyStartYear - prevDual.pulseFyCalendar.fyStartYear) * 12 +
             (newDual.pulseFyCalendar.fyStartMonth1 - prevDual.pulseFyCalendar.fyStartMonth1)
           : bridgeDm;
+
+      // Capture existing DAG statement_inputs (actualMonths / perfManualByYm) and closing cash before shifting
+      let existingDagRow = null;
+      try {
+        const { data: dagData } = await sb
+          .from("pulse_calc_dag_states")
+          .select("id, statement_inputs, fy_start_date")
+          .eq("client_id", sbCtx.clientId)
+          .eq("scenario_id", "base")
+          .maybeSingle();
+        existingDagRow = dagData || null;
+      } catch { }
+      const prevSi =
+        existingDagRow?.statement_inputs && typeof existingDagRow.statement_inputs === "object"
+          ? existingDagRow.statement_inputs
+          : {};
+      if (prevSi.actualMonths && typeof prevSi.actualMonths === "object") {
+        prevPerfHist.actualMonths = { ...(prevPerfHist.actualMonths || {}), ...prevSi.actualMonths };
+      }
+      if (prevSi.perfManualByYm && typeof prevSi.perfManualByYm === "object") {
+        prevPerfHist.perfManualByYm = { ...(prevPerfHist.perfManualByYm || {}), ...prevSi.perfManualByYm };
+      }
+
+      if (pulseDm > 0 && prevDual?.pulseFyCalendar && newDual?.pulseFyCalendar) {
+        if (!prevOriginHist[prevDual.pulseFyCalendar.fyStartYm]) {
+          prevOriginHist[prevDual.pulseFyCalendar.fyStartYm] = {
+            fyStartDate: prevDual.pulseFyCalendar.fyStartIso,
+            openingCashBalance: tki.opening_cash_balance ?? 0,
+          };
+        }
+        const targetIdx = prevDual.pulseFyCalendar.monthByYm?.get(newDual.pulseFyCalendar.fyStartYm)?.index ?? -1;
+        if (targetIdx > 0) {
+          const prevYm = prevDual.pulseFyCalendar.months?.[targetIdx - 1]?.ym || "";
+          if (prevYm) {
+            const { data: cashRows } = await sb
+              .from("pulse_cashflow_lines")
+              .select("row_index, monthly_values")
+              .eq("client_id", sbCtx.clientId)
+              .in("row_index", [34, 36]);
+            const byRow = new Map((cashRows || []).map((r) => [Number(r.row_index), r.monthly_values || {}]));
+            const r36 = byRow.get(36)?.[prevYm];
+            const r34 = byRow.get(34)?.[prevYm];
+            const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
+            const carried = hasAct ? Number(r36) : Number(r34);
+            if (Number.isFinite(carried)) {
+              nextOpeningCash = Math.round(carried * 100) / 100;
+            }
+          }
+        }
+      } else if (pulseDm < 0 && newDual?.pulseFyCalendar && prevOriginHist[newDual.pulseFyCalendar.fyStartYm]) {
+        nextOpeningCash = prevOriginHist[newDual.pulseFyCalendar.fyStartYm].openingCashBalance;
+        delete prevOriginHist[newDual.pulseFyCalendar.fyStartYm];
+      }
+
       await reprojectTenantBridgeInputsForCalendarChange({
         supabase: sb,
         ctx: sbCtx,
@@ -2931,6 +3020,33 @@ async function saveClientSettingsRelational_({
         oldPulseCal: prevDual?.pulseFyCalendar || null,
         newPulseCal: newDual?.pulseFyCalendar || null,
       });
+
+      const updatedExtra = {
+        ...nextTki.key_info_extra,
+        reanchor_origin_history: prevOriginHist,
+        perf_editable_ym_history: prevPerfHist,
+      };
+      nextTki.opening_cash_balance = nextOpeningCash;
+      nextTki.key_info_extra = updatedExtra;
+      await upsertTenantKeyInfo(sbCtx, nextTki, { supabase: sb });
+
+      if (existingDagRow?.id) {
+        const { error: dagUpdErr } = await sb
+          .from("pulse_calc_dag_states")
+          .update({
+            statement_inputs: {
+              ...prevSi,
+              actualMonths: { ...(prevSi.actualMonths || {}), ...(prevPerfHist.actualMonths || {}) },
+              perfManualByYm: { ...(prevSi.perfManualByYm || {}), ...(prevPerfHist.perfManualByYm || {}) },
+            },
+            fy_start_date: newDual.pulseFyCalendar?.fyStartIso || fyStartDate,
+          })
+          .eq("id", existingDagRow.id)
+          .eq("client_id", sbCtx.clientId);
+        if (dagUpdErr) {
+          throw new Error(`Failed updating DAG state during FY start date change: ${dagUpdErr.message}`);
+        }
+      }
     }
     invalidateClientYmLookupsCache(sbCtx.clientId);
   }
@@ -3184,7 +3300,9 @@ async function saveClientSettingsRelational_({
         { skipFinalRecalc: true, supabase: sb }
       );
     } catch (depErr) {
-      console.warn("⚠️ Failed persisting depreciation treatment from saveClientSettings:", depErr?.message || depErr);
+      const msg = depErr?.message || String(depErr);
+      console.warn("⚠️ Failed persisting depreciation treatment from saveClientSettings:", msg);
+      warnings.push(`Depreciation treatment could not be applied: ${msg}`);
     }
   }
 
@@ -3197,7 +3315,9 @@ async function saveClientSettingsRelational_({
         supabase: sb,
       });
     } catch (commErr) {
-      console.warn("⚠️ Failed reconciling CRM commissions after Client Settings save:", commErr?.message || commErr);
+      const msg = commErr?.message || String(commErr);
+      console.warn("⚠️ Failed reconciling CRM commissions after Client Settings save:", msg);
+      warnings.push(`Commissions could not be reconciled: ${msg}`);
     }
   }
 
@@ -3236,6 +3356,7 @@ async function saveClientSettingsRelational_({
       clientId: sbCtx.clientId,
       clientName: resolvedName,
       persist: true,
+      rollingHorizon: fyStartChanged ? true : undefined,
       forceRefreshHeaders: Boolean(fyStartChanged),
     });
     didPureRelRecalc = true;
@@ -3283,6 +3404,10 @@ async function saveClientSettingsRelational_({
   if (sbCtx.sheetBridgeMode === "live") {
     const dirtyTabs = new Set(["KeyInfo"]);
     if (hasMakingUpCos || hasDepreciationTreatmentUpdate) dirtyTabs.add("Outgoings");
+    if (hasJobsNonMappings) {
+      dirtyTabs.add("Confirmed");
+      dirtyTabs.add("Pipeline");
+    }
     if (didPureRelRecalc || fyStartChanged || settings.main || hasNonKpiCustomisation) {
       for (const t of [
         "Salaries",
@@ -3313,7 +3438,7 @@ async function saveClientSettingsRelational_({
     savedAt,
   });
 
-  return { success: true, savedAt };
+  return { success: true, savedAt, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 /**

@@ -16,6 +16,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
     applyingReconRow,
     applyingSalariesNote,
     bankTxns,
+    canViewSalaries = true,
     cashAccounts,
     catCounts,
     categoryFilterOptions,
@@ -595,7 +596,10 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     textOverflow: "ellipsis"
                                   }}
                                 >
-                                  {VALID_RECON_CATEGORIES.map(c => (
+                                  {(canViewSalaries
+                                    ? VALID_RECON_CATEGORIES
+                                    : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
+                                  ).map(c => (
                                     <option key={c} value={c}>{c}</option>
                                   ))}
                                   {currentCat === "[Split]" && (
@@ -1322,6 +1326,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         onToggleTxnsList={() => setTaxTxnsListOpen(prev => !prev)}
                                         gridRow="5"
                                         compact={true}
+                                        currencySymbol={reconData?.currencySymbol || "£"}
                                       />
                                     )}
                                   </div>
@@ -2151,7 +2156,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                             onChange={() => setFilterOnlyUnreconSection(true)}
                             style={{ cursor: "pointer" }}
                           />
-                          Plus Unreconciled Statement Lines only ({parsedPreview.unreconSectionCount || 0})
+                          Plus unreconciled statement lines only ({parsedPreview.unreconSectionCount || 0})
                         </label>
                         <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer", fontWeight: !filterOnlyUnreconSection ? "700" : "500", color: !filterOnlyUnreconSection ? "#166534" : "#64748b" }}>
                           <input
@@ -2677,8 +2682,6 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
               <button
                 type="button"
                 onClick={() => {
-                  setBankTxns([]);
-                  setUnreconItems([]);
                   setGuidedStep(1);
                   setGuidedCashAccountIdx(0);
                   dismissToast("cashflow-wb-api");
@@ -3528,7 +3531,10 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                           minWidth: 0
                                         }}
                                       >
-                                        {VALID_RECON_CATEGORIES.map(c => (
+                                        {(canViewSalaries
+                                          ? VALID_RECON_CATEGORIES
+                                          : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
+                                        ).map(c => (
                                           <option key={c} value={c}>{c}</option>
                                         ))}
                                         {currentCat === "[Split]" && (

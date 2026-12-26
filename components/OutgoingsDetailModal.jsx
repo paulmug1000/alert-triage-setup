@@ -233,7 +233,8 @@ export default function OutgoingsDetailModal({
   onDeleted,
   onSaved = undefined,
   onMoved,
-  isAdmin = false
+  isAdmin = false,
+  isReadOnly = false,
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
@@ -821,8 +822,8 @@ export default function OutgoingsDetailModal({
   const alertedMonthLabel = resolvedMonthInfo?.label || target.month || "alerted month";
   const activeTopNote = String(activeCellInfo?.topNote || "").trim();
   const activePeriodYm = String(activeMonthObj?.isoMonth || (isViewingAlertedMonth ? resolvedPeriodYm : "")).trim();
-  const isActiveMonthLocked = Boolean(!isAdmin && activePeriodYm && reconciledYmsSet.has(activePeriodYm));
-  const canEditActiveMonth = !isActiveMonthLocked;
+  const isActiveMonthLocked = Boolean(!isAdmin && activePeriodYm && reconciledYmsSet.has(activePeriodYm)) || Boolean(isReadOnly);
+  const canEditActiveMonth = !isReadOnly && !isActiveMonthLocked;
 
   const activeSummary = summarizeBlocks(activeCellInfo, activeBlocks, isAdmin);
 
@@ -2563,7 +2564,7 @@ export default function OutgoingsDetailModal({
                               />
                               <span>
                                 {reconcilePreview.removedAppIds.length > 0 && reconcilePreview.reducedEntries.length === 0
-                                  ? `Also clear matching placeholder in ${destMonthLabel} (${fmtMoney(reconcilePreview.absorbedAmount, currencySymbol)} → £0.00)`
+                                  ? `Also clear matching placeholder in ${destMonthLabel} (${fmtMoney(reconcilePreview.absorbedAmount, currencySymbol)} → ${currencySymbol}0.00)`
                                   : `Also reduce placeholder in ${destMonthLabel} by ${fmtMoney(reconcilePreview.absorbedAmount, currencySymbol)} (leaving ${fmtMoney(reconcilePreview.remainingPlaceholderTotal, currencySymbol)})`}
                               </span>
                             </label>

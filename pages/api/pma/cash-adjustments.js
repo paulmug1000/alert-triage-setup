@@ -626,8 +626,29 @@ export default async function handler(req, res) {
       if (!upRes?.ok) {
         throw new Error("Failed to save reserve target.");
       }
-      const rawSheetIdForCache = clientSheetId ? unwrapSheetId(clientSheetId) : "";
-      await invalidatePmaClientCache(rawSheetIdForCache || clientId, null, ["cash", "views", "all"]).catch(() => {});
+      const sbCtx = await resolveSupabaseSheetContext({
+        clientId,
+        spreadsheetId: clientSheetId ? unwrapSheetId(clientSheetId) : undefined,
+        clientName: clientName || existing?.client_name || undefined,
+      }).catch(() => null);
+      if (sbCtx?.clientId && body.accountRolesByAccount) {
+        const { markClientRelationalInputsDirty, recalculateClientPureRelational } = await import(
+          "../../../services/calcEngine/pureRelationalCalcEngine.js"
+        );
+        await markClientRelationalInputsDirty(sbCtx.clientId);
+        await recalculateClientPureRelational({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName || clientName || existing?.client_name || "",
+          persist: true,
+          dirtyDomains: ["keyinfo", "cash"],
+        });
+      }
+      const rawSheetIdForCache = sbCtx?.clientSheetId || (clientSheetId ? unwrapSheetId(clientSheetId) : "");
+      await invalidatePmaClientCache(
+        rawSheetIdForCache || clientId,
+        sbCtx?.masterSheetId || null,
+        ["cash", "views", "settings", "keyinfo", "all"]
+      ).catch(() => {});
       return res.status(200).json({
         success: true,
         cashReserveConfig: normalizeCashReserveConfig(nextExtra.cashReserveConfig),

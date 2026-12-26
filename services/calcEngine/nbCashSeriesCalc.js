@@ -60,7 +60,8 @@ function resolveProfitShareSchedule(profitSharePaymentStr) {
     const num = parseInt(m[1], 10);
     if (num >= 12 && num <= 24) return { mode: "yearly", yearlyMonthIdxInFy: num - 1 };
   }
-  return { mode: "yearly", yearlyMonthIdxInFy: 11 };
+  // Mirror outgoingsCalc.js exact parser: unknown strings yield no payout (B03-15)
+  return { mode: "none", yearlyMonthIdxInFy: -1 };
 }
 
 function resolveNbLagMonths(tenantKeyInfo) {
@@ -217,7 +218,8 @@ export function computeNbToFindCashflowSeries({
     // 4) Standalone attribution deltas already embedded inside Cash Table 2
     //    (Making up CoS -> R54, Profit Share -> R8/R50, Corp Tax -> R61)
     const deltaM = !useGpNo && a112Pct > 0 && !isHardZero ? Math.max(0, nb18 * a112Pct) : 0;
-    const prePsOp = !isIncome && isContrDC ? nb18 - deltaM : nb18 - nb23 - deltaM;
+    // Subtract nb23 in No-GP mode (where R111/R227 do not absorb delivery CoS); keep GP-mode Revenue+Contractors contract (cat191.4, B03-03)
+    const prePsOp = !isIncome && isContrDC && !useGpNo ? nb18 - deltaM : nb18 - nb23 - deltaM;
     const deltaPs = psRatio > 0 && prePsOp > 0 ? prePsOp * psRatio : 0;
     const deltaOp = prePsOp - deltaPs;
 

@@ -36,6 +36,7 @@ export function useClientCommissions({
   const appGlobals = useOptionalAppGlobals();
   const getCachedClientData = appGlobals?.getCachedClientData;
   const setCachedClientData = appGlobals?.setCachedClientData;
+  const getCacheEpoch = appGlobals?.getCacheEpoch;
   const getInFlightPrefetch = appGlobals?.getInFlightPrefetch;
   const safeFetchOnce = appGlobals?.safeFetchOnce;
 
@@ -88,6 +89,7 @@ export function useClientCommissions({
     async ({ silent = false, bypassCache = false } = {}) => {
       if (!enabled || !cleanClientId) return null;
       const reqId = ++reqIdRef.current;
+      const fetchEpoch = typeof getCacheEpoch === "function" ? getCacheEpoch(cleanClientId, cacheType) : undefined;
 
       const cached =
         !bypassCache && typeof getCachedClientData === "function"
@@ -147,7 +149,7 @@ export function useClientCommissions({
             throw new Error(json?.error || "Failed to load commissions.");
           }
           if (typeof setCachedClientData === "function") {
-            setCachedClientData(cleanClientId, cacheType, json);
+            setCachedClientData(cleanClientId, cacheType, json, fetchEpoch);
           }
           return json;
         };
@@ -190,6 +192,7 @@ export function useClientCommissions({
       prefetchKey,
       getCachedClientData,
       setCachedClientData,
+      getCacheEpoch,
       getInFlightPrefetch,
       safeFetchOnce,
     ]

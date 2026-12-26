@@ -1205,16 +1205,24 @@ export function computeVat({
     const c = calcsRollups[m] || {};
 
     // Contractors VAT by Invoice timing (`R4`) & Payment timing (`R18`)
+    const isBridgeOffVat = String(tenantKeyInfo?.sheet_bridge_mode || "live").trim().toLowerCase() === "off";
     let r4 = 0;
     let r18 = 0;
     for (const rc of contrList) {
+      if (rc.hasCustomCashOrVat && Array.isArray(rc.accrualVat) && Array.isArray(rc.cashVat)) {
+        r4 += toNumOrZero(rc.accrualVat[m]);
+        r18 += toNumOrZero(rc.cashVat[m]);
+        continue;
+      }
       const rate = rc.vatYes ? vatRate : 0;
       if (rate === 0) continue;
       if (rc.invTiming === "Curr") r4 += rc.vals[m] * rate;
       else if (m > 0) r4 += rc.vals[m - 1] * rate;
 
-      if (rc.payTiming === "Curr") r18 += rc.vals[m] * rate;
-      else if (m > 0) r18 += rc.vals[m - 1] * rate;
+      if (rc.payTiming === "Curr") {
+        const colFMult = isBridgeOffVat && m === 0 && rc.colF !== undefined ? rc.colF : 1;
+        r18 += rc.vals[m] * rate * colFMult;
+      } else if (m > 0) r18 += rc.vals[m - 1] * rate;
     }
 
     // Other expenses VAT by Invoice timing (`R5`) & Payment timing (`R19`) with R305/R304 actual overrides

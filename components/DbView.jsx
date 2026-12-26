@@ -99,8 +99,10 @@ export default function DbView({
     };
   }, []);
 
+  const stage2StatusSeqRef = useRef(0);
   const loadStage2Status = useCallback(
     async (targetClient, { silent = false } = {}) => {
+      const reqSeq = ++stage2StatusSeqRef.current;
       const clientToLoad = targetClient || selectedClient || "APPTEST";
       setStage2Loading(true);
       try {
@@ -110,17 +112,19 @@ export default function DbView({
           body: JSON.stringify({ action: "status", clientName: clientToLoad, automationCommanderSheetId }),
         });
         const data = await res.json();
+        if (stage2StatusSeqRef.current !== reqSeq) return;
         if (data.success) {
           setStage2Data(data);
         } else if (!silent) {
           setFeedbackMsg({ type: "error", text: data.error || "Could not load Supabase engine status." });
         }
       } catch (err) {
+        if (stage2StatusSeqRef.current !== reqSeq) return;
         if (!silent) {
           setFeedbackMsg({ type: "error", text: err.message });
         }
       } finally {
-        setStage2Loading(false);
+        if (stage2StatusSeqRef.current === reqSeq) setStage2Loading(false);
       }
     },
     [automationCommanderSheetId, selectedClient]

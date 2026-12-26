@@ -146,10 +146,9 @@ export default async function handler(req, res) {
       }).catch((logErr) => console.warn("⚠️ Failed to log unconfirm-job activity:", logErr.message));
       return res.status(200).json({
         success: true,
-        pipelineRow: unconfRes.pipelineRow,
+        ...(isPortalAdmin ? { pipelineRow: unconfRes.pipelineRow, childRows: unconfRes.childRows || [] } : {}),
         ...(unconfRes.pipelineJobUuid ? { pipelineJobUuid: unconfRes.pipelineJobUuid } : {}),
-        childRows: unconfRes.childRows || [],
-        message: unconfRes.message || "Successfully moved job to pipeline",
+        message: isPortalAdmin ? (unconfRes.message || "Successfully moved job to pipeline") : sanitizeSpreadsheetTerms(unconfRes.message || "Successfully moved job to pipeline"),
       });
     }
 
@@ -792,9 +791,8 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      pipelineRow,
+      ...(isPortalAdmin ? { pipelineRow, childRows: pipelineChildRows } : {}),
       ...(pipelineJobUuid ? { pipelineJobUuid } : {}),
-      childRows: pipelineChildRows,
       message: "Successfully moved job to pipeline",
     });
   } catch (err) {

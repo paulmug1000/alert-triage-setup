@@ -395,8 +395,8 @@ export default function ClientSettingsView({
 }) {
   const router = useRouter();
   const appGlobals = useOptionalAppGlobals();
-  const effectiveIsAdmin = Boolean(isAdmin || user?.isAdmin || user?.role === "Admin");
-  const isSysAdmin = Boolean(!user?.isReadOnly && effectiveIsAdmin);
+  const effectiveIsAdmin = Boolean(!user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const isSysAdmin = effectiveIsAdmin;
 
   // Client selection - user must actively select a client unless managedClient or initialClientName is set
   const [selectedClientName, setSelectedClientName] = useState(() => {
@@ -1068,10 +1068,18 @@ export default function ClientSettingsView({
       const data = await res.json();
       if (data.success) {
         appGlobals?.invalidateCachedClientData?.(activeClientObj?.clientId);
-        toast.success(
-          effectiveIsAdmin ? "All settings saved successfully to sheets and cache" : "All settings saved successfully",
-          { id: "client-settings-save", duration: 4000 }
-        );
+        if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+          const warnMsg = data.warnings.join(" ");
+          toast.warning(effectiveIsAdmin ? warnMsg : sanitizeSpreadsheetTerms(warnMsg), {
+            id: "client-settings-save-warn",
+            duration: 6000,
+          });
+        } else {
+          toast.success(
+            effectiveIsAdmin ? "All settings saved successfully to sheets and cache" : "All settings saved successfully",
+            { id: "client-settings-save", duration: 4000 }
+          );
+        }
         setIsDirty(false);
         setInitialSettingsSnapshot(JSON.stringify(cleanSettings));
         setLastSyncedAt(data.savedAt || new Date().toISOString());
@@ -1176,6 +1184,7 @@ export default function ClientSettingsView({
 
   // KPI reset to system defaults handler
   const handleResetKpi = async () => {
+    if (!effectiveIsAdmin) return;
     if (!window.confirm(effectiveIsAdmin
       ? "Are you sure you want to reset KPI colouring rules to system defaults? This will restore the live template formula."
       : "Are you sure you want to reset KPI colouring rules to system defaults?"
@@ -2847,7 +2856,7 @@ export default function ClientSettingsView({
             <button
               type="button"
               onClick={() => handleSave()}
-              disabled={!selectedClientName || !isDirty || saving || loading}
+              disabled={Boolean(user?.isReadOnly) || !selectedClientName || !isDirty || saving || loading}
               style={{
                 padding: "7px 18px",
                 fontSize: "13px",

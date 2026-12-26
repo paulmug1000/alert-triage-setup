@@ -918,7 +918,8 @@ async function fetchAccountingMonthlyNetVat(auth, fromDateStr, toDateStr, vatSch
         const tax = Number(row?.TxnTaxDetail?.TotalTax) || 0;
         if (tax === 0) continue;
         const dt = parseXeroDateObj(row.TxnDate);
-        if (dt) addVat(dt, isOutput, tax * signMultiplier);
+        const effSign = entity === "Purchase" && row?.Credit === true ? -signMultiplier : signMultiplier;
+        if (dt) addVat(dt, isOutput, tax * effSign);
       }
       return rows.length;
     };
@@ -1513,9 +1514,9 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
   }
 
   // ── 1. CORPORATION TAX ESTIMATION ──────────────────────────────────────────
-  const year0EndDate = new Date(startDate.getFullYear(), startDate.getMonth(), 0);
+  const year0EndDate = new Date(Date.UTC(startDate.getFullYear(), startDate.getMonth(), 0));
   const year0EndStr = fmtIso(year0EndDate);
-  const corpTaxMonthDate = new Date(startDate.getFullYear(), startDate.getMonth() + 8, 1);
+  const corpTaxMonthDate = new Date(Date.UTC(startDate.getFullYear(), startDate.getMonth() + 8, 1));
 
   let year0Revenue = 0;
   let year0NonStaffCosts = 0;
@@ -1556,11 +1557,16 @@ export async function loadInitialTaxSetupData({ clientName, masterSheetId }) {
     year0TaxableProfit = round2(year0Revenue - year0StaffCosts - year0NonStaffCosts);
   }
 
-  const ukTieredEstimate = calculateUkTieredCorpTax(year0TaxableProfit, {
-    smallRatePct: 19,
-    mainRatePct: 25,
-    lowerLimit: 50000,
-    upperLimit: 250000,
+  let assocCompaniesForInit = 0;
+  if (sbCtx?.clientId && isSupabaseConfigured()) {
+    try {
+      const sbInitCt = getSupabaseAdmin();
+      const tkiInitCt = sbInitCt ? await loadTenantKeyInfo(sbInitCt ? sbCtx.clientId : "", { supabase: sbInitCt }).catch(() => null) : null;
+      assocCompaniesForInit = normalizeCorpTaxConfig(tkiInitCt?.key_info_extra?.corpTaxConfig).associatedCompaniesCount || 0;
+    } catch { /* default 0 */ }
+  }
+  const ukTieredEstimate = computeUkCorporationTaxAnnual(year0TaxableProfit, {
+    associatedCompaniesCount: assocCompaniesForInit,
   });
 
   // ── 2. INITIAL VAT SLOTS & ACCOUNTING PULLS ────────────────────────────────
@@ -2243,7 +2249,7 @@ export async function saveInitialTaxSetupData({
   const kiResp = await withRetry(() =>
     sheets.spreadsheets.values.batchGet({
       spreadsheetId: cleanMasterId,
-      ranges: ["KeyInfo!B2", "KeyInfo!B6", "KeyInfo!F6", "KeyInfo!X28"],
+      ranges: ["KeyInfo!B2", "KeyInfo!B6", "KeyInfo!F6", "KeyInfo!X28", "KeyInfo!B10"],
       valueRenderOption: "UNFORMATTED_VALUE",
     })
   );
@@ -2316,7 +2322,7 @@ export async function saveInitialTaxSetupData({
   const flushTargetClient = flushCtx?.clientName || clientName || "";
   if (flushCtx?.clientId && isSupabaseConfigured()) {
     const sbFallback = getSupabaseAdmin();
-    const isTransFallback = String(svr[3]?.values?.[0]?.[0] || "").toLowerCase().includes("transfer");
+    const isTransFallback = String(svr[4]?.values?.[0]?.[0] || "").toLowerCase().includes("transfer");
     await syncInitialTaxSetupToTaxBills_({
       supabase: sbFallback,
       clientId: flushCtx.clientId,

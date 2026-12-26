@@ -79,20 +79,24 @@ export function normalizeInvoiceRef_(ref, rule) {
   if (!s) return "";
   s = s.replace(/[\s\u00A0]/g, "");
 
+  const isCnRef = /^(?:CN|CR)(?:[-_\s#]|\d)/i.test(s);
   if (rule === "Right4") {
     const match = s.match(/\d+/g);
     const digits = match ? match.join("") : s;
-    return digits.length >= 4 ? digits.slice(-4) : digits;
+    const tail = digits.length >= 4 ? digits.slice(-4) : digits;
+    return tail && isCnRef ? `CN-${tail}` : tail;
   }
   if (rule === "Right5") {
     const match = s.match(/\d+/g);
     const digits = match ? match.join("") : s;
-    return digits.length >= 5 ? digits.slice(-5) : digits;
+    const tail = digits.length >= 5 ? digits.slice(-5) : digits;
+    return tail && isCnRef ? `CN-${tail}` : tail;
   }
   if (rule === "Right3") {
     const match = s.match(/\d+/g);
     const digits = match ? match.join("") : s;
-    return digits.length >= 3 ? digits.slice(-3) : digits;
+    const tail = digits.length >= 3 ? digits.slice(-3) : digits;
+    return tail && isCnRef ? `CN-${tail}` : tail;
   }
   if (rule === "StripPre") {
     return s.replace(/^[^-_\s]+[-_\s]/, "").toUpperCase();

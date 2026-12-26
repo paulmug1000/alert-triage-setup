@@ -185,6 +185,7 @@ export function selectEligibleStaleAutoLogAlerts_({
   nowMs = Date.now(),
 } = {}) {
   const effectiveDelay = parseStalePushDays(delayDays, DEFAULT_STALE_PUSH_DAYS);
+  const stripRowFromSlotKey_ = (k) => String(k || "").replace(/\|row:\d+/g, "");
   const groups = new Map();
   for (const entry of activeEntries) {
     if (!entry || !entry.line) continue;
@@ -197,6 +198,12 @@ export function selectEligibleStaleAutoLogAlerts_({
       tsMs: Number.isFinite(tsMs) ? tsMs : null,
       orderIdx: groups.get(slotKey).length,
     });
+  }
+
+  const strippedGroupCounts = new Map();
+  for (const k of groups.keys()) {
+    const sk = stripRowFromSlotKey_(k);
+    strippedGroupCounts.set(sk, (strippedGroupCounts.get(sk) || 0) + 1);
   }
 
   const eligibleAlerts = [];
@@ -222,13 +229,31 @@ export function selectEligibleStaleAutoLogAlerts_({
     );
     const matchedLegacyFingerprints = Array.from(groupLegacyHashes);
 
-    const matchingRows = (existingMemoryRows || []).filter(
+    let matchingRows = (existingMemoryRows || []).filter(
       (r) =>
         r &&
         r.clientName === clientName &&
         r.alertType === autoLogType &&
         (r.fingerprintHash === slotFingerprint || groupLegacyHashes.has(r.fingerprintHash))
     );
+    // B06a-04: Row-shift fallback when no exact row-bound match exists, strictly gated
+    // to unambiguous single-row groups so multi-row retainer slots (Cat27.6) stay distinct.
+    if (matchingRows.length === 0) {
+      const strippedKey = stripRowFromSlotKey_(slotKey);
+      if (strippedKey !== slotKey && strippedGroupCounts.get(strippedKey) === 1) {
+        const candidates = (existingMemoryRows || []).filter((r) => {
+          if (!r || r.clientName !== clientName || r.alertType !== autoLogType || !r.alertSummary) return false;
+          const memSlotKey = extractStaleAlertSlotKey_(autoLogType, r.alertSummary);
+          return stripRowFromSlotKey_(memSlotKey) === strippedKey;
+        });
+        const distinctMemSlots = new Set(
+          candidates.map((r) => extractStaleAlertSlotKey_(autoLogType, r.alertSummary))
+        );
+        if (candidates.length > 0 && distinctMemSlots.size <= 1) {
+          matchingRows = candidates;
+        }
+      }
+    }
     const priorityOf = (s) =>
       s === "accepted" || s === "ignored" || s === "task"
         ? 3
@@ -1881,12 +1906,13 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                   ];
               const sheetData = isDash
                 ? [
-                    ...[p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.projOrRet ?? p.copiedToConfirmed ?? ""]
+                    ...[p.projectCode ?? "", p.client ?? "", p.job ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? p.projOrRet ?? ""]
                       .map((val, idx) => String(formatCellForDisplay("master", "CRMComp", row0, 40 + idx, val) ?? "")),
                     fmtTextCell(p.leadSource),
                     fmtDateCell(p.dateAdded),
                     fmtTextCell(p.productLine),
                     fmtTextCell(p.projOrRet),
+                    fmtTextCell(p.copiedToConfirmed),
                   ]
                 : [
                     ...[p.client ?? "", p.job ?? "", p.projectCode ?? "", p.revenue ?? "", p.directCosts ?? "", p.startDate ?? "", p.endDate ?? "", p.likelihood ?? "", p.copiedToConfirmed ?? "", p.dateAdded ?? "", p.leadSource ?? "", p.productLine ?? "", p.vat ?? ""]

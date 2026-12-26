@@ -168,10 +168,10 @@ function extractDashR88ByYmFromStmtRow_(stmtRow, fyMonthYms = [], fyStartYms = [
     ? stmtRow.fy_months_by_index
     : null;
   if (byIdx && fyStartYms.length > 0) {
-    // Map window bands (fy1_months, fy2_months, fy3_months) directly onto fyMonthYms[0..35]
-    const bands = [stmtRow.fy1_months, stmtRow.fy2_months, stmtRow.fy3_months];
-    for (let f = 0; f < 3; f++) {
-      const arr = Array.isArray(bands[f]) ? bands[f] : [];
+    for (let f = 0; f < fyStartYms.length; f++) {
+      const idxKey = String(f);
+      const fallbackBand = f === 0 ? stmtRow.fy1_months : f === 1 ? stmtRow.fy2_months : f === 2 ? stmtRow.fy3_months : null;
+      const arr = Array.isArray(byIdx[idxKey]) ? byIdx[idxKey] : (Array.isArray(fallbackBand) ? fallbackBand : []);
       for (let m = 0; m < 12; m++) {
         const ym = fyMonthYms[f * 12 + m];
         const num = parseFiniteTargetNumber(arr[m]);

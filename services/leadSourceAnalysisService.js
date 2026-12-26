@@ -207,7 +207,7 @@ export function computeBookingsAndPipelineItemsFromJobs({
         );
         return ev?.ok && typeof ev.value === "number" && Number.isFinite(ev.value) ? ev.value : fallback;
       };
-      const primaryCurrency = String(tenantKeyInfo?.currency_code || tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+      const primaryCurrency = String(tenantKeyInfo?.primary_currency || tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
       const jobCurrency = String(job?.currency_code || job?.raw_scalars?.currencyCode || "").trim().toUpperCase();
       const rawJobFx = Number(job?.fx_rate ?? job?.exchange_rate ?? job?.currency_rate ?? job?.raw_scalars?.exchangeRate ?? job?.raw_scalars?.fxRate);
       const fxMult = jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0 ? rawJobFx : 1;

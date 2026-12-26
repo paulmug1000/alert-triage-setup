@@ -49,6 +49,10 @@ export default async function handler(req, res) {
 
     try {
       const settings = await getMasterKeyInfoSettings(null, masterSheetId);
+      if (!sessionUser.isAdmin && settings && typeof settings === "object") {
+        const { masterDeploymentUrl: _mdu, ...safeSettings } = settings;
+        return res.status(200).json({ success: true, settings: safeSettings });
+      }
       return res.status(200).json({ success: true, settings });
     } catch (err) {
       console.error("GET /api/setup/keyinfo error:", err);

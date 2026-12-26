@@ -115,8 +115,8 @@ export function useInvoices(assignedAppIds, initialClient = null) {
 
   const loadInvoicesInbox = useCallback(async (client, bypassCache = false, silent = false, backgroundRefresh = false) => {
     const cid = getClientKey(client);
-    if (!cid) return;
     const reqId = ++latestInboxReqIdRef.current;
+    if (!cid) return;
     const cacheKey = "invoices_inbox";
 
     const cached = (!bypassCache && (!silent || backgroundRefresh)) ? getCachedClientData(cid, cacheKey) : null;

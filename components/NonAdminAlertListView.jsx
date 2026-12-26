@@ -552,6 +552,22 @@ export default function NonAdminAlertListView({
           body: JSON.stringify({ action: "remove_alert", sessionId, alertId: alertKey }),
         }).catch(() => { });
       }
+      if (alertKey) {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey,
+            rowIndex: alert.rowIndex,
+            alertData: alert,
+            ...(targetClientId ? { clientId: targetClientId } : {}),
+            clientName,
+            sessionId: sessionId || "",
+            resolution: `Salary forecast mismatch resolved (${resolutionAction})`,
+          }),
+        }).catch(() => { });
+      }
 
       const successLabel = resolutionAction === "zero_out"
         ? "✓ Zeroed out for month"
@@ -1056,7 +1072,7 @@ export default function NonAdminAlertListView({
           <div key={`proactive-${type}`}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
               <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
-                {PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}
+                {PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}
               </h3>
               {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && groupKeys.length > 0 && (
                 <button
@@ -2504,7 +2520,7 @@ export default function NonAdminAlertListView({
                                 color: "#5b21b6",
                                 lineHeight: "1.4"
                               }}>
-                                {alert.explanation || (
+                                {sanitizeSpreadsheetTerms(alert.explanation || "") || (
                                   <>
                                     Pulse is assuming this remaining balance will be {isExp ? "paid" : "collected"} on <strong>{targetDate}</strong> based on the {isExp ? "contractor monthly pay run rule (28th of the month, cutoff 20th)" : "overdue mid-month collection rule"}. You can select an alternative date below if agreed otherwise.
                                   </>
@@ -2654,9 +2670,6 @@ export default function NonAdminAlertListView({
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
                             {(m.fieldLabel || alert.fieldLabel) && <div><strong>Linked field:</strong> {m.fieldLabel || alert.fieldLabel}</div>}
-                            {(m.externalSheetName || alert.externalSheetName) && (m.externalCellRef || alert.externalCellRef) && (
-                              <div><strong>Source reference:</strong> {m.externalSheetName || alert.externalSheetName}!{m.externalCellRef || alert.externalCellRef}</div>
-                            )}
                             <div style={{ marginTop: "2px", padding: "6px 9px", backgroundColor: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#991b1b", lineHeight: "1.4" }}>
                               {sanitizeSpreadsheetTerms(m.lastError || alert.detail || "Failed to read linked external value.")}
                             </div>
@@ -2830,7 +2843,7 @@ export default function NonAdminAlertListView({
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                             {alert.detail && (
                               <div style={{ marginTop: "4px", color: "#444" }}>
-                                {stripRowInfo(alert.detail)}
+                                {sanitizeSpreadsheetTerms(stripRowInfo(alert.detail))}
                               </div>
                             )}
                           </div>

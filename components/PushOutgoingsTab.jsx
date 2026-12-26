@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
 import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
@@ -69,7 +69,9 @@ export default function PushOutgoingsTab({
   };
 
   // Load PLComp data when client changes
+  const plReqSeqRef = useRef(0);
   const loadPlCompData = useCallback(async (clientNameToLoad, { keepStatus = false } = {}) => {
+    const reqSeq = ++plReqSeqRef.current;
     const target = clientNameToLoad || selectedClient;
     if (!target) {
       setPlData(null);
@@ -90,6 +92,7 @@ export default function PushOutgoingsTab({
         })
       });
       const data = await resp.json().catch(() => ({}));
+      if (plReqSeqRef.current !== reqSeq) return;
       if (!resp.ok || !data?.success) {
         throw new Error(data?.error || (isAdmin ? "Failed to load PLComp data" : "Failed to load P&L data"));
       }
@@ -112,11 +115,12 @@ export default function PushOutgoingsTab({
       });
       setCheckedMonthsStandard(initialCheckedStd);
     } catch (err) {
+      if (plReqSeqRef.current !== reqSeq) return;
       console.error("Error loading PLComp data:", err);
       const rawErr = err?.message || "Failed to load P&L data";
       setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
-      setLoading(false);
+      if (plReqSeqRef.current === reqSeq) setLoading(false);
     }
   }, [selectedClient, isAdmin, eomMonthKey, setStatusMsg]);
 
@@ -195,7 +199,7 @@ export default function PushOutgoingsTab({
 
   // Pull fresh P&L handler
   const handlePullFreshPl = async () => {
-    if (!selectedClient) return;
+    if (isReadOnly || !selectedClient) return;
     setPullingPl(true);
     setStatusMsg(null);
     try {
@@ -283,8 +287,8 @@ export default function PushOutgoingsTab({
         statusText = `✓ ${statusText}`;
         if (data.markedTaskDone) {
           statusText += isAdmin
-            ? ` Task "Use PLComp..." automatically marked Done for ${data.targetMonthLabel || "the current month"}!`
-            : ` Push outgoings task automatically marked Done for ${data.targetMonthLabel || "the current month"}!`;
+            ? ` Task "Use PLComp..." automatically marked done for ${data.targetMonthLabel || "the current month"}!`
+            : ` Push outgoings task automatically marked done for ${data.targetMonthLabel || "the current month"}!`;
           if (onTaskMarkedDone) {
             const clientTask = (eomAllTasks || []).find(t =>
               t.clientName === selectedClient &&
@@ -317,7 +321,7 @@ export default function PushOutgoingsTab({
 
   // Push outgoings handler (guards when held categories exist)
   const handlePushOutgoings = async () => {
-    if (!selectedClient) return;
+    if (isReadOnly || !selectedClient) return;
     const selectedCols = Object.entries(currentChecked)
       .filter(([, checked]) => checked)
       .map(([col]) => col);
@@ -506,7 +510,7 @@ export default function PushOutgoingsTab({
 
               <button
                 onClick={handlePullFreshPl}
-                disabled={pullingPl || pushingOutgoings || loading}
+                disabled={isReadOnly || pullingPl || pushingOutgoings || loading}
                 title={isAdmin ? "Runs the PullPLBasedOn GAS function on the client's master sheet" : "Pull latest P&L figures from the accounting software"}
                 style={{
                   display: "inline-flex",
@@ -530,7 +534,7 @@ export default function PushOutgoingsTab({
 
               <button
                 onClick={handlePushOutgoings}
-                disabled={pushingOutgoings || pullingPl || loading || selectedColCount === 0}
+                disabled={isReadOnly || pushingOutgoings || pullingPl || loading || selectedColCount === 0}
                 title={isAdmin
                   ? (includeUnreconciled
                     ? "Saves selected checkboxes to PLComp!T87:Y87 and runs pushOutgoingsWithPLAddsToClientSheet"
@@ -700,7 +704,7 @@ export default function PushOutgoingsTab({
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
               <thead>
-                {/* 1. Push Checkbox Header Row */}
+                {/* 1. Push checkbox Header Row */}
                 <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
                   <th style={{
                     padding: "10px 16px",
@@ -712,7 +716,7 @@ export default function PushOutgoingsTab({
                     letterSpacing: "0.5px",
                     width: "34%"
                   }}>
-                    Push Checkbox
+                    Push checkbox
                   </th>
                   {(activeData.months || []).map(m => {
                     const selKey = getMonthSelectionKey(m);
@@ -765,7 +769,7 @@ export default function PushOutgoingsTab({
                     textTransform: "uppercase",
                     letterSpacing: "0.5px"
                   }}>
-                    Account / Category
+                    Account / category
                   </th>
                   {(activeData.months || []).map(m => {
                     const selKey = getMonthSelectionKey(m);
@@ -1135,7 +1139,7 @@ export default function PushOutgoingsTab({
             <div style={{ display: "flex", gap: "10px" }}>
               <button
                 onClick={handlePullFreshPl}
-                disabled={pullingPl || pushingOutgoings || loading}
+                disabled={isReadOnly || pullingPl || pushingOutgoings || loading}
                 title={isAdmin ? "Runs the PullPLBasedOn GAS function on the client's master sheet" : "Pull latest P&L figures from the accounting software"}
                 style={{
                   padding: "7px 14px",
@@ -1153,7 +1157,7 @@ export default function PushOutgoingsTab({
 
               <button
                 onClick={handlePushOutgoings}
-                disabled={pushingOutgoings || pullingPl || loading || selectedColCount === 0}
+                disabled={isReadOnly || pushingOutgoings || pullingPl || loading || selectedColCount === 0}
                 title={isAdmin
                   ? (includeUnreconciled
                     ? "Saves selected checkboxes to PLComp!T87:Y87 and runs pushOutgoingsWithPLAddsToClientSheet"

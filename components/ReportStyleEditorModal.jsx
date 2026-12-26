@@ -172,8 +172,8 @@ export default function ReportStyleEditorModal({
           action: "eom_get_template_styles",
         }),
       });
-      const data = await resp.json();
-      if (!data.success) throw new Error(data.error || "Failed to load template formatting");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) throw new Error(data?.error || "Failed to load template formatting");
 
       const loadedBlocks = normalizeBlockRows(data.styles?.blocks || []);
       setBlocks(loadedBlocks);
@@ -638,8 +638,8 @@ export default function ReportStyleEditorModal({
           blocks,
         }),
       });
-      const data = await resp.json();
-      if (!data.success) throw new Error(data.error || "Failed to save snapshot formatting");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) throw new Error(data?.error || "Failed to save snapshot formatting");
       const savedBlocks = normalizeBlockRows(data.styles?.blocks || blocks);
       setBlocks(savedBlocks);
       setOriginalBlocksJson(JSON.stringify(savedBlocks));
@@ -671,8 +671,8 @@ export default function ReportStyleEditorModal({
           action: "eom_reset_template_styles",
         }),
       });
-      const data = await resp.json();
-      if (!data.success) throw new Error(data.error || "Failed to reset formatting");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) throw new Error(data?.error || "Failed to reset formatting");
       const nextBlocks = normalizeBlockRows(data.styles?.blocks || []);
       setBlocks(nextBlocks);
       setOriginalBlocksJson(JSON.stringify(nextBlocks));
@@ -763,6 +763,7 @@ export default function ReportStyleEditorModal({
           </div>
           <button
             type="button"
+            disabled={saving || resetting}
             onClick={() => {
               if (!hasUnsavedChanges || window.confirm("Discard unsaved formatting changes?")) {
                 onClose();
@@ -773,7 +774,8 @@ export default function ReportStyleEditorModal({
               border: "none",
               fontSize: "18px",
               color: "#64748b",
-              cursor: "pointer",
+              cursor: saving || resetting ? "not-allowed" : "pointer",
+              opacity: saving || resetting ? 0.5 : 1,
               padding: "4px 8px",
             }}
             aria-label="Close formatting editor"
@@ -1495,6 +1497,7 @@ export default function ReportStyleEditorModal({
 
             <button
               type="button"
+              disabled={saving || resetting}
               onClick={() => {
                 if (!hasUnsavedChanges || window.confirm("Discard unsaved formatting changes?")) {
                   onClose();
@@ -1508,7 +1511,8 @@ export default function ReportStyleEditorModal({
                 borderRadius: "6px",
                 fontSize: "12px",
                 fontWeight: 600,
-                cursor: "pointer",
+                cursor: saving || resetting ? "not-allowed" : "pointer",
+                opacity: saving || resetting ? 0.5 : 1,
               }}
             >
               Close

@@ -1928,7 +1928,7 @@ export function parsePortalJobsFromFormattedRows({
         adjEndDate: parseDateToYMD(rawErEnd, true),
         ...(() => {
           const extra = {};
-          const tkiCurrency = String(relLookup?.tenantKeyInfo?.currency_code || relLookup?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+          const tkiCurrency = String(relLookup?.tenantKeyInfo?.primary_currency || relLookup?.tenantKeyInfo?.currency_code || relLookup?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
           const jCurrency = String(relJob?.currency_code || relJob?.raw_scalars?.currencyCode || "").trim().toUpperCase();
           const rawFx = Number(relJob?.fx_rate ?? relJob?.exchange_rate ?? relJob?.currency_rate ?? relJob?.raw_scalars?.exchangeRate ?? relJob?.raw_scalars?.fxRate);
           if (jCurrency && jCurrency !== tkiCurrency && Number.isFinite(rawFx) && rawFx > 0) {

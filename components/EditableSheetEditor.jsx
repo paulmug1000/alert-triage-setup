@@ -63,7 +63,7 @@ export default function EditableSheetEditor({
   client,
   initialTab = "budget",
   onClose,
-  isAdmin = true,
+  isAdmin = false,
   isSysAdmin = false,
 }) {
   const [activeTab] = useState("budget");
@@ -309,7 +309,7 @@ export default function EditableSheetEditor({
         >
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             <span style={{ fontSize: "16px", fontWeight: "700" }}>
-              Budget Editor — {client?.clientName || "Client"}
+              Budget editor — {client?.clientName || "Client"}
             </span>
           </div>
 
@@ -393,7 +393,7 @@ export default function EditableSheetEditor({
         isOpen={Boolean(formulaOverridePrompt)}
         conflicts={formulaOverridePrompt?.conflicts || []}
         message={formulaOverridePrompt?.message || ""}
-        isAdmin={Boolean(isAdmin)}
+        isAdmin={Boolean(isSysAdmin)}
         onCancel={() => {
           const cancelFn = formulaOverridePrompt?.onCancelAction;
           setFormulaOverridePrompt(null);
@@ -454,7 +454,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
       const action = resolveReadyCellKeyAction(e, {
         mode: "numeric",
         allowNegative: true,
-        allowFormula: Boolean(isAdmin),
+        allowFormula: Boolean(isSysAdmin),
         currencySymbol: "£",
         allowVertical: true,
         allowTab: true,
@@ -521,7 +521,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedCell, editingCell, matrix, fyCols, isAdmin, formatInitialVal, onUpdateCell]);
+  }, [selectedCell, editingCell, matrix, fyCols, isAdmin, isSysAdmin, formatInitialVal, onUpdateCell]);
 
   if (!matrix || !fyConfigs || !currentFy) return null;
 

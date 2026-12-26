@@ -26,6 +26,7 @@ import {
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
+import { redisClient } from "./redisClient.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import {
   buildPortalPayloadFromGrids,
@@ -83,11 +84,19 @@ export function readMigration0016Sql() {
   return _cachedMigration0016Sql;
 }
 
+const BUNDLE_INV_TS_FIN_PREFIX = "pulse:bundle_inv_ts:fin:";
+const _localFinBundleInvTs = new Map();
+
 export function invalidateClientRelationalFinancialsCache(clientName) {
   const key = String(clientName || "").trim().toLowerCase();
+  const nowMs = Date.now();
   if (!key) {
     _financialsBundleCache.clear();
     return;
+  }
+  _localFinBundleInvTs.set(key, nowMs);
+  if (redisClient?.isOpen) {
+    redisClient.set(`${BUNDLE_INV_TS_FIN_PREFIX}${key}`, String(nowMs), { EX: 120 }).catch(() => { });
   }
   _financialsBundleCache.delete(key);
   _financialsBundleCache.delete(`${key}::vo`);
@@ -983,10 +992,13 @@ export async function reconcileClientFinancialsFromGrids(
     while (_pendingFinancialsReconcileByClient.has(key)) {
       const next = _pendingFinancialsReconcileByClient.get(key);
       _pendingFinancialsReconcileByClient.delete(key);
-      lastSummary = await runSingleFinancialsReconcilePass_(
-        ctx,
-        next.allTabs ? null : [...next.tabs],
-        next.opts
+      const { withClientReconcileRedisLock } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      lastSummary = await withClientReconcileRedisLock(ctx.clientId, "financials", () =>
+        runSingleFinancialsReconcilePass_(
+          ctx,
+          next.allTabs ? null : [...next.tabs],
+          next.opts
+        )
       );
     }
     return lastSummary;
@@ -1121,10 +1133,26 @@ export async function preloadClientRelationalFinancialsBundle(
     return loadInMemoryFinancialsBundleForClient_(ctx, { includeFormulas: true });
   }
 
-  const cacheKey = `${String(ctx.clientName || "").trim().toLowerCase()}::${includeFormulas ? "wf" : "vo"}`;
+  const nameKey = String(ctx.clientName || "").trim().toLowerCase();
+  const cacheKey = `${nameKey}::${includeFormulas ? "wf" : "vo"}`;
   const cached = _financialsBundleCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.bundle;
+    let stillFresh = true;
+    const localInv = _localFinBundleInvTs.get(nameKey) || 0;
+    if (localInv > 0 && (cached.storedAt || 0) <= localInv) {
+      stillFresh = false;
+    } else if (redisClient?.isOpen && nameKey) {
+      try {
+        const remoteInv = Number(await redisClient.get(`${BUNDLE_INV_TS_FIN_PREFIX}${nameKey}`).catch(() => 0)) || 0;
+        if (remoteInv > 0 && (cached.storedAt || 0) <= remoteInv) {
+          stillFresh = false;
+        }
+      } catch { }
+    }
+    if (stillFresh) {
+      return cached.bundle;
+    }
+    _financialsBundleCache.delete(cacheKey);
   }
   if (_inFlightFinancialsBundleLoads.has(cacheKey)) {
     return _inFlightFinancialsBundleLoads.get(cacheKey);
@@ -1187,8 +1215,10 @@ export async function preloadClientRelationalFinancialsBundle(
       reconstructedTabCache: new Map(),
     };
 
+    const storedAt = Date.now();
     _financialsBundleCache.set(cacheKey, {
-      expiresAt: Date.now() + FINANCIALS_BUNDLE_TTL_MS,
+      storedAt,
+      expiresAt: storedAt + FINANCIALS_BUNDLE_TTL_MS,
       bundle,
     });
 

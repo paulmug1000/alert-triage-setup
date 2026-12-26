@@ -74,7 +74,9 @@ export default function JobPhasingScheduleSection({
   const origRev = useMemo(() => ROUND2(parseMoneySafe(originalRevenue)), [originalRevenue]);
   const origDc = useMemo(() => ROUND2(parseMoneySafe(originalDirectCosts)), [originalDirectCosts]);
 
+  const hydrateSeqRef = useRef(0);
   const hydrate = useCallback(async () => {
+    const reqSeq = ++hydrateSeqRef.current;
     if (!hasId) return;
     setLoading(true);
     setError("");
@@ -85,6 +87,7 @@ export default function JobPhasingScheduleSection({
       qs.set("jobId", jobUuid);
       const res = await fetch(`/api/portal/job-recognition-schedule?${qs.toString()}`);
       const json = await res.json().catch(() => ({}));
+      if (hydrateSeqRef.current !== reqSeq) return;
       if (!res.ok || json?.success === false) {
         if (res.status !== 404) {
           setError(sanitizeSpreadsheetTerms(json?.error || "Could not load phasing schedule."));
@@ -108,9 +111,10 @@ export default function JobPhasingScheduleSection({
         setExpanded(true);
       }
     } catch (err) {
+      if (hydrateSeqRef.current !== reqSeq) return;
       setError(sanitizeSpreadsheetTerms(err?.message || "Could not load phasing schedule."));
     } finally {
-      setLoading(false);
+      if (hydrateSeqRef.current === reqSeq) setLoading(false);
     }
   }, [hasId, clientId, clientName, jobUuid]);
 
@@ -554,7 +558,7 @@ export default function JobPhasingScheduleSection({
                               : "Auto"}
                     </span>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: "4px" }}>
-                      {!isReadOnly && !isLockedClosed && (
+                      {!(isRevTab ? revLocked : isReadOnly) && !isLockedClosed && (
                         <button
                           type="button"
                           disabled={saving}
@@ -610,7 +614,7 @@ export default function JobPhasingScheduleSection({
                   : `Allocated ${fmtMoney(compiled.totalAllocatedDirectCosts, currencySymbol)} of ${fmtMoney(draftDc, currencySymbol)}`
                 : compiled.validationError}
             </div>
-            {!isReadOnly && (
+            {!(activeTab === "revenue" ? revLocked : isReadOnly) && (
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                 {(compiled.hasCustomRevenueSplit || compiled.hasCustomDirectCostSplit) && (
                   <button

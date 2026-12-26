@@ -93,7 +93,7 @@ export default function ImportBudgetSpreadsheetModal({
       setWarnings(parsed.warnings || []);
       setItems(normalizedItems);
       if (normalizedItems.length === 0 && (!parsed.warnings || parsed.warnings.length === 0)) {
-        setError("No importable budget rows were detected on this worksheet.");
+        setError(isSysAdmin ? "No importable budget rows were detected on this worksheet." : "No importable budget rows were detected in this file.");
       }
     } catch (err) {
       console.error("Budget spreadsheet parse error:", err);
@@ -108,6 +108,7 @@ export default function ImportBudgetSpreadsheetModal({
 
   const handleFileSelected = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (file.size > MAX_UPLOAD_BYTES) {
       setError("File exceeds the 15 MB upload limit.");
@@ -139,7 +140,8 @@ export default function ImportBudgetSpreadsheetModal({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err?.message || "Could not generate template workbook.");
+      const msg = err?.message || (isSysAdmin ? "Could not generate template workbook." : "Could not generate template file.");
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     }
   };
 
@@ -436,7 +438,7 @@ export default function ImportBudgetSpreadsheetModal({
             >
               {sheetNames.length > 1 && (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600, color: "#334155" }}>
-                  <span>{isSysAdmin ? "Worksheet:" : "Section tab:"}</span>
+                  <span>{isSysAdmin ? "Worksheet:" : "File section:"}</span>
                   <select
                     value={selectedSheet}
                     onChange={(e) => handleSheetChange(e.target.value)}
@@ -462,7 +464,7 @@ export default function ImportBudgetSpreadsheetModal({
                 >
                   <option value="replace">Start from scratch (remove existing entries first)</option>
                   <option value="overwrite">Overwrite existing monthly values</option>
-                  <option value="fill_zeros_only">Only fill empty or zero cells</option>
+                  <option value="fill_zeros_only">{isSysAdmin ? "Only fill empty or zero cells" : "Only fill empty or zero values"}</option>
                 </select>
               </label>
 

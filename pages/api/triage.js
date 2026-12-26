@@ -804,6 +804,7 @@ export default async function handler(req, res) {
         "eom_delete_default_task",
         "eom_reorder_default_tasks",
         "eom_seed_default_tasks",
+        "eom_apply_default_tasks",
         "eom_save_reporting_config",
         "eom_get_reporting_data",
         "get_reporting_allowlists",
@@ -869,6 +870,7 @@ export default async function handler(req, res) {
           b.reconSheetId, q.reconSheetId,
           b.reconId, q.reconId,
           b.reconSheetUrl ? extractSheetIdFromUrl(b.reconSheetUrl) : null,
+          q.reconSheetUrl ? extractSheetIdFromUrl(q.reconSheetUrl) : null,
           b.payrollClientSheetId, q.payrollClientSheetId,
           b.timeMasterSheetId, q.timeMasterSheetId,
           b.sheetId, q.sheetId,
@@ -2708,11 +2710,18 @@ export default async function handler(req, res) {
     } else if (action === "resolve_closed_month_date_change") {
       return await handleResolveClosedMonthDateChange(req, res, sheets);
     } else if (action === "update_part_paid_date") {
+      if (isReadOnlySession(sessionUser)) {
+        return res.status(403).json({ success: false, error: "Read-only session cannot update payment dates." });
+      }
       const {
         clientName, clientSheetId, masterSheetId, itemType,
         rowNumber, slot, jobUuid, invoiceUuid, outgoingItemUuid, periodYm,
         sendDate, cellCoord, appId, newDate, sessionId, alertKey, fingerprintHash
       } = req.body;
+      const authorized = await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId]);
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+      }
       const userEmail = sessionUser?.email || "user";
       const result = await handleUpdatePartPaidDate(sheets, {
         clientName, clientSheetId, masterSheetId, itemType,
@@ -3024,7 +3033,7 @@ export default async function handler(req, res) {
       return await handleEomMarkNbExclude(req, res, sheets);
     } else if (action === "eom_seed_from_checklist") {
       return await handleEomSeedFromChecklist(req, res, sheets);
-    } else if (action === "eom_get_plcomp_data") {
+    } else if (action === "eom_get_plcomp_data" || action === "eom_get_pl_comp_data") {
       return await handleEomGetPlCompData(req, res, sheets);
     } else if (action === "eom_pull_fresh_pl") {
       return await handleEomPullFreshPl(req, res, sheets);

@@ -176,6 +176,14 @@ export function parseDateToExcelSerial(val) {
     if (mo) return utcYmdToSerial(y, mo, 1);
   }
 
+  // Timezone-safe UTC parse for non-ISO month-name date-only strings like "May 15, 2026" (B01-16)
+  if (!/(?:[Zz]|[+\-]\d{2}:?\d{2}|GMT|UTC|\d{1,2}:\d{2})$/i.test(s)) {
+    const parsedUtc = Date.parse(`${s} UTC`);
+    if (Number.isFinite(parsedUtc)) {
+      const dt = new Date(parsedUtc);
+      return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+    }
+  }
   const parsed = Date.parse(s);
   if (Number.isFinite(parsed)) {
     const dt = new Date(parsed);
@@ -729,32 +737,13 @@ export function computeJobVectors({
     let hasClosedPinSchedule = false;
 
     const jobScheduleRows =
-      !isRetainer && job.id
+      isProject && job.id
         ? schedulesByJobId.get(job.id) ||
           (Array.isArray(job?.field_notes?._recognitionSchedule?.rows) &&
           job.field_notes._recognitionSchedule.rows.length > 0
             ? job.field_notes._recognitionSchedule.rows
             : null)
         : null;
-    let compiledSchedule = null;
-    if (jobScheduleRows && jobScheduleRows.length > 0 && jobType !== "") {
-      compiledSchedule = compileJobRecognitionSchedule({
-        months: buildJobDeliveryMonthsList(job.start_date, job.end_date, {
-          noEndDate: Boolean(job.no_end_date),
-        }),
-        scheduleRows: jobScheduleRows,
-        totalRevenue: revenue,
-        totalDirectCosts: directCosts,
-        recognitionMode: job.recognition_mode || job?.field_notes?._recognitionSchedule?.recognitionMode || "custom_schedule",
-        directCostPhasingMode: job.direct_cost_phasing_mode || job?.field_notes?._recognitionSchedule?.directCostPhasingMode || "follow_revenue",
-        spreadMethod: String(tenantKeyInfo?.revenue_spread_method || "EvenByMonth"),
-      });
-      hasSplit = compiledSchedule.hasCustomRevenueSplit || compiledSchedule.hasCustomDirectCostSplit;
-      splitMap = compiledSchedule.revenueByMmmYyMap;
-      directCostSplitMap = compiledSchedule.directCostByMmmYyMap;
-      hasCustomDirectCostSplit = compiledSchedule.hasCustomDirectCostSplit;
-      hasClosedPinSchedule = compiledSchedule.hasClosedPins;
-    }
 
     let { eqSerial, erSerial, esMonths } = computeParentJobDatesAndMonths_({
       jobType,
@@ -767,8 +756,56 @@ export function computeJobVectors({
       todaySerial,
     });
 
-    // Ensure pinned closed-month schedule entries remain inside [eqSerial, erSerial]
-    if (compiledSchedule && hasClosedPinSchedule && compiledSchedule.months.length > 0) {
+    let compiledSchedule = null;
+    let hasCompiledCustomSchedule = false;
+    if (jobScheduleRows && jobScheduleRows.length > 0 && isProject) {
+      const effStartYmd = eqSerial !== null ? excelSerialToYmd(eqSerial) : null;
+      const effEndYmd = erSerial !== null ? excelSerialToYmd(erSerial) : null;
+      const schedStartRaw = effStartYmd
+        ? `${effStartYmd.year}-${String(effStartYmd.month1).padStart(2, "0")}-${String(effStartYmd.day).padStart(2, "0")}`
+        : job.start_date;
+      const schedEndRaw = effEndYmd
+        ? `${effEndYmd.year}-${String(effEndYmd.month1).padStart(2, "0")}-${String(effEndYmd.day).padStart(2, "0")}`
+        : job.end_date;
+      const baseSchedMonths = buildJobDeliveryMonthsList(schedStartRaw, schedEndRaw, {
+        noEndDate: Boolean(job.no_end_date),
+      });
+      const schedMonthByYm = new Map(baseSchedMonths.map((m) => [m.periodYm, m]));
+      for (const sr of jobScheduleRows) {
+        const sYm = String(sr?.period_ym ?? sr?.periodYm ?? "").trim().slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(sYm) && !schedMonthByYm.has(sYm)) {
+          const [sy, sm] = sYm.split("-").map(Number);
+          const dEnd = new Date(Date.UTC(sy, sm, 0)).getUTCDate();
+          const labelShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][sm - 1];
+          schedMonthByYm.set(sYm, {
+            periodYm: sYm,
+            mmmYyLabel: `${labelShort} ${String(sy).slice(-2)}`,
+            mmmYyKey: `${labelShort.toLowerCase()}-${String(sy).slice(-2)}`,
+            daysInMonth: dEnd,
+            overlapDays: dEnd,
+          });
+        }
+      }
+      const alignedSchedMonths = [...schedMonthByYm.values()].sort((a, b) => a.periodYm.localeCompare(b.periodYm));
+      compiledSchedule = compileJobRecognitionSchedule({
+        months: alignedSchedMonths,
+        scheduleRows: jobScheduleRows,
+        totalRevenue: revenue,
+        totalDirectCosts: directCosts,
+        recognitionMode: job.recognition_mode || job?.field_notes?._recognitionSchedule?.recognitionMode || "custom_schedule",
+        directCostPhasingMode: job.direct_cost_phasing_mode || job?.field_notes?._recognitionSchedule?.directCostPhasingMode || "follow_revenue",
+        spreadMethod: String(tenantKeyInfo?.revenue_spread_method || "EvenByMonth"),
+      });
+      hasSplit = compiledSchedule.hasCustomRevenueSplit || compiledSchedule.hasCustomDirectCostSplit;
+      hasCompiledCustomSchedule = Boolean(hasSplit);
+      splitMap = compiledSchedule.revenueByMmmYyMap;
+      directCostSplitMap = compiledSchedule.directCostByMmmYyMap;
+      hasCustomDirectCostSplit = compiledSchedule.hasCustomDirectCostSplit;
+      hasClosedPinSchedule = compiledSchedule.hasClosedPins;
+    }
+
+    // Ensure compiled schedule entries (including pinned closed months and adjusted boundary months) remain inside [eqSerial, erSerial]
+    if (compiledSchedule && (hasClosedPinSchedule || hasCompiledCustomSchedule) && compiledSchedule.months.length > 0) {
       const firstYm = compiledSchedule.months[0].periodYm;
       const lastYm = compiledSchedule.months[compiledSchedule.months.length - 1].periodYm;
       const firstSer = parseDateToExcelSerial(`${firstYm}-01`);
@@ -952,7 +989,10 @@ export function computeJobVectors({
         const hasExplicitSlot = inv.slot_index !== null && inv.slot_index !== undefined;
         const slotIdx = hasExplicitSlot ? Number(inv.slot_index) || 0 : idx;
         const invExact = inv.semantic_formulas?._exact || {};
-        const amt = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
+        const invCurrency = String(inv?.currency_code || "").trim().toUpperCase();
+        const invInHome = Boolean(inv?.accounting_invoice_id || inv?.is_synced || (invCurrency && invCurrency === primaryCurrency));
+        const invFx = fxMult !== 1 && !invInHome ? fxMult : 1;
+        const amt = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount) * invFx;
         const recharged = resolveFullPrecisionAmount_(
           inv.of_which_recharged,
           inv.field_formulas?.of_which_recharged,
@@ -960,7 +1000,7 @@ export function computeJobVectors({
           5,
           0,
           invExact.of_which_recharged
-        );
+        ) * invFx;
         const sendSerial = parseDateToExcelSerial(inv.send_date);
         const daysToPay = toNum_(inv.days_to_pay, 0);
         const paySerial = sendSerial !== null ? sendSerial + daysToPay : null;
@@ -974,7 +1014,7 @@ export function computeJobVectors({
         const payEnd =
           paySerial !== null
             ? isRecurringPrimary
-              ? eomonthSerial(paySerial, esForRow - 1)
+              ? eomonthSerial(paySerial, esForRow <= 1 ? 0 : esForRow - 1)
               : eomonthSerial(paySerial, 0)
             : null;
         const sentStart = sendSerial !== null ? monthStartSerial(sendSerial) : null;
@@ -998,8 +1038,9 @@ export function computeJobVectors({
         if (invTranches && invTranches.length > 0 && !isRecurringPrimary) {
           for (let ti = 0; ti < invTranches.length; ti++) {
             const tr = invTranches[ti];
-            const tNet = toNum_(tr.amount_net, 0) * probMult;
-            const tVat = vatFlag ? tNet * vatRate : 0;
+            const tNet = toNum_(tr.amount_net, 0) * invFx * probMult;
+            const hasExplicitTrVat = tr.amount_vat !== null && tr.amount_vat !== undefined && tr.amount_vat !== "";
+            const tVat = hasExplicitTrVat ? toNum_(tr.amount_vat, 0) * invFx * probMult : (vatFlag ? tNet * vatRate : 0);
             const tGross = tNet + tVat;
             const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
             const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : paySerial;
@@ -1053,7 +1094,10 @@ export function computeJobVectors({
         const hasExplicitSlot = exp.slot_index !== null && exp.slot_index !== undefined;
         const slotIdx = hasExplicitSlot ? Number(exp.slot_index) || 0 : idx;
         const expExact = exp.semantic_formulas?._exact || {};
-        const amt = resolveFullPrecisionAmount_(exp.amount, exp.field_formulas?.amount, exp.raw_cells, 1, 0, expExact.amount);
+        const expCurrency = String(exp?.currency_code || "").trim().toUpperCase();
+        const expInHome = Boolean(exp?.accounting_direct_cost_id || exp?.is_synced || (expCurrency && expCurrency === primaryCurrency));
+        const expFx = fxMult !== 1 && !expInHome ? fxMult : 1;
+        const amt = resolveFullPrecisionAmount_(exp.amount, exp.field_formulas?.amount, exp.raw_cells, 1, 0, expExact.amount) * expFx;
         const recSerial = parseDateToExcelSerial(exp.received_date);
         const daysToPay = toNum_(exp.days_to_pay, 0);
         const paySerial = recSerial !== null ? recSerial + daysToPay : null;
@@ -1068,14 +1112,14 @@ export function computeJobVectors({
         const recEnd =
           recSerial !== null
             ? isRecurringPrimary
-              ? eomonthSerial(recSerial, esForRow - 1)
+              ? eomonthSerial(recSerial, esForRow <= 1 ? 0 : esForRow - 1)
               : eomonthSerial(recSerial, 0)
             : null;
         const payStart = paySerial !== null ? monthStartSerial(paySerial) : null;
         const payEnd =
           paySerial !== null
             ? isRecurringPrimary
-              ? eomonthSerial(paySerial, esForRow - 1)
+              ? eomonthSerial(paySerial, esForRow <= 1 ? 0 : esForRow - 1)
               : eomonthSerial(paySerial, 0)
             : null;
 
@@ -1092,8 +1136,9 @@ export function computeJobVectors({
         if (expTranches && expTranches.length > 0 && !isRecurringPrimary) {
           for (let ti = 0; ti < expTranches.length; ti++) {
             const tr = expTranches[ti];
-            const tNet = toNum_(tr.amount_net, 0) * probMult;
-            const tVat = expVatYes ? tNet * vatRate : 0;
+            const tNet = toNum_(tr.amount_net, 0) * expFx * probMult;
+            const hasExplicitTrVat = tr.amount_vat !== null && tr.amount_vat !== undefined && tr.amount_vat !== "";
+            const tVat = hasExplicitTrVat ? toNum_(tr.amount_vat, 0) * expFx * probMult : (expVatYes ? tNet * vatRate : 0);
             const tGross = tNet + tVat;
             const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
             const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : paySerial;
@@ -1161,6 +1206,7 @@ export function computeJobVectors({
       splitMap,
       directCostSplitMap,
       hasCustomDirectCostSplit,
+      hasCompiledCustomSchedule,
       hasClosedPinSchedule,
       retainerTierFallback:
         useUnifiedPeriodAnchor && normalizedSeriesTiers.length > 0
@@ -1236,21 +1282,28 @@ export function computeJobVectors({
           for (const inv of cInvs || []) {
             if (!inv) continue;
             const invExact = inv?.semantic_formulas?._exact || {};
-            const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
-            const rech = resolveFullPrecisionAmount_(inv.of_which_recharged, inv.field_formulas?.of_which_recharged, inv.raw_cells, 5, 0, invExact.of_which_recharged);
+            const invCurrency = String(inv?.currency_code || "").trim().toUpperCase();
+            const invInHome = Boolean(inv?.accounting_invoice_id || inv?.is_synced || (invCurrency && invCurrency === primaryCurrency));
+            const invFx = fxMult !== 1 && !invInHome ? fxMult : 1;
+            const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount) * invFx;
+            const rech = resolveFullPrecisionAmount_(inv.of_which_recharged, inv.field_formulas?.of_which_recharged, inv.raw_cells, 5, 0, invExact.of_which_recharged) * invFx;
             invNetSum += gross - rech;
           }
-          const expSum = (cExps || []).reduce(
-            (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount),
-            0
-          );
+          const expSum = (cExps || []).reduce((acc, ex) => {
+            const exCurrency = String(ex?.currency_code || "").trim().toUpperCase();
+            const exInHome = Boolean(ex?.accounting_direct_cost_id || ex?.is_synced || (exCurrency && exCurrency === primaryCurrency));
+            const exFx = fxMult !== 1 && !exInHome ? fxMult : 1;
+            return acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount) * exFx;
+          }, 0);
           const bgKey = lc.billingGroupKey || "";
+          const tierMonthlyRevHome = tier?.monthlyRevenue != null ? toNum_(tier.monthlyRevenue, 0) * fxMult : null;
+          const periodRevHome = periodRec?.revenue != null ? toNum_(periodRec.revenue, 0) * fxMult : null;
           const basePeriodTargetRev =
             lc.periodStatus === "paused"
               ? 0
               : lc.isManualOverride || lc.periodStatus === "closed_pin" || periodRec?.metadata?.revenueOverridden
-                ? toNum_(periodRec?.revenue, tier?.monthlyRevenue ?? revenue)
-                : (toNum_(periodRec?.revenue, 0) > 0 ? toNum_(periodRec.revenue, 0) : (tier?.monthlyRevenue ?? revenue));
+                ? (periodRec?.revenue != null ? periodRevHome : (tierMonthlyRevHome ?? revenue))
+                : (toNum_(periodRec?.revenue, 0) > 0 ? periodRevHome : (tierMonthlyRevHome ?? revenue));
           const rowInfo = { entry, lc, periodYm, tier, invNetSum, expSum, bgKey, basePeriodTargetRev };
           if (bgKey) {
             if (!bgAgg.has(bgKey)) {
@@ -1331,13 +1384,13 @@ export function computeJobVectors({
               cEt = basePeriodTargetRev;
             }
             if (lc.periodStatus === "closed_pin" || lc.isManualOverride || periodRec?.metadata?.directCostOverridden) {
-              cEw = toNum_(periodRec?.direct_costs, 0);
+              cEw = toNum_(periodRec?.direct_costs, 0) * fxMult;
             } else if (g.groupHasExpenses && g.activeMembers.length > 0) {
               cEw = g.groupExpSum / g.activeMembers.length;
             } else {
               cEw = toNum_(periodRec?.direct_costs, 0) > 0
-                ? toNum_(periodRec.direct_costs, 0)
-                : (tier?.monthlyDirectCosts ?? directCosts);
+                ? toNum_(periodRec.direct_costs, 0) * fxMult
+                : (tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : directCosts);
             }
           } else {
             if (cInvs.length > 0 && lc.periodStatus !== "closed_pin") {
@@ -1353,9 +1406,9 @@ export function computeJobVectors({
               periodRec?.metadata?.directCostOverridden ||
               periodRec?.metadata?.unifiedPeriodAnchor === true
             ) {
-              cEw = toNum_(periodRec?.direct_costs, 0);
+              cEw = toNum_(periodRec?.direct_costs, 0) * fxMult;
             } else {
-              cEw = tier?.monthlyDirectCosts ?? directCosts;
+              cEw = tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : directCosts;
             }
           }
 
@@ -1673,7 +1726,7 @@ function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unev
         }
       }
     } else if (r.jobType !== "") {
-      if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+      if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
         if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
           const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
@@ -1733,7 +1786,7 @@ function computePipelineSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSpli
       retInc += (r.revenue - r.directCosts) * w;
       retCost += r.directCosts * w;
     } else {
-      if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+      if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
         if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
           const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
@@ -2147,7 +2200,7 @@ export function computeJobPeriodRecognitions({
             }
           }
         } else if (r.jobType !== "") {
-          if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+          if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
             const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
             if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
               const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
@@ -2227,7 +2280,7 @@ export function computeJobPeriodRecognitions({
           acc.recognised_net_income += (r.revenue - r.directCosts) * w;
           acc.recognised_direct_cost += r.directCosts * w;
           acc.unweighted_revenue += r.revenue;
-        } else if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+        } else if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
           const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
           if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
             const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
@@ -2667,7 +2720,7 @@ export function computeMonthlyClientBreakdown({
           inc = r.income;
         }
       } else if (r.jobType !== "") {
-        if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+        if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
           const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
           const dc = r.hasCustomDirectCostSplit
             ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)

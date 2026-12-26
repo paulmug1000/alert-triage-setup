@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { useAuth } from "../hooks/useAuth";
 
 function colIdxToLetter(idx0) {
   let n = Number(idx0) + 1;
@@ -22,6 +23,8 @@ export default function AdminWorkbookInspectorModal({
   availableTabs = { master: [], recon: [], client: [] },
   initialSheetRole = "master",
 }) {
+  const auth = useAuth?.();
+  const isSysAdmin = Boolean(auth?.user && !auth.user.isReadOnly && (auth.user.isAdmin || auth.user.role === "Admin"));
   const [sheetRole, setSheetRole] = useState(initialSheetRole || "master");
   const [selectedTab, setSelectedTab] = useState("KeyInfo");
   const [viewMode, setViewMode] = useState("values"); // 'values' | 'formulas'
@@ -273,7 +276,7 @@ export default function AdminWorkbookInspectorModal({
     hasUnsavedChanges: Boolean(!loading && sheetRole !== "executions" && editValue !== originalSelectedCellVal),
   });
 
-  if (!isOpen) return null;
+  if (!isOpen || !isSysAdmin) return null;
 
   const coordLabel = `${colIdxToLetter(selectedCell.c)}${selectedCell.r + 1}`;
   const selectedFormula = gridData.formulasGrid?.[selectedCell.r]?.[selectedCell.c] ?? "";

@@ -783,15 +783,15 @@ export default function AutomationSettingsPanel({
           {(() => {
             const apCfg = automation?.expenses?.apPaymentRunConfig && typeof automation.expenses.apPaymentRunConfig === "object"
               ? automation.expenses.apPaymentRunConfig
-              : { mode: "terms", weekday: 5, monthDays: [31] };
+              : { mode: "terms", weekday: 5, monthDays: [28] };
             const apMode = ["weekly_weekday", "monthly_days"].includes(apCfg.mode) ? apCfg.mode : "terms";
             const apWeekday = String(apCfg.weekday || 5);
-            const apDaysText = Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays.join(", ") : "31";
+            const apDaysText = Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays.join(", ") : "28";
             const patchApCfg = (patch) =>
               updateSectionField("expenses", "apPaymentRunConfig", {
                 mode: apMode,
                 weekday: Number(apWeekday) || 5,
-                monthDays: Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays : [31],
+                monthDays: Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays : [28],
                 ...patch,
               });
             return (

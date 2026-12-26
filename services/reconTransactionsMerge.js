@@ -982,7 +982,9 @@ export function performTransactionsUpdate({
     if (ex.isNonCash === true) return;
 
     // Check if this existing transaction is in the unreconciled list
-    const isInUnreconList = unreconPool.some(un => {
+    const normMatchTxt_ = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const exTextTokens = [ex.payee, ex.particulars, ex.reference].map(normMatchTxt_).filter((s) => s.length >= 2);
+    const isInUnreconList = unreconPool.some((un) => {
       const unO = parseAmount(un.outAmount || un.amount);
       const unI = parseAmount(un.inAmount);
       const isCredit = unI > 0;
@@ -991,6 +993,7 @@ export function performTransactionsUpdate({
       const exI = parseAmount(ex.inAmount || ex.inAmt);
       const exAmt = isCredit ? exI : exO;
       const amtMatch = Math.abs(exAmt - unAmt) < 0.01;
+      if (!amtMatch) return false;
       const exNorm = normalizeDateStr(ex.date);
       const unNorm = normalizeDateStr(un.date);
       let dateMatch = true;
@@ -1002,7 +1005,13 @@ export function performTransactionsUpdate({
           dateMatch = diffDays <= 4;
         }
       }
-      return amtMatch && dateMatch;
+      if (!dateMatch) return false;
+      const exAcc = normMatchTxt_(ex.accountName);
+      const unAcc = normMatchTxt_(un.accountName);
+      if (exAcc && unAcc && exAcc !== unAcc) return false;
+      const unTextTokens = [un.payee, un.particulars, un.reference].map(normMatchTxt_).filter((s) => s.length >= 2);
+      if (exTextTokens.length === 0 || unTextTokens.length === 0) return false;
+      return exTextTokens.some((et) => unTextTokens.some((ut) => et === ut || (et.length >= 4 && ut.length >= 4 && (et.includes(ut) || ut.includes(et)))));
     });
 
     const isPendingUnrecon = ex.isReconciled === false || ex.source === "unreconciled_pasted" || isInUnreconList;

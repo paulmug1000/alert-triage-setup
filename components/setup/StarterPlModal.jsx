@@ -1198,9 +1198,9 @@ export default function StarterPlModal({
       aria-label={isAdmin ? "Run StarterPL setup" : "Run opening P&L setup"}
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         zIndex: 1000,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
@@ -2867,9 +2867,9 @@ export default function StarterPlModal({
             onClick={() => setHistoryVendorId("")}
             style={{
               position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
               inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
               zIndex: 1100,
               backgroundColor: "rgba(15, 23, 42, 0.45)",
               display: "flex",

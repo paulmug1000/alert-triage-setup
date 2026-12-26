@@ -546,41 +546,57 @@ export async function updateInvoicePaymentTiming({
     });
   }
 
-  // Invalidate caches and trigger financial recalculation + outbound Sheet Bridge sync
+  // Trigger financial recalculation FIRST, then invalidate caches so concurrent reads never repopulate stale values
   const resolvedName = clientName || tki?.client_name || "";
-  invalidateClientRelationalMasterCache(resolvedName);
-  await invalidatePmaClientCache(clientSheetId || cid, null, [
-    "invoices",
-    "jobs",
-    "cash",
-    "views",
-  ]).catch(() => {});
-
+  let sbCtxForCache = null;
   if (updatedSlots > 0) {
-    const sbCtx = await resolveSupabaseSheetContext({
+    sbCtxForCache = await resolveSupabaseSheetContext({
       clientId: cid,
       spreadsheetId: clientSheetId || undefined,
       clientName: resolvedName || undefined,
     }).catch(() => null);
-    if (sbCtx?.clientId) {
-      const bridgeName = resolvedName || sbCtx.clientName || "";
-      await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-      await recalculateClientPureRelational({
-        clientId: sbCtx.clientId,
-        clientName: bridgeName,
-        persist: true,
-        dirtyDomains: ["confirmed", "pipeline"],
-      }).catch((err) => {
-        console.warn("Warning recalculating pure relational model after payment date edit:", err?.message || err);
-      });
-      if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && bridgeName) {
+    if (sbCtxForCache?.clientId) {
+      const bridgeName = resolvedName || sbCtxForCache.clientName || "";
+      await markClientRelationalInputsDirty(sbCtxForCache.clientId);
+      try {
+        await recalculateClientPureRelational({
+          clientId: sbCtxForCache.clientId,
+          clientName: bridgeName,
+          persist: true,
+          dirtyDomains: ["confirmed", "pipeline"],
+        });
+      } finally {
+        invalidateClientRelationalMasterCache(resolvedName);
+        await invalidatePmaClientCache(
+          sbCtxForCache.clientSheetId || clientSheetId || cid,
+          sbCtxForCache.masterSheetId || null,
+          ["invoices", "jobs", "cash", "views"]
+        ).catch(() => {});
+      }
+      if (sbCtxForCache.clientSheetId && sbCtxForCache.sheetBridgeMode === "live" && bridgeName) {
         try {
           scheduleOutboundSheetBridgeSync(bridgeName, ["Confirmed", "Pipeline"]);
         } catch {
           // Non-fatal best-effort outbound bridge scheduling
         }
       }
+    } else {
+      invalidateClientRelationalMasterCache(resolvedName);
+      await invalidatePmaClientCache(clientSheetId || cid, null, [
+        "invoices",
+        "jobs",
+        "cash",
+        "views",
+      ]).catch(() => {});
     }
+  } else {
+    invalidateClientRelationalMasterCache(resolvedName);
+    await invalidatePmaClientCache(clientSheetId || cid, null, [
+      "invoices",
+      "jobs",
+      "cash",
+      "views",
+    ]).catch(() => {});
   }
 
   return {
@@ -764,7 +780,10 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
       .update(payload)
       .eq("client_id", cid)
       .eq("id", inv.id);
-    if (!error) updatedCount++;
+    if (error) {
+      throw new Error(`Failed updating unpaid invoice payment date (${inv.id}): ${error.message}`);
+    }
+    updatedCount++;
   }
 
   if (lapsedAcctIds.size > 0 && timingStatus.accountingInvoicesTimingReady) {
@@ -790,13 +809,22 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
     }).catch(() => null);
     if (sbCtx?.clientId) {
       const bridgeName = resolvedName || sbCtx.clientName || "";
-      await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-      await recalculateClientPureRelational({
-        clientId: sbCtx.clientId,
-        clientName: bridgeName,
-        persist: true,
-        dirtyDomains: ["confirmed", "pipeline"],
-      }).catch(() => {});
+      await markClientRelationalInputsDirty(sbCtx.clientId);
+      try {
+        await recalculateClientPureRelational({
+          clientId: sbCtx.clientId,
+          clientName: bridgeName,
+          persist: true,
+          dirtyDomains: ["confirmed", "pipeline"],
+        });
+      } finally {
+        invalidateClientRelationalMasterCache(resolvedName);
+        await invalidatePmaClientCache(
+          sbCtx.clientSheetId || cid,
+          sbCtx.masterSheetId || null,
+          ["invoices", "jobs", "cash", "views"]
+        ).catch(() => {});
+      }
       if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && bridgeName) {
         try {
           scheduleOutboundSheetBridgeSync(bridgeName, ["Confirmed", "Pipeline"]);
@@ -804,14 +832,10 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
           // Non-fatal best-effort outbound bridge scheduling
         }
       }
+    } else {
+      invalidateClientRelationalMasterCache(resolvedName);
+      await invalidatePmaClientCache(cid, null, ["invoices", "jobs", "cash", "views"]).catch(() => {});
     }
-    invalidateClientRelationalMasterCache(resolvedName);
-    await invalidatePmaClientCache(sbCtx?.clientSheetId || cid, null, [
-      "invoices",
-      "jobs",
-      "cash",
-      "views",
-    ]).catch(() => {});
   }
 
   return { updatedCount, lapsedCount };

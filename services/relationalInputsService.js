@@ -2397,7 +2397,12 @@ export function parseCashTabToAdjustments({
     const lineKey = String(vRow[0] ?? "").trim();
 
     for (let c = 1; c <= 36; c++) {
-      const editable = isCashCellEditable(rowNum, c);
+      // Align Cash inbound parser with isCellInEditableBridgePosition("Cash", ...) (B04-03)
+      const isExtEditable =
+        c >= 1 &&
+        c <= 36 &&
+        (CASH_TABLE2_SECONDARY_ADJ_ROWS.has(rowNum) || rowNum === 16 || rowNum === 63);
+      const editable = isCashCellEditable(rowNum, c) || isExtEditable;
       const val = vRow[c];
       const f = fRow[c];
       const noteStr = rowNotes.get(c) || "";

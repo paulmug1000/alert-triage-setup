@@ -1,4 +1,5 @@
 import React from "react";
+import { useModalEscape } from "../../../hooks/useModalEscape";
 
 function formatMoney(val, currencySymbol = "£") {
   const num = Number(val) || 0;
@@ -17,6 +18,14 @@ export default function ClosedMonthDateChangeModal({
   onCancel,
   onConfirm,
 }) {
+  useModalEscape(
+    Boolean(prompt),
+    () => {
+      if (!isSaving) onCancel?.();
+    },
+    { isSaving, label: "closed-month date change dialog" }
+  );
+
   if (!prompt) return null;
 
   const impact = prompt.impact || {};

@@ -20,7 +20,7 @@ import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js"
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle, isPlaceholderExpense } from "../utils/helpers.js";
+import { hasActiveAccountingIntegration, getTodayLocalIsoDate, isJobCostingStyle, isPlaceholderExpense, parseStalePushDays, DEFAULT_STALE_PUSH_DAYS } from "../utils/helpers.js";
 import {
   assembleUnifiedPortalDirectCosts,
   computeCurrentFyBounds,
@@ -459,7 +459,10 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
     if (ceRow === 111 || parentSecLow === "making_up_cos") continue;
 
     const ym = String(ce.period_ym || "").trim() || colToYm.get(Number(ce.sheet_col_idx)) || "";
-    const blks = parseOutgoingsBlocksLocal(ce.raw_block);
+    const blks = parseOutgoingsBlocksLocal(ce.raw_block).map((blk) => ({
+      ...blk,
+      ...(ce.id ? { id: ce.id, entryId: ce.id } : {}),
+    }));
     const parentKey = parentItem?.id || (ceRow !== null ? `row:${ceRow}` : "");
     const targetEntry = parentKey ? contractorItemsMap.get(parentKey) : null;
 
@@ -489,6 +492,7 @@ function extractOutgoingsAndMonthlyContractors(inputsBundle, tki, reconRows = []
         targetEntry.blocksByYm[ym] = [
           ...(targetEntry.blocksByYm[ym] || []),
           {
+            ...(ce.id ? { id: ce.id, entryId: ce.id } : {}),
             amount: ce.amount !== undefined && ce.amount !== null ? String(ce.amount) : "",
             description: ceDesc || (isDbPlaceholder ? `Placeholder Entry - ${targetEntry.name}` : ""),
             appId: extAppId || `PLACE-EXP-DB-${String(ce.id || ym).slice(0, 8)}`,
@@ -811,6 +815,10 @@ export async function buildPortalDirectCostsPayload({
   const passThroughCategories = Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [];
 
   const apPaymentRunConfig = extractApPaymentRunConfig(tki);
+  const stalePushDays = parseStalePushDays(
+    tki?.automation_config?.invoices?.stalePushDays,
+    DEFAULT_STALE_PUSH_DAYS
+  );
   const assembled = assembleUnifiedPortalDirectCosts({
     confirmedJobs,
     pipelineJobs,
@@ -827,6 +835,7 @@ export async function buildPortalDirectCostsPayload({
     pulseStartYmd,
     ignoredDirectCosts,
     apPaymentRunConfig,
+    stalePushDays,
   });
 
   const jobsById = Object.create(null);
@@ -840,13 +849,37 @@ export async function buildPortalDirectCostsPayload({
   const trByCeId = tranchesBundleRes?.byContractorEntryId instanceof Map ? tranchesBundleRes.byContractorEntryId : new Map();
   const attachTrSummary = (row, trList) => {
     if (!Array.isArray(trList) || trList.length === 0) return row;
-    const paidNet = Math.round(trList.filter(isSettledTranche).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
-    const balNet = Math.round(trList.filter((t) => !isSettledTranche(t)).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const settledLegs = trList.filter(isSettledTranche);
+    const openLegs = trList.filter((t) => !isSettledTranche(t));
+    const paidNet = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const balNet = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const paidGross = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
+    const balGross = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
+    const totalNet = Math.max(0, Math.round((paidNet + balNet) * 100) / 100);
+    const totalGross = Math.max(0, Math.round((paidGross + balGross) * 100) / 100);
+    const pctPaid = totalNet > 0.005
+      ? Math.max(0, Math.min(100, Math.round((paidNet / totalNet) * 100)))
+      : totalGross > 0.005
+        ? Math.max(0, Math.min(100, Math.round((paidGross / totalGross) * 100)))
+        : 0;
+    const nextOpenLeg = [...openLegs]
+      .sort((a, b) => String(a.override_payment_date || a.expected_or_paid_date || "9999-99-99").localeCompare(String(b.override_payment_date || b.expected_or_paid_date || "9999-99-99")))[0] || null;
+    const nextOpenDate = nextOpenLeg
+      ? String(nextOpenLeg.override_payment_date || nextOpenLeg.expected_or_paid_date || "").trim()
+      : "";
+    const derivedStatus = openLegs.length === 0 && settledLegs.length > 0
+      ? "Paid"
+      : settledLegs.length > 0 && openLegs.length > 0
+        ? "Part-paid"
+        : row.status;
     return {
       ...row,
+      status: derivedStatus,
+      ...(nextOpenDate && Object.prototype.hasOwnProperty.call(row, "paymentDate") ? { paymentDate: nextOpenDate } : {}),
+      ...(Object.prototype.hasOwnProperty.call(row, "paidGrossAmount") ? { paidGrossAmount: paidGross, balanceGrossAmount: balGross, percentPaid: pctPaid } : {}),
       paymentTranches: trList,
       trancheCount: trList.length,
-      openTrancheCount: trList.filter((t) => !isSettledTranche(t)).length,
+      openTrancheCount: openLegs.length,
       paidNetAmount: paidNet,
       balanceNetAmount: balNet,
     };

@@ -98,7 +98,10 @@ export default function ContractorCommitmentsPanel({
             monthlyAmount: parseFloat(form.monthlyAmount || "0") || 0,
             dayRate: parseFloat(form.dayRate || "0") || 0,
             daysPerMonth: parseFloat(form.daysPerMonth || "0") || 0,
-            paymentLagDays: parseInt(form.paymentLagDays || "30", 10) || 30,
+            paymentLagDays: (() => {
+              const p = parseInt(String(form.paymentLagDays ?? ""), 10);
+              return Number.isFinite(p) && p >= 0 ? p : 30;
+            })(),
             startYm: form.startYm,
             endYm: form.endYm || null,
             vatApplicable: form.vatApplicable,

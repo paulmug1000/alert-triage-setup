@@ -81,7 +81,9 @@ export default function RetainerLifecycleSection({
   const hasId = Boolean((clientId || clientName) && (jobUuid || retainerSeriesId));
   const lookupKey = `${clientId}|${clientName}|${jobUuid}|${retainerSeriesId}`;
 
+  const hydrateSeqRef = useRef(0);
   const hydrate = useCallback(async () => {
+    const reqSeq = ++hydrateSeqRef.current;
     if (!hasId) return;
     setLoading(true);
     setError("");
@@ -93,6 +95,7 @@ export default function RetainerLifecycleSection({
       if (retainerSeriesId) qs.set("retainerSeriesId", retainerSeriesId);
       const res = await fetch(`/api/portal/retainer-lifecycle?${qs.toString()}`);
       const json = await res.json().catch(() => ({}));
+      if (hydrateSeqRef.current !== reqSeq) return;
       if (!res.ok || json?.success === false) {
         if (res.status !== 404) {
           setError(sanitizeSpreadsheetTerms(json?.error || "Could not load retainer timeline."));
@@ -114,9 +117,10 @@ export default function RetainerLifecycleSection({
         setExpanded(true);
       }
     } catch (err) {
+      if (hydrateSeqRef.current !== reqSeq) return;
       setError(sanitizeSpreadsheetTerms(err?.message || "Could not load retainer timeline."));
     } finally {
-      setLoading(false);
+      if (hydrateSeqRef.current === reqSeq) setLoading(false);
     }
   }, [hasId, clientId, clientName, jobUuid, retainerSeriesId]);
 
@@ -156,7 +160,7 @@ export default function RetainerLifecycleSection({
       if (json?.isLegacyVariableRetainer !== undefined) {
         setIsLegacyVar(Boolean(json.isLegacyVariableRetainer));
       }
-      setNotice(String(json?.message || "Saved."));
+      setNotice(sanitizeSpreadsheetTerms(String(json?.message || "Saved.")));
       if (payload?.action === "promote_pipeline_retainer" && typeof onPromoted === "function") {
         await onPromoted(json);
       } else if (typeof onLifecycleMutated === "function") {

@@ -686,11 +686,15 @@ export function AppGlobalsProvider({ children }) {
         throw err;
       } finally {
         inFlightPrefetchesRef.current.delete(key);
+        inFlightMetaRef.current.delete(key);
         foregroundActiveCountRef.current = Math.max(0, foregroundActiveCountRef.current - 1);
         scheduleNextQueueTask();
       }
     })());
 
+    if (targetClientId && dataType) {
+      inFlightMetaRef.current.set(key, { clientId: targetClientId, dataType });
+    }
     inFlightPrefetchesRef.current.set(key, p);
     return await p;
   }, [getCachedClientData, getInFlightPrefetch, scheduleNextQueueTask]);

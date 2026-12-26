@@ -253,7 +253,7 @@ export default function CompanyChooser({
                           {client.clientName}
                         </div>
                         <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
-                          Pulse Dashboard
+                          Pulse dashboard
                         </div>
                       </div>
                     </div>
@@ -346,7 +346,7 @@ export default function CompanyChooser({
                 onMouseEnter={(e) => { e.currentTarget.style.background = "#f1f5f9"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
               >
-                Back to Dashboard
+                Back to dashboard
               </button>
             )}
 

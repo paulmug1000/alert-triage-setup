@@ -537,7 +537,7 @@ test("Expenses spreadsheet import API, service, and UI contracts satisfy hardeni
   const viewSrc = readModuleFamilySource(ROOT, "components/portal/PortalOutgoingsView.jsx");
   const extSrc = fs.readFileSync(path.join(ROOT, "components/expenses/ExpensesRoleExtensions.jsx"), "utf8");
   assert.ok(viewSrc.includes("ImportExpensesSpreadsheetModal"));
-  assert.ok(extSrc.includes("Import spreadsheet"));
+  assert.ok(extSrc.includes("Import from file") || extSrc.includes("Import spreadsheet"));
 });
 
 test("Ready-mode cell navigation & commit-without-auto-edit across Pulse & PMA grids", () => {

@@ -1460,7 +1460,7 @@ export async function savePortalJobDirect({
           toJobId: targetNoteJobId,
           toRetainerSeriesId: varRes.seriesId || null,
           toTabType: workingJob.tabName === "Pipeline" ? "pipeline" : "confirmed",
-        }).catch(() => { });
+        });
       }
       await relinkNotesForJobChange({
         clientName: sbCtx.clientName || workingJob.client || "",
@@ -2411,7 +2411,8 @@ export async function savePortalJobDirect({
   }
 
   const savedJobId = persistRes.savedJob.id;
-  if (isSheetChange && sourceJob?.id) {
+  const runDeferredSheetChangeCleanup_ = async (finalSeriesId = null) => {
+    if (!isSheetChange || !sourceJob?.id) return;
     const oldSeriesId = sourceJob.retainer_series_id;
     await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, savedJobId);
     const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
@@ -2421,13 +2422,26 @@ export async function savePortalJobDirect({
       fromJobId: sourceJob.id,
       fromRetainerSeriesId: oldSeriesId || null,
       toJobId: savedJobId,
-      toRetainerSeriesId: persistRes.savedJob?.retainer_series_id || null,
+      toRetainerSeriesId: finalSeriesId || persistRes.savedJob?.retainer_series_id || null,
       toTabType: sheetName === "Pipeline" ? "pipeline" : "confirmed",
       clearRetainerSeriesIfAbsent: true,
-    }).catch(() => { });
+    });
     const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
     if (delOldJobErr) throw new Error(`Failed deleting moved source job (${sourceJob.id}): ${delOldJobErr.message}`);
     await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
+  };
+  const rollbackNewSheetChangeJob_ = async () => {
+    if (!isSheetChange || !savedJobId || savedJobId === sourceJob?.id) return;
+        const { error: delRbErr } = await supabase.from("pulse_jobs").delete().eq("id", savedJobId).eq("client_id", sbCtx.clientId);
+        if (delRbErr) console.warn("[relationalPortalJobsService] Rollback delete warning:", delRbErr.message);
+  };
+  if (isSheetChange && sourceJob?.id && !shouldProvisionRetainerSchedule) {
+    try {
+      await runDeferredSheetChangeCleanup_(persistRes.savedJob?.retainer_series_id || null);
+    } catch (scErr) {
+      await rollbackNewSheetChangeJob_().catch(() => {});
+      throw scErr;
+    }
   }
 
   let finalParentRow = Number(persistRes.savedJob.sheet_row_num || targetParentRow);
@@ -2470,6 +2484,7 @@ export async function savePortalJobDirect({
       skipCommit: true,
     });
     if (provRes?.handled && !provRes.success) {
+      await rollbackNewSheetChangeJob_().catch(() => {});
       return {
         handled: true,
         statusCode: 400,
@@ -2480,6 +2495,7 @@ export async function savePortalJobDirect({
     if (provRes?.handled && provRes.success && Number(provRes.childRowCount) > 0) {
       finalParentRow = Number(provRes.parentRowNum || finalParentRow);
       actualChildRows = Array.from({ length: Number(provRes.childRowCount) || 0 }, (_, idx) => finalParentRow + 1 + idx);
+      let resolvedProvSeriesId = persistRes.savedJob?.retainer_series_id || null;
       if (isSheetChange) {
         const { data: postProvJob } = await supabase
           .from("pulse_jobs")
@@ -2487,17 +2503,12 @@ export async function savePortalJobDirect({
           .eq("client_id", sbCtx.clientId)
           .eq("id", savedJobId)
           .maybeSingle();
-        if (postProvJob?.retainer_series_id && postProvJob.retainer_series_id !== persistRes.savedJob?.retainer_series_id) {
-          const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
-          await relinkCommissionsForJobTransition({
-            supabase,
-            clientId: sbCtx.clientId,
-            fromJobId: savedJobId,
-            fromRetainerSeriesId: persistRes.savedJob?.retainer_series_id || null,
-            toJobId: savedJobId,
-            toRetainerSeriesId: postProvJob.retainer_series_id,
-            toTabType: "confirmed",
-          }).catch(() => { });
+        if (postProvJob?.retainer_series_id) resolvedProvSeriesId = postProvJob.retainer_series_id;
+        try {
+          await runDeferredSheetChangeCleanup_(resolvedProvSeriesId);
+        } catch (scErr) {
+          await rollbackNewSheetChangeJob_().catch(() => {});
+          throw scErr;
         }
       }
       const provInvMeta = (validInvoices || [])
@@ -2524,6 +2535,14 @@ export async function savePortalJobDirect({
         deferComparisonRecompute,
       });
     } else {
+      if (isSheetChange && sourceJob?.id) {
+        try {
+          await runDeferredSheetChangeCleanup_(persistRes.savedJob?.retainer_series_id || null);
+        } catch (scErr) {
+          await rollbackNewSheetChangeJob_().catch(() => {});
+          throw scErr;
+        }
+      }
       if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
         await repackClientBridgeLayoutMap(sbCtx, {
           tabNames: isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"],
@@ -3099,7 +3118,7 @@ export async function confirmPortalJobDirect({
       setDateConf: true,
       preservedExtraFields: pipeJob.extra_fields || null,
       useJobCostingCols: isJobCosting,
-      skipCommit,
+      skipCommit: true,
       deferComparisonRecompute,
       addedSource: "promoted",
     });
@@ -3112,25 +3131,36 @@ export async function confirmPortalJobDirect({
       };
     }
     const targetVarNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
-    await markPipelineCopiedHelper_();
-    if (targetVarNoteJobId) {
-      await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
-      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
-      await relinkCommissionsForJobTransition({
-        supabase,
-        clientId: sbCtx.clientId,
-        fromJobId: pipeJob.id,
-        fromRetainerSeriesId: pipeJob.retainer_series_id || null,
-        toJobId: targetVarNoteJobId,
-        toRetainerSeriesId: varRes.seriesId || null,
-        toTabType: "confirmed",
-        clearRetainerSeriesIfAbsent: true,
-      }).catch(() => { });
+    try {
+      await markPipelineCopiedHelper_();
+      if (targetVarNoteJobId) {
+        await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
+        const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+        await relinkCommissionsForJobTransition({
+          supabase,
+          clientId: sbCtx.clientId,
+          fromJobId: pipeJob.id,
+          fromRetainerSeriesId: pipeJob.retainer_series_id || null,
+          toJobId: targetVarNoteJobId,
+          toRetainerSeriesId: varRes.seriesId || null,
+          toTabType: "confirmed",
+          clearRetainerSeriesIfAbsent: true,
+        });
+      }
+    } catch (promoErr) {
+      if (Array.isArray(varRes.createdJobIds) && varRes.createdJobIds.length > 0) {
+        const { error: rbErr } = await supabase.from("pulse_jobs").delete().in("id", varRes.createdJobIds).eq("client_id", sbCtx.clientId);
+        if (rbErr) console.warn("[relationalPortalJobsService] Rollback createdJobIds warning:", rbErr.message);
+      }
+      if (varRes.seriesId) {
+        await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, varRes.seriesId).catch(() => {});
+      }
+      throw promoErr;
     }
     if (!skipCommit) {
-      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline"], { deferComparisonRecompute });
+      await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"], { deferComparisonRecompute });
     }
-    relinkNotesForJobChange({
+    await relinkNotesForJobChange({
       clientName: sbCtx.clientName || parentClient || "",
       oldJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: pRow }),
       newJobKey: buildJobNoteKey({
@@ -3140,7 +3170,9 @@ export async function confirmPortalJobDirect({
         rowNumber: varRes.firstRowNum || pRow,
       }),
       newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: varRetMeta.seriesName || parentJobName }),
-    }).catch(() => { });
+    }).catch((err) => {
+      console.warn("[relationalPortalJobsService] relinkNotesForJobChange warning:", err?.message || err);
+    });
     if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
       await recordCrmStageOverride({
         clientId: sbCtx.clientId,
@@ -3342,6 +3374,11 @@ export async function confirmPortalJobDirect({
       skipCommit: true,
     });
     if (provRes?.handled && !provRes.success) {
+      const { error: rbErr } = await supabase.from("pulse_jobs").delete().eq("id", persistConf.savedJob.id).eq("client_id", sbCtx.clientId);
+      if (rbErr) console.warn("[relationalPortalJobsService] Rollback persistConf warning:", rbErr.message);
+      if (confirmedSeriesId) {
+        await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, confirmedSeriesId).catch(() => {});
+      }
       return {
         handled: true,
         statusCode: 400,
@@ -3394,42 +3431,53 @@ export async function confirmPortalJobDirect({
   if (postConfJob?.retainer_series_id) {
     confirmedSeriesId = postConfJob.retainer_series_id;
   }
-  if (isRetainer && confirmedSeriesId && persistConf.savedJob?.id) {
-    const { syncConfirmedRetainerLifecycleAfterPromotion } = await import("./unifiedRetainerService.js");
-    await syncConfirmedRetainerLifecycleAfterPromotion({
-      supabase,
-      sbCtx,
-      pipelineJob: pipeJob,
-      confirmedJobId: persistConf.savedJob.id,
-      confirmedSeriesId,
-      sessionUser: userEmail ? { email: userEmail, role: userRole, isAdmin } : null,
-    }).catch(() => { });
-  }
+  try {
+    if (isRetainer && confirmedSeriesId && persistConf.savedJob?.id) {
+      const { syncConfirmedRetainerLifecycleAfterPromotion } = await import("./unifiedRetainerService.js");
+      await syncConfirmedRetainerLifecycleAfterPromotion({
+        supabase,
+        sbCtx,
+        pipelineJob: pipeJob,
+        confirmedJobId: persistConf.savedJob.id,
+        confirmedSeriesId,
+        sessionUser: userEmail ? { email: userEmail, role: userRole, isAdmin } : null,
+      });
+    }
 
-  await markPipelineCopiedHelper_();
-  await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);
-  {
-    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
-    await relinkCommissionsForJobTransition({
-      supabase,
-      clientId: sbCtx.clientId,
-      fromJobId: pipeJob.id,
-      fromRetainerSeriesId: pipeJob.retainer_series_id || null,
-      toJobId: persistConf.savedJob.id,
-      toRetainerSeriesId: confirmedSeriesId || null,
-      toTabType: "confirmed",
-      clearRetainerSeriesIfAbsent: true,
-    }).catch(() => { });
+    await markPipelineCopiedHelper_();
+    await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);
+    {
+      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: pipeJob.id,
+        fromRetainerSeriesId: pipeJob.retainer_series_id || null,
+        toJobId: persistConf.savedJob.id,
+        toRetainerSeriesId: confirmedSeriesId || null,
+        toTabType: "confirmed",
+        clearRetainerSeriesIfAbsent: true,
+      });
+    }
+  } catch (promoPostErr) {
+    const { error: rbErr } = await supabase.from("pulse_jobs").delete().eq("id", persistConf.savedJob.id).eq("client_id", sbCtx.clientId);
+    if (rbErr) console.warn("[relationalPortalJobsService] Rollback promoPostErr warning:", rbErr.message);
+    if (confirmedSeriesId) {
+      await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, confirmedSeriesId).catch(() => {});
+    }
+    throw promoPostErr;
   }
   if (!skipCommit) {
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Pipeline", "Confirmed"], { deferComparisonRecompute });
   }
-  relinkNotesForJobChange({
+  await relinkNotesForJobChange({
     clientName: sbCtx.clientName || parentClient || "",
     oldJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: pRow }),
     newJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: finalParentRow }),
     newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: parentJobName }),
-  }).catch(() => { });
+  }).catch((err) => {
+    console.warn("[relationalPortalJobsService] relinkNotesForJobChange warning:", err?.message || err);
+  });
 
   if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
     await recordCrmStageOverride({
@@ -3861,40 +3909,51 @@ export async function unconfirmPortalJobDirect({
   });
 
   let pipeSeriesId = persistPipe.savedJob.retainer_series_id || null;
-  if (
-    String(persistPipe.savedJob.job_type || "").trim().toLowerCase() === "retainer" &&
-    !parseVariableRetainerTag(persistPipe.savedJob.uneven_split)
-  ) {
-    const pipeSerSync = await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
-      tabName: "Pipeline",
-      job: persistPipe.savedJob,
-      invoices: persistPipe.persistedInvs,
-      expenses: persistPipe.persistedExps,
-    });
-    if (pipeSerSync?.seriesId) pipeSeriesId = pipeSerSync.seriesId;
-  }
-
   const oldSeriesId = confJob.retainer_series_id;
-  await relinkPulseNotesJobIdDirect_(supabase, sbCtx, confJob.id, persistPipe.savedJob.id);
-  {
-    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
-    await relinkCommissionsForJobTransition({
-      supabase,
-      clientId: sbCtx.clientId,
-      fromJobId: confJob.id,
-      fromRetainerSeriesId: oldSeriesId || null,
-      toJobId: persistPipe.savedJob.id,
-      toRetainerSeriesId: pipeSeriesId || null,
-      toTabType: "pipeline",
-      clearRetainerSeriesIfAbsent: true,
-    }).catch(() => { });
+  try {
+    if (
+      String(persistPipe.savedJob.job_type || "").trim().toLowerCase() === "retainer" &&
+      !parseVariableRetainerTag(persistPipe.savedJob.uneven_split)
+    ) {
+      const pipeSerSync = await syncFixedRetainerPeriodsAndSeriesDirect_(supabase, sbCtx, {
+        tabName: "Pipeline",
+        job: persistPipe.savedJob,
+        invoices: persistPipe.persistedInvs,
+        expenses: persistPipe.persistedExps,
+      });
+      if (pipeSerSync?.seriesId) pipeSeriesId = pipeSerSync.seriesId;
+    }
+
+    await relinkPulseNotesJobIdDirect_(supabase, sbCtx, confJob.id, persistPipe.savedJob.id);
+    {
+      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: confJob.id,
+        fromRetainerSeriesId: oldSeriesId || null,
+        toJobId: persistPipe.savedJob.id,
+        toRetainerSeriesId: pipeSeriesId || null,
+        toTabType: "pipeline",
+        clearRetainerSeriesIfAbsent: true,
+      });
+    }
+    const { error: delConfErr } = await supabase
+      .from("pulse_jobs")
+      .delete()
+      .eq("id", confJob.id)
+      .eq("client_id", sbCtx.clientId);
+    if (delConfErr) throw new Error(`Failed deleting Confirmed job during unconfirm: ${delConfErr.message}`);
+  } catch (unconfErr) {
+    if (!isExistingJob && persistPipe.savedJob?.id) {
+      const { error: rbErr } = await supabase.from("pulse_jobs").delete().eq("id", persistPipe.savedJob.id).eq("client_id", sbCtx.clientId);
+      if (rbErr) console.warn("[relationalPortalJobsService] Rollback persistPipe warning:", rbErr.message);
+      if (pipeSeriesId && pipeSeriesId !== oldSeriesId) {
+        await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, pipeSeriesId).catch(() => {});
+      }
+    }
+    throw unconfErr;
   }
-  const { error: delConfErr } = await supabase
-    .from("pulse_jobs")
-    .delete()
-    .eq("id", confJob.id)
-    .eq("client_id", sbCtx.clientId);
-  if (delConfErr) throw new Error(`Failed deleting Confirmed job during unconfirm: ${delConfErr.message}`);
   await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
 
   await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline", "Confirmed"], recompute: false, forceForOffBridge: true });
@@ -3908,12 +3967,14 @@ export async function unconfirmPortalJobDirect({
   const finalPipeRow = Number(postPipeJob?.sheet_row_num || targetPipelineRow);
   const pipelineChildRows = Array.from({ length: Math.max(0, Number(postPipeJob?.sheet_child_row_count) || 0) }, (_, idx) => finalPipeRow + 1 + idx);
 
-  relinkNotesForJobChange({
+  await relinkNotesForJobChange({
     clientName: sbCtx.clientName || parentClient || "",
     oldJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: cRow }),
     newJobKey: buildJobNoteKey({ client: parentClient, jobName: parentJobName, projectCode: parentProjectCode, rowNumber: finalPipeRow }),
     newJobLabel: buildJobNoteLabel({ client: parentClient, jobName: parentJobName }),
-  }).catch(() => { });
+  }).catch((err) => {
+    console.warn("[relationalPortalJobsService] relinkNotesForJobChange warning:", err?.message || err);
+  });
 
   if (crmOverrideUsed && !skipRecordStageOverride && sbCtx.clientId) {
     await recordCrmStageOverride({

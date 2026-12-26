@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
@@ -91,25 +91,38 @@ export default function DirectorDividendsPanel({
     generateSchedule: true,
   });
 
+  const loadDivSeqRef = useRef(0);
   const loadDividends = useCallback(async () => {
+    const reqSeq = ++loadDivSeqRef.current;
     if (!clientId) return;
     const qs = new URLSearchParams({ clientId });
     if (clientName) qs.set("clientName", clientName);
     try {
       const res = await fetch(`${apiUrl}?${qs.toString()}`);
       const json = await res.json();
-      if (!res.ok || !json?.success) return;
+      if (loadDivSeqRef.current !== reqSeq) return;
+      if (!res.ok || !json?.success) {
+        setError(json?.error || "Failed to load director dividends.");
+        return;
+      }
       const nextScheds = Array.isArray(json.dividendSchedules) ? json.dividendSchedules : [];
       setSchedules(nextScheds);
       if (typeof onSchedulesChange === "function") onSchedulesChange(nextScheds);
       setItemsBySched(json.dividendItemsByScheduleId || {});
       setHorizonYms(Array.isArray(json.horizonYms) ? json.horizonYms : []);
-    } catch {
-      // Keep existing state
+    } catch (err) {
+      if (loadDivSeqRef.current !== reqSeq) return;
+      setError(err?.message || "Failed to load director dividends.");
     }
   }, [clientId, clientName, apiUrl, onSchedulesChange]);
 
   useEffect(() => {
+    setSchedules([]);
+    setItemsBySched({});
+    setHorizonYms([]);
+    setError("");
+    setModalOpen(false);
+    setEditingCell(null);
     loadDividends();
   }, [loadDividends]);
 

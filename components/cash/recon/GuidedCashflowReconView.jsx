@@ -404,6 +404,9 @@ export default function GuidedCashflowReconView({
       });
       const json2 = await resp2.json().catch(() => ({}));
       if (!resp1.ok || !json1?.success || !resp2.ok || !json2?.success) {
+        if (resp1.ok && json1?.success && (!resp2.ok || !json2?.success)) {
+          await loadRecon(selectedClient, { silent: true });
+        }
         throw new Error(json1?.error || json2?.error || "Could not reset month transactions.");
       }
       setBankTxns([]);

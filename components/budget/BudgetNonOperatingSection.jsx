@@ -87,6 +87,11 @@ export default function BudgetNonOperatingSection({
     try {
       const nonOpIncomeMonths = incDrafts.map((v) => round2(toNumOrZero(v)));
       const nonOpExpenseMonths = expDrafts.map((v) => round2(toNumOrZero(v)));
+      const hasNonZeroMonthly =
+        nonOpIncomeMonths.some((v) => Math.abs(v) >= 0.005) ||
+        nonOpExpenseMonths.some((v) => Math.abs(v) >= 0.005);
+      const effectiveEnabled = Boolean(enabledDraft || hasNonZeroMonthly);
+      if (effectiveEnabled && !enabledDraft) setEnabledDraft(true);
       const res = await fetch("/api/pma/budget", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -97,7 +102,7 @@ export default function BudgetNonOperatingSection({
           fyIdx: selectedFyIdx,
           fyStartYm,
           config: {
-            enabled: Boolean(enabledDraft),
+            enabled: effectiveEnabled,
             incomeLabel: incLabelDraft.trim() || "Non-operating income",
             expenseLabel: expLabelDraft.trim() || "Non-operating expenses",
             nonOpIncomeMonths,

@@ -23,7 +23,7 @@ export default function InvoicesNewJobModal({
   initialDraft = null,
 }) {
   const auth = /** @type {any} */ (useAuth?.() || {});
-  const isAdmin = Boolean(!auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
+  const isAdmin = Boolean(surface !== "portal" && !auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const { inv } = newJobData;
@@ -197,7 +197,12 @@ export default function InvoicesNewJobModal({
   useEffect(() => {
     if (defaultDaysSyncedRef.current) {
       defaultDaysSyncedRef.current = false;
-      baselineRef.current = serializeNewJobFromInv(daysToPay);
+      try {
+        const parsed = JSON.parse(baselineRef.current || "{}");
+        baselineRef.current = JSON.stringify({ ...parsed, daysToPay: String(daysToPay ?? "") });
+      } catch {
+        baselineRef.current = serializeNewJobFromInv(daysToPay);
+      }
     }
   });
 
@@ -317,9 +322,9 @@ export default function InvoicesNewJobModal({
         projectCode: projectCode.trim(),
         revenue: parseFloat(revenue) || 0,
         directCosts: parseFloat(directCosts) || 0,
-        rechargedExpenses: hasRechargedExpenses && rechNum > 0 ? rechNum : 0,
-        ofWhichRechgd: hasRechargedExpenses && rechNum > 0 ? rechNum : "",
-        costMonth: hasRechargedExpenses && rechNum > 0 ? String(costMonth || "").trim() : "",
+        rechargedExpenses: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : 0,
+        ofWhichRechgd: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? rechNum : "",
+        costMonth: hasRechargedExpenses && Math.abs(rechNum) > 0.005 ? String(costMonth || "").trim() : "",
         vatYesNo,
         projectType,
         startDate,

@@ -34,6 +34,11 @@ export default function EomCrossCheckStep3Payroll({
   const [reclassNote, setReclassNote] = useState(existingReclass?.note || "");
 
   useEffect(() => {
+    setShowComponents(false);
+    setShowReclassForm(Boolean(existingReclass));
+  }, [targetMonthLabel, existingReclass]);
+
+  useEffect(() => {
     setReclassAmount(existingReclass ? String(existingReclass.amount) : "");
     setReclassLabel(existingReclass?.label || "Director lump-sum pension (non-operating)");
     setReclassNote(existingReclass?.note || "");
@@ -60,7 +65,7 @@ export default function EomCrossCheckStep3Payroll({
               {isMissing
                 ? `No P&L data is synced yet for ${targetMonthLabel}.`
                 : isAligned
-                  ? `Pulse PAYE payroll matches ${accountingTool} within £1.00. (Contractors are checked in Step 2; dividends-in-lieu-of-salary are bridged in Step 5.)`
+                  ? `Pulse PAYE payroll matches ${accountingTool} within ${currencySymbol}1.00. (Contractors are checked in Step 2; dividends-in-lieu-of-salary are bridged in Step 5.)`
                   : `Pulse PAYE payroll differs from ${accountingTool} by ${fmtCrossCheckSigned(payrollStep?.variance, currencySymbol)}. Review the component breakdown below to import updated payroll figures, apply actual Employment Allowance, or reclassify a one-off director pension.`}
             </p>
           </div>
@@ -260,8 +265,12 @@ export default function EomCrossCheckStep3Payroll({
                         ) : <span />}
                         <button
                           type="button"
-                          disabled={savingReclass}
-                          onClick={() => onSaveReclassification?.(Number(reclassAmount), reclassLabel, reclassNote)}
+                          disabled={savingReclass || !(parseFloat(String(reclassAmount || "")) > 0)}
+                          onClick={() => {
+                            const parsed = parseFloat(String(reclassAmount || ""));
+                            if (!Number.isFinite(parsed) || parsed <= 0) return;
+                            onSaveReclassification?.(parsed, reclassLabel, reclassNote);
+                          }}
                           style={{ padding: "5px 12px", fontSize: "12px", fontWeight: 600, background: "#0047AB", color: "#ffffff", border: "none", borderRadius: "5px", cursor: savingReclass ? "wait" : "pointer" }}
                         >
                           {savingReclass ? "Saving..." : "Move to non-operating"}

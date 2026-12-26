@@ -515,9 +515,9 @@ export default function GoogleSheetLinkModal({
     <div
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         backdropFilter: "blur(4px)",
         display: "flex",

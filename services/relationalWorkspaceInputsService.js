@@ -41,8 +41,11 @@ import { isContractorHeaderByLegacySignals } from "../utils/contractorCategories
 // SALARIES & DIVIDENDS DIRECT WRITERS
 // ============================================================================
 
+import { createBoundedMap } from "../utils/boundedLruMap.js";
 const YM_LOOKUPS_CACHE_TTL_MS = 5 * 60 * 1000;
-const _ymLookupsCache = new Map();
+const _ymLookupsCache = createBoundedMap(250, {
+  isExpired: (e) => !e || e.expiresAt <= Date.now(),
+});
 
 function buildOutgoingsHeaderRowFromLookups_(ymLookups) {
   const header = [];

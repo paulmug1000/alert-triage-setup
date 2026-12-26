@@ -2328,6 +2328,18 @@ export async function evaluateClientAccountingCrossCheck(
       }
     }
   }
+  // B02a-F7: Include depreciation YE journal backout/spread deltas in yeAdjByYm
+  for (const [ym, rawDepDelta] of Object.entries(yeDeltas?.depreciationNetDeltaByYm || {})) {
+    if (!ym || PROTOTYPE_KEYS.has(ym)) continue;
+    const amt = round2_(toNum_(rawDepDelta));
+    if (Math.abs(amt) < 0.005) continue;
+    if (!yeAdjByYm[ym]) {
+      yeAdjByYm[ym] = { total: 0, cosTotal: 0, overheadsTotal: 0, overheadsByNormCat: createSafeMap_() };
+    }
+    yeAdjByYm[ym].total = round2_(yeAdjByYm[ym].total + amt);
+    yeAdjByYm[ym].overheadsTotal = round2_(yeAdjByYm[ym].overheadsTotal + amt);
+    yeAdjByYm[ym].overheadsByNormCat.depreciation = round2_((yeAdjByYm[ym].overheadsByNormCat.depreciation || 0) + amt);
+  }
 
   // Bank closing balances by YYYY-MM
   const pulseBankByYm = createSafeMap_();
@@ -2711,7 +2723,21 @@ export async function evaluateClientAccountingCrossCheck(
       if (!issIso || issIso > monthEndIso) continue;
       const paidIso = parseToIsoDate_(ai.fully_paid_date);
       if (!paidIso || paidIso > monthEndIso) {
-        const rawOutstanding = Math.abs(toNum_(ai.amount_due)) > 0.005 && !paidIso ? ai.amount_due : ai.total;
+        const payList = Array.isArray(ai.payments) ? ai.payments : [];
+        let rawOutstanding;
+        if (payList.length > 0) {
+          let settledByMonthEnd = 0;
+          for (const p of payList) {
+            const pIso = parseToIsoDate_(p?.date || p?.Date || p?.paymentDate || p?.PaymentDate);
+            if (pIso && pIso <= monthEndIso) {
+              settledByMonthEnd = round2_(settledByMonthEnd + Math.abs(toNum_(p?.amount ?? p?.Amount)));
+            }
+          }
+          const totAbs = Math.abs(toNum_(ai.total));
+          rawOutstanding = Math.max(0, round2_(totAbs - settledByMonthEnd));
+        } else {
+          rawOutstanding = Math.abs(toNum_(ai.amount_due)) > 0.005 && !paidIso ? ai.amount_due : ai.total;
+        }
         const signedOut = signedAcctInvAmount_(rawOutstanding, ai);
         pulseArEstimated = round2_(pulseArEstimated + convertInvoiceAmountToHome_(signedOut, ai, isQbTool));
       }
@@ -3141,14 +3167,7 @@ export async function evaluateClientAccountingCrossCheck(
   let priorFyEndYm = "";
   let last12StartYm = "";
   if (latestClosedYm && /^\d{4}-\d{2}$/.test(latestClosedYm)) {
-    const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
-  const ccAcctInvCols = p12Status.creditNoteMetaReady
-    ? "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, credit_note_meta, raw_row"
-    : "id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind, raw_row";
-  const ccEmpCols = p12Status.employeesMetadataReady
-    ? "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, metadata, raw_scalars, custom_formulas, field_formulas"
-    : "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas";
-  const [ly, lm] = latestClosedYm.split("-").map(Number);
+    const [ly, lm] = latestClosedYm.split("-").map(Number);
     const fyStartYr = lm >= fyStartMonth ? ly : ly - 1;
     currentFyStartYm = `${fyStartYr}-${String(fyStartMonth).padStart(2, "0")}`;
     priorFyStartYm = `${fyStartYr - 1}-${String(fyStartMonth).padStart(2, "0")}`;

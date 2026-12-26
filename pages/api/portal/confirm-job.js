@@ -149,12 +149,11 @@ export default async function handler(req, res) {
       }
       return res.status(200).json({
         success: true,
-        confirmedRow: confRes.confirmedRow,
+        ...(isPortalAdmin ? { confirmedRow: confRes.confirmedRow, childRows: confRes.childRows || [] } : {}),
         ...(confRes.confirmedJobUuid ? { confirmedJobUuid: confRes.confirmedJobUuid } : {}),
-        childRows: confRes.childRows || [],
         ...(confRes.isVariableRetainer ? { isVariableRetainer: true } : {}),
         backgroundProvisioning: false,
-        message: confRes.message || "Successfully confirmed job",
+        message: isPortalAdmin ? (confRes.message || "Successfully confirmed job") : sanitizeSpreadsheetTerms(confRes.message || "Successfully confirmed job"),
       });
     }
 
@@ -833,9 +832,8 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      confirmedRow: targetParentRow,
+      ...(isPortalAdmin ? { confirmedRow: targetParentRow, childRows: confirmedChildRows } : {}),
       ...(confirmedJobUuid ? { confirmedJobUuid } : {}),
-      childRows: confirmedChildRows,
       backgroundProvisioning: false,
       message: "Successfully confirmed job",
     });

@@ -298,10 +298,36 @@ export async function buildPortalInvoicesPayload({
   const enrichedInvoices = invoices.map((inv) => {
     const trList = inv?.primaryInvoiceUuid ? tranchesByInvId.get(inv.primaryInvoiceUuid) : null;
     if (!Array.isArray(trList) || trList.length === 0) return inv;
-    const paidNet = Math.round(trList.filter(isSettledTranche).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
-    const balNet = Math.round(trList.filter((t) => !isSettledTranche(t)).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const settledLegs = trList.filter(isSettledTranche);
+    const openLegs = trList.filter((t) => !isSettledTranche(t));
+    const paidNet = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const balNet = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const paidGross = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
+    const balGross = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
+    const totalGross = Math.max(0, Math.round((paidGross + balGross) * 100) / 100);
+    const totalNet = Math.max(0, Math.round((paidNet + balNet) * 100) / 100);
+    const pctPaid = totalNet > 0.005
+      ? Math.max(0, Math.min(100, Math.round((paidNet / totalNet) * 100)))
+      : totalGross > 0.005
+        ? Math.max(0, Math.min(100, Math.round((paidGross / totalGross) * 100)))
+        : 0;
+    const nextOpenLeg = [...openLegs]
+      .sort((a, b) => String(a.override_payment_date || a.expected_or_paid_date || "9999-99-99").localeCompare(String(b.override_payment_date || b.expected_or_paid_date || "9999-99-99")))[0] || null;
+    const nextOpenDate = nextOpenLeg
+      ? String(nextOpenLeg.override_payment_date || nextOpenLeg.expected_or_paid_date || "").trim()
+      : "";
+    const derivedStatus = openLegs.length === 0 && settledLegs.length > 0
+      ? "Paid"
+      : settledLegs.length > 0 && openLegs.length > 0
+        ? "Part-paid"
+        : inv.status;
     return {
       ...inv,
+      status: derivedStatus,
+      paymentDate: nextOpenDate || inv.paymentDate,
+      paidGrossAmount: paidGross,
+      balanceGrossAmount: balGross,
+      percentPaid: pctPaid,
       paymentTranches: trList,
       trancheCount: trList.length,
       openTrancheCount: trList.filter((t) => !isSettledTranche(t)).length,

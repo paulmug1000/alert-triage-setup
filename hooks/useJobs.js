@@ -293,7 +293,7 @@ export function useJobs(initialClient = null) {
         return payload;
       };
       const rawFetched = (!bypassCache && tabName === "All" && typeof safeFetchOnce === "function")
-        ? await safeFetchOnce(`jobs_${cid}`, doFetch, true)
+        ? await safeFetchOnce(`jobs_${cid}`, doFetch, true, { clientId: cid, dataType: cacheKey })
         : await doFetch();
       if (latestJobsReqIdRef.current !== reqId) return;
       const payload = unwrapJobsPayload(rawFetched);

@@ -151,6 +151,47 @@ export async function decodeRedisPayload(rawStr) {
 
 const CACHE_IDX_PREFIX = "pulse:cache_idx:";
 const CACHE_INV_TS_PREFIX = "pulse:cache_inv_ts:";
+const CACHE_KEY_INV_TS_PREFIX = "pulse:key_inv_ts:";
+const _localInvTsByTarget = new Map();
+const _localInvTsByKey = new Map();
+
+function recordLocalInvTs_(map, key, tsMs) {
+  if (!key) return;
+  const prev = map.get(key) || 0;
+  const next = Math.max(prev, tsMs);
+  map.set(key, next);
+  if (map.size > 500) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+}
+
+async function readEffectiveInvTs_(cleanTargetSheetId, cacheKey = null) {
+  let invTs = 0;
+  if (cleanTargetSheetId) {
+    invTs = Math.max(invTs, _localInvTsByTarget.get(cleanTargetSheetId) || 0);
+  }
+  if (cacheKey) {
+    invTs = Math.max(invTs, _localInvTsByKey.get(cacheKey) || 0);
+  }
+  if (redisClient?.isOpen) {
+    const redisKeys = [];
+    if (cleanTargetSheetId) redisKeys.push(`${CACHE_INV_TS_PREFIX}${cleanTargetSheetId}`);
+    if (cacheKey) redisKeys.push(`${CACHE_KEY_INV_TS_PREFIX}${cacheKey}`);
+    if (redisKeys.length === 1) {
+      const raw = await redisClient.get(redisKeys[0]).catch(() => null);
+      const parsedTs = Number(raw) || 0;
+      if (parsedTs > invTs) invTs = parsedTs;
+    } else if (redisKeys.length > 1) {
+      const raws = await redisClient.mGet(redisKeys).catch(() => []);
+      for (const r of Array.isArray(raws) ? raws : []) {
+        const parsedTs = Number(r) || 0;
+        if (parsedTs > invTs) invTs = parsedTs;
+      }
+    }
+  }
+  return invTs;
+}
 
 function extractSheetIdFromCacheKey_(key) {
   const s = String(key || "");
@@ -208,7 +249,9 @@ export const REDIS_CLIENTS_REGISTRY_KEY = "pma:control_plane:clients_registry";
  * Deletes known all-clients, portal all-clients, and control-plane clients-registry Redis keys without running SCAN.
  */
 export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
+  const nowMs = Date.now();
   memoryCache.del(REDIS_CLIENTS_REGISTRY_KEY);
+  recordLocalInvTs_(_localInvTsByKey, REDIS_CLIENTS_REGISTRY_KEY, nowMs);
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (!redisClient?.isOpen) return;
@@ -219,7 +262,13 @@ export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
       keys.push(`pulse:all_clients:${id}`, `pulse:portal:allClients:${id}`);
     }
     if (keys.length > 0) {
-      await redisClient.del(keys);
+      for (const k of keys) recordLocalInvTs_(_localInvTsByKey, k, nowMs);
+      await Promise.all([
+        redisClient.del(keys),
+        ...keys.map((k) =>
+          redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, String(nowMs), { EX: 180 }).catch(() => { })
+        ),
+      ]);
     }
   } catch (err) {
     console.warn("[invalidateAllClientsRedisKeys] Redis delete error:", err?.message);
@@ -228,13 +277,35 @@ export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
 
 /**
  * Get item from 2-tier cache: checks L1 in-memory first (<1ms), then L2 Redis (~3-5ms).
+ * Validates L1 freshness against cross-instance Redis invalidation epochs when Redis is open.
  */
 export async function get2TierCache(key) {
   if (!key) return null;
-  // 1. Try L1 Memory Cache
-  const mem = memoryCache.get(key);
-  if (mem !== null && mem !== undefined) {
-    return mem;
+  const rawTargetId = extractSheetIdFromCacheKey_(key);
+  const cleanTargetId = rawTargetId ? unwrapSheetId(rawTargetId) || rawTargetId : null;
+  // 1. Try L1 Memory Cache (verified against local & cross-instance invalidation timestamps)
+  const memEntry = memoryCache.getWithMeta(key);
+  if (memEntry && memEntry.value !== null && memEntry.value !== undefined) {
+    let l1Valid = true;
+    const localTs = Math.max(
+      _localInvTsByKey.get(key) || 0,
+      cleanTargetId ? _localInvTsByTarget.get(cleanTargetId) || 0 : 0
+    );
+    if (localTs > 0 && (memEntry.storedAt || 0) <= localTs) {
+      memoryCache.del(key);
+      l1Valid = false;
+    } else if (redisClient?.isOpen) {
+      try {
+        const remoteTs = await readEffectiveInvTs_(cleanTargetId, key);
+        if (remoteTs > 0 && (memEntry.storedAt || 0) <= remoteTs) {
+          memoryCache.del(key);
+          l1Valid = false;
+        }
+      } catch { }
+    }
+    if (l1Valid) {
+      return memEntry.value;
+    }
   }
   // 2. Try L2 Redis Cache
   try {
@@ -281,17 +352,30 @@ export async function set2TierCache(key, value, ttlSeconds = 60) {
  */
 export async function del2TierCache(keyOrPattern) {
   if (!keyOrPattern) return;
+  const nowMs = Date.now();
   memoryCache.del(keyOrPattern);
+  if (!keyOrPattern.includes("*")) {
+    recordLocalInvTs_(_localInvTsByKey, keyOrPattern, nowMs);
+  }
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (redisClient?.isOpen) {
       if (keyOrPattern.includes("*")) {
         const keys = await scanRedisKeys(keyOrPattern);
         if (keys && keys.length > 0) {
-          await redisClient.del(keys);
+          for (const k of keys) recordLocalInvTs_(_localInvTsByKey, k, nowMs);
+          await Promise.all([
+            redisClient.del(keys),
+            ...keys.map((k) =>
+              redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, String(nowMs), { EX: 180 }).catch(() => { })
+            ),
+          ]);
         }
       } else {
-        await redisClient.del(keyOrPattern);
+        await Promise.all([
+          redisClient.del(keyOrPattern),
+          redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${keyOrPattern}`, String(nowMs), { EX: 180 }).catch(() => { }),
+        ]);
       }
     }
   } catch (err) {
@@ -327,20 +411,29 @@ export async function resolvePortalCache({
     return typeof isValidPayload === "function" ? isValidPayload(val) : true;
   };
 
-  const saveToCaches = (data) => {
+  const saveToCaches = async (data, fetchStartMs = Date.now(), preInvTs = 0) => {
     if (!data || data._skipCache) return;
+    if (cleanTargetSheetId || cacheKey) {
+      try {
+        const postInvTs = await readEffectiveInvTs_(cleanTargetSheetId, cacheKey);
+        if (postInvTs > preInvTs || (postInvTs > 0 && postInvTs >= fetchStartMs)) {
+          return;
+        }
+      } catch { }
+    }
     if (typeof data === "object" && !data._cachedAt) {
       data._cachedAt = new Date().toISOString();
     }
-    memoryCache.set(cacheKey, data, l1TtlSecs, observedInvTs);
+    memoryCache.set(cacheKey, data, l1TtlSecs, Math.max(observedInvTs, preInvTs));
     try {
       if (redisClient?.isOpen) {
-        encodeRedisPayload(data)
-          .then((encoded) => redisClient.set(cacheKey, encoded, { EX: redisTtlSecs }))
-          .then(() => trackRedisKeyForClient_(cacheKey))
-          .catch((err) => console.warn(`[resolvePortalCache] Redis write warning for ${cacheKey}:`, err?.message));
+        const encoded = await encodeRedisPayload(data);
+        await redisClient.set(cacheKey, encoded, { EX: redisTtlSecs });
+        trackRedisKeyForClient_(cacheKey);
       }
-    } catch (_) { }
+    } catch (err) {
+      console.warn(`[resolvePortalCache] Redis write warning for ${cacheKey}:`, err?.message);
+    }
   };
 
   const triggerBridgeRefresh_ = ({ background = true } = {}) => {
@@ -409,6 +502,8 @@ export async function resolvePortalCache({
       await ensureRedisConnected(500);
     }
     if (redisClient?.isOpen) {
+      const currentInvTs = await readEffectiveInvTs_(cleanTargetSheetId, cacheKey).catch(() => observedInvTs);
+      if (currentInvTs > observedInvTs) observedInvTs = currentInvTs;
       const cachedRaw = await redisClient.get(cacheKey);
       if (cachedRaw) {
         const parsed = await decodeRedisPayload(cachedRaw);
@@ -423,11 +518,11 @@ export async function resolvePortalCache({
             } else if (!_inFlightSwrKeys.has(cacheKey)) {
               // Stale-while-revalidate: serve immediately (<15ms) and refresh in background
               _inFlightSwrKeys.add(cacheKey);
+              const swrStartMs = Date.now();
+              const swrPreInvTs = observedInvTs;
               const bgPromise = Promise.resolve()
                 .then(() => fetchFreshFn())
-                .then((freshData) => {
-                  saveToCaches(freshData);
-                })
+                .then((freshData) => saveToCaches(freshData, swrStartMs, swrPreInvTs))
                 .catch((err) => {
                   console.warn(`[resolvePortalCache] Background SWR warning for ${cacheKey}:`, err?.message);
                 })
@@ -472,13 +567,18 @@ export async function resolvePortalCache({
     console.warn(`[resolvePortalCache] Redis read warning for ${cacheKey}:`, cacheErr?.message);
   }
 
-  // 3. Explicit bypass or cache miss: fetch fresh from Google Sheets
+  // 3. Explicit bypass or cache miss: fetch fresh from data source
   if (bypassCache) {
     memoryCache.del(cacheKey);
   }
 
+  const fetchStartMs = Date.now();
+  const preFetchInvTs = Math.max(
+    observedInvTs,
+    await readEffectiveInvTs_(cleanTargetSheetId, cacheKey).catch(() => observedInvTs)
+  );
   const freshData = await fetchFreshFn();
-  saveToCaches(freshData);
+  await saveToCaches(freshData, fetchStartMs, preFetchInvTs);
   return {
     data: freshData,
     fromCache: false,
@@ -710,12 +810,13 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     }
   };
 
-  if (resolvedClientName && hasAnyScope("settings", "commissions", "setup", "views", "outgoings", "salaries", "jobs")) {
+  if (resolvedClientName && hasAnyScope("settings", "commissions", "setup", "views", "outgoings", "salaries", "jobs", "mgmtRep")) {
     const nameKeyLower = String(resolvedClientName).trim().toLowerCase();
-    if (nameKeyLower) {
-      exactKeys.add(`pulse:client_settings:${nameKeyLower}`);
-      exactKeys.add(`pulse:client_settings_crm:${nameKeyLower}`);
-      l1Patterns.push(`pulse:client_settings:${nameKeyLower}`, `pulse:client_settings_crm:${nameKeyLower}`);
+    const normClientName = nameKeyLower.replace(/[^a-z0-9_-]/g, "_");
+    for (const nk of new Set([nameKeyLower, normClientName].filter(Boolean))) {
+      exactKeys.add(`pulse:client_settings:${nk}`);
+      exactKeys.add(`pulse:client_settings_crm:${nk}`);
+      l1Patterns.push(`pulse:client_settings:${nk}`, `pulse:client_settings_crm:${nk}`);
     }
   }
   if (!cleanClientId && resolvedClientUuid) {
@@ -723,8 +824,13 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   }
 
   if (cleanClientId) {
-    l1Patterns.push(`pulse:pma:shared_jobs_raw:${cleanClientId}*`);
+    l1Patterns.push(
+      `pulse:pma:shared_jobs_raw:${cleanClientId}*`,
+      `pulse:pma:shared_jobs_keyinfo:${cleanClientId}*`,
+      `pulse:pma:invoice_detail:${cleanClientId}*`
+    );
     exactKeys.add(`pulse:pma:shared_jobs_raw:${cleanClientId}`);
+    exactKeys.add(`pulse:pma:shared_jobs_keyinfo:${cleanClientId}`);
 
     if (hasAnyScope("jobs")) {
       l1Patterns.push(
@@ -861,8 +967,25 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       }
     }
     if (hasAnyScope("vat", "taxes")) {
-      l1Patterns.push(`pma_vat_${cleanClientId}*`);
+      l1Patterns.push(
+        `pma_vat_${cleanClientId}*`,
+        `pma_cash_${cleanClientId}*`,
+        `portal_cash_${cleanClientId}*`,
+        `pulse:portal:cash:${cleanClientId}*`,
+        `pulse:portal:payload:${cleanClientId}*`,
+        `pulse:portal:keydata:${cleanClientId}*`,
+        `pulse:view_data:${cleanClientId}:cash*`
+      );
       exactKeys.add(`pma_vat_${cleanClientId}`);
+      exactKeys.add(`pma_cash_${cleanClientId}`);
+      exactKeys.add(`portal_cash_${cleanClientId}`);
+      exactKeys.add(`pulse:portal:cash:${cleanClientId}`);
+      exactKeys.add(`pulse:portal:payload:${cleanClientId}`);
+      exactKeys.add(`pulse:view_data:${cleanClientId}:cash`);
+      addPortalKeys(cleanClientId);
+      if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
+        addPortalKeys(resolvedClientUuid);
+      }
     }
     if (hasAnyScope("cash")) {
       l1Patterns.push(
@@ -870,7 +993,11 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         `portal_cash_${cleanClientId}*`,
         `pulse:portal:cash:${cleanClientId}*`,
         `pulse:portal:cashweekly:${cleanClientId}*`,
-        `pulse:portal:payload:${cleanClientId}*`
+        `pulse:portal:payload:${cleanClientId}*`,
+        `pulse:portal:performance:${cleanClientId}*`,
+        `pulse:portal:keydata:${cleanClientId}*`,
+        `pulse:view_data:${cleanClientId}:cash*`,
+        `pulse:view_data:${cleanClientId}:dashboard*`
       );
       exactKeys.add(`pma_cash_${cleanClientId}`);
       exactKeys.add(`portal_cash_${cleanClientId}`);
@@ -878,6 +1005,9 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       exactKeys.add(`pulse:portal:cashweekly:${cleanClientId}:full`);
       exactKeys.add(`pulse:portal:cashweekly:${cleanClientId}:senior`);
       exactKeys.add(`pulse:portal:payload:${cleanClientId}`);
+      exactKeys.add(`pulse:portal:performance:${cleanClientId}`);
+      exactKeys.add(`pulse:view_data:${cleanClientId}:cash`);
+      exactKeys.add(`pulse:view_data:${cleanClientId}:dashboard`);
       if (resolvedClientUuid && resolvedClientUuid !== cleanClientId) {
         l1Patterns.push(`pulse:portal:cashweekly:${resolvedClientUuid}*`);
         exactKeys.add(`pulse:portal:cashweekly:${resolvedClientUuid}:full`);
@@ -887,6 +1017,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   }
 
   if (cleanMasterId) {
+    l1Patterns.push(`pulse:pma:invoice_detail:${cleanMasterId}*`);
     if (hasAnyScope("setup", "settings", "mgmtRep")) {
       l1Patterns.push(`pulse:client_settings:${cleanMasterId}*`);
       exactKeys.add(`pulse:client_settings:${cleanMasterId}`);
@@ -903,18 +1034,27 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   if (resolvedClientName && hasAnyScope("setup", "settings", "mgmtRep")) {
     const normClientName = String(resolvedClientName).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
     if (normClientName) {
-      l1Patterns.push(`pulse:client_settings:${normClientName}*`);
+      l1Patterns.push(`pulse:client_settings:${normClientName}*`, `pulse:client_settings_crm:${normClientName}*`);
       exactKeys.add(`pulse:client_settings:${normClientName}`);
+      exactKeys.add(`pulse:client_settings_crm:${normClientName}`);
     }
   }
   if (hasAnyScope("setup", "settings", "keyinfo")) {
-    import("./tenantKeyInfoService.js")
-      .then(({ invalidateTenantKeyInfoCache }) => {
-        if (resolvedClientName) invalidateTenantKeyInfoCache(resolvedClientName, resolvedClientUuid);
-        else if (resolvedClientUuid) invalidateTenantKeyInfoCache(null, resolvedClientUuid);
-      })
-      .catch(() => {});
+    try {
+      const { invalidateTenantKeyInfoCache } = await import("./tenantKeyInfoService.js");
+      if (resolvedClientName) invalidateTenantKeyInfoCache(resolvedClientName, resolvedClientUuid);
+      else if (resolvedClientUuid) invalidateTenantKeyInfoCache(null, resolvedClientUuid);
+    } catch { }
+    try {
+      const { clearAllClientsMemoryCache } = await import("./workspaces.js");
+      clearAllClientsMemoryCache();
+    } catch { }
   }
+
+  const invTsMs = Date.now();
+  if (cleanClientId) recordLocalInvTs_(_localInvTsByTarget, cleanClientId, invTsMs);
+  if (resolvedClientUuid) recordLocalInvTs_(_localInvTsByTarget, resolvedClientUuid, invTsMs);
+  if (cleanMasterId) recordLocalInvTs_(_localInvTsByTarget, cleanMasterId, invTsMs);
 
   for (const p of new Set(l1Patterns)) {
     memoryCache.del(p);
@@ -961,25 +1101,29 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       }
 
       const allKeysToDel = [...exactKeys].filter(Boolean);
-      const invTsNow = String(Date.now());
+      const invTsNow = String(invTsMs);
       const invTsOps = [];
       if (cleanClientId) {
         invTsOps.push(
-          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanClientId}`, invTsNow, { EX: 900 }).catch(() => { })
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanClientId}`, invTsNow, { EX: 86400 }).catch(() => { })
         );
       }
       if (resolvedClientUuid) {
         invTsOps.push(
-          redisClient.set(`${CACHE_INV_TS_PREFIX}${resolvedClientUuid}`, invTsNow, { EX: 900 }).catch(() => { })
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${resolvedClientUuid}`, invTsNow, { EX: 86400 }).catch(() => { })
         );
       }
       if (cleanMasterId) {
         invTsOps.push(
-          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanMasterId}`, invTsNow, { EX: 900 }).catch(() => { })
+          redisClient.set(`${CACHE_INV_TS_PREFIX}${cleanMasterId}`, invTsNow, { EX: 86400 }).catch(() => { })
         );
       }
+      for (const k of allKeysToDel) recordLocalInvTs_(_localInvTsByKey, k, invTsMs);
       await Promise.all([
         allKeysToDel.length > 0 ? redisClient.del(allKeysToDel) : Promise.resolve(),
+        ...allKeysToDel.slice(0, 100).map((k) =>
+          redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, invTsNow, { EX: 180 }).catch(() => { })
+        ),
         ...invTsOps,
       ]);
     } catch (err) {

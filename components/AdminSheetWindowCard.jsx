@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { toSheetDateFormat } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 
@@ -37,7 +37,9 @@ export default function AdminSheetWindowCard({
     toast.success(msg, { id: "admin-sheet-window" });
   }, []);
 
+  const fetchSeqRef = useRef(0);
   const fetchSummary = useCallback(async () => {
+    const reqSeq = ++fetchSeqRef.current;
     if (!isSysAdmin || !clientName) return;
     setLoading(true);
     setError("");
@@ -47,6 +49,7 @@ export default function AdminSheetWindowCard({
       if (clientSheetId) qs.set("clientSheetId", String(clientSheetId));
       const res = await fetch(`/api/pma/horizon?${qs.toString()}`);
       const json = await res.json();
+      if (fetchSeqRef.current !== reqSeq) return;
       if (!res.ok || !json?.success) {
         setError(json?.error || "Unable to load horizon window details");
         setSummary(null);
@@ -60,9 +63,10 @@ export default function AdminSheetWindowCard({
         }
       }
     } catch (err) {
+      if (fetchSeqRef.current !== reqSeq) return;
       setError(err?.message || "Unable to load horizon window details");
     } finally {
-      setLoading(false);
+      if (fetchSeqRef.current === reqSeq) setLoading(false);
     }
   }, [isSysAdmin, clientName, clientId, clientSheetId]);
 

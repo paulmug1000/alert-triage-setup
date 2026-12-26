@@ -544,12 +544,15 @@ export function PullCurrentExpensesModal({
       }
       annual += Number(it.annualTotal) || 0;
       if (isSingleMonth) {
-        singleMonthExpenseTotal += Number(it.monthlyValues?.[targetMonthIdx]) || 0;
-        singleMonthExistingTotal += Number(it.existingMonthlyValues?.[targetMonthIdx]) || 0;
+        const curVal = Number(it.existingMonthlyValues?.[targetMonthIdx]) || 0;
+        const nextRaw = Number(it.monthlyValues?.[targetMonthIdx]) || 0;
+        const effectiveNext = overwriteMode === "zero-only" && Math.abs(curVal) > 0.005 ? curVal : nextRaw;
+        singleMonthExpenseTotal += effectiveNext;
+        singleMonthExistingTotal += curVal;
       }
     }
     return { monthly, annual, singleMonthExpenseTotal, singleMonthExistingTotal };
-  }, [effectiveItems, selectedNames, isSingleMonth, targetMonthIdx]);
+  }, [effectiveItems, selectedNames, isSingleMonth, targetMonthIdx, overwriteMode]);
 
   const unlistedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unlistedWithBudget || []) : [];
   const unnamedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];

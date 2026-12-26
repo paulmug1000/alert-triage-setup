@@ -666,11 +666,20 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
         for (const [fk, fv] of Object.entries(primaryRow.custom_formulas)) {
           if (fk === "__proto__" || fk === "constructor" || fk === "prototype") continue;
           const fs = String(fv || "").trim();
-          if (!fs.startsWith("=") || !fs.includes("!")) continue;
+          const isCrossTab = fs.startsWith("=") && fs.includes("!");
+          const isPureArithmetic = fs.startsWith("=") && !/[A-Za-z_!$:]/.test(fs.slice(1));
+          if (!isCrossTab && !isPureArithmetic) continue;
           const colKey = fk.startsWith("0:") ? fk.slice(2) : fk;
           if (/^\d+$/.test(colKey)) {
             collapsedCustomFormulas[`${nextOff}:${colKey}`] = fs;
           }
+        }
+      }
+      if (primaryRow?.product_line !== undefined && primaryRow?.product_line !== null && String(primaryRow.product_line).trim() !== "") {
+        const nextPl = String(primaryRow.product_line).trim();
+        const prevPl = String(existingPeriod?.product_line || existingJob?.product_line || "").trim();
+        if (nextPl !== prevPl) {
+          extraFields[`${nextOff}:30`] = nextPl;
         }
       }
 

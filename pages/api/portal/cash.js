@@ -659,7 +659,7 @@ export async function buildPortalCashPayload({
       const rollingValues = rollingMonthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const val = cell?.formattedValue;
-        return val !== undefined && val !== null ? String(val).trim() : `${cashGridCurrency}0`;
+        return val !== undefined && val !== null && val !== "" ? String(val).trim() : (r === 35 || r === 36 ? "" : `${cashGridCurrency}0`);
       });
 
       const rollingRawValues = rollingMonthCols.map((m) => extractRawVal(rowCells[m.colIndex], cashGridSep));
@@ -673,7 +673,7 @@ export async function buildPortalCashPayload({
       const allValues = monthCols.map((m) => {
         const cell = rowCells[m.colIndex];
         const val = cell?.formattedValue;
-        return val !== undefined && val !== null ? String(val).trim() : `${cashGridCurrency}0`;
+        return val !== undefined && val !== null && val !== "" ? String(val).trim() : (r === 35 || r === 36 ? "" : `${cashGridCurrency}0`);
       });
 
       const allRawValues = monthCols.map((m) => extractRawVal(rowCells[m.colIndex], cashGridSep));

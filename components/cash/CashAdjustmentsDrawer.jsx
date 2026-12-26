@@ -51,6 +51,7 @@ export default function CashAdjustmentsDrawer({
   clientName = "",
   currencySymbol = "£",
   schemaReady = true,
+  isReadOnly = false,
   latestClosedYm = "",
   initialPeriodFilter = "forecast",
   initialCategoryFilter = "all",
@@ -125,6 +126,7 @@ export default function CashAdjustmentsDrawer({
   if (!isOpen) return null;
 
   const handleToggle = async (it) => {
+    if (isReadOnly) return;
     setError("");
     setBusyId(it.id);
     try {
@@ -159,6 +161,7 @@ export default function CashAdjustmentsDrawer({
   };
 
   const handleDelete = async (it, deleteScope = "item") => {
+    if (isReadOnly) return;
     setError("");
     setBusyId(it.id);
     try {
@@ -240,23 +243,25 @@ export default function CashAdjustmentsDrawer({
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <button
-              type="button"
-              onClick={() => onAdd?.()}
-              disabled={!schemaReady}
-              style={{
-                padding: "7px 12px",
-                borderRadius: "6px",
-                border: "none",
-                background: schemaReady ? "#0047AB" : "#94a3b8",
-                color: "#fff",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: schemaReady ? "pointer" : "default",
-              }}
-            >
-              Add adjustment
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => onAdd?.()}
+                disabled={!schemaReady}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: schemaReady ? "#0047AB" : "#94a3b8",
+                  color: "#fff",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: schemaReady ? "pointer" : "default",
+                }}
+              >
+                Add adjustment
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -556,7 +561,7 @@ export default function CashAdjustmentsDrawer({
                       </button>
                     ) : (
                       <>
-                        {schemaReady && !it.isVirtualLegacy && (
+                        {schemaReady && !it.isVirtualLegacy && !isReadOnly && (
                           <>
                             <button
                               type="button"

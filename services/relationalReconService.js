@@ -3579,8 +3579,6 @@ export async function syncReconBankTransactionsDirect({
       itemType: "reconciled",
       incomingPayloads: bankOnlyTxns,
       previousItemsWithSplits,
-    }).catch((err) => {
-      console.warn("[relationalReconService] split reconcile warning (reconciled):", err?.message || err);
     });
   }
 
@@ -3752,8 +3750,6 @@ export async function syncReconUnreconciledItemsDirect({
       itemType: "unreconciled",
       incomingPayloads: unreconciledItems,
       previousItemsWithSplits: previousUnrecSplits,
-    }).catch((err) => {
-      console.warn("[relationalReconService] split reconcile warning (unreconciled):", err?.message || err);
     });
   }
 

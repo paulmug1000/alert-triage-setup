@@ -2810,6 +2810,9 @@ export default function PortalPage({
     setJobModalTarget(null);
     payloadReqSeqRef.current += 1;
     inFlightPayloadRef.current = false;
+    inFlightPerfClientIdRef.current = null;
+    inFlightCashClientIdRef.current = null;
+    inFlightBudgetClientIdRef.current = null;
     inFlightKeyDataClientIdRef.current = null;
     keyDataLoadingVisibleRef.current = false;
     inFlightInvoicesClientIdRef.current = null;
@@ -3042,12 +3045,15 @@ export default function PortalPage({
   };
 
   const refreshSetupStatus = useCallback(async () => {
-    if (!selectedClient?.clientName) return null;
+    const targetClientId = selectedClient?.clientId || "";
+    const targetClientName = selectedClient?.clientName || "";
+    if (!targetClientName) return null;
     try {
       const res = await fetch(
-        `/api/setup/status?clientId=${encodeURIComponent(selectedClient.clientId || "")}&clientName=${encodeURIComponent(selectedClient.clientName)}`
+        `/api/setup/status?clientId=${encodeURIComponent(targetClientId)}&clientName=${encodeURIComponent(targetClientName)}`
       );
       const d = await res.json();
+      if (targetClientId && activeClientIdRef.current !== targetClientId) return null;
       if (d.success && d.status) {
         setSetupStatus(d.status);
         return d.status;
@@ -3876,6 +3882,7 @@ export default function PortalPage({
           })()}
           {activeView === "month" && (
             <MonthView
+              key={selectedClient?.clientId || "month"}
               clientName={resolvedHeaderClientName || "Client"}
               clientId={selectedClient?.clientId}
               payload={payload}
@@ -4304,6 +4311,8 @@ export default function PortalPage({
                     }
                   }}
                   isSenior={isSeniorRestricted}
+                  isReadOnly={isReadOnly}
+                  showCashMenu={hasCash}
                   canManagePrivacy={isAdminOrManager}
                   currentUserEmail={portalUser?.email || ""}
                   showExpansionBreakdowns={showExpansionBreakdowns}

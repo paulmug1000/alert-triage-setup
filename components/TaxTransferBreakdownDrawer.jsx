@@ -1,10 +1,10 @@
 import React from "react";
 
-function formatGBP(num) {
-  if (num == null || Number.isNaN(Number(num))) return "£0.00";
+function formatGBP(num, currencySymbol = "£") {
+  if (num == null || Number.isNaN(Number(num))) return `${currencySymbol}0.00`;
   const n = Number(num);
   const sign = n < 0 ? "-" : "";
-  return `${sign}£${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${currencySymbol}${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 const TAX_CATEGORY_BADGES = {
@@ -20,6 +20,7 @@ export default function TaxTransferBreakdownDrawer({
   onToggleTxnsList,
   gridRow = "5",
   compact = false,
+  currencySymbol = "£",
 }) {
   if (!taxBreakdown) return null;
 
@@ -101,10 +102,10 @@ export default function TaxTransferBreakdownDrawer({
                     {hasDetailedInOut ? row.count : "—"}
                   </td>
                   <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: hasDetailedInOut && row.inTotal > 0 ? "#15803d" : "#94a3b8" }}>
-                    {hasDetailedInOut ? formatGBP(row.inTotal) : "—"}
+                    {hasDetailedInOut ? formatGBP(row.inTotal, currencySymbol) : "—"}
                   </td>
                   <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: hasDetailedInOut && row.outTotal > 0 ? "#b91c1c" : "#94a3b8" }}>
-                    {hasDetailedInOut ? formatGBP(row.outTotal) : "—"}
+                    {hasDetailedInOut ? formatGBP(row.outTotal, currencySymbol) : "—"}
                   </td>
                   <td
                     style={{
@@ -115,7 +116,7 @@ export default function TaxTransferBreakdownDrawer({
                       color: isZero ? "#94a3b8" : "#0f172a",
                     }}
                   >
-                    {formatGBP(row.net)}
+                    {formatGBP(row.net, currencySymbol)}
                   </td>
                 </tr>
               );
@@ -127,13 +128,13 @@ export default function TaxTransferBreakdownDrawer({
                   {hasDetailedInOut ? total.count : "—"}
                 </td>
                 <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: hasDetailedInOut && total.inTotal > 0 ? "#15803d" : "#64748b" }}>
-                  {hasDetailedInOut ? formatGBP(total.inTotal) : "—"}
+                  {hasDetailedInOut ? formatGBP(total.inTotal, currencySymbol) : "—"}
                 </td>
                 <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: hasDetailedInOut && total.outTotal > 0 ? "#b91c1c" : "#64748b" }}>
-                  {hasDetailedInOut ? formatGBP(total.outTotal) : "—"}
+                  {hasDetailedInOut ? formatGBP(total.outTotal, currencySymbol) : "—"}
                 </td>
                 <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#0f172a" }}>
-                  {formatGBP(total.net)}
+                  {formatGBP(total.net, currencySymbol)}
                 </td>
               </tr>
             )}
@@ -242,13 +243,13 @@ export default function TaxTransferBreakdownDrawer({
                           </span>
                         </td>
                         <td style={{ padding: "5px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: tx.inAmount > 0 ? "#15803d" : "#94a3b8", whiteSpace: "nowrap" }}>
-                          {tx.inAmount > 0 ? formatGBP(tx.inAmount) : "—"}
+                          {tx.inAmount > 0 ? formatGBP(tx.inAmount, currencySymbol) : "—"}
                         </td>
                         <td style={{ padding: "5px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: tx.outAmount > 0 ? "#b91c1c" : "#94a3b8", whiteSpace: "nowrap" }}>
-                          {tx.outAmount > 0 ? formatGBP(tx.outAmount) : "—"}
+                          {tx.outAmount > 0 ? formatGBP(tx.outAmount, currencySymbol) : "—"}
                         </td>
                         <td style={{ padding: "5px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "700", color: "#0f172a", whiteSpace: "nowrap" }}>
-                          {formatGBP(tx.netAmount)}
+                          {formatGBP(tx.netAmount, currencySymbol)}
                         </td>
                       </tr>
                     );

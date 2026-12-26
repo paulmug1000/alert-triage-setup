@@ -1097,8 +1097,10 @@ function TriageSystemContent({
     }
   }, [screen, isAdmin, alertsTab]);
 
+  const homeOpSeqRef = useRef(0);
   const fetchHomeOperationalSummaries = useCallback(async ({ which = "all", silent = false } = {}) => {
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
+    const reqSeq = ++homeOpSeqRef.current;
     const clientPayload = managedClient?.clientName ? { clientName: managedClient.clientName } : {};
     const runOverdue = which === "all" || which === "overdue";
     const runStale = which === "all" || which === "stale";
@@ -1121,6 +1123,7 @@ function TriageSystemContent({
           })
             .then((r) => r.json())
             .then((res) => {
+              if (homeOpSeqRef.current !== reqSeq) return;
               if (res?.success) {
                 setHomeOverdueSummary({ summary: res.summary || null, byClient: Array.isArray(res.byClient) ? res.byClient : [] });
               } else {
@@ -1128,9 +1131,12 @@ function TriageSystemContent({
               }
             })
             .catch(() => {
+              if (homeOpSeqRef.current !== reqSeq) return;
               setHomeOverdueError("Failed to load overdue invoices.");
             })
-            .finally(() => setHomeOverdueLoading(false))
+            .finally(() => {
+              if (homeOpSeqRef.current === reqSeq) setHomeOverdueLoading(false);
+            })
         : Promise.resolve(),
       runStale
         ? fetch("/api/triage", {
@@ -1140,6 +1146,7 @@ function TriageSystemContent({
           })
             .then((r) => r.json())
             .then((res) => {
+              if (homeOpSeqRef.current !== reqSeq) return;
               if (res?.success) {
                 setHomeStaleSummary({ summary: res.summary || null, byClient: Array.isArray(res.byClient) ? res.byClient : [] });
               } else {
@@ -1147,9 +1154,12 @@ function TriageSystemContent({
               }
             })
             .catch(() => {
+              if (homeOpSeqRef.current !== reqSeq) return;
               setHomeStaleError("Failed to load stale pipeline jobs.");
             })
-            .finally(() => setHomeStaleLoading(false))
+            .finally(() => {
+              if (homeOpSeqRef.current === reqSeq) setHomeStaleLoading(false);
+            })
         : Promise.resolve(),
     ]);
   }, [isAuthenticated, authChecking, isPulseOnly, user?.isReadOnly, managedClient?.clientName]);
@@ -1378,14 +1388,16 @@ function TriageSystemContent({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNav, managedClient, triageEngine.sessionId, triageEngine.clientsWithFlags, triageEngine.isLoading, allOutgoingsClients]);
+  const notesCountSeqRef = useRef(0);
   const refreshPmaNotesCount = useCallback(async () => {
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
+    const reqSeq = ++notesCountSeqRef.current;
     try {
       const qs = new URLSearchParams({ mode: "count" });
       if (managedClient?.clientName) qs.set("clientName", managedClient.clientName);
       const res = await fetch(`/api/pma/notes?${qs.toString()}`);
       const data = await res.json();
-      if (data?.success) {
+      if (notesCountSeqRef.current === reqSeq && data?.success) {
         setPmaNotesCount(Number(data.count || 0));
       }
     } catch {
@@ -1683,6 +1695,7 @@ function TriageSystemContent({
   useEffect(() => {
     const onPopState = (e) => {
       popStateNavigatingRef.current = true;
+      navGuardRef.current = null;
       if (typeof window !== "undefined") {
         const p = new URLSearchParams(window.location.search);
         const navFromState = e.state?.nav || p.get("nav") || "";

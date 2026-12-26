@@ -1070,7 +1070,7 @@ test("Cat105.8: per-client default commission terms fallback (config bounds, par
 
   // 4. ClientSettingsView UI source guards
   const settingsViewSrc = readModuleFamilySource(ROOT, "components/ClientSettingsView.jsx");
-  assert.ok(settingsViewSrc.includes("DEFAULT TERMS (IF UNMAPPED / BLANK):"));
+  assert.ok(settingsViewSrc.includes("Default terms (if unmapped / blank):"));
   assert.ok(settingsViewSrc.includes("formatDefaultCommissionTermsPreview"));
 });
 

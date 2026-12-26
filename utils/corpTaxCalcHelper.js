@@ -634,7 +634,9 @@ export function recomputeScenarioBelowOperatingProfit(
     const deltaOp = op[m] - baseOp[m];
     const nextTax = round2_(baseModTax[m] + deltaOp * rate);
     const isAct = String(statuses[m] || "").trim().toLowerCase() === "actual";
-    modelledTaxMonths[m] = isAct ? nextTax : Math.max(0, nextTax);
+    // On still-loss-making forecast months, keep tax floored at £0 (B02c-06)
+    const nextTaxableM = op[m] + nonOpInc[m] - nonOpExp[m];
+    modelledTaxMonths[m] = isAct ? nextTax : (nextTaxableM <= 0 ? 0 : Math.max(0, nextTax));
   }
   const modelledTaxTotal = sum12_(modelledTaxMonths);
   const hasActualBill = Boolean(baseBop.hasActualBill && Array.isArray(baseBop.actualTaxMonths));

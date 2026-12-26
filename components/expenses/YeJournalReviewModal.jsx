@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
@@ -57,7 +57,9 @@ export default function YeJournalReviewModal({
   const [showAllBoundaryMonths, setShowAllBoundaryMonths] = useState(false);
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
+  const loadSeqRef = useRef(0);
   const loadData = useCallback(async (scanLive = true) => {
+    const reqSeq = ++loadSeqRef.current;
     if (!clientId && !clientName) return;
     setLoading(true);
     setError("");
@@ -68,12 +70,14 @@ export default function YeJournalReviewModal({
       if (clientName) qs.set("clientName", clientName);
       if (scanLive) qs.set("scanLive", "true");
       const res = await fetch(`/api/pma/ye-journals?${qs.toString()}`);
+      if (loadSeqRef.current !== reqSeq) return;
       if (res.status === 403 && scanLive) {
         const retryQs = new URLSearchParams();
         if (clientId) retryQs.set("clientId", clientId);
         if (clientName) retryQs.set("clientName", clientName);
         const retryRes = await fetch(`/api/pma/ye-journals?${retryQs.toString()}`);
         const retryData = await retryRes.json().catch(() => ({}));
+        if (loadSeqRef.current !== reqSeq) return;
         if (!retryRes.ok || !retryData.success) {
           throw new Error(retryData.error || "Failed to load year-end journals.");
         }
@@ -97,6 +101,7 @@ export default function YeJournalReviewModal({
         return;
       }
       const data = await res.json().catch(() => ({}));
+      if (loadSeqRef.current !== reqSeq) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load year-end journals.");
       }
@@ -120,14 +125,17 @@ export default function YeJournalReviewModal({
       setExpandedNonOpByJournal({});
       setHasUnsaved(false);
     } catch (err) {
+      if (loadSeqRef.current !== reqSeq) return;
       setError(err?.message || "Failed to load year-end journals.");
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === reqSeq) setLoading(false);
     }
   }, [clientId, clientName]);
 
   useEffect(() => {
     if (!isOpen) return;
+    setJournals([]);
+    setSelections({});
     setActiveTab(initialTab === "depreciation" ? "depreciation" : "journals");
     setShowAllBoundaryMonths(false);
     loadData(!isReadOnly);
@@ -982,7 +990,16 @@ export default function YeJournalReviewModal({
           }}
         >
           <div style={{ fontSize: "12px", color: "#64748B" }}>
-            Changes update expenses, forecasts, and cross-check automatically.
+            {depConfig?.mode === "fixed_per_month" &&
+            journals.some((j) =>
+              (j.lines || []).some(
+                (l) =>
+                  l.plBucket === "depreciation" &&
+                  (selections[`${j.journalKey}::${l.lineKey}`] || l.treatment) === "spread_fy"
+              )
+            )
+              ? "Note: fixed monthly depreciation is active and overrides spread-FY depreciation journal lines in expenses."
+              : "Changes update expenses, forecasts, and cross-check automatically."}
           </div>
           <div style={{ display: "flex", gap: "10px" }}>
             <button

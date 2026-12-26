@@ -231,9 +231,9 @@ export default function SelectBankAccountsModal({
       aria-label="Select bank accounts"
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         zIndex: 1000,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",

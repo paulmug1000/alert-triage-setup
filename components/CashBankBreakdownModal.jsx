@@ -243,9 +243,9 @@ export default function CashBankBreakdownModal({
       aria-label={`Actual closing balance breakdown for ${monthLabel || monthKey}`}
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.48)",
         backdropFilter: "blur(2px)",
         display: "flex",

@@ -881,6 +881,8 @@ export function JobAssignmentWorkspace({
   ]);
 
   // Reset prompts & auto-expand top match when active item changes
+  const topMatchKeyRef = useRef(topMatchKey);
+  topMatchKeyRef.current = topMatchKey;
   useEffect(() => {
     setErrorMsg("");
     setPlaceholderPrompt(null);
@@ -889,12 +891,12 @@ export function JobAssignmentWorkspace({
     setPipelineConfirmCtx(null);
     setCrmOverrideChecked(false);
     setCrmOverrideNote("");
-    if (topMatchKey) {
-      setExpandedKeys(new Set([topMatchKey]));
+    if (topMatchKeyRef.current) {
+      setExpandedKeys(new Set([topMatchKeyRef.current]));
     } else {
       setExpandedKeys(new Set());
     }
-  }, [itemsKeySignature, topMatchKey]);
+  }, [itemsKeySignature]);
 
   const toggleExpand = useCallback((key) => {
     setExpandedKeys((prev) => {
@@ -2673,7 +2675,7 @@ export function JobAssignmentWorkspace({
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
-          isReadOnly={false}
+          isReadOnly={Boolean(auth?.user?.isReadOnly)}
           canAssign={!auth?.user?.isReadOnly}
           isSysAdmin={isSysAdmin}
           zIndex={10060}
@@ -2699,7 +2701,7 @@ export function JobAssignmentWorkspace({
           clientName={clientName}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
-          isReadOnly={false}
+          isReadOnly={Boolean(auth?.user?.isReadOnly)}
           isAdmin={isSysAdmin}
           canAssign={!auth?.user?.isReadOnly}
           isSysAdmin={isSysAdmin}

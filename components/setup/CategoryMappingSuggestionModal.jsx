@@ -223,12 +223,12 @@ export default function CategoryMappingSuggestionModal({
     <div
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         top: 0,
         left: 0,
         right: 0,
         bottom: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         backgroundColor: "rgba(15, 23, 42, 0.65)",
         backdropFilter: "blur(4px)",
         display: "flex",
@@ -461,7 +461,7 @@ export default function CategoryMappingSuggestionModal({
               {/* Over capacity warning */}
               {activeSection.max < 999 && currentList.length > activeSection.max && (
                 <div style={{ padding: "8px 12px", borderRadius: "6px", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", fontSize: "11px", marginBottom: "10px" }}>
-                  ⚠️ Section holds {currentList.length} items, but {isAdmin ? `Master Sheet range ${activeSection.range}` : "this section"} allows a maximum of {activeSection.max}. Please move excess categories to General Overheads or Ignore.
+                  Section holds {currentList.length} items, but {isAdmin ? `Master sheet range ${activeSection.range}` : "this section"} allows a maximum of {activeSection.max}. Please move excess categories to General overheads or Ignore.
                 </div>
               )}
 

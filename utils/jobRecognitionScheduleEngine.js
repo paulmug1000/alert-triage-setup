@@ -681,6 +681,7 @@ export function compileJobRecognitionSchedule({
  *   reconciledThroughYm?: string,
  *   spreadMethod?: string,
  *   unlockClosedMonths?: boolean,
+ *   evenOpenMonths?: boolean,
  *   lockedBy?: string,
  * }} params
  */
@@ -878,16 +879,40 @@ export function reconcileScheduleForJobMutation({
         .filter((r) => r.revenueMode === "closed_pin")
         .reduce((s, r) => s + (Number(r.revenueAmount) || 0), 0)
     );
-    if (nextRev < closedRevSum - 0.01) {
-      const openRows = nextRows.filter((r) => r.revenueMode !== "closed_pin");
-      if (openRows.length > 0) {
-        const catchUp = ROUND2(nextRev - closedRevSum);
-        openRows[0].revenueMode = "locked_amount";
-        openRows[0].revenueAmount = catchUp;
-        for (let i = 1; i < openRows.length; i++) {
-          openRows[i].revenueMode = "locked_amount";
-          openRows[i].revenueAmount = 0;
+    const closedDcSum = ROUND2(
+      nextRows
+        .filter((r) => r.directCostMode === "closed_pin")
+        .reduce((s, r) => s + (Number(r.directCostAmount) || 0), 0)
+    );
+    const needsRevCatchUp = nextRev < closedRevSum - 0.01;
+    const needsDcCatchUp = nextDc < closedDcSum - 0.01;
+    if (needsRevCatchUp || needsDcCatchUp) {
+      let adjustedAny = false;
+      if (needsRevCatchUp) {
+        const openRevRows = nextRows.filter((r) => r.revenueMode !== "closed_pin");
+        if (openRevRows.length > 0) {
+          openRevRows[0].revenueMode = "locked_amount";
+          openRevRows[0].revenueAmount = ROUND2(nextRev - closedRevSum);
+          for (let i = 1; i < openRevRows.length; i++) {
+            openRevRows[i].revenueMode = "locked_amount";
+            openRevRows[i].revenueAmount = 0;
+          }
+          adjustedAny = true;
         }
+      }
+      if (needsDcCatchUp) {
+        const openDcRows = nextRows.filter((r) => r.directCostMode !== "closed_pin");
+        if (openDcRows.length > 0) {
+          openDcRows[0].directCostMode = "locked_amount";
+          openDcRows[0].directCostAmount = ROUND2(nextDc - closedDcSum);
+          for (let i = 1; i < openDcRows.length; i++) {
+            openDcRows[i].directCostMode = "locked_amount";
+            openDcRows[i].directCostAmount = 0;
+          }
+          adjustedAny = true;
+        }
+      }
+      if (adjustedAny) {
         const recompiled = compileJobRecognitionSchedule({
           months: nextMonths,
           scheduleRows: nextRows,
@@ -935,7 +960,7 @@ export function reconcileScheduleForJobMutation({
  *   existingScheduleRows?: any[],
  *   reconciledThroughYm?: string,
  *   spreadMethod?: string,
- *   baselineClosedPinsSnapshot?: Array<{ periodYm: string, revenueAmount: number, directCostAmount: number }> | null,
+ *   baselineClosedPinsSnapshot?: Array<Record<string, any>> | null,
  *   lockedBy?: string,
  * }} params
  */

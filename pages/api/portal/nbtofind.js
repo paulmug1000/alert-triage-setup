@@ -54,13 +54,29 @@ function stripSheetCoordinatesDeep(value) {
   return out;
 }
 
+function sanitizeNotesDeep(value) {
+  if (Array.isArray(value)) return value.map(sanitizeNotesDeep);
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "note" && typeof v === "string") {
+      out[k] = sanitizeSpreadsheetTerms(v);
+    } else if (v && typeof v === "object") {
+      out[k] = sanitizeNotesDeep(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function redactNbToFindPayloadForRole(payload, { isSysAdmin = false, hasPmaAccess = false } = {}) {
   if (!payload || typeof payload !== "object" || isSysAdmin) return payload;
   if (hasPmaAccess) {
-    const { masterSheetId: _ms, clientSheetId: _cs, ...rest } = payload;
-    return rest;
+    const { masterSheetId: _ms, clientSheetId: _cs, inputsReadMode: _irm, ...rest } = payload;
+    return sanitizeNotesDeep(rest);
   }
-  return stripSheetCoordinatesDeep(payload);
+  return sanitizeNotesDeep(stripSheetCoordinatesDeep(payload));
 }
 
 function sanitizeNbPostResponse(result, isSysAdmin) {

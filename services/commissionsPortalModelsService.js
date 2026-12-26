@@ -84,10 +84,8 @@ export async function buildPortalScenarioCommissionsModel({
   const activePortalPipeJobs = portalPipelineJobs.filter((j) => {
     if (!j || typeof j !== "object") return false;
     if (isCopiedToConfirmedFlag(j.copiedToConfirmed || j.copiedToConf)) return false;
-    const rawL = String(j.likelihood ?? "").trim();
-    if (rawL === "") return true;
-    const n = parseFloat(rawL.replace("%", ""));
-    return Number.isNaN(n) || n > 0;
+    // B01-09: Retain 0% pipeline jobs so "Assume confirmed" in Scenario Planning applies their unweighted commission
+    return true;
   });
   if (activePortalPipeJobs.length === 0) return null;
 

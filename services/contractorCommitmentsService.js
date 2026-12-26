@@ -32,10 +32,10 @@ import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.j
 import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
+import { checkApPhase1SchemaStatus, extractApPaymentRunConfig, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
 import { loadClientYmLookups_, computeOutgoingFyTotals_ } from "./relationalWorkspaceInputsService.js";
 import { convertColMapToYmMap, convertYmMapToColMap } from "./phase8BridgeLayoutService.js";
-import { addDaysYmd, normalizePaymentDateYmd } from "../utils/expensePaymentDateEngine.js";
+import { addDaysYmd, computeScheduledApRunDateYmd, normalizePaymentDateYmd } from "../utils/expensePaymentDateEngine.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -264,6 +264,8 @@ export async function materializeContractorCommitmentEntries({
 
   const desiredByAppId = new Map();
   const touchedMonths = new Set();
+  const tkiForRun = await loadTenantKeyInfo(clientId, { supabase }).catch(() => null);
+  const apRunCfg = extractApPaymentRunConfig(tkiForRun);
 
   for (const c of commitments) {
     if (!c || c.isActive === false) continue;
@@ -294,7 +296,10 @@ export async function materializeContractorCommitmentEntries({
       const invTiming = String(c.invoiceTiming || outgItem.invoice_timing || "Curr").trim().toLowerCase();
       const recYm = invTiming === "next" ? shiftYm(ym, 1) : ym;
       const recYmd = monthEndYmd(recYm);
-      const payYmd = addDaysYmd(recYmd, c.paymentLagDays ?? 30);
+      const basePayYmd = addDaysYmd(recYmd, c.paymentLagDays ?? 30);
+      const payYmd = apRunCfg && apRunCfg.mode !== "terms"
+        ? (computeScheduledApRunDateYmd(basePayYmd, apRunCfg) || basePayYmd)
+        : basePayYmd;
       const sheetRec = toSheetDateFormat(recYmd) || recYmd;
       const sheetPay = toSheetDateFormat(payYmd) || payYmd;
       const desc = c.title || c.supplierMatchName || outgItem.name || "Contractor commitment";
@@ -852,14 +857,17 @@ export async function deleteContractorCommitment({
 }
 
 async function finalizeCommitmentMutation_(sbCtx, clientName) {
-  await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-  await recalculateClientPureRelational({
-    clientId: sbCtx.clientId,
-    clientName,
-    persist: true,
-    dirtyDomains: ["outgoings", "cash"],
-  }).catch(() => {});
-  await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, ["outgoings", "cash", "views", "directcosts"]).catch(() => {});
+  await markClientRelationalInputsDirty(sbCtx.clientId);
+  try {
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName,
+      persist: true,
+      dirtyDomains: ["outgoings", "cash"],
+    });
+  } finally {
+    await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, ["outgoings", "cash", "views", "directcosts"]).catch(() => {});
+  }
   if (sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live") {
     try {
       scheduleOutboundSheetBridgeSync(clientName, ["Outgoings", "OutgNotes"]);

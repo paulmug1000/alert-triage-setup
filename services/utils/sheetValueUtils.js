@@ -515,7 +515,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
       }
     }
     if (tabName === "Performance" && col0 >= 6) {
-      if (row0 === 36 || row0 === 44 || row0 === 77 || row0 === 80 || row0 === 82) {
+      if (row0 === 36 || row0 === 44 || row0 === 48 || row0 === 77 || row0 === 80 || row0 === 82) {
         return `${Math.round(val * 100)}%`;
       }
       if (row0 === 54 || row0 === 71) {
@@ -565,7 +565,7 @@ export function formatCellForDisplay(sheetRole, tabName, row0, col0, val, fullGr
       }
     }
     if (tabName === "Cash" && col0 >= 1 && row0 >= 2 && row0 <= 77) {
-      if (row0 === 36) {
+      if (row0 === 35 || row0 === 36) {
         return formatTwoDecCurrency_(val);
       }
       return formatWholeCurrency_(val);

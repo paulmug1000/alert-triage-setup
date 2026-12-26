@@ -40,7 +40,7 @@ export default function FormulaOverrideConfirmModal({
         position: "fixed",
         inset: 0,
         background: "rgba(15, 23, 42, 0.55)",
-        zIndex: 1400,
+        zIndex: 10050,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

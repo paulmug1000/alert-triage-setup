@@ -820,7 +820,7 @@ export async function getBonusPreviewContextForClient({
   }
 
   const schemaStatus = await checkEmployeeBonusesSchemaStatus(sb);
-  const [empRows, tki, ymLookups, rules, existingBonuses] = await Promise.all([
+  const [empRows, tki, ymLookups, rules, existingBonuses, adjRows] = await Promise.all([
     fetchPagedList_(() =>
       sb
         .from("pulse_employees")
@@ -854,7 +854,29 @@ export async function getBonusPreviewContextForClient({
           { ignoreMissingSchema: true }
         )
       : Promise.resolve([]),
+    (async () => {
+      const { checkEmployeeAdjustmentsSchemaStatus } = await import("./employeeAdjustmentsSchemaStatus.js");
+      const adjSchema = await checkEmployeeAdjustmentsSchemaStatus(sb).catch(() => ({ schemaReady: false }));
+      if (!adjSchema?.schemaReady) return [];
+      return fetchPagedList_(
+        () =>
+          sb
+            .from("pulse_employee_adjustments")
+            .select("*")
+            .eq("client_id", sbCtx.clientId)
+            .eq("scope", "live")
+            .order("created_at", { ascending: true }),
+        { ignoreMissingSchema: true }
+      );
+    })(),
   ]);
+  const adjustmentsByEmpId = new Map();
+  for (const adj of adjRows || []) {
+    if (!adj?.employee_id) continue;
+    const eid = String(adj.employee_id);
+    if (!adjustmentsByEmpId.has(eid)) adjustmentsByEmpId.set(eid, []);
+    adjustmentsByEmpId.get(eid).push(adj);
+  }
 
   const fyCalendar = computeFyCalendar(tki?.fy_start_date);
   const cleanYm = periodYm && YM_RE.test(String(periodYm).trim()) ? String(periodYm).trim() : "";
@@ -895,7 +917,10 @@ export async function getBonusPreviewContextForClient({
         ? hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: salLookup })
         : { customFormulas: {} };
       hasActualInMonth = hasEmployeeActualPayrollForYm_(emp, cleanYm, salLookup, monthlyOverrides, customFormulas);
-      const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, rules);
+      const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, rules, {
+        employeeAdjustments: adjustmentsByEmpId.get(String(emp.id)) || [],
+        tki,
+      });
       baseSalary = baseRes.baseSalary;
       isInactiveInMonth = !isEmployeeActiveInMonth(emp, mInfo);
       existingBonusAmount = existingByEmpYm.get(`${emp.id}:${cleanYm}`) || 0;

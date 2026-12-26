@@ -4082,7 +4082,10 @@ export async function reconcileClientRelationalJobsFromGrids(
       _pendingReconcileTabsByClient.delete(key);
       const tabsToRun = [...next.tabs];
       if (tabsToRun.length === 0) break;
-      lastSummary = await runSingleReconcilePass_(ctx, tabsToRun, next.opts);
+      const { withClientReconcileRedisLock } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      lastSummary = await withClientReconcileRedisLock(ctx.clientId, "jobs", () =>
+        runSingleReconcilePass_(ctx, tabsToRun, next.opts)
+      );
     }
     return lastSummary;
   })();

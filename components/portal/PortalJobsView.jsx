@@ -308,6 +308,7 @@ export default function PortalJobsView({
     setCrmUnlockNote("");
     setCrmUnlockPrompt(null);
     setFormulaOverridePrompt(null);
+    setClosedMonthChoicePrompt(null);
     setShowVarRechargedCol(false);
   };
 
@@ -318,6 +319,7 @@ export default function PortalJobsView({
       setCustomModalHeading(null);
       setIsCrmModalUnlocked(false);
       setCrmUnlockNote("");
+      setClosedMonthChoicePrompt(null);
       setDeletePromptInvoice(null);
       setMovingPromptInvoice(null);
       setDeletePromptExpense(null);
@@ -2640,6 +2642,7 @@ export default function PortalJobsView({
     setCrmUnlockNote("");
     setCrmUnlockPrompt(null);
     setFormulaOverridePrompt(null);
+    setClosedMonthChoicePrompt(null);
     setShowVarRechargedCol(false);
     setDeletePromptInvoice(null);
     setMovingPromptInvoice(null);
@@ -2701,6 +2704,7 @@ export default function PortalJobsView({
     setCrmUnlockNote("");
     setCrmUnlockPrompt(null);
     setFormulaOverridePrompt(null);
+    setClosedMonthChoicePrompt(null);
     setDeletePromptInvoice(null);
     setMovingPromptInvoice(null);
     setDeletePromptExpense(null);
@@ -3313,12 +3317,12 @@ export default function PortalJobsView({
 
   const { splitMonths, splitDateError } = useMemo(() => {
     if (!editingJob?.startDate || !editingJob?.endDate) {
-      return { splitMonths: [], splitDateError: "Please enter a Start Date and End Date to split revenue." };
+      return { splitMonths: [], splitDateError: "Please enter a start date and end date to split revenue." };
     }
     const sDate = parseDate(editingJob.startDate);
     const eDate = parseDate(editingJob.endDate);
     if (!sDate || !eDate) {
-      return { splitMonths: [], splitDateError: "Please enter a Start Date and End Date to split revenue." };
+      return { splitMonths: [], splitDateError: "Please enter a start date and end date to split revenue." };
     }
     let currYear = sDate.getFullYear();
     let currMonth = sDate.getMonth();
@@ -3326,7 +3330,7 @@ export default function PortalJobsView({
     const endMonth = eDate.getMonth();
 
     if (new Date(currYear, currMonth, 1) > new Date(endYear, endMonth, 1)) {
-      return { splitMonths: [], splitDateError: "End Date must be after Start Date." };
+      return { splitMonths: [], splitDateError: "End date must be after start date." };
     }
 
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -3374,7 +3378,7 @@ export default function PortalJobsView({
   const { isSplitError, splitErrorText } = useMemo(() => {
     if (!enableSplit) return { isSplitError: false, splitErrorText: "" };
     if (splitDateError) return { isSplitError: true, splitErrorText: splitDateError };
-    if (isNaN(totRev) || totRev <= 0) return { isSplitError: true, splitErrorText: "Please enter a valid Total Revenue." };
+    if (isNaN(totRev) || totRev <= 0) return { isSplitError: true, splitErrorText: "Please enter a valid total revenue." };
     if (lockedSum > totRev + 0.05) return { isSplitError: true, splitErrorText: "Allocated revenue exceeds the total job revenue." };
     if (unlockedCount === 0 && Math.abs(remaining) > 0.05) {
       return { isSplitError: true, splitErrorText: "Total allocated revenue does not perfectly match the job revenue." };
@@ -4095,7 +4099,9 @@ export default function PortalJobsView({
       const parsedRev = parseMoney(savedJob.revenue, thousandsSeparator);
       const parsedDc = parseMoney(savedJob.directCosts, thousandsSeparator);
       const targetType = isTargetConfirmedJob ? "Confirmed" : "Pipeline";
-      const canonicalId = resData.rowNumber ? `${targetType.toLowerCase()}-${resData.rowNumber}` : savedJob.id;
+      const canonicalId = resData.rowNumber
+        ? `${targetType.toLowerCase()}-${resData.rowNumber}`
+        : (resData.jobUuid ? `${targetType.toLowerCase()}-${resData.jobUuid}` : savedJob.id);
       savedJob.id = canonicalId;
       savedJob.type = targetType;
       savedJob.revNum = isNaN(parsedRev) ? 0 : parsedRev;
@@ -4172,8 +4178,8 @@ export default function PortalJobsView({
       "Revenue",
       "Direct Costs",
       "Likelihood",
-      "Start Date",
-      "End Date",
+      "Start date",
+      "End date",
       "Product Line",
       "Lead Source",
     ];

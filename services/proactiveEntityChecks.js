@@ -3222,9 +3222,15 @@ export function checkDirectCostsMismatchFromEntities_(clientName, sharedData) {
             const txId = exp0?.externalAppId || "";
             const expDate = String(exp0?.receivedDateRaw || "").trim();
             const suffix = txId || expDate || `child-${ci}`;
+            const periodYmDc = String(matchedPeriod?.period_ym || "").trim();
+            const periodLabelDc = String(matchedPeriod?.period_label || periodYmDc || `Period ${ci + 1}`).trim();
             alerts.push({
               alertType: "direct_costs_mismatch",
               ...(job.id ? { jobUuid: job.id } : {}),
+              ...(matchedPeriod?.id ? { retainerPeriodId: matchedPeriod.id } : {}),
+              ...(periodYmDc ? { periodYm: periodYmDc } : {}),
+              periodLabel: periodLabelDc,
+              rowSuffix: suffix,
               alertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}|${suffix}${job.projectCode ? `|${job.projectCode}` : ""}|exp:${childExp.toFixed(2)}|expected:${expectedForRow.toFixed(2)}`,
               legacyAlertKey: `direct_costs_mismatch|${clientName}|${job.customerName}|${job.jobName}|${tabName}|${suffix}${job.projectCode ? `|${job.projectCode}` : ""}`,
               heading: "Direct costs / total expenses mismatch",

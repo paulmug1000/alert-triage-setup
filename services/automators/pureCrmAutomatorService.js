@@ -3119,6 +3119,7 @@ export async function runPureCrmSequenceDirect(
     nowDate = new Date(),
     skipPull = false,
     repoOverride = null,
+    forceUnlock = false,
   } = {}
 ) {
   const progress = async (message) => {
@@ -3165,8 +3166,22 @@ export async function runPureCrmSequenceDirect(
   // Lock sequence_locks.crm in sync_schedules.flags
   alertAcc.setCell(4, 8, "YES");
   alertAcc.setCell(4, 9, nowDate);
+  let crmLockHeld = false;
+  let crmLockToken = "";
   if (!dryRun && ctx?.clientId) {
-    await acquireSequenceLock(ctx, "crm", nowDate).catch(() => { });
+    const lockRes = await acquireSequenceLock(ctx, "crm", nowDate, { force: Boolean(forceUnlock) }).catch(() => null);
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        handled: true,
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        message: "The CRM automation sequence is already running for this client.",
+        logs: ["Skipped: CRM sequence lock is currently held by another active run."],
+      };
+    }
+    crmLockHeld = Boolean(lockRes?.ok);
+    crmLockToken = lockRes?.lockToken || "";
   }
 
   let workingCrmCompGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMComp || []);
@@ -3839,7 +3854,9 @@ export async function runPureCrmSequenceDirect(
     if (!dryRun) {
       if (ctx?.clientId) {
         await persistRollingExecHistory(ctx, "crm", rolling.historyJson, { nowDate }).catch(() => {});
-        await releaseSequenceLock(ctx, "crm", nowDate).catch(() => { });
+        if (crmLockHeld) {
+          await releaseSequenceLock(ctx, "crm", nowDate, crmLockToken ? { lockToken: crmLockToken } : {}).catch(() => { });
+        }
       }
       await syncMasterContextGridsToConfig(ctx, {
         CRMList: workingCrmListGrid,

@@ -925,6 +925,10 @@ export default async function handler(req, res) {
         user: sessionUser.name || sessionUser.email,
       }).catch((logErr) => console.warn("⚠️ Failed to log job activity:", logErr.message));
       const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, didInvalidateCache: _dic, ...savePayload } = saveRes;
+      if (!isPortalAdmin) {
+        const { rowNumber: _rn, childRowNumbers: _crn, createdRowNums: _cr, sheetName: _sn, ...safePayload } = savePayload;
+        return res.status(200).json(safePayload);
+      }
       return res.status(200).json(savePayload);
     }
 
@@ -1432,11 +1436,8 @@ export default async function handler(req, res) {
       await invalidatePmaClientCache(clientSheetId, saveVarMasterId || null, ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]).catch(() => { });
       return res.status(200).json({
         success: true,
-        rowNumber: varRes.firstRowNum,
-        sheetName,
+        ...(isPortalAdmin ? { rowNumber: varRes.firstRowNum, sheetName, childRowNumbers: [], createdRowNums: varRes.createdRowNums } : {}),
         isVariableRetainer: true,
-        childRowNumbers: [],
-        createdRowNums: varRes.createdRowNums,
         backgroundProvisioning: false,
       });
     }
@@ -2663,10 +2664,8 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      rowNumber: parentRow,
+      ...(isPortalAdmin ? { rowNumber: parentRow, sheetName, childRowNumbers: actualChildRows } : {}),
       ...(savedJobUuid ? { jobUuid: savedJobUuid } : {}),
-      sheetName,
-      childRowNumbers: actualChildRows,
       ...(Array.isArray(responseInvoices) ? { invoices: responseInvoices } : {}),
       directExpenses: validExpenses,
       backgroundProvisioning: false,

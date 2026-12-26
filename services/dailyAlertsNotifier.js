@@ -136,7 +136,7 @@ export function filterAlertMemoryRowsForDigestFallback(memoryRows = [], excluded
     ) {
       const sd = Array.isArray(snap?.data?.sheetData) ? snap.data.sheetData : [];
       const shtLikely = String(sd[7] ?? "").trim();
-      const shtCopied = String(sd[8] ?? sd[10] ?? "").trim().toLowerCase();
+      const shtCopied = String(sd[13] ?? sd[8] ?? sd[10] ?? "").trim().toLowerCase();
       if (shtLikely === "0" || shtLikely === "0%" || shtCopied === "yes" || shtCopied === "true") {
         continue;
       }

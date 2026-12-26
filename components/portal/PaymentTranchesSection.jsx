@@ -552,7 +552,7 @@ export default function PaymentTranchesSection({
                     >
                       {isSettledTranche(row) ? "Paid" : "Due"}
                     </span>
-                    {!isReadOnly && !row.isLocked && (
+                    {!effectiveReadOnly && !row.isLocked && (
                       <button
                         type="button"
                         onClick={() => handleRemoveRow(row._key)}
@@ -597,7 +597,7 @@ export default function PaymentTranchesSection({
               >
                 Remaining to allocate: {fmtMoney(remainingToAllocate, currencySymbol)}
               </div>
-              {!isReadOnly && (
+              {!effectiveReadOnly && (
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                   {canResetToSingle && persistedTranches.length > 0 && (
                     <button

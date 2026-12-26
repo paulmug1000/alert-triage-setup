@@ -18,6 +18,7 @@ export default function IgnoredAlertsView({
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(setAcceptError);
   const { exitingAlerts, animateAlertExit } = useAlertExitMap();
   const [isFixingHashes, setIsFixingHashes] = useState(false);
+  const [rehashSuccessMsg, setRehashSuccessMsg] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [clientFilter, setClientFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
@@ -90,6 +91,11 @@ export default function IgnoredAlertsView({
 
       <div style={styles.card}>
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+        {rehashSuccessMsg && (
+          <div style={{ padding: "10px 14px", marginBottom: "12px", borderRadius: "8px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontSize: "13px", fontWeight: 600 }}>
+            {rehashSuccessMsg}
+          </div>
+        )}
 
         {!isLoadingIgnored && ignoredAlerts.length > 0 && (
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "14px", paddingBottom: "12px", borderBottom: "1px solid #e2e8f0" }}>
@@ -284,11 +290,12 @@ export default function IgnoredAlertsView({
               setIsFixingHashes(true);
               try {
                 setAcceptError("");
+                setRehashSuccessMsg("");
                 const r = await fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ action: "rehash_ignored_alerts" }) });
                 const d = await r.json();
                 if (d.success) {
-                  setAcceptError(`✓ Rehashed: ${d.updated} of ${d.total} ignored alerts updated. Click Refresh to reload.`);
+                  setRehashSuccessMsg(`Rehashed ${d.updated} of ${d.total} ignored alerts. Click Refresh to reload.`);
                 } else {
                   setAcceptError(`Failed: ${d.error}`);
                 }

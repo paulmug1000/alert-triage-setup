@@ -265,7 +265,20 @@ export default function AddContractorModal({
                           if (it.vat === "Yes" || it.vat === "No") setVat(it.vat);
                           if (it.invoiceTiming === "Curr" || it.invoiceTiming === "Next") setInvoiceTiming(it.invoiceTiming);
                           if (it.paymentTiming === "Curr" || it.paymentTiming === "Next") setPaymentTiming(it.paymentTiming);
-                          setWorkType(it.isDelivery === false || String(it.deliveryPct || "") === "0%" ? "non-delivery" : "delivery");
+                          const rawDel = String(it.deliveryPct ?? "").replace(/%/g, "").trim();
+                          const parsedDel = parseFloat(rawDel);
+                          if (Number.isFinite(parsedDel)) {
+                            if (Math.abs(parsedDel) < 0.001) {
+                              setWorkType("non-delivery");
+                            } else if (Math.abs(parsedDel - 100) < 0.001) {
+                              setWorkType("delivery");
+                            } else {
+                              setWorkType("custom");
+                              setCustomDeliveryPct(String(parsedDel));
+                            }
+                          } else {
+                            setWorkType(it.isDelivery === false ? "non-delivery" : "delivery");
+                          }
                           if (it.categoryName) setCategoryName(it.categoryName);
                         }}
                         style={{

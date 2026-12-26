@@ -416,7 +416,7 @@ test("Cat210.8 (H-7/H-8/M-8/M-9/M-10/M-11/L-5/L-11): RBAC, UUID sets, EoM credit
   const gasSrc = fs.readFileSync(path.resolve(APP_ROOT, "../client-GAS-scripts/Code.gs"), "utf8");
   assert.ok(gasSrc.includes("Version 1.36"));
   assert.ok(gasSrc.includes("if (!fStr.startsWith(\"=\") && (Math.abs(numVal - totalRealAmt) > 0.001 || isDeleted || isZeroKeyword))"));
-  // L-9 intentionally preserved Title Case check
-  assert.ok(readRel("components/OutgoingsContractorPickerModal.jsx").includes("Expense Month"));
-  assert.ok(readRel("components/OutgoingsContractorPickerModal.jsx").includes("Place Here"));
+  // L-9 Rule 11 sentence-case copy check
+  assert.ok(readRel("components/OutgoingsContractorPickerModal.jsx").includes("Expense month"));
+  assert.ok(readRel("components/OutgoingsContractorPickerModal.jsx").includes("Place here"));
 });

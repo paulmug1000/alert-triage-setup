@@ -273,7 +273,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       actualsDisp = finRes?.tabs?.Performance
         ? sliceFinancialTabValues(finRes.tabs.Performance, "Performance", {
             startRow0: 0,
-            endRow0: 46,
+            endRow0: 48,
             startCol0: 0,
             endCol0: 49,
             formatted: true,
@@ -288,7 +288,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         withRetry(() =>
           activeSheets.spreadsheets.values.batchGet({
             spreadsheetId: clientSheetId,
-            ranges: ["Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
+            ranges: ["Performance!A1:AX49", "KeyInfo!B15", "KeyInfo!D8"],
             valueRenderOption: "FORMATTED_VALUE",
           })
         ),
@@ -309,8 +309,8 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       usedRelReads = true;
       const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
       budStateRef = budState;
-      budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: true });
-      budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: false });
+      budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 48, startCol0: 0, endCol0: 49, formatted: true });
+      budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 48, startCol0: 0, endCol0: 49, formatted: false });
     }
   } else {
     const activeSheets = sheets || (await getSheetsClient());
@@ -332,7 +332,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           spreadsheetId: clientSheetId,
           ranges: usedRelActuals
             ? ["Budget!A1:AX260"]
-            : ["Budget!A1:AX260", "Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
+            : ["Budget!A1:AX260", "Performance!A1:AX49", "KeyInfo!B15", "KeyInfo!D8"],
           valueRenderOption: "FORMATTED_VALUE",
         })
       ),
@@ -353,14 +353,14 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     }
 
     fullBudgetDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
-    budgetDisp = fullBudgetDisp.slice(0, 47);
+    budgetDisp = fullBudgetDisp.slice(0, 49);
     if (!usedRelActuals) {
       actualsDisp = formattedBatchResp.data?.valueRanges?.[1]?.values || [];
       mode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Revenue").trim();
       rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[3]?.values?.[0]?.[0] || "Contractors").trim();
     }
     fullBudgetMath = mathResp.data?.values || [];
-    budgetMath = fullBudgetMath.slice(0, 47);
+    budgetMath = fullBudgetMath.slice(0, 49);
   }
 
   const directCostsMode =
@@ -428,9 +428,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     const totalColIdx = startCol + 13;
     const fyTotalLabel = monthRow[totalColIdx] || "FY Total";
 
-    // Extract rows (Row 3 to 47)
+    // Extract rows (Row 3 to 49 incl. Operating profit %)
     const rows = [];
-    const numRows = Math.min(budgetDisp.length, 47);
+    const numRows = Math.min(budgetDisp.length, 49);
     for (let r = 2; r < numRows; r++) {
       let rowLabel = String(budgetDisp[r]?.[0] || "").trim();
       if (!rowLabel) continue;

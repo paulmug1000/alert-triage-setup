@@ -54,6 +54,7 @@ import {
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import {
+  computeScheduledApRunDateYmd,
   resolveExpensePaymentDates,
 } from "../utils/expensePaymentDateEngine.js";
 import {
@@ -134,6 +135,11 @@ function parseYmdUtcMs(raw) {
     if (mIdx >= 0 && y >= 1990 && y <= 2100 && d >= 1 && d <= 31) {
       return Date.UTC(y, mIdx, d);
     }
+  }
+  // Timezone-safe UTC parse for non-ISO month-name date-only strings (B01-16)
+  if (!/(?:[Zz]|[+\-]\d{2}:?\d{2}|GMT|UTC|\d{1,2}:\d{2})$/i.test(s)) {
+    const parsedUtc = Date.parse(`${s} UTC`);
+    if (Number.isFinite(parsedUtc)) return parsedUtc;
   }
   const parsed = Date.parse(s);
   return Number.isFinite(parsed) ? parsed : NaN;
@@ -1947,11 +1953,15 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
         const ceMs = parseYmdUtcMs(rawDate);
         if (!Number.isFinite(ceMs)) continue;
         let payYmd = msToYmd(ceMs);
-        if (payYmd.slice(0, 7) !== ym) continue;
-        if (ceMeta.overridePaymentDate && ceMeta.overridePaymentDate.startsWith(`${ym}-`)) {
-          payYmd = clampDayInMonth(ym, Number(ceMeta.overridePaymentDate.slice(8, 10)));
-        }
         const settled = ym === startYm && isSettledOrInactiveSlotStatus(ce.status);
+        if (ceMeta.overridePaymentDate) {
+          if (ceMeta.overridePaymentDate.startsWith(`${ym}-`)) {
+            payYmd = clampDayInMonth(ym, Number(ceMeta.overridePaymentDate.slice(8, 10)));
+          }
+        } else if (!settled && apPaymentRunConfig && apPaymentRunConfig.mode !== "terms") {
+          payYmd = computeScheduledApRunDateYmd(payYmd, apPaymentRunConfig) || payYmd;
+        }
+        if (payYmd.slice(0, 7) !== ym) continue;
         const effDate = !settled && ym === startYm && payYmd < startYmd ? clampStartYmUnpaid_(payYmd) : payYmd;
         const conNetOut = -round2(amt);
         const conGrossOut = -round2(amt * vatMult);

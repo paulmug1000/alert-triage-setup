@@ -562,7 +562,18 @@ function parseYmdDateParts_(val) {
   if (uk) {
     return { year: parseInt(uk[3], 10), month1: parseInt(uk[2], 10), day: parseInt(uk[1], 10) };
   }
-  const d = new Date(s);
+  // Timezone-safe UTC parse for D-MMM-YY and other date-only human strings (B02c-05)
+  const dmmm = /^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})$/.exec(s);
+  if (dmmm) {
+    const mMap = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    const mo = mMap[dmmm[2].slice(0, 3).toLowerCase()];
+    let yr = parseInt(dmmm[3], 10);
+    if (yr < 100) yr += yr >= 70 ? 1900 : 2000;
+    const dy = parseInt(dmmm[1], 10);
+    if (mo && dy >= 1 && dy <= 31) return { year: yr, month1: mo, day: dy };
+  }
+  const hasTz = /(?:[Zz]|[+\-]\d{2}:?\d{2}|GMT|UTC|\d{1,2}:\d{2})$/i.test(s);
+  const d = new Date(hasTz ? s : `${s} UTC`);
   if (!isNaN(d.getTime())) {
     return { year: d.getUTCFullYear(), month1: d.getUTCMonth() + 1, day: d.getUTCDate() };
   }
@@ -1610,9 +1621,12 @@ export const CashDeepDiveEngine = {
           const startPayY = firstPay.getFullYear();
           const startPayM = firstPay.getMonth();
 
+          const startY = parsedStart.y !== undefined ? parsedStart.y : parsedStart.getFullYear();
+          const startM = parsedStart.m !== undefined ? parsedStart.m : parsedStart.getMonth();
           const endY = parsedEnd.y !== undefined ? parsedEnd.y : parsedEnd.getFullYear();
           const endM = parsedEnd.m !== undefined ? parsedEnd.m : parsedEnd.getMonth();
-          const totalMonths = (endY - sendY) * 12 + (endM - sendM) + 1;
+          // Anchor recurring retainer count to contract duration [start..end], matching jobVectors.js esForRow (B02c-05)
+          const totalMonths = (endY - startY) * 12 + (endM - startM) + 1;
 
           for (let m = 0; m < totalMonths; m++) {
             const currentPayMonth = startPayM + m;

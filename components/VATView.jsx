@@ -492,12 +492,12 @@ export default function VATView({
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
-      if (!silent) setError(err.message || "Failed to load taxes data");
+      if (!silent) setError(isSysAdmin ? (err.message || "Failed to load taxes data") : sanitizeSpreadsheetTerms(err.message || "Failed to load taxes data"));
     } finally {
       if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [isPortal, isReadOnly, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, taxesCacheType]);
+  }, [isPortal, isReadOnly, isSysAdmin, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload, taxesCacheType]);
 
   useEffect(() => {
     if (effectiveClient) {
@@ -1572,7 +1572,7 @@ export default function VATView({
         {unconfirmedInitialBills.length > 0 && !isTransfers && (
           <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
             <span>
-              {unconfirmedInitialBills.length} initial {isVat ? "VAT" : "Corporation Tax"} period{unconfirmedInitialBills.length > 1 ? "s need" : " needs"} confirmation with an actual bill or best estimate.
+              {unconfirmedInitialBills.length} initial {isVat ? "VAT" : "corporation tax"} period{unconfirmedInitialBills.length > 1 ? "s need" : " needs"} confirmation with an actual bill or best estimate.
             </span>
             {canEditCorpTax && (
               <button

@@ -274,6 +274,17 @@ export default function AddExpenseModal({
                             setDeliveryPct(it.isDelivery ? "100" : "0");
                           }
                           if (it.vat === "Yes" || it.vat === "No") setVat(it.vat);
+                          if (it.cashScheduleMode) setCashScheduleMode(it.cashScheduleMode);
+                          if (it.cashScheduleConfig && typeof it.cashScheduleConfig === "object") {
+                            setCashScheduleConfig({ ...it.cashScheduleConfig });
+                          }
+                          if (it.effectiveVatRate !== undefined && it.effectiveVatRate !== null && it.effectiveVatRate !== "") {
+                            const rawRate = Number(it.effectiveVatRate);
+                            if (Number.isFinite(rawRate)) {
+                              const pct = rawRate > 1 ? rawRate : rawRate * 100;
+                              setEffectiveVatPctInput(String(Math.round(pct * 100) / 100));
+                            }
+                          }
                         }}
                         style={{
                           padding: "2px 8px",

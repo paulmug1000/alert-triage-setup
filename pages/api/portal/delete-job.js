@@ -171,7 +171,7 @@ export default async function handler(req, res) {
 
         return res.status(200).json({
           success: true,
-          deletedRowNumber: directDel.deletedRowNumber,
+          ...(isPortalAdmin ? { deletedRowNumber: directDel.deletedRowNumber } : {}),
           clearedRowsCount: directDel.clearedRowsCount,
           unassignedInvoices: directDel.unassignedInvoices,
         });
@@ -231,7 +231,7 @@ export default async function handler(req, res) {
 
           return res.status(200).json({
             success: true,
-            deletedRowNumber: directVarDel.rowsToClear?.[0] ?? (!isNaN(parsedRow) ? parsedRow : null),
+            ...(isPortalAdmin ? { deletedRowNumber: directVarDel.rowsToClear?.[0] ?? (!isNaN(parsedRow) ? parsedRow : null) } : {}),
             clearedRowsCount: directVarDel.clearedRowsCount,
             unassignedInvoices: [],
           });
@@ -508,7 +508,7 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         success: true,
-        deletedRowNumber: allSeriesRowsToClear[0],
+        ...(isPortalAdmin ? { deletedRowNumber: allSeriesRowsToClear[0] } : {}),
         clearedRowsCount: allSeriesRowsToClear.length,
         unassignedInvoices: [],
       });
@@ -770,7 +770,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      deletedRowNumber: parentRow,
+      ...(isPortalAdmin ? { deletedRowNumber: parentRow } : {}),
       clearedRowsCount: rowsToClear.length,
       unassignedInvoices,
     });

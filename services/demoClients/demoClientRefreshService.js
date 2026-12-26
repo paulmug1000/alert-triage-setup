@@ -21,6 +21,7 @@ import { resolveSupabaseSheetContext, invalidateMasterEngineCache } from "../mas
 import {
   loadPureRelationalInputs,
   recalculateClientPureRelational,
+  withClientReconcileRedisLock,
 } from "../calcEngine/pureRelationalCalcEngine.js";
 import { createClientSnapshot, restoreClientSnapshot, listClientSnapshots } from "../supabaseBackupService.js";
 import { pushSupabaseClientToSheet } from "../clientSheetBridgeService.js";
@@ -983,6 +984,7 @@ export async function runDemoClientClosingBalanceUpdate({
   const ctx = await resolveSupabaseSheetContext({ clientName: canonicalName });
   if (!ctx?.clientId) throw new Error(`Demo client "${canonicalName}" could not be resolved.`);
 
+  return await withClientReconcileRedisLock(ctx.clientId, "demo_refresh", async () => {
   const inputs = await loadPureRelationalInputs(sb, ctx.clientId);
   const dual = computeDualFyCalendars(inputs.tenantKeyInfo || {}, { now: nowDate });
   const fyCalendar = dual.pulseFyCalendar;
@@ -1073,12 +1075,11 @@ export async function runDemoClientClosingBalanceUpdate({
     clientId: ctx.clientId,
     clientName: canonicalName,
     persist: true,
-    dirtyDomains: ["cash", "statements"],
+    dirtyDomains: ["cash"],
   });
 
-  invalidateMasterEngineCache(ctx.clientSheetId);
-  invalidateMasterEngineCache(ctx.masterSheetId);
-  await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
+  invalidateMasterEngineCache(canonicalName, null, null, { invalidateSheetContext: false });
+  await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId, ctx.masterSheetId || null, ["all"]);
 
   let bridgeSynced = false;
   let bridgeError = "";
@@ -1147,6 +1148,7 @@ export async function runDemoClientClosingBalanceUpdate({
     bridgeSynced,
     ...(bridgeError ? { bridgeError } : {}),
   };
+  });
 }
 
 /**
@@ -1178,6 +1180,7 @@ export async function runDemoClientRefresh({
   const ctx = await resolveSupabaseSheetContext({ clientName: canonicalName });
   if (!ctx?.clientId) throw new Error(`Demo client "${canonicalName}" could not be resolved.`);
 
+  return await withClientReconcileRedisLock(ctx.clientId, "demo_refresh", async () => {
   const inputs = await loadPureRelationalInputs(sb, ctx.clientId);
   const profile = {
     ...DEFAULT_DEMO_CLIENT_PROFILES[canonicalName],
@@ -1300,6 +1303,18 @@ export async function runDemoClientRefresh({
     await deleteClientScopedRows(sb, "pulse_budget_items", ctx.clientId);
     await deleteClientScopedRows(sb, "pulse_nb_to_find", ctx.clientId);
     await deleteClientScopedRows(sb, "pulse_cash_adjustments", ctx.clientId);
+    for (const extraTbl of [
+      "pulse_retainer_series",
+      "pulse_employee_adjustments",
+      "pulse_employee_bonuses",
+      "pulse_job_commissions",
+      "pulse_commission_payee_aliases",
+      "pulse_tax_bills",
+      "pulse_tax_pot_transfers",
+      "pulse_cash_bank_balances",
+    ]) {
+      await deleteClientScopedRows(sb, extraTbl, ctx.clientId).catch(() => {});
+    }
 
     await insertInChunks(sb, "pulse_employees", dataset.employees);
     await insertInChunks(sb, "pulse_outgoing_items", dataset.outgoingItems);
@@ -1339,15 +1354,7 @@ export async function runDemoClientRefresh({
     actualMonthFlags: dataset.actualMonthFlags,
   });
 
-  // 4. Full pure-relational recalculation
-  await recalculateClientPureRelational({
-    clientId: ctx.clientId,
-    clientName: canonicalName,
-    persist: true,
-    dirtyDomains: null,
-  });
-
-  // 5. Optional APPTEST External Google Sheet CRM write & pull
+  // 4. Optional APPTEST External Google Sheet CRM write & pull (BEFORE recalc so project_code changes are reflected)
   let crmSyncResult = null;
   if (canonicalName === "APPTEST" && syncCrmSheet && clientCfg?.syncExternalCrmSheet) {
     crmSyncResult = await syncApptestDemoCrmSheet({
@@ -1357,6 +1364,14 @@ export async function runDemoClientRefresh({
       runPull: true,
     });
   }
+
+  // 5. Full pure-relational recalculation
+  await recalculateClientPureRelational({
+    clientId: ctx.clientId,
+    clientName: canonicalName,
+    persist: true,
+    dirtyDomains: null,
+  });
 
   // 6. Optional Google Sheet Bridge push
   let bridgeSynced = false;
@@ -1371,9 +1386,8 @@ export async function runDemoClientRefresh({
     }
   }
 
-  invalidateMasterEngineCache(ctx.clientSheetId);
-  invalidateMasterEngineCache(ctx.masterSheetId);
-  await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
+  invalidateMasterEngineCache(canonicalName, null, null, { invalidateSheetContext: false });
+  await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId, ctx.masterSheetId || null, ["all"]);
   await clearParityMonitorBaselineForClient(sb, canonicalName, actor);
 
   // 7. Save post-write clean baseline snapshot if requested or none exists
@@ -1461,6 +1475,7 @@ export async function runDemoClientRefresh({
     bridgeSynced,
     ...(bridgeError ? { bridgeError } : {}),
   };
+  });
 }
 
 /**
@@ -1486,6 +1501,54 @@ export async function resetDemoClientToBaseline({
     throw new Error(`No clean demo baseline snapshot saved for "${canonicalName}". Run "Rebuild & save baseline" first.`);
   }
 
+  const ctx = await resolveSupabaseSheetContext({ clientName: canonicalName });
+  if (ctx?.clientId) {
+    return await withClientReconcileRedisLock(ctx.clientId, "demo_refresh", async () => {
+      const restoreRes = await restoreClientSnapshot({
+        snapshotId: targetSnapshotId,
+        clientNameOverride: canonicalName,
+        scope: "all",
+        createPreRestoreBackup: true,
+        restoredBy: actor,
+        skipSheetBridgeSync: false,
+      });
+
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: canonicalName,
+        persist: true,
+        dirtyDomains: null,
+      });
+      invalidateMasterEngineCache(canonicalName, null, null, { invalidateSheetContext: false });
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId, ctx.masterSheetId || null, ["all"]);
+      await clearParityMonitorBaselineForClient(sb, canonicalName, actor);
+
+      const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
+      await recordDemoRunHistory(sb, stateRes.value, {
+        timestamp: new Date().toISOString(),
+        clientName: canonicalName,
+        action: "reset_to_baseline",
+        baselineSnapshotId: targetSnapshotId,
+        actor,
+        ok: true,
+      });
+
+      await logPmaActivity({
+        clientName: canonicalName,
+        action: "demo_client_reset_baseline",
+        details: `Reset ${canonicalName} to clean baseline snapshot ${targetSnapshotId}.`,
+        actor,
+      });
+
+      return {
+        ok: true,
+        clientName: canonicalName,
+        baselineSnapshotId: targetSnapshotId,
+        restoreRes,
+      };
+    });
+  }
+
   const restoreRes = await restoreClientSnapshot({
     snapshotId: targetSnapshotId,
     clientNameOverride: canonicalName,
@@ -1494,20 +1557,6 @@ export async function resetDemoClientToBaseline({
     restoredBy: actor,
     skipSheetBridgeSync: false,
   });
-
-  const ctx = await resolveSupabaseSheetContext({ clientName: canonicalName });
-  if (ctx?.clientId) {
-    await recalculateClientPureRelational({
-      clientId: ctx.clientId,
-      clientName: canonicalName,
-      persist: true,
-      dirtyDomains: null,
-    });
-    invalidateMasterEngineCache(ctx.clientSheetId);
-    invalidateMasterEngineCache(ctx.masterSheetId);
-    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
-    await clearParityMonitorBaselineForClient(sb, canonicalName, actor);
-  }
 
   const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
   await recordDemoRunHistory(sb, stateRes.value, {
@@ -1664,9 +1713,14 @@ export async function runApptestCrmSheetSyncAction({ supabase = null, dryRun = t
     runPull: true,
   });
   if (!dryRun) {
-    invalidateMasterEngineCache(ctx.clientSheetId);
-    invalidateMasterEngineCache(ctx.masterSheetId);
-    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId);
+    await recalculateClientPureRelational({
+      clientId: ctx.clientId,
+      clientName: "APPTEST",
+      persist: true,
+      dirtyDomains: ["pipeline", "confirmed"],
+    }).catch(() => {});
+    invalidateMasterEngineCache("APPTEST", null, null, { invalidateSheetContext: false });
+    await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId, ctx.masterSheetId || null, ["all"]);
     const stateRes = await readSystemConfigJson(sb, DEMO_CLIENTS_STATE_KEY, {});
     await recordDemoRunHistory(sb, stateRes.value, {
       timestamp: new Date().toISOString(),

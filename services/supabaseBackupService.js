@@ -1222,7 +1222,12 @@ export async function restoreClientSnapshot({
           createdBy: restoredBy,
         });
       } catch (preErr) {
-        console.warn("[supabaseBackupService] Could not create pre-restore safety snapshot:", preErr.message);
+        throw new Error(
+          `Restore aborted: could not create pre-restore safety snapshot for ${canonicalClient}: ${preErr?.message || preErr}`
+        );
+      }
+      if (!preRestoreSnapshot?.id) {
+        throw new Error(`Restore aborted: pre-restore safety snapshot returned no ID for ${canonicalClient}.`);
       }
     }
 
@@ -1853,16 +1858,28 @@ export async function restoreClientSnapshot({
       }).catch(() => { }),
     ]);
 
-    if (
-      allowedDomains.has("client") &&
+    const needsPostRestoreRecalc =
+      scope === "master_recon" ||
       (
-        !(Array.isArray(payload.tables.pulse_metric_series) && payload.tables.pulse_metric_series.length > 0) ||
-        !(Array.isArray(payload.tables.pulse_calc_dag_states) && payload.tables.pulse_calc_dag_states.length > 0)
-      )
-    ) {
-      await import("./calcEngine/pureRelationalCalcEngine.js")
-        .then((m) => m.recalculateClientPureRelational({ clientId, clientName: canonicalClient, persist: true }))
-        .catch(() => { });
+        allowedDomains.has("client") &&
+        (
+          !(Array.isArray(payload.tables.pulse_metric_series) && payload.tables.pulse_metric_series.length > 0) ||
+          !(Array.isArray(payload.tables.pulse_calc_dag_states) && payload.tables.pulse_calc_dag_states.length > 0)
+        )
+      );
+    if (needsPostRestoreRecalc) {
+      const { markClientRelationalInputsDirty, recalculateClientPureRelational } = await import(
+        "./calcEngine/pureRelationalCalcEngine.js"
+      );
+      await markClientRelationalInputsDirty(clientId).catch(() => { });
+      await recalculateClientPureRelational({
+        clientId,
+        clientName: canonicalClient,
+        persist: true,
+        dirtyDomains: null,
+      }).catch((recalcErr) => {
+        console.warn(`[supabaseBackupService] Post-restore recalc warning (${canonicalClient}):`, recalcErr?.message || recalcErr);
+      });
     }
 
     const isLiveBridgedTarget =

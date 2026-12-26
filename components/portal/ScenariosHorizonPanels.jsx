@@ -44,6 +44,7 @@ export function ScenariosSavedToolbar({
   onSaveScenario,
   onResetScenario,
   onDeleteScenario,
+  isReadOnly = false,
   leftContent = null,
 }) {
   const [showSaveForm, setShowSaveForm] = useState(false);
@@ -102,32 +103,34 @@ export function ScenariosSavedToolbar({
               ))}
             </select>
 
-            <button
-              type="button"
-              disabled={!isScenarioDataReady || savingScenario}
-              onClick={() => setShowSaveForm((prev) => !prev)}
-              className="scen-toolbar-btn"
-              style={{
-                height: "32px",
-                padding: "0 12px",
-                borderRadius: "6px",
-                border: "1px solid #0047AB",
-                background: showSaveForm ? "#eff6ff" : "#0047AB",
-                color: showSaveForm ? "#0047AB" : "#ffffff",
-                fontSize: "12px",
-                fontWeight: 600,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                whiteSpace: "nowrap",
-                boxSizing: "border-box",
-                cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
-                opacity: isScenarioDataReady ? 1 : 0.6,
-              }}
-            >
-              <span className="scen-btn-desktop">{activeScenarioId ? "Save or update" : "Save scenario"}</span>
-              <span className="scen-btn-mobile">Save</span>
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                disabled={!isScenarioDataReady || savingScenario}
+                onClick={() => setShowSaveForm((prev) => !prev)}
+                className="scen-toolbar-btn"
+                style={{
+                  height: "32px",
+                  padding: "0 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: showSaveForm ? "#eff6ff" : "#0047AB",
+                  color: showSaveForm ? "#0047AB" : "#ffffff",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  whiteSpace: "nowrap",
+                  boxSizing: "border-box",
+                  cursor: isScenarioDataReady && !savingScenario ? "pointer" : "not-allowed",
+                  opacity: isScenarioDataReady ? 1 : 0.6,
+                }}
+              >
+                <span className="scen-btn-desktop">{activeScenarioId ? "Save or update" : "Save scenario"}</span>
+                <span className="scen-btn-mobile">Save</span>
+              </button>
+            )}
 
             {typeof onResetScenario === "function" && (
               <button
@@ -159,7 +162,7 @@ export function ScenariosSavedToolbar({
               </button>
             )}
 
-            {activeScenarioId && (
+            {!isReadOnly && activeScenarioId && (
               <button
                 type="button"
                 disabled={savingScenario}
@@ -189,6 +192,7 @@ export function ScenariosSavedToolbar({
       </div>
 
       {showSaveForm && (
+        !isReadOnly ? (
         <div
           style={{
             ...CARD_STYLE,
@@ -242,7 +246,7 @@ export function ScenariosSavedToolbar({
             )}
           </div>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-            {activeScenarioId && (
+            {!isReadOnly && activeScenarioId && (
               <button
                 type="button"
                 disabled={savingScenario}
@@ -302,6 +306,7 @@ export function ScenariosSavedToolbar({
             </button>
           </div>
         </div>
+        ) : null
       )}
 
       {scenarioError && (
@@ -384,6 +389,7 @@ export function ScenariosMultiYearPlanners({
   recurringAdjustments = [],
   setRecurringAdjustments,
   isSenior = false,
+  isReadOnly = false,
   isYear0 = false,
   isScenarioDataReady = false,
   currencySymbol = "£",
@@ -471,7 +477,7 @@ export function ScenariosMultiYearPlanners({
             </button>
             <button
               type="button"
-              disabled={isYear0 || !isScenarioDataReady}
+              disabled={isReadOnly || isYear0 || !isScenarioDataReady}
               onClick={addRole}
               style={{
                 padding: "5px 12px",
@@ -481,8 +487,8 @@ export function ScenariosMultiYearPlanners({
                 color: "#0047AB",
                 fontSize: "12px",
                 fontWeight: 600,
-                cursor: isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
-                opacity: isYear0 || !isScenarioDataReady ? 0.5 : 1,
+                cursor: isReadOnly || isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
+                opacity: isReadOnly || isYear0 || !isScenarioDataReady ? 0.5 : 1,
               }}
             >
               + Add planned role
@@ -738,7 +744,7 @@ export function ScenariosMultiYearPlanners({
           </button>
           <button
             type="button"
-            disabled={isYear0 || !isScenarioDataReady}
+            disabled={isReadOnly || isYear0 || !isScenarioDataReady}
             onClick={addRecurring}
             style={{
               padding: "5px 12px",
@@ -748,8 +754,8 @@ export function ScenariosMultiYearPlanners({
               color: "#0047AB",
               fontSize: "12px",
               fontWeight: 600,
-              cursor: isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
-              opacity: isYear0 || !isScenarioDataReady ? 0.5 : 1,
+              cursor: isReadOnly || isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
+              opacity: isReadOnly || isYear0 || !isScenarioDataReady ? 0.5 : 1,
             }}
           >
             + Add recurring adjustment

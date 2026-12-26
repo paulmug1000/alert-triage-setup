@@ -1955,7 +1955,11 @@ export async function computeExpenseTransactionBreakdownEdits_({
           if (validCategoriesMap.has(normCat) || extraUnreconCategoriesMap.has(normCat)) {
             const isExpenseOutflow = isQbDa1 ? rawAmt > 0 : rawAmt < 0;
             const expSign = isExpenseOutflow ? 1 : -1;
-            const rawTenantVatRate = Number(tenantKeyInfo?.vat_rate ?? keyInfoGrid?.[8]?.[1]);
+            const rawVatCandidate =
+              tenantKeyInfo?.vat_rate !== "" && tenantKeyInfo?.vat_rate !== null && tenantKeyInfo?.vat_rate !== undefined
+                ? tenantKeyInfo.vat_rate
+                : keyInfoGrid?.[8]?.[1];
+            const rawTenantVatRate = rawVatCandidate === "" || rawVatCandidate === null || rawVatCandidate === undefined ? NaN : Number(rawVatCandidate);
             const effVatRate = Number.isFinite(rawTenantVatRate) && rawTenantVatRate >= 0 && rawTenantVatRate < 1 ? rawTenantVatRate : 0.2;
             const absVat = vatApplies && effVatRate > 0 ? Math.round(absAmt * (effVatRate / (1 + effVatRate)) * 100) / 100 : 0;
             const absNet = Math.round((absAmt - absVat) * 100) / 100;
@@ -2267,10 +2271,11 @@ export async function computeExpenseTransactionBreakdownEdits_({
         }
         if (!dateMatches) continue;
 
+        const hasBothDescs = Boolean(uDescClean && bDescClean);
         const textMatches =
-          (uDescClean && bDescClean && (uDescClean.includes(bDescClean) || bDescClean.includes(uDescClean))) ||
+          (hasBothDescs && (uDescClean.includes(bDescClean) || bDescClean.includes(uDescClean))) ||
           isProcessor ||
-          (Math.abs(uGross - bGross) <= 0.01 && dateMatches);
+          (!hasBothDescs && Math.abs(uGross - bGross) <= 0.01 && dateMatches);
         if (textMatches) {
           isAlreadyReconciledInActuals = true;
           matchedBillIndices.add(bIdx);

@@ -3130,7 +3130,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
     const sendDay = hasExplicitDay
       ? parsedExplicitDay
       : childDates.length > 0
-        ? childDates[childDates.length - 1].getDate()
+        ? Math.max(targetDay, ...childDates.map((d) => d.getDate()))
         : targetDay;
 
     let lastDate;

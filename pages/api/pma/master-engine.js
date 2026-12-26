@@ -326,14 +326,17 @@ export default async function handler(req, res) {
     if (action === "seed_client_sheet") {
       const sheets = await getSheetsClient();
       const summary = await seedClientSheetToSupabase(sheets, cleanClient);
-      await invalidatePmaClientCache(summary.clientSheetId, summary.masterSheetId, [
-        "jobs",
-        "invoices",
-        "retainers",
-        "outgoings",
-        "views",
-        "cash",
-      ]).catch(() => { });
+      await invalidatePmaClientCache(summary.clientSheetId, summary.masterSheetId, ["all"]).catch(() => { });
+      try {
+        const [{ invalidateMasterEngineCache }, { invalidateTenantKeyInfoCache }, { invalidateClientSettingsOnlyCache }] = await Promise.all([
+          import("../../../services/masterEngineCore.js"),
+          import("../../../services/tenantKeyInfoService.js"),
+          import("../../../services/clientSettingsService.js"),
+        ]);
+        invalidateMasterEngineCache(cleanClient, null, null, { invalidateSheetContext: true });
+        invalidateTenantKeyInfoCache(cleanClient);
+        await invalidateClientSettingsOnlyCache(cleanClient, { includeCrmPreview: true }).catch(() => { });
+      } catch { }
       await logPmaActivity(sheets, {
         automationCommanderSheetId: acId,
         clientName: cleanClient,
@@ -1536,16 +1539,21 @@ export default async function handler(req, res) {
             colIndex0: Number(colIndex0),
             value: value ?? "",
           });
-      if (sheetRole === "client" && updateRes?.clientSheetId) {
+      if (updateRes?.clientSheetId || updateRes?.masterSheetId || sheetRole === "master" || sheetRole === "recon") {
         scheduleBackgroundWork_(
-          invalidatePmaClientCache(updateRes.clientSheetId, updateRes.masterSheetId, [
-            "jobs",
-            "invoices",
-            "retainers",
-            "outgoings",
-            "views",
-            "cash",
-          ]).catch(() => { })
+          (async () => {
+            await invalidatePmaClientCache(
+              updateRes?.clientSheetId || null,
+              updateRes?.masterSheetId || null,
+              ["all"]
+            ).catch(() => { });
+            const [{ invalidateMasterEngineCache }, { invalidateTenantKeyInfoCache }] = await Promise.all([
+              import("../../../services/masterEngineCore.js"),
+              import("../../../services/tenantKeyInfoService.js"),
+            ]);
+            invalidateMasterEngineCache(cleanClient, null, null, { invalidateSheetContext: false });
+            invalidateTenantKeyInfoCache(cleanClient);
+          })().catch(() => { })
         );
       }
       const rangeLabel = String(req.body?.rangeLabel || "").trim();

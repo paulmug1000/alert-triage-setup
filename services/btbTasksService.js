@@ -1074,6 +1074,7 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
     completedAt: savedState.step5?.completedAt || null,
     deadlineText: defaultDeadline,
     emailText: buildWinFeesEmailText({
+      monthYm: targetMonthYm,
       rows: step3RowsForTotals,
       deadlineText: defaultDeadline,
     }),

@@ -841,51 +841,99 @@ export async function applyContractorCategoryLayoutUpdates_({
   reordered = false,
 } = {}) {
   const idsToDelete = [...new Set([...(obsoleteEmptyRowIds || []), ...(deleteIds || [])].filter(Boolean))];
-  if (idsToDelete.length > 0) {
-    const { error: delErr } = await supabase
-      .from("pulse_outgoing_items")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .in("id", idsToDelete);
-    if (delErr) throw new Error(`Failed removing obsolete contractor rows: ${delErr.message}`);
-  }
-
   const validUpdates = (itemUpdates || []).filter((upd) => upd?.id && upd?.patch);
-  for (let i = 0; i < validUpdates.length; i += 10) {
-    const chunk = validUpdates.slice(i, i + 10);
-    const results = await Promise.all(
-      chunk.map((upd) =>
-        supabase
-          .from("pulse_outgoing_items")
-          .update(upd.patch)
-          .eq("client_id", sbCtx.clientId)
-          .eq("id", upd.id)
-      )
+  const validMoves = (rowMoves || []).filter((mv) => mv?.id && mv.fromRow !== mv.toRow);
+
+  // Snapshot existing rows/entries before applying layout shifts so partial failures can restore state
+  const affectedItemIds = [...new Set([...idsToDelete, ...validUpdates.map((u) => u.id)])];
+  let prevItemsSnap = [];
+  let prevEntryRowsSnap = [];
+  if (affectedItemIds.length > 0) {
+    const { data } = await supabase
+      .from("pulse_outgoing_items")
+      .select("*")
+      .eq("client_id", sbCtx.clientId)
+      .in("id", affectedItemIds);
+    prevItemsSnap = Array.isArray(data) ? data : [];
+  }
+  if (validMoves.length > 0) {
+    const moveIds = validMoves.map((m) => m.id);
+    const { data, error: entrySnapErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_contractor_entries")
+        .select("id, sheet_row_num")
+        .eq("client_id", sbCtx.clientId)
+        .in("outgoing_item_id", moveIds)
+        .order("id", { ascending: true })
+        .range(from, to)
     );
-    for (let j = 0; j < results.length; j++) {
-      if (results[j]?.error) {
-        throw new Error(`Failed updating contractor layout item ${chunk[j].id}: ${results[j].error.message}`);
-      }
-    }
+    if (entrySnapErr) throw new Error(`Failed snapshotting contractor entry rows: ${entrySnapErr.message}`);
+    prevEntryRowsSnap = Array.isArray(data) ? data : [];
   }
 
-  const validMoves = (rowMoves || []).filter((mv) => mv?.id && mv.fromRow !== mv.toRow);
-  for (let i = 0; i < validMoves.length; i += 10) {
-    const chunk = validMoves.slice(i, i + 10);
-    const results = await Promise.all(
-      chunk.map((mv) =>
-        supabase
-          .from("pulse_contractor_entries")
-          .update({ sheet_row_num: mv.toRow })
-          .eq("client_id", sbCtx.clientId)
-          .eq("outgoing_item_id", mv.id)
-      )
-    );
-    for (let j = 0; j < results.length; j++) {
-      if (results[j]?.error) {
-        throw new Error(`Failed updating contractor entry row binding for ${chunk[j].id}: ${results[j].error.message}`);
+  try {
+    if (idsToDelete.length > 0) {
+      const { error: delErr } = await supabase
+        .from("pulse_outgoing_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", idsToDelete);
+      if (delErr) throw new Error(`Failed removing obsolete contractor rows: ${delErr.message}`);
+    }
+
+    for (let i = 0; i < validUpdates.length; i += 10) {
+      const chunk = validUpdates.slice(i, i + 10);
+      const results = await Promise.all(
+        chunk.map((upd) =>
+          supabase
+            .from("pulse_outgoing_items")
+            .update(upd.patch)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", upd.id)
+        )
+      );
+      for (let j = 0; j < results.length; j++) {
+        if (results[j]?.error) {
+          throw new Error(`Failed updating contractor layout item ${chunk[j].id}: ${results[j].error.message}`);
+        }
       }
     }
+
+    for (let i = 0; i < validMoves.length; i += 10) {
+      const chunk = validMoves.slice(i, i + 10);
+      const results = await Promise.all(
+        chunk.map((mv) =>
+          supabase
+            .from("pulse_contractor_entries")
+            .update({ sheet_row_num: mv.toRow })
+            .eq("client_id", sbCtx.clientId)
+            .eq("outgoing_item_id", mv.id)
+        )
+      );
+      for (let j = 0; j < results.length; j++) {
+        if (results[j]?.error) {
+          throw new Error(`Failed updating contractor entry row binding for ${chunk[j].id}: ${results[j].error.message}`);
+        }
+      }
+    }
+  } catch (layoutErr) {
+    try {
+      if (prevItemsSnap.length > 0) {
+        const { error: rbItemErr } = await supabase.from("pulse_outgoing_items").upsert(prevItemsSnap, { onConflict: "id" });
+        if (rbItemErr) console.warn("[contractorCategoriesService] Rollback outgoing items warning:", rbItemErr.message);
+      }
+      for (const ep of prevEntryRowsSnap) {
+        const { error: rbEntryErr } = await supabase
+          .from("pulse_contractor_entries")
+          .update({ sheet_row_num: ep.sheet_row_num })
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", ep.id);
+        if (rbEntryErr) console.warn("[contractorCategoriesService] Rollback contractor entry warning:", rbEntryErr.message);
+      }
+    } catch (rbErr) {
+      console.error("[contractorCategoriesService] Rollback warning:", rbErr?.message || rbErr);
+    }
+    throw layoutErr;
   }
 
   if (reordered) {

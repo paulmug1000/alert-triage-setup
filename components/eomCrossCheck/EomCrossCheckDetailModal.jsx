@@ -119,6 +119,7 @@ export function InlineSignoffForm({
   useEffect(() => {
     setReasonTag(signoff?.reason_tag || EOM_SIGNOFF_REASON_TAGS[0]);
     setNoteText(signoff?.note_text || "");
+    setOpen(Boolean(signoff));
   }, [signoff]);
 
   if (isReadOnly) {

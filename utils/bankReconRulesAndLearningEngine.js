@@ -356,9 +356,9 @@ export function expandSplitTemplateForSignedAmount(parentSignedGrossRaw, templat
 
   if (remainderIdx !== -1) {
     const rem = round2(parentSignedGross - allocated);
-    if (Math.abs(rem) < 0.005 && staged.length > 2) {
-      // Allow zero remainder if explicitly configured? Keep strictly non-zero or zero cleanly.
-      staged[remainderIdx].gross = 0;
+    if (Math.abs(rem) < 0.005) {
+      if (staged.length <= 1) return null;
+      staged.splice(remainderIdx, 1);
     } else {
       staged[remainderIdx].gross = rem;
     }

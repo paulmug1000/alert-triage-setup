@@ -11,7 +11,7 @@ import { buildCanonicalStatementSkeletonRows, buildCanonicalVatSkeletonRows, bui
 import { colIdxForMonth36, toNumOrZero } from "./outgoingsCalc.js";
 import { NB_CASH_METRIC_KEYS } from "./nbCashSeriesCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
-import { CASH_ROW_LABELS, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
+import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/calcEngine/pureRelationalRecalcRunner.js must never run in browser code.");
@@ -369,8 +369,8 @@ function buildContinuousMetricSeriesRows_({
         : result.outgoingsResult;
     const OUTG_SCOPE_LABELS = {
       R111: "Making up cost of sales",
-      R113: "Total contractors",
-      R114: "Total contractors (including making up CoS)",
+      R113: "Contractors - delivery",
+      R114: "Contractors - non-delivery",
       R120: "Delivery dividends",
       R121: "Non-delivery dividends",
       R225: "Recharged expenses forecast",
@@ -378,13 +378,13 @@ function buildContinuousMetricSeriesRows_({
       R227: "Total delivery overheads",
       R228: "Total non-delivery overheads",
       R242: "Contractors cash",
-      R246: "Other cost of sales cash",
-      R247: "VAT-inclusive contractors cash",
+      R246: "Contractors forecast cash ex M-CoS",
+      R247: "Contractors notes cash ex M-CoS",
       R250: "Other overheads cash",
       R273: "Non-operating income total",
       R293: "Non-operating expenses total",
-      R304: "Other non-operating income cash",
-      R305: "Other non-operating expenses cash",
+      R304: "Actual cash VAT expense override",
+      R305: "Actual accrual VAT expense override",
     };
     const outgLabelMap = new Map(Object.entries(OUTG_SCOPE_LABELS).map(([k, v]) => [Number(k.slice(1)), v]));
     const outgRowsFiltered = {};
@@ -510,6 +510,7 @@ async function persistStage5ContinuousArtifacts_({
   nowIso,
   readConcurrency = 8,
   writeConcurrency = 4,
+  deferDagStateCommit = false,
 }) {
   const scopes = new Set();
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
@@ -743,23 +744,28 @@ async function persistStage5ContinuousArtifacts_({
     ),
     deleteIdsInChunks_(supabase, "pulse_job_period_recognitions", clientId, staleJobRecIds),
   ]);
-  let dagStateUpdated = true;
-  try {
-    await upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
-      concurrency: 1,
-    });
-    await clearDagStateStale_(clientId).catch(() => {});
-  } catch (dagErr) {
-    const msg = String(dagErr?.message || dagErr || "");
-    if (/canceling statement due to statement timeout|57014/i.test(msg)) {
-      dagStateUpdated = false;
-      await markDagStateStale_(clientId).catch(() => {});
-      console.warn(
-        `[pureRelationalCalcEngine] Non-fatal pulse_calc_dag_states cache write timeout (${clientName || clientId}); core metric series persisted cleanly: ${msg}`
-      );
-    } else {
+  const commitDagState_ = async () => {
+    try {
+      await upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
+        concurrency: 1,
+      });
+      await clearDagStateStale_(clientId).catch(() => {});
+      return true;
+    } catch (dagErr) {
+      const msg = String(dagErr?.message || dagErr || "");
+      if (/canceling statement due to statement timeout|57014/i.test(msg)) {
+        await markDagStateStale_(clientId).catch(() => {});
+        console.warn(
+          `[pureRelationalCalcEngine] Non-fatal pulse_calc_dag_states cache write timeout (${clientName || clientId}); core metric series persisted cleanly: ${msg}`
+        );
+        return false;
+      }
       throw dagErr;
     }
+  };
+  let dagStateUpdated = true;
+  if (!deferDagStateCommit) {
+    dagStateUpdated = await commitDagState_();
   }
 
   return {
@@ -768,6 +774,7 @@ async function persistStage5ContinuousArtifacts_({
     jobRecognitionsUpserted: jobRecUpserts.length,
     jobRecognitionsDeleted: staleJobRecIds.length,
     dagStateUpdated,
+    ...(deferDagStateCommit ? { commitDagState: commitDagState_ } : {}),
   };
 }
 
@@ -895,6 +902,12 @@ async function executeRecalculateClientPureRelational_({
   let effectiveDirtyDomains = dirtyDomains;
   let pendingConsumed = false;
   let reachedCleanMark = false;
+  let hadPreSyncError = false;
+  if (persist && lockHandle?.timedOut) {
+    await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
+    await markClientRelationalInputsDirty(clientId).catch(() => {});
+    throw new Error(`Recalculation lock busy for client ${clientId}; dirty domains queued.`);
+  }
   try {
   let observedDirtySeq = 0;
   if (persist) {
@@ -910,14 +923,28 @@ async function executeRecalculateClientPureRelational_({
       effectiveDirtyDomains = mergeDirtyDomains_(effectiveDirtyDomains, pendingCrossLambda.domains);
     }
   }
+  const expandPreSyncDomainSet_ = (domains) => {
+    if (!Array.isArray(domains) || domains.length === 0) return null;
+    const out = new Set();
+    for (const raw of domains) {
+      const tok = String(raw || "").trim().toLowerCase();
+      if (!tok) continue;
+      if (tok === "full" || tok === "keyinfo") return null;
+      if (Object.prototype.hasOwnProperty.call(DAG_DOMAIN_ALIASES, tok)) {
+        for (const mapped of DAG_DOMAIN_ALIASES[tok]) out.add(mapped);
+      } else {
+        out.add(tok);
+      }
+    }
+    return out.size > 0 ? out : null;
+  };
+  const preSyncExpanded = expandPreSyncDomainSet_(effectiveDirtyDomains);
   let commSyncDirtyDomains = [];
   const COMMISSION_TRIGGER_DOMAINS = new Set(["confirmed", "pipeline", "salaries", "outgoings"]);
   const domainWantsCommSync =
     persist &&
     !skipCommissionsSync &&
-    (!Array.isArray(effectiveDirtyDomains) ||
-      effectiveDirtyDomains.length === 0 ||
-      effectiveDirtyDomains.some((d) => COMMISSION_TRIGGER_DOMAINS.has(String(d || "").trim().toLowerCase())));
+    (!preSyncExpanded || [...preSyncExpanded].some((d) => COMMISSION_TRIGGER_DOMAINS.has(d)));
   let shouldSyncCommissions = domainWantsCommSync;
   if (shouldSyncCommissions) {
     try {
@@ -937,6 +964,7 @@ async function executeRecalculateClientPureRelational_({
         effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...commSyncDirtyDomains])];
       }
     } catch (commErr) {
+      hadPreSyncError = true;
       console.warn(`[pureRelationalCalcEngine] Commissions sync warning (${clientId}):`, commErr?.message || commErr);
     }
   }
@@ -945,9 +973,7 @@ async function executeRecalculateClientPureRelational_({
   const shouldSyncAlignedBudget =
     persist &&
     !skipBudgetSalarySync &&
-    (!Array.isArray(effectiveDirtyDomains) ||
-      effectiveDirtyDomains.length === 0 ||
-      effectiveDirtyDomains.some((d) => BUDGET_SAL_SYNC_TRIGGERS.has(String(d || "").trim().toLowerCase())));
+    (!preSyncExpanded || [...preSyncExpanded].some((d) => BUDGET_SAL_SYNC_TRIGGERS.has(d)));
   if (shouldSyncAlignedBudget) {
     try {
       const { syncAlignedBudgetSalariesFromLive } = await import("../budgetSalarySyncService.js");
@@ -957,6 +983,7 @@ async function executeRecalculateClientPureRelational_({
         effectiveDirtyDomains = [...new Set([...effectiveDirtyDomains, ...budDirty])];
       }
     } catch (budSyncErr) {
+      hadPreSyncError = true;
       console.warn(
         `[pureRelationalCalcEngine] Budget live-salary sync warning (${clientId}):`,
         budSyncErr?.message || budSyncErr
@@ -2382,6 +2409,7 @@ async function executeRecalculateClientPureRelational_({
           nowIso,
           readConcurrency,
           writeConcurrency,
+          deferDagStateCommit: true,
         })
       : Promise.resolve({
           metricSeriesUpserted: 0,
@@ -2804,37 +2832,70 @@ async function executeRecalculateClientPureRelational_({
     }
   }
 
-  if (!supersededByNewerRun && stage5Stats?.dagStateUpdated !== false) {
+  const finalSeqs = await readCurrentRecalcSeqs_(clientId).catch(() => ({ dirtySeq: observedDirtySeq, cleanSeq: 0 }));
+  const supersededBeforeClean = Boolean(
+    supersededByNewerRun ||
+    (observedDirtySeq > 0 && (Number(finalSeqs?.cleanSeq) > observedDirtySeq || Number(finalSeqs?.dirtySeq) > observedDirtySeq))
+  );
+  const commitDagStateFn = /** @type {{ commitDagState?: () => Promise<boolean> } | null} */ (stage5Stats)?.commitDagState;
+  if (!supersededBeforeClean && !hadPreSyncError && typeof commitDagStateFn === "function") {
+    stage5Stats.dagStateUpdated = await commitDagStateFn();
+  }
+  if (!supersededBeforeClean && !hadPreSyncError && stage5Stats?.dagStateUpdated !== false) {
     reachedCleanMark = true;
     await markClientRelationalInputsClean_(clientId, observedDirtySeq);
+  } else if (supersededBeforeClean) {
+    await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
+  } else if (hadPreSyncError) {
+    await markDagStateStale_(clientId).catch(() => {});
+    await markClientRelationalInputsDirty(clientId).catch(() => {});
   }
 
-  // Invalidate L1 caches cleanly across relational financials, metric series, and KeyInfo
+  // Invalidate L1/L2 caches cleanly across relational financials, master, metric series, and KeyInfo
   try {
     const [
       { invalidateClientRelationalFinancialsCache },
+      { invalidateClientRelationalMasterCache },
       { invalidateTenantKeyInfoCache },
       { invalidateMasterEngineCache },
       { invalidateClientMetricSeriesCache },
       { invalidateClientYmLookupsCache },
     ] = await Promise.all([
       import("../relationalFinancialsService.js"),
+      import("../relationalMasterService.js"),
       import("../tenantKeyInfoService.js"),
       import("../masterEngineCore.js"),
       import("../metricSeriesService.js").catch(() => ({ invalidateClientMetricSeriesCache: () => {} })),
       import("../relationalWorkspaceInputsService.js").catch(() => ({ invalidateClientYmLookupsCache: () => {} })),
     ]);
     invalidateClientRelationalFinancialsCache(resolvedName);
-    invalidateTenantKeyInfoCache(resolvedName);
+    invalidateClientRelationalMasterCache(resolvedName);
+    invalidateTenantKeyInfoCache(resolvedName, clientId);
     invalidateMasterEngineCache(resolvedName);
     invalidateClientMetricSeriesCache(clientId);
     invalidateClientMetricSeriesCache(resolvedName);
     invalidateClientYmLookupsCache(clientId);
     const { invalidatePmaClientCache } = await import("../cacheService.js");
     await invalidatePmaClientCache(
-      inputs?.client?.client_sheet_id || clientId,
-      inputs?.client?.master_sheet_id || null,
-      ["outgoings", "salaries", "commissions", "budget", "nbtofind", "cash", "vat", "views", "jobs", "invoices", "retainers"]
+      inputs?.clientRow?.client_sheet_id || inputs?.client?.client_sheet_id || clientId,
+      inputs?.clientRow?.master_sheet_id || inputs?.client?.master_sheet_id || null,
+      [
+        "outgoings",
+        "salaries",
+        "commissions",
+        "budget",
+        "nbtofind",
+        "cash",
+        "vat",
+        "views",
+        "jobs",
+        "invoices",
+        "retainers",
+        "settings",
+        "setup",
+        "keyinfo",
+        "mgmtRep",
+      ]
     ).catch(() => {});
   } catch { }
 
@@ -2860,6 +2921,10 @@ async function executeRecalculateClientPureRelational_({
     result,
   };
   } catch (err) {
+    if (persist) {
+      await markDagStateStale_(clientId).catch(() => {});
+      await markClientRelationalInputsDirty(clientId).catch(() => {});
+    }
     if (persist && !reachedCleanMark && (pendingConsumed || Array.isArray(effectiveDirtyDomains))) {
       await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
     }

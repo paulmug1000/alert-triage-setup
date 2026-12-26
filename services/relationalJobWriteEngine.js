@@ -1500,29 +1500,64 @@ export async function persistPureJobStateDiffDirect_({
     p.slot_index = si;
   }
 
-  if (invIdsToDelete.length > 0) {
-    const { error } = await supabase
-      .from("pulse_job_invoices")
-      .delete()
-      .in("id", invIdsToDelete)
-      .eq("client_id", sbCtx.clientId);
-    if (error) throw new Error(`Failed pruning removed job invoices: ${error.message}`);
-  }
-  if (invsToUpdate.length > 0) {
-    const updResults = await Promise.all(
-      invsToUpdate.map(({ id, payload }) =>
-        supabase.from("pulse_job_invoices").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
-      )
-    );
-    for (const r of updResults) {
-      if (r.error) throw new Error(`Failed updating job invoice: ${r.error.message}`);
-      if (r.data) persistedInvs.push(r.data);
+  const prevInvSnapshots = existingInvs.map((e) => ({ ...e }));
+  const prevExpSnapshots = existingExps.map((e) => ({ ...e }));
+  const insertedInvIds = [];
+  const insertedExpIds = [];
+  const rollbackInvAndExp_ = async () => {
+    try {
+      if (insertedInvIds.length > 0) {
+        const { error: e } = await supabase.from("pulse_job_invoices").delete().in("id", insertedInvIds).eq("client_id", sbCtx.clientId);
+        if (e) console.warn("[relationalJobWriteEngine] Rollback inv delete warning:", e.message);
+      }
+      if (insertedExpIds.length > 0) {
+        const { error: e } = await supabase.from("pulse_job_expenses").delete().in("id", insertedExpIds).eq("client_id", sbCtx.clientId);
+        if (e) console.warn("[relationalJobWriteEngine] Rollback exp delete warning:", e.message);
+      }
+      if (prevInvSnapshots.length > 0) {
+        const { error: e } = await supabase.from("pulse_job_invoices").upsert(prevInvSnapshots, { onConflict: "id" });
+        if (e) console.warn("[relationalJobWriteEngine] Rollback inv restore warning:", e.message);
+      }
+      if (prevExpSnapshots.length > 0) {
+        const { error: e } = await supabase.from("pulse_job_expenses").upsert(prevExpSnapshots, { onConflict: "id" });
+        if (e) console.warn("[relationalJobWriteEngine] Rollback exp restore warning:", e.message);
+      }
+    } catch (rbErr) {
+      console.error("[relationalJobWriteEngine] Rollback warning:", rbErr?.message || rbErr);
     }
-  }
-  if (invsToInsert.length > 0) {
-    const { data, error } = await supabase.from("pulse_job_invoices").insert(invsToInsert).select("*");
-    if (error) throw new Error(`Failed inserting job invoices: ${error.message}`);
-    if (Array.isArray(data)) persistedInvs.push(...data);
+  };
+
+  try {
+    if (invIdsToDelete.length > 0) {
+      const { error } = await supabase
+        .from("pulse_job_invoices")
+        .delete()
+        .in("id", invIdsToDelete)
+        .eq("client_id", sbCtx.clientId);
+      if (error) throw new Error(`Failed pruning removed job invoices: ${error.message}`);
+    }
+    if (invsToUpdate.length > 0) {
+      const updResults = await Promise.all(
+        invsToUpdate.map(({ id, payload }) =>
+          supabase.from("pulse_job_invoices").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
+        )
+      );
+      for (const r of updResults) {
+        if (r.error) throw new Error(`Failed updating job invoice: ${r.error.message}`);
+        if (r.data) persistedInvs.push(r.data);
+      }
+    }
+    if (invsToInsert.length > 0) {
+      const { data, error } = await supabase.from("pulse_job_invoices").insert(invsToInsert).select("*");
+      if (error) throw new Error(`Failed inserting job invoices: ${error.message}`);
+      if (Array.isArray(data)) {
+        insertedInvIds.push(...data.map((r) => r.id).filter(Boolean));
+        persistedInvs.push(...data);
+      }
+    }
+  } catch (invWriteErr) {
+    await rollbackInvAndExp_();
+    throw invWriteErr;
   }
 
   // Diff pulse_job_expenses
@@ -1627,29 +1662,37 @@ export async function persistPureJobStateDiffDirect_({
     p.slot_index = si;
   }
 
-  if (expIdsToDelete.length > 0) {
-    const { error } = await supabase
-      .from("pulse_job_expenses")
-      .delete()
-      .in("id", expIdsToDelete)
-      .eq("client_id", sbCtx.clientId);
-    if (error) throw new Error(`Failed pruning removed job expenses: ${error.message}`);
-  }
-  if (expsToUpdate.length > 0) {
-    const updResults = await Promise.all(
-      expsToUpdate.map(({ id, payload }) =>
-        supabase.from("pulse_job_expenses").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
-      )
-    );
-    for (const r of updResults) {
-      if (r.error) throw new Error(`Failed updating job expense: ${r.error.message}`);
-      if (r.data) persistedExps.push(r.data);
+  try {
+    if (expIdsToDelete.length > 0) {
+      const { error } = await supabase
+        .from("pulse_job_expenses")
+        .delete()
+        .in("id", expIdsToDelete)
+        .eq("client_id", sbCtx.clientId);
+      if (error) throw new Error(`Failed pruning removed job expenses: ${error.message}`);
     }
-  }
-  if (expsToInsert.length > 0) {
-    const { data, error } = await supabase.from("pulse_job_expenses").insert(expsToInsert).select("*");
-    if (error) throw new Error(`Failed inserting job expenses: ${error.message}`);
-    if (Array.isArray(data)) persistedExps.push(...data);
+    if (expsToUpdate.length > 0) {
+      const updResults = await Promise.all(
+        expsToUpdate.map(({ id, payload }) =>
+          supabase.from("pulse_job_expenses").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
+        )
+      );
+      for (const r of updResults) {
+        if (r.error) throw new Error(`Failed updating job expense: ${r.error.message}`);
+        if (r.data) persistedExps.push(r.data);
+      }
+    }
+    if (expsToInsert.length > 0) {
+      const { data, error } = await supabase.from("pulse_job_expenses").insert(expsToInsert).select("*");
+      if (error) throw new Error(`Failed inserting job expenses: ${error.message}`);
+      if (Array.isArray(data)) {
+        insertedExpIds.push(...data.map((r) => r.id).filter(Boolean));
+        persistedExps.push(...data);
+      }
+    }
+  } catch (expWriteErr) {
+    await rollbackInvAndExp_();
+    throw expWriteErr;
   }
 
   if (!skipBridgeSync) {

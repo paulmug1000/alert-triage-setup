@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import Head from "next/head";
+import { useRouter } from "next/router";
 import { Kumbh_Sans } from "next/font/google";
 import ErrorBoundary from "../components/ErrorBoundary";
 import ModalEscapeHost from "../components/ModalEscapeHost";
@@ -17,6 +18,7 @@ const DEFAULT_VIEWPORT = "width=device-width, initial-scale=1, viewport-fit=cove
 const IPHONE_NO_ZOOM_VIEWPORT = "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover";
 
 export default function App({ Component, pageProps }) {
+  const router = useRouter();
   const [viewportContent, setViewportContent] = useState(DEFAULT_VIEWPORT);
 
   // Prevent automatic focus-zoom on iPhone WebKit without inflating input/select font sizes.
@@ -266,7 +268,7 @@ export default function App({ Component, pageProps }) {
       `}</style>
       <div className={`${kumbhSans.className} ${kumbhSans.variable}`} style={{ fontFamily: "var(--font-pulse-sans)" }}>
         <AppGlobalsProvider>
-          <ErrorBoundary fallbackTitle="Something went wrong">
+          <ErrorBoundary resetKey={router?.asPath || ""} fallbackTitle="Something went wrong">
             <Component {...pageProps} />
           </ErrorBoundary>
           <ModalEscapeHost />

@@ -691,12 +691,14 @@ export async function updateJobFieldDirect({
         const nextCode = applied.patch.project_code ?? job.project_code ?? "";
         const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: parentRow ?? 2 });
         const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: parentRow ?? 2 });
-        relinkNotesForJobChange({
+        await relinkNotesForJobChange({
           clientName: sbCtx.clientName,
           oldJobKey: oldKey,
           newJobKey: newKey,
           newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
-        }).catch(() => { });
+        }).catch((err) => {
+          console.warn("[relationalWorkspaceJobsCoreService] relinkNotesForJobChange warning:", err?.message || err);
+        });
       }
     } else if (rowOffset > 0) {
       await syncRetainerPeriodChildEdits_(supabase, sbCtx, job.id, [
@@ -962,12 +964,14 @@ export async function updateJobFieldDirect({
     const nextCode = reconcRes.job?.project_code || job.project_code || "";
     const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: parentRow ?? respParentRow });
     const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: respParentRow });
-    relinkNotesForJobChange({
+    await relinkNotesForJobChange({
       clientName: sbCtx.clientName,
       oldJobKey: oldKey,
       newJobKey: newKey,
       newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
-    }).catch(() => { });
+    }).catch((err) => {
+      console.warn("[relationalWorkspaceJobsCoreService] relinkNotesForJobChange warning:", err?.message || err);
+    });
   }
   const invNorm = reconcRes.normRes?.byKind?.invoice
     ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, respParentRow, 2)
@@ -1416,12 +1420,14 @@ export async function updateJobFieldsDirect({
       const nextCode = mergedPatch.project_code ?? mutableJob.project_code ?? "";
       const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: realParentRow ?? 2 });
       const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: realParentRow ?? 2 });
-      relinkNotesForJobChange({
+      await relinkNotesForJobChange({
         clientName: sbCtx.clientName,
         oldJobKey: oldKey,
         newJobKey: newKey,
         newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
-      }).catch(() => { });
+      }).catch((err) => {
+        console.warn("[relationalWorkspaceJobsCoreService] relinkNotesForJobChange warning:", err?.message || err);
+      });
     }
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName, jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], { deferComparisonRecompute: true });
@@ -1942,12 +1948,14 @@ export async function updateJobFieldsDirect({
     const nextCode = reconcRes.job?.project_code ?? job.project_code ?? "";
     const oldKey = buildJobNoteKey({ client: job.customer_name || "", jobName: job.job_name || "", projectCode: job.project_code || "", rowNumber: realParentRow ?? respParentRow });
     const newKey = buildJobNoteKey({ client: nextClient, jobName: nextJobName, projectCode: nextCode, rowNumber: respParentRow });
-    relinkNotesForJobChange({
+    await relinkNotesForJobChange({
       clientName: sbCtx.clientName,
       oldJobKey: oldKey,
       newJobKey: newKey,
       newJobLabel: buildJobNoteLabel({ client: nextClient, jobName: nextJobName }),
-    }).catch(() => { });
+    }).catch((err) => {
+      console.warn("[relationalWorkspaceJobsCoreService] relinkNotesForJobChange warning:", err?.message || err);
+    });
   }
   const invNorm = reconcRes.normRes?.byKind?.invoice
     ? remapNormResForResponse_(reconcRes.normRes.byKind.invoice, respParentRow, 2)

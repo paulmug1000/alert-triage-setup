@@ -299,7 +299,8 @@ export async function getExpensePaymentTiming({
     checkApPhase1SchemaStatus({ supabase }),
     loadTenantKeyInfo(cid, { supabase }).catch(() => null),
   ]);
-  const defaultDaysToPay = 30;
+  const rawDefaultDays = Number(tki?.automation_config?.expenses?.defaultDaysToPay);
+  const defaultDaysToPay = Number.isFinite(rawDefaultDays) && rawDefaultDays >= 0 ? Math.min(365, Math.round(rawDefaultDays)) : 30;
   const stalePushDays = parseStalePushDays(
     tki?.automation_config?.expenses?.stalePushDays ??
       tki?.automation_config?.invoices?.stalePushDays,
@@ -509,7 +510,8 @@ export async function updateExpensePaymentTiming({
     loadTenantKeyInfo(cid, { supabase, bypassCache: true }).catch(() => null),
   ]);
 
-  const defaultDaysToPay = 30;
+  const rawDefaultDays = Number(tki?.automation_config?.expenses?.defaultDaysToPay);
+  const defaultDaysToPay = Number.isFinite(rawDefaultDays) && rawDefaultDays >= 0 ? Math.min(365, Math.round(rawDefaultDays)) : 30;
   const stalePushDays = parseStalePushDays(
     tki?.automation_config?.expenses?.stalePushDays ??
       tki?.automation_config?.invoices?.stalePushDays,
@@ -1025,12 +1027,14 @@ export async function reconcileClientUnpaidExpensesEffectiveDates({
     DEFAULT_STALE_PUSH_DAYS
   );
   const todayYmd = getTodayLocalIsoDate();
+  const rawDefaultDays = Number(tki?.automation_config?.expenses?.defaultDaysToPay);
+  const defaultDaysToPay = Number.isFinite(rawDefaultDays) && rawDefaultDays >= 0 ? Math.min(365, Math.round(rawDefaultDays)) : 30;
   const recon = await reconcileClientUnpaidExpensesTiming({
     supabase: sb,
     clientId,
     apPaymentRunConfig,
     stalePushDays,
-    defaultDaysToPay: 30,
+    defaultDaysToPay,
     todayYmd,
     status,
     tki,
@@ -1055,19 +1059,22 @@ export async function reconcileClientUnpaidExpensesEffectiveDates({
 async function finalizeApTimingMutation_(sbCtx, clientName, { syncTabs = [] } = {}) {
   const cid = sbCtx.clientId;
   const bridgeName = sbCtx.clientName || clientName;
-  await markClientRelationalInputsDirty(cid).catch(() => {});
-  await recalculateClientPureRelational({
-    clientId: cid,
-    clientName: bridgeName,
-    persist: true,
-    dirtyDomains: ["confirmed", "outgoings", "cash"],
-  }).catch(() => {});
-  invalidateClientRelationalMasterCache(bridgeName);
-  await invalidatePmaClientCache(
-    sbCtx.clientSheetId,
-    sbCtx.masterSheetId,
-    ["jobs", "outgoings", "cash", "views", "directcosts"]
-  ).catch(() => {});
+  await markClientRelationalInputsDirty(cid);
+  try {
+    await recalculateClientPureRelational({
+      clientId: cid,
+      clientName: bridgeName,
+      persist: true,
+      dirtyDomains: ["confirmed", "outgoings", "cash"],
+    });
+  } finally {
+    invalidateClientRelationalMasterCache(bridgeName);
+    await invalidatePmaClientCache(
+      sbCtx.clientSheetId,
+      sbCtx.masterSheetId,
+      ["jobs", "outgoings", "cash", "views", "directcosts"]
+    ).catch(() => {});
+  }
   if (syncTabs.length > 0 && sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && bridgeName) {
     try {
       scheduleOutboundSheetBridgeSync(bridgeName, syncTabs);

@@ -448,7 +448,7 @@ export default function ReconStep2TransactionsTable({
         await persistLists(nextBank, nextUnrecon, { learnPayeeRule: true });
       }
       if (clientId) {
-        await fetch("/api/pma/bank-recon-rules-and-splits", {
+        const ruleResp = await fetch("/api/pma/bank-recon-rules-and-splits", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -468,7 +468,11 @@ export default function ReconStep2TransactionsTable({
               target_vat_applies: vatApplies || "",
             },
           }),
-        }).catch(() => {});
+        });
+        const ruleJson = await ruleResp.json().catch(() => ({}));
+        if (!ruleResp.ok || ruleJson?.success === false) {
+          throw new Error(ruleJson?.error || "Failed to save payee rule.");
+        }
       }
       setPayeeSuggestion(null);
       toast.success(
@@ -696,7 +700,10 @@ export default function ReconStep2TransactionsTable({
             style={{ padding: "6px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
           >
             <option value="ALL">All categories</option>
-            {VALID_RECON_CATEGORIES.map((c) => (
+            {(canViewSalaries
+              ? VALID_RECON_CATEGORIES
+              : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
+            ).map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
             <option value="[Split]">Split</option>
@@ -962,7 +969,9 @@ export default function ReconStep2TransactionsTable({
                           <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                             <SearchableOptionSelect
                               value={cat}
-                              options={VALID_RECON_CATEGORIES}
+                              options={canViewSalaries
+                                ? VALID_RECON_CATEGORIES
+                                : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))}
                               placeholder="Choose category..."
                               disabled={isReadOnly || saving}
                               onChange={(nextCat) => handleUpdateSingleCategory(row, nextCat)}

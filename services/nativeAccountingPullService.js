@@ -12,6 +12,7 @@
  * when a tenant runs in `connector_pull_mode = 'native'`.
  */
 
+import crypto from "node:crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { serialToDate } from "./utils/sheetValueUtils.js";
@@ -664,8 +665,18 @@ async function fetchXeroInvoicesRows_({
   }
 
   const invoices = allInvoices.filter((inv) => {
+    const rawStatus = String(inv?.Status || "").trim().toUpperCase();
+    if (rawStatus === "VOIDED" || rawStatus === "DELETED" || rawStatus === "DRAFT") return false;
     const invDate = new Date(inv.DateString || inv.Date);
-    return !(invDate < cutoffDate);
+    if (!(invDate < cutoffDate)) return true;
+    const amtDue = parseFloat(inv.AmountDue) || 0;
+    if (rawStatus === "AUTHORISED" && amtDue > 0.01) return true;
+    if (inv.FullyPaidOnDate) {
+      const m = String(inv.FullyPaidOnDate).match(/\d+/);
+      const paidMs = m ? parseInt(m[0], 10) : Date.parse(inv.FullyPaidOnDate);
+      if (Number.isFinite(paidMs) && paidMs >= cutoffDate.getTime()) return true;
+    }
+    return false;
   });
 
   const getEffectiveValues = (inv) => {
@@ -987,6 +998,7 @@ async function fetchXeroInvoicesRows_({
           lineSummary.rechargedAmount,
           lineSummary.lineBreakdownJson,
           cnMetaJson,
+          JSON.stringify(Array.isArray(cn.Payments) ? cn.Payments : []),
         ]);
       });
     } else {
@@ -1012,6 +1024,7 @@ async function fetchXeroInvoicesRows_({
         lineSummary.rechargedAmount,
         lineSummary.lineBreakdownJson,
         cnMetaJson,
+        JSON.stringify(Array.isArray(cn.Payments) ? cn.Payments : []),
       ]);
     }
   }
@@ -1609,6 +1622,7 @@ async function fetchQuickBooksInvoicesRows_({
           lineSummary.rechargedAmount,
           lineSummary.lineBreakdownJson,
           cmMetaJson,
+          "[]",
         ]);
       });
     } else {
@@ -1637,6 +1651,7 @@ async function fetchQuickBooksInvoicesRows_({
         wholeSummary.rechargedAmount,
         wholeSummary.lineBreakdownJson,
         cmMetaJson,
+        "[]",
       ]);
     }
   }
@@ -2907,6 +2922,7 @@ async function fetchXeroCostTransactions_({
         for (const mj of journals) {
           const jLines = mj.JournalLines || mj.Lines || [];
           if (!Array.isArray(jLines) || jLines.length === 0) continue;
+          const mjDupCounts = new Map();
           for (const line of jLines) {
             const shouldInclude = fetchAllExpenses
               ? accountNameMap.has(line.AccountCode)
@@ -2937,6 +2953,16 @@ async function fetchXeroCostTransactions_({
               }
               if (!mjDateStr) mjDateStr = mj.DateString || mj.Date || "";
 
+              const nativeLineId = String(line.JournalLineID || line.LineItemID || "").trim();
+              let stableJnlLineId = nativeLineId ? `${mj.ManualJournalID}-L${nativeLineId.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 12)}` : "";
+              if (!stableJnlLineId) {
+                const tupleSig = `${String(line.AccountCode || "").trim()}|${net.toFixed(2)}|${vat.toFixed(2)}|${rawDesc.toLowerCase().slice(0, 80)}`;
+                const occ = (mjDupCounts.get(tupleSig) || 0) + 1;
+                mjDupCounts.set(tupleSig, occ);
+                const hash8 = crypto.createHash("sha256").update(`${tupleSig}|${occ}`).digest("hex").slice(0, 8);
+                stableJnlLineId = `${mj.ManualJournalID}-LJ${hash8}`;
+              }
+
               const rowArr = [
                 mjDateStr,
                 desc,
@@ -2946,7 +2972,11 @@ async function fetchXeroCostTransactions_({
                 "Manual Journal",
                 `${line.AccountCode} - ${accName}`,
                 mj.Status || "POSTED",
-                mj.ManualJournalID,
+                resolveCostLineId_({
+                  parentId: mj.ManualJournalID,
+                  stableLineId: stableJnlLineId,
+                  legacyParentIds,
+                }),
                 mjDateStr,
                 "",
                 1,
@@ -3323,6 +3353,16 @@ async function fetchQBCostTransactions_({
           qbCurrencyCode,
           qbCurrencyRate,
         } = pl;
+        const stableCostLineId =
+          type === "Journal"
+            ? (() => {
+                const nativeLid = String(line.Id || "").trim();
+                if (nativeLid) return formatQBStableLineId_(item.Id, nativeLid);
+                const sig = `${String(matchedCode || "").trim()}|${Number(net || 0).toFixed(2)}|${Number(vat || 0).toFixed(2)}|${String(fullDesc || "").toLowerCase().slice(0, 80)}`;
+                const hash8 = crypto.createHash("sha256").update(sig).digest("hex").slice(0, 8);
+                return `${item.Id}-LJ${hash8}`;
+              })()
+            : formatQBStableLineId_(item.Id, line.Id);
         const rowArr = [
           item.TxnDate,
           fullDesc,
@@ -3334,7 +3374,7 @@ async function fetchQBCostTransactions_({
           status,
           resolveCostLineId_({
             parentId: item.Id,
-            stableLineId: type === "Journal" ? "" : formatQBStableLineId_(item.Id, line.Id),
+            stableLineId: stableCostLineId,
             legacyParentIds,
           }),
           datePaid,
@@ -3693,7 +3733,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     if (ref === "manual journal" || ref.startsWith("manual journal")) return false;
     if (ref === "deposit" || ref.startsWith("deposit -")) return false;
     const rawAccount = String(row[6] || "").trim();
-    if (rawAccount.startsWith("[Item]")) return true;
+    if (rawAccount.startsWith("[Item]")) return targetCodes.length === 0;
     const parts = rawAccount.split(" - ");
     const code = parts[0].trim();
     const namePart = parts.slice(1).join(" - ").trim();

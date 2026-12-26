@@ -1688,6 +1688,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                         onToggleTxnsList={() => setTaxTxnsListOpen(prev => !prev)}
                                         gridRow="5"
                                         compact={false}
+                                        currencySymbol={bankReconStatus?.currencySymbol || "£"}
                                       />
                                     )}
                                   </div>

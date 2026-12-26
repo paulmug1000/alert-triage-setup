@@ -638,6 +638,7 @@ export default function BudgetView({
         inFlightSavesRef.current > 0;
 
       const cached = !bypassCache && !silent ? getCachedClientData(cleanId, "budget") : null;
+      const hydratedFromStale = Boolean(cached?.data && cached.isStale);
       if (cached?.data) {
         if (isStale()) return;
         setBudgetData(cached.data);
@@ -707,7 +708,7 @@ export default function BudgetView({
         if (!res.ok || !json.success) {
           throw new Error(json.error || "Failed to load budget data");
         }
-        if (silent && hasConcurrentLocalEdits()) return;
+        if ((silent || hydratedFromStale) && hasConcurrentLocalEdits()) return;
         setBudgetData(json);
         if (!silent) {
           if (json.fyConfigs?.length) {
@@ -1433,7 +1434,9 @@ export default function BudgetView({
         return "";
       }
       const strVal = String(newValue).trim();
-      if (strVal.startsWith("=")) return strVal;
+      if (strVal.startsWith("=")) {
+        return isSysAdmin ? strVal : (isMthCol ? formatMoney(parseNum(strVal)) : "");
+      }
       if (isMthCol) {
         return sheetRow === 119 ? formatMoney2(parseNum(newValue)) : formatMoney(parseNum(newValue));
       }
@@ -1452,7 +1455,7 @@ export default function BudgetView({
       }
       return strVal;
     },
-    [formatMoney, formatMoney2]
+    [formatMoney, formatMoney2, isSysAdmin]
   );
 
   const applyOptimisticEdits = useCallback(
@@ -1637,6 +1640,7 @@ export default function BudgetView({
         if (activeClientIdRef.current !== targetKey) return;
 
         if (data?.requiresFormulaOverride) {
+          setSaveStatus("idle");
           setFormulaOverridePrompt({
             conflicts: data.formulaConflicts || [],
             message: data.error || "",
@@ -1728,7 +1732,7 @@ export default function BudgetView({
               }, 120);
             }
           } else if (inFlightSavesRef.current === 0) {
-            setSaveStatus((prev) => (prev === "error" ? "error" : "saved"));
+            setSaveStatus((prev) => (prev === "error" || prev === "idle" ? prev : "saved"));
             if (savedBadgeTimeoutRef.current) clearTimeout(savedBadgeTimeoutRef.current);
             savedBadgeTimeoutRef.current = setTimeout(() => {
               setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
@@ -1778,6 +1782,10 @@ export default function BudgetView({
   const handleUpdateCell = useCallback(
     async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
       if (!isAdmin || !selectedClient) return;
+      if (!isSysAdmin && String(newValue ?? "").trim().startsWith("=")) {
+        toast.warning("Formulas are restricted to administrators. Enter a numeric value instead.");
+        return;
+      }
       const isExpenseMonthCell = sheetRow >= 149 && sheetRow <= 251 && isBudgetMonthColIdx(colIdx);
       const effectiveVal =
         isExpenseMonthCell && String(newValue ?? "").trim() === "" ? 0 : newValue;
@@ -1805,7 +1813,7 @@ export default function BudgetView({
         { immediate: !isExpenseMonthCell || confirmFormulaOverride }
       );
     },
-    [isAdmin, selectedClient, budgetData?.matrix, queueBatchSave]
+    [isAdmin, isSysAdmin, selectedClient, budgetData?.matrix, queueBatchSave]
   );
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1950,7 +1958,8 @@ export default function BudgetView({
     const canonColIdx = scalarMapped ? scalarMapped.scalarIdx : colIdx;
     if (canonColIdx === 4 || (sheetRow === 142 && canonColIdx === 1)) {
       const str = String(val).trim();
-      if (str === "" || str.startsWith("=")) return str;
+      if (str === "") return str;
+      if (str.startsWith("=")) return isSysAdmin ? str : "";
       if (!str.includes("%")) {
         const n = parseFloat(str.replace(/[,\s]/g, ""));
         if (Number.isFinite(n) && n >= 0 && n <= 1) {
@@ -1962,7 +1971,7 @@ export default function BudgetView({
       val = String(val).replace(/[£$€,\s]/g, "").trim();
     }
     return val;
-  }, []);
+  }, [isSysAdmin]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // CLIENT TARGETS STATE & HANDLERS (BOTTOM OF BUDGET SCREEN)

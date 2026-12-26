@@ -34,9 +34,11 @@ import {
   loadRelationalDiscrepancies,
 } from "../relationalComparisonEngine.js";
 import {
+  extractApPaymentRunConfig,
   extractJobExpenseTimingMeta,
 } from "../apTimingAndAllocationsSchemaStatus.js";
 import {
+  computeScheduledApRunDateYmd,
   hasOverrideDateLapsed,
   normalizePaymentDateYmd,
 } from "../../utils/expensePaymentDateEngine.js";
@@ -2393,6 +2395,17 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
     const distinctJobIds = [...locsByJob.keys()];
     const isMultipleJobs = distinctJobIds.length > 1;
     const jobShareById = new Map();
+    const hasPartialSingleJobShare = (() => {
+      if (isMultipleJobs) return false;
+      const singleExps = locsByJob.get(distinctJobIds[0]) || [];
+      const nonBalSum = singleExps
+        .filter((e) => !String(e.status || "").toLowerCase().includes("balance"))
+        .reduce((s, e) => s + Math.max(0, parseMoneyLocal_(e.amount)), 0);
+      const hasLineIds = singleExps.some(
+        (e) => Array.isArray(e.accounting_line_ids) && e.accounting_line_ids.length > 0
+      );
+      return (hasLineIds || (nonBalSum > 0.01 && nonBalSum < Math.abs(exp.rawNet) - 0.05)) && Math.abs(exp.rawNet) > 0.01;
+    })();
     if (isMultipleJobs) {
       const jobBaseSumById = new Map();
       let totalJobsAmt = 0;
@@ -2414,6 +2427,13 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             : 1 / distinctJobIds.length;
         jobShareById.set(jId, share);
       }
+    } else if (hasPartialSingleJobShare) {
+      const singleExps = locsByJob.get(distinctJobIds[0]) || [];
+      const nonBalSum = singleExps
+        .filter((e) => !String(e.status || "").toLowerCase().includes("balance"))
+        .reduce((s, e) => s + Math.max(0, parseMoneyLocal_(e.amount)), 0);
+      const share = Math.min(1, Math.max(0, nonBalSum / Math.abs(exp.rawNet)));
+      jobShareById.set(distinctJobIds[0], share);
     } else {
       jobShareById.set(distinctJobIds[0], 1);
     }
@@ -2422,14 +2442,15 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       const job = locs.find((l) => l.job.id === jId)?.job;
       if (!job) continue;
       const jobShare = jobShareById.get(jId) ?? 1;
-      const targetPaidNet = isMultipleJobs ? round2_(exp.paidNet * jobShare) : round2_(exp.paidNet);
-      const targetDueNet = isMultipleJobs ? round2_(exp.dueNet * jobShare) : round2_(exp.dueNet);
+      const isPartialAllocated = isMultipleJobs || hasPartialSingleJobShare;
+      const targetPaidNet = isPartialAllocated ? round2_(exp.paidNet * jobShare) : round2_(exp.paidNet);
+      const targetDueNet = isPartialAllocated ? round2_(exp.dueNet * jobShare) : round2_(exp.dueNet);
 
       if (repo.paymentTranchesReady) {
         const primary =
           matching.find((e) => !String(e.status || "").toLowerCase().includes("balance")) || matching[0];
-        const targetFullNet = isMultipleJobs ? round2_(exp.rawNet * jobShare) : round2_(exp.rawNet);
-        const targetFullGross = isMultipleJobs ? round2_(exp.rawGross * jobShare) : round2_(exp.rawGross);
+        const targetFullNet = isPartialAllocated ? round2_(exp.rawNet * jobShare) : round2_(exp.rawNet);
+        const targetFullGross = isPartialAllocated ? round2_(exp.rawGross * jobShare) : round2_(exp.rawGross);
         const recD = parseDateAnyLocal_(exp.recDate || primary.received_date);
         const dueD = parseDateAnyLocal_(exp.dueDate);
         const balDays = recD && dueD ? Math.max(0, Math.round((dueD.getTime() - recD.getTime()) / 86400000)) : Number(primary.days_to_pay) || 0;
@@ -2520,8 +2541,17 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           ? Math.max(0, Math.round((payD.getTime() - recD.getTime()) / 86400000))
           : Number(primary.days_to_pay) || 0;
       const dueD = parseDateAnyLocal_(exp.dueDate);
-      const balDays =
+      const apRunCfgExp = extractApPaymentRunConfig(repo?.tenantKeyInfo);
+      let balDays =
         recD && dueD ? Math.max(0, Math.round((dueD.getTime() - recD.getTime()) / 86400000)) : 0;
+      if (recD && dueD && apRunCfgExp && apRunCfgExp.mode !== "terms") {
+        const dueYmd = `${dueD.getUTCFullYear()}-${String(dueD.getUTCMonth() + 1).padStart(2, "0")}-${String(dueD.getUTCDate()).padStart(2, "0")}`;
+        const snappedYmd = computeScheduledApRunDateYmd(dueYmd, apRunCfgExp);
+        if (snappedYmd && snappedYmd !== dueYmd) {
+          const snappedD = parseDateAnyLocal_(snappedYmd);
+          if (snappedD) balDays = Math.max(0, Math.round((snappedD.getTime() - recD.getTime()) / 86400000));
+        }
+      }
 
       if (
         String(primary.status || "") === "Part-paid (paid)" &&
@@ -3951,12 +3981,12 @@ export async function runPureExpenseSequenceDirect(
       includeMasterTables: ["directCosts"],
     }));
 
-  const {
+  let {
     keyInfoGrid,
     alertGrid,
     stalePushDays: staleExpensePushDays,
   } = resolvePureAutomatorConfig(repo, { domain: "expenses" });
-  const dca = makeMatrixAccessor_(alertGrid);
+  let dca = makeMatrixAccessor_(alertGrid);
 
   dca.setCell("F4", "YES");
   dca.setCell("G4", nowDate);
@@ -4082,7 +4112,10 @@ export async function runPureExpenseSequenceDirect(
               includePipeline: true,
               includeOutgoings: true,
               includeMasterTables: ["directCosts"],
+              skipBridgeInboundCheck: true,
             });
+            ({ keyInfoGrid, alertGrid } = resolvePureAutomatorConfig(repo, { domain: "expenses" }));
+            dca = makeMatrixAccessor_(alertGrid);
             dca.setCell("F4", "YES");
             dca.setCell("G4", nowDate);
           }

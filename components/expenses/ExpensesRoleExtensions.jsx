@@ -67,7 +67,7 @@ export function ExpensesPowerToolbarButtons({
           whiteSpace: "nowrap",
         }}
       >
-        Import spreadsheet
+        Import from file
       </button>
     </div>
   );
@@ -409,7 +409,7 @@ export function ExpensesEmptyFyQuickBanner({
             cursor: "pointer",
           }}
         >
-          Import spreadsheet
+          Import from file
         </button>
 
         <button
@@ -1728,7 +1728,7 @@ export function EditExpenseCategoryModal({
           </div>
 
           <p style={{ margin: 0, fontSize: "11.5px", color: "#64748b" }}>
-            Categories with 0% appear under Non-delivery overheads; above 0% counts toward Delivery costs.
+            Categories with 0% appear under non-delivery overheads; above 0% counts toward delivery costs.
           </p>
 
           <CashTimingVatSection

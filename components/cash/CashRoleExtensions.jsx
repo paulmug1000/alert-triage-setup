@@ -449,6 +449,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         clientName={clientName}
         currencySymbol={currencySymbol}
         schemaReady={meta.schemaReady}
+        isReadOnly={Boolean(user?.isReadOnly)}
         latestClosedYm={meta.latestClosedYm || ""}
         initialPeriodFilter={drawerFilterOpts.periodFilter}
         initialCategoryFilter={drawerFilterOpts.categoryFilter}

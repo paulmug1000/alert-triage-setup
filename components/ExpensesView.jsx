@@ -304,7 +304,9 @@ export default function ExpensesView({
   const [yeModalOpen, setYeModalOpen] = useState(false);
   const [yeModalInitialTab, setYeModalInitialTab] = useState("journals");
 
+  const yeSummarySeqRef = useRef(0);
   const loadYeJournalSummary = useCallback(async () => {
+    const reqSeq = ++yeSummarySeqRef.current;
     const cid = activeClientId;
     const cName = selectedClient?.clientName || "";
     if (!cid && !cName) {
@@ -317,6 +319,7 @@ export default function ExpensesView({
       if (cName) qs.set("clientName", cName);
       const res = await fetch(`/api/pma/ye-journals?${qs.toString()}`);
       const data = await res.json().catch(() => ({}));
+      if (yeSummarySeqRef.current !== reqSeq) return;
       if (res.ok && data?.success) {
         setYeJournalSummary({
           pendingCount: Number(data.pendingLineCount) || 0,
@@ -329,6 +332,8 @@ export default function ExpensesView({
   }, [activeClientId, selectedClient?.clientName]);
 
   useEffect(() => {
+    setYeModalOpen(false);
+    setYeJournalSummary({ pendingCount: 0, unreviewedCount: 0 });
     loadYeJournalSummary();
   }, [loadYeJournalSummary]);
 

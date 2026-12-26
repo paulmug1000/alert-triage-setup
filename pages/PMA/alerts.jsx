@@ -1,11 +1,13 @@
 import TriageSystem from "../triage";
 import { getSsrLiveSessionUser, canSsrUserAccessPma, getSsrInitialPmaData } from "../../services/ssrSession";
+import { pickInitialPmaQuery } from "../../utils/pmaPageTitle";
 
 export default function PMAAlertsPage({
   initialUser = null,
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialQuery = null,
 }) {
   return (
     <TriageSystem
@@ -15,6 +17,7 @@ export default function PMAAlertsPage({
       initialClients={initialClients}
       initialIntegrations={initialIntegrations}
       initialExecutionControls={initialExecutionControls}
+      initialQuery={initialQuery}
     />
   );
 }
@@ -69,6 +72,7 @@ export async function getServerSideProps(context) {
       initialClients: initialClients || [],
       initialIntegrations: initialIntegrations || null,
       initialExecutionControls: initialExecutionControls || null,
+      initialQuery: pickInitialPmaQuery(context.query),
     },
   };
 }

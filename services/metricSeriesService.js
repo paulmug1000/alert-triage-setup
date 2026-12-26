@@ -1098,7 +1098,18 @@ export function buildPortalHomeAndPerformanceFromSeries({
         series.tenantKeyInfo?.thousands_separator ||
         ","
     ).trim() || ",";
-  const vatRate = parseFloat(keyInfoData[8]?.[1]) || Number(series.tenantKeyInfo?.vat_rate) || 0.2;
+  const rawKiVat = keyInfoData[8]?.[1];
+  const parsedKiVat = rawKiVat !== undefined && rawKiVat !== null && String(rawKiVat).trim() !== "" ? parseFloat(String(rawKiVat)) : NaN;
+  const rawTkiVat = Number(series.tenantKeyInfo?.vat_rate);
+  const vatRate = Number.isFinite(parsedKiVat) && parsedKiVat >= 0
+    ? parsedKiVat
+    : Number.isFinite(rawTkiVat) && rawTkiVat >= 0
+      ? rawTkiVat
+      : 0.2;
+  const isNoGrossProfitMode =
+    String(keyInfoData[15]?.[1] || series.tenantKeyInfo?.use_gross_profit_method || "")
+      .trim()
+      .toLowerCase() === "no";
   const splitMethod = keyInfoData[14]?.[3] || series.tenantKeyInfo?.revenue_spread_method || "Even By Month";
   const splitEnabled =
     keyInfoData[15]?.[3] === "Yes" ||
@@ -1275,7 +1286,9 @@ export function buildPortalHomeAndPerformanceFromSeries({
         : bannerKind === "next"
           ? `Next month’s ${revTopic} is forecast to be`
           : `This month’s ${revTopic} is forecast to be`;
-    const hText = `${prefix}\n${revText}\nwith gross profit of  ${gpText}  (${gpPctText})\nand operating profit of  ${opText}  (${opPctText})`;
+    const hText = isNoGrossProfitMode
+      ? `${prefix}\n${revText}\nand operating profit of  ${opText}  (${opPctText})`
+      : `${prefix}\n${revText}\nwith gross profit of  ${gpText}  (${gpPctText})\nand operating profit of  ${opText}  (${opPctText})`;
 
     let monthBelowOp = null;
     if (entry) {
@@ -1342,7 +1355,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       const fallbackLabel = `${MONTHS_SHORT[ymObj.month0]} ${String(ymObj.year).slice(-2)}`;
       monthsFormatted.push(entry?.label || fallbackLabel);
       revenue.push(readNumCell(entry, 8));
-      grossProfit.push(readNumCell(entry, 17));
+      if (!isNoGrossProfitMode) grossProfit.push(readNumCell(entry, 17));
       operatingProfit.push(readNumCell(entry, 29));
     }
     const row9Label = String(baseLabels[8] || "").trim().toLowerCase();
@@ -1487,7 +1500,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
   for (let i = 0; i < numRows; i++) {
     lineItemLabels.push(String(baseLabels[i] || "").trim());
   }
-  if (mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
+  if (!isNoGrossProfitMode && mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
     if (directCostsMode === "Contractors") {
       lineItemLabels[12] = "Other expenses - delivery";
       lineItemLabels[13] = "Hide";
@@ -1801,11 +1814,11 @@ export function buildPortalCashPayloadFromSeries({
           : 0;
         allRawValues.push(Number.isFinite(num) ? Math.round(num * 100) / 100 : 0);
         if (!hasVal) {
-          allValues.push(zeroCcy);
+          allValues.push(r0 === 35 || r0 === 36 ? "" : zeroCcy);
         } else if (typeof raw === "number" && Number.isFinite(raw)) {
-          allValues.push(r0 === 36 ? formatTwoDecCurrency_(raw, ccy, sep) : formatWholeCurrency_(raw, ccy, sep));
+          allValues.push(r0 === 35 || r0 === 36 ? formatTwoDecCurrency_(raw, ccy, sep) : formatWholeCurrency_(raw, ccy, sep));
         } else {
-          allValues.push(formatCurrencyString(String(raw), null, ccy, sep) || zeroCcy);
+          allValues.push(formatCurrencyString(String(raw), null, ccy, sep) || (r0 === 35 || r0 === 36 ? "" : zeroCcy));
         }
         allNotes.push(sanitizeClientPortalCashCellNote(notesByKey[`${r0}:${m}`] || ""));
       }
@@ -1941,7 +1954,7 @@ export function buildPortalBudgetPayloadFromSeries({
     if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
   }
 
-  const NUM_BUDGET_ROWS = 47; // r0 = 0..46 (rowIndex 1..47)
+  const NUM_BUDGET_ROWS = 49; // r0 = 0..48 (rowIndex 1..49 incl. Operating profit %)
   const totalCols = 6 + fyCount * 15;
   const rawVals = Array.from({ length: NUM_BUDGET_ROWS }, (_, r0) => {
     const row = new Array(totalCols).fill("");
@@ -2617,7 +2630,7 @@ export function extendPortalKeyDataFromSeries(
 
   const tki = series.tenantKeyInfo || {};
   const corpTaxRaw = Number(tki?.key_info_extra?.corpTaxRate);
-  const resolvedCorpTax = Number.isFinite(corpTaxRaw) && corpTaxRaw > 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.25;
+  const resolvedCorpTax = Number.isFinite(corpTaxRaw) && corpTaxRaw >= 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.25;
   const rawCashTaxArr =
     series.scopes?.performance?.taxRateCashByFy ||
     series.result?.inputs?.performanceMeta?.taxRateCashByFy ||
@@ -2625,7 +2638,7 @@ export function extendPortalKeyDataFromSeries(
   const taxRateCashByFy = Array.isArray(rawCashTaxArr) && rawCashTaxArr.length > 0
     ? Array.from({ length: fyCount }, (_, fy) => {
         const v = Number(rawCashTaxArr[Math.min(fy, rawCashTaxArr.length - 1)]);
-        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : (Number.isFinite(corpTaxRaw) && corpTaxRaw > 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.2);
+        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : (Number.isFinite(corpTaxRaw) && corpTaxRaw >= 0 && corpTaxRaw <= 1 ? corpTaxRaw : 0.2);
       })
     : null;
   const taxMeta = {

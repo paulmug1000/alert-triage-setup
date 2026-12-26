@@ -749,9 +749,9 @@ export default function DeepDivePopover({
                                   borderRadius: "3px",
                                   fontWeight: 600,
                                 }}
-                                title="Unreconciled bank statement line from Cashflow Reconciliation"
+                                title="Unreconciled bank transaction"
                               >
-                                Pending Recon
+                                Pending reconciliation
                               </span>
                             )}
                           </div>
@@ -916,9 +916,9 @@ export default function DeepDivePopover({
                                             borderRadius: "3px",
                                             fontWeight: 600,
                                           }}
-                                          title="Unreconciled bank statement line from Cashflow Reconciliation"
+                                          title="Unreconciled bank transaction"
                                         >
-                                          Pending Recon
+                                          Pending reconciliation
                                         </span>
                                       )}
                                     </div>

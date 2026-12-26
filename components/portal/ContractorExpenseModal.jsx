@@ -95,6 +95,7 @@ export default function ContractorExpenseModal({
   isMonthLocked = false,
   canManageBills = false,
   availableMonths = [],
+  jobsList: propJobsList = null,
   thousandsSeparator = ",",
   currencySymbol = "£",
   onClose,
@@ -123,6 +124,34 @@ export default function ContractorExpenseModal({
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen && contractor));
   const bodyRef = useRef(null);
   const initialSnapshotRef = useRef("");
+  const [loadedJobsList, setLoadedJobsList] = useState([]);
+
+  React.useEffect(() => {
+    if (Array.isArray(propJobsList) && propJobsList.length > 0) return;
+    if (!isOpen || isNew || !clientId) return;
+    let cancelled = false;
+    fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "get_direct_costs_jobs",
+        clientId,
+        showAll: true,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!cancelled && json?.success && Array.isArray(json.jobs)) {
+          setLoadedJobsList(json.jobs);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isNew, clientId, propJobsList]);
+
+  const effectiveJobsList = Array.isArray(propJobsList) && propJobsList.length > 0 ? propJobsList : loadedJobsList;
 
   React.useEffect(() => {
     if (isOpen) {
@@ -901,7 +930,7 @@ export default function ContractorExpenseModal({
               billNetAmount={Number(amount || item?.amount || 0)}
               billVatApplicable={item?.vatApplicable === false ? "No" : "Yes"}
               billLines={Array.isArray(item?.billLines) ? item.billLines : []}
-              jobsList={[]}
+              jobsList={effectiveJobsList}
               isReadOnly={isReadOnlyBlocked}
               canAssign={!isReadOnlyBlocked}
               onMutated={async (json) => {

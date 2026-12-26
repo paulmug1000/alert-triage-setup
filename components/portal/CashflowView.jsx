@@ -335,7 +335,7 @@ export default function CashflowView({
       return;
     }
     let cancelled = false;
-    const isManualRefresh = weeklyRefreshTick > 0;
+    const isManualRefresh = manualWeeklyBypassRef.current;
     const cachedEntry =
       !isManualRefresh && clientId && typeof getCachedClientData === "function"
         ? getCachedClientData(clientId, payStatsCacheType)
@@ -413,7 +413,7 @@ export default function CashflowView({
       return;
     }
     let cancelled = false;
-    const isManualRefresh = weeklyRefreshTick > 0;
+    const isManualRefresh = manualWeeklyBypassRef.current;
     const cachedEntry =
       !isManualRefresh && clientId && typeof getCachedClientData === "function"
         ? getCachedClientData(clientId, weeklyCacheType)
@@ -474,12 +474,14 @@ export default function CashflowView({
     };
   }, [clientId, clientName, weeklyRefreshTick, weeklyCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
+  const manualWeeklyBypassRef = useRef(false);
   const prevCashCachedAtRef = useRef(data?._cachedAt || null);
   useEffect(() => {
     const nextTs = data?._cachedAt || null;
     const prevTs = prevCashCachedAtRef.current;
     prevCashCachedAtRef.current = nextTs;
     if (prevTs && nextTs && nextTs !== prevTs) {
+      manualWeeklyBypassRef.current = false;
       setWeeklyRefreshTick((t) => t + 1);
     }
   }, [data?._cachedAt]);
@@ -504,6 +506,7 @@ export default function CashflowView({
   }, [subTab, horizonKey, hasCashData]);
 
   const handleRefreshAll = () => {
+    manualWeeklyBypassRef.current = true;
     setWeeklyRefreshTick((t) => t + 1);
     onRefresh?.();
   };
@@ -888,7 +891,9 @@ export default function CashflowView({
       const raw = r?.rollingRawValues?.[mIdx];
       return typeof raw === "number" && Number.isFinite(raw) ? raw : parseMoney(r?.rollingValues?.[mIdx]);
     };
-    const ym = Array.isArray(data?.rollingMonthKeys) ? data.rollingMonthKeys[mIdx] : "";
+    const ym = Array.isArray(activeData?.rollingMonthKeys)
+      ? activeData.rollingMonthKeys[mIdx]
+      : (Array.isArray(data?.rollingMonthKeys) ? data.rollingMonthKeys[mIdx] : "");
     const monthTaxMeta = ym && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[ym] : null;
     const taxHandledAdjKeys = new Set();
 

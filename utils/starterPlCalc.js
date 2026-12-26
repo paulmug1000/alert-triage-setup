@@ -48,6 +48,8 @@ export function parseStarterPlDate(raw) {
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
   const s = String(raw).trim();
   if (!s) return null;
+  const ymOnly = /^(\d{4})-(\d{2})$/.exec(s);
+  if (ymOnly) return new Date(Number(ymOnly[1]), Number(ymOnly[2]) - 1, 1);
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
   const dmy = /^(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})$/.exec(s);
@@ -255,29 +257,37 @@ export function parseKeyInfoTaxTable(/** @type {any} */ gridOrConfig = []) {
     const ka = `${prefix}a`;
     const kb = `${prefix}b`;
     const kc = `${prefix}c`;
+    const numOrDefault = (row1, key, def) => {
+      const cIdx = colIndexByKey.get(key);
+      if (cIdx === undefined) return def;
+      const raw = grid[row1 - 1]?.[cIdx];
+      if (raw === undefined || raw === null || String(raw).trim() === "") return def;
+      const n = parseNum(raw);
+      return Number.isFinite(n) ? n : def;
+    };
     return {
       taxYearPrefix: prefix,
-      eeNicPT: valAt(3, ka) || 1048,
-      eeNicUEL: valAt(4, ka) || 4189,
-      eeNicMainRate: valAt(4, kb) || 0.08,
-      eeNicMaxMain: valAt(4, kc) || 251,
-      eeNicUpperRate: valAt(5, kb) || 0.02,
-      erNicST: valAt(7, ka) || 417,
-      erNicRate: valAt(8, kb) || 0.15,
-      stLoanThresh: valAt(11, ka) || 2728,
-      stLoanRate: valAt(11, kb) || 0.09,
-      pensMin: valAt(14, ka) || 520,
-      pensMax: valAt(15, ka) || 4189,
-      pensEeRate: valAt(16, kb) || 0.05,
-      pensErRate: valAt(17, kb) || 0.03,
-      payePA: valAt(20, ka) || 1048,
-      payeBasicLim: valAt(21, ka) || 4189,
-      payeBasicRate: valAt(21, kb) || 0.2,
-      payeBasicMax: valAt(21, kc) || 628,
-      payeHigherLim: valAt(22, ka) || 10428,
-      payeHigherRate: valAt(22, kb) || 0.4,
-      payeHigherMax: valAt(22, kc) || 2496,
-      payeAddRate: valAt(23, kb) || 0.45,
+      eeNicPT: numOrDefault(3, ka, 1048),
+      eeNicUEL: numOrDefault(4, ka, 4189),
+      eeNicMainRate: numOrDefault(4, kb, 0.08),
+      eeNicMaxMain: numOrDefault(4, kc, 251),
+      eeNicUpperRate: numOrDefault(5, kb, 0.02),
+      erNicST: numOrDefault(7, ka, 417),
+      erNicRate: numOrDefault(8, kb, 0.15),
+      stLoanThresh: numOrDefault(11, ka, 2728),
+      stLoanRate: numOrDefault(11, kb, 0.09),
+      pensMin: numOrDefault(14, ka, 520),
+      pensMax: numOrDefault(15, ka, 4189),
+      pensEeRate: numOrDefault(16, kb, 0.05),
+      pensErRate: numOrDefault(17, kb, 0.03),
+      payePA: numOrDefault(20, ka, 1048),
+      payeBasicLim: numOrDefault(21, ka, 4189),
+      payeBasicRate: numOrDefault(21, kb, 0.2),
+      payeBasicMax: numOrDefault(21, kc, 628),
+      payeHigherLim: numOrDefault(22, ka, 10428),
+      payeHigherRate: numOrDefault(22, kb, 0.4),
+      payeHigherMax: numOrDefault(22, kc, 2496),
+      payeAddRate: numOrDefault(23, kb, 0.45),
       taperStart: valAt(24, ka) || 8333,
       taperEnd: valAt(25, ka) || 10428,
       taperMaxExtra: valAt(25, kc) || 1048,

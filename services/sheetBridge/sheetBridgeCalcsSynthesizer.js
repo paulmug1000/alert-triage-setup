@@ -499,7 +499,7 @@ export function synthesizeJobCalcsGrid({
     // Cols 218..221 (HK..HN Bookings)
     row[218] = dSerial !== null ? monthStartSerial(dSerial) : "";
     row[219] = dSerial !== null ? eomonthSerial(dSerial, 0) : "";
-    const bookedMult = amSerial === NO_END_DATE_SERIAL ? noEndDateRetainerMonths : esMonths;
+    const bookedMult = amSerial === NO_END_DATE_SERIAL || Boolean(src.no_end_date) ? noEndDateRetainerMonths : esMonths;
     row[220] = isProject ? epInc : epInc * bookedMult;
     row[221] = isProject ? eoRev : revenue * bookedMult;
 

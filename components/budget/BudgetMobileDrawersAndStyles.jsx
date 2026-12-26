@@ -260,14 +260,17 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
             flex: 1 1 140px;
             min-width: 0;
           }
-          .bud-ov-view-root .budget-salaries-table th:nth-child(2),
-          .bud-ov-view-root .budget-salaries-table td:nth-child(2) {
+          .bud-ov-view-root .budget-salaries-table th.budget-drag-grip-col + th,
+          .bud-ov-view-root .budget-salaries-table td.budget-drag-grip-col + td,
+          .bud-ov-view-root .budget-salaries-table th:first-child:not(.budget-drag-grip-col),
+          .bud-ov-view-root .budget-salaries-table td:first-child:not(.budget-drag-grip-col) {
             position: sticky;
             left: 0;
             z-index: 2;
             background: inherit;
           }
-          .bud-ov-view-root .budget-salaries-table thead th:nth-child(2) {
+          .bud-ov-view-root .budget-salaries-table thead th.budget-drag-grip-col + th,
+          .bud-ov-view-root .budget-salaries-table thead th:first-child:not(.budget-drag-grip-col) {
             background: #312e81;
             z-index: 3;
           }

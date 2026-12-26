@@ -226,7 +226,7 @@ export function formatFyRangeLabel(fyStartYm) {
 export function buildDepreciationFyList(fyStartDateRaw, { fyCount = 3 } = {}) {
   const startYm = parseFyStartYm(fyStartDateRaw);
   if (!startYm) return [];
-  const count = Math.max(1, Math.min(6, Math.trunc(Number(fyCount) || 3)));
+  const count = Math.max(1, Math.min(15, Math.trunc(Number(fyCount) || 3)));
   const out = [];
   for (let i = 0; i < count; i++) {
     const fyStartYm = addMonthsToYm(startYm, i * 12);

@@ -1337,7 +1337,7 @@ export default function ToolsViewSurfaceSection({
                         background: eomNewDefaultTaskMode === "template" ? "#eef4ff" : "#fff",
                         color: eomNewDefaultTaskMode === "template" ? "#0066cc" : "#666", fontWeight: "600"
                       }}>
-                      From Template Library
+                      From template library
                     </button>
                     <button
                       type="button"
@@ -1348,7 +1348,7 @@ export default function ToolsViewSurfaceSection({
                         background: eomNewDefaultTaskMode === "custom" ? "#eef4ff" : "#fff",
                         color: eomNewDefaultTaskMode === "custom" ? "#0066cc" : "#666", fontWeight: "600"
                       }}>
-                      Custom Task
+                      Custom task
                     </button>
                   </div>
 
@@ -1895,7 +1895,7 @@ export default function ToolsViewSurfaceSection({
                     color: "#fff", border: "none", borderRadius: "6px",
                     cursor: (!readyToStart || toolsBatchRunning) ? "default" : "pointer", fontSize: "13px", fontWeight: "600"
                   }}>
-                  {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process All"}
+                  {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process all"}
                 </button>
                 <span style={{ fontSize: "12px", color: "#888" }}>
                   {completeCount} of {payrollFiles.length} complete
@@ -2493,7 +2493,7 @@ export default function ToolsViewSurfaceSection({
                                           {emp.name}
                                           {emp.status === "new_starter" && (
                                             <span style={{ marginLeft: "6px", fontSize: "10px", padding: "1px 6px", borderRadius: "10px", background: "#fef2f2", color: "#dc2626", fontWeight: 700 }}>
-                                              New Starter
+                                              New starter
                                             </span>
                                           )}
                                           {emp.status === "unmatched" && (
@@ -2930,7 +2930,7 @@ export default function ToolsViewSurfaceSection({
                   );
                 })}
                 {eomCashEligibleClients.length === 0 && (
-                  <div style={{ padding: "20px", fontSize: "13px", color: "#999", textAlign: "center" }}>No clients with an active &quot;Cash Balance&quot; task found.</div>
+                  <div style={{ padding: "20px", fontSize: "13px", color: "#999", textAlign: "center" }}>No clients with an active &quot;Cash balance&quot; task found.</div>
                 )}
               </div>
             </div>

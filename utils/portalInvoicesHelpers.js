@@ -810,7 +810,7 @@ export function assembleUnifiedPortalInvoices({
       const invAmt = periodInv ? (parseMoney(periodInv.amount, thousandsSeparator) || 0) : 0;
       const invRech = periodInv ? (parseMoney(periodInv.ofWhichRechgd, thousandsSeparator) || 0) : 0;
       const netInv = Math.max(0, invAmt - invRech);
-      const rowInterval = baseMonthlyRev > 0 && netInv > 0 && !revOvEntry
+      const rowInterval = baseMonthlyRev > 0 && netInv > 0
         ? Math.max(1, Math.round(netInv / baseMonthlyRev))
         : 1;
 
@@ -1136,7 +1136,7 @@ export function assembleUnifiedPortalInvoices({
       const subBase = round2(Number(matchedAcct.subTotalGbp ?? matchedAcct.subTotal ?? 0));
       const taxBase = round2(Number(matchedAcct.taxTotalGbp ?? matchedAcct.taxTotal ?? 0));
       const totBase = round2(Number(matchedAcct.totalGbp ?? matchedAcct.total ?? 0));
-      netAmount = subBase !== 0 ? subBase : totBase;
+      netAmount = subBase !== 0 ? subBase : round2(totBase - taxBase);
       vatAmount = taxBase;
       grossAmount = totBase !== 0 ? totBase : round2(netAmount + vatAmount);
       nativeNetAmount = round2(Number(matchedAcct.subTotal ?? matchedAcct.total ?? netAmount));

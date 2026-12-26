@@ -1901,56 +1901,133 @@ export async function loadPureAutomatorRepo(
       assertUniqueIds_("pulse_outgoing_items", outUpserts);
       assertUniqueIds_("pulse_contractor_entries", ceUpserts);
 
+      const baselineMapByTable = {
+        pulse_retainer_series: baselineSeries,
+        pulse_jobs: baselineJobs,
+        pulse_retainer_periods: baselinePeriods,
+        pulse_job_invoices: baselineInvoices,
+        pulse_job_expenses: baselineExpenses,
+        pulse_outgoing_items: baselineOutgoingItems,
+        pulse_contractor_entries: baselineContractorEntries,
+      };
+      const parseBaselineRows_ = (table, ids) => {
+        const bm = baselineMapByTable[table];
+        if (!bm || !Array.isArray(ids) || ids.length === 0) return [];
+        const out = [];
+        for (const id of ids) {
+          const raw = bm.get(id);
+          if (!raw) continue;
+          try {
+            out.push(JSON.parse(raw));
+          } catch { /* ignore unparseable baseline */ }
+        }
+        return out;
+      };
+      const appliedUndoSteps = [];
       const chunkedDelete = async (table, ids) => {
+        if (!Array.isArray(ids) || ids.length === 0) return;
+        const deletedSnapshot = parseBaselineRows_(table, ids);
         for (let i = 0; i < ids.length; i += COMMIT_CHUNK_SIZE) {
           const slice = ids.slice(i, i + COMMIT_CHUNK_SIZE);
           const { error } = await supabase.from(table).delete().in("id", slice).eq("client_id", clientId);
           if (error) throw new Error(`${table} delete failed: ${error.message}`);
         }
+        if (deletedSnapshot.length > 0) {
+          appliedUndoSteps.push({ table, restoreRows: deletedSnapshot, deleteIds: [] });
+        }
       };
       const chunkedUpsert = async (table, rows) => {
         if (!Array.isArray(rows) || rows.length === 0) return;
+        const bm = baselineMapByTable[table];
+        const prevRows = [];
+        const newIds = [];
+        for (const r of rows) {
+          if (!r?.id) continue;
+          if (bm && bm.has(r.id)) {
+            try { prevRows.push(JSON.parse(bm.get(r.id))); } catch { /* ignore */ }
+          } else {
+            newIds.push(r.id);
+          }
+        }
         for (let i = 0; i < rows.length; i += COMMIT_CHUNK_SIZE) {
           const slice = rows.slice(i, i + COMMIT_CHUNK_SIZE);
           const { error } = await supabase.from(table).upsert(slice, { onConflict: "id" });
           if (error) throw new Error(`${table} upsert failed: ${error.message}`);
         }
+        if (prevRows.length > 0 || newIds.length > 0) {
+          appliedUndoSteps.push({ table, restoreRows: prevRows, deleteIds: newIds });
+        }
       };
 
-      // Child deletes before parent deletes
-      await chunkedDelete("pulse_contractor_entries", ceDeletes);
-      await chunkedDelete("pulse_job_invoices", invDeletes);
-      await chunkedDelete("pulse_job_expenses", expDeletes);
-      await chunkedDelete("pulse_retainer_periods", periodDeletes);
-      await chunkedDelete("pulse_jobs", jobDeletes);
-      await chunkedDelete("pulse_retainer_series", seriesDeletes);
-      await chunkedDelete("pulse_outgoing_items", outDeletes);
-
-      // Parent upserts before child upserts
-      await chunkedUpsert("pulse_retainer_series", seriesUpserts);
-      await chunkedUpsert("pulse_jobs", jobUpserts);
-      if (jobUpserts.length > 0) {
-        for (const nextJ of jobUpserts) {
-          const prevJ = baselineJobRawById.get(nextJ.id);
-          if (!prevJ || String(nextJ.tab_type || "").toLowerCase() !== "confirmed") continue;
-          if (String(nextJ.job_type || "").toLowerCase() !== "project") continue;
-          await handleAutomationClosedMonthDateMutation({
-            supabase,
-            clientId,
-            clientName,
-            prevJob: prevJ,
-            nextJob: nextJ,
-            tenantKeyInfo,
-          }).catch((err) => {
-            console.warn("[relationalAutomatorRepo] closed-month date change handler warning:", err?.message || err);
-          });
+      const rollbackCoreEntities_ = async () => {
+        const rbErrors = [];
+        for (let sIdx = appliedUndoSteps.length - 1; sIdx >= 0; sIdx--) {
+          const step = appliedUndoSteps[sIdx];
+          if (step.deleteIds.length > 0) {
+            for (let i = 0; i < step.deleteIds.length; i += COMMIT_CHUNK_SIZE) {
+              const { error: rbDelErr } = await supabase
+                .from(step.table)
+                .delete()
+                .in("id", step.deleteIds.slice(i, i + COMMIT_CHUNK_SIZE))
+                .eq("client_id", clientId);
+              if (rbDelErr) rbErrors.push(`${step.table} delete: ${rbDelErr.message}`);
+            }
+          }
+          if (step.restoreRows.length > 0) {
+            for (let i = 0; i < step.restoreRows.length; i += COMMIT_CHUNK_SIZE) {
+              const { error: rbUpsErr } = await supabase
+                .from(step.table)
+                .upsert(step.restoreRows.slice(i, i + COMMIT_CHUNK_SIZE), { onConflict: "id" });
+              if (rbUpsErr) rbErrors.push(`${step.table} restore: ${rbUpsErr.message}`);
+            }
+          }
         }
+        return rbErrors;
+      };
+
+      try {
+        // Child deletes before parent deletes
+        await chunkedDelete("pulse_contractor_entries", ceDeletes);
+        await chunkedDelete("pulse_job_invoices", invDeletes);
+        await chunkedDelete("pulse_job_expenses", expDeletes);
+        await chunkedDelete("pulse_retainer_periods", periodDeletes);
+        await chunkedDelete("pulse_jobs", jobDeletes);
+        await chunkedDelete("pulse_retainer_series", seriesDeletes);
+        await chunkedDelete("pulse_outgoing_items", outDeletes);
+
+        // Parent upserts before child upserts
+        await chunkedUpsert("pulse_retainer_series", seriesUpserts);
+        await chunkedUpsert("pulse_jobs", jobUpserts);
+        if (jobUpserts.length > 0) {
+          for (const nextJ of jobUpserts) {
+            const prevJ = baselineJobRawById.get(nextJ.id);
+            if (!prevJ || String(nextJ.tab_type || "").toLowerCase() !== "confirmed") continue;
+            if (String(nextJ.job_type || "").toLowerCase() !== "project") continue;
+            await handleAutomationClosedMonthDateMutation({
+              supabase,
+              clientId,
+              clientName,
+              prevJob: prevJ,
+              nextJob: nextJ,
+              tenantKeyInfo,
+            }).catch((err) => {
+              console.warn("[relationalAutomatorRepo] closed-month date change handler warning:", err?.message || err);
+            });
+          }
+        }
+        await chunkedUpsert("pulse_retainer_periods", periodUpserts);
+        await chunkedUpsert("pulse_job_invoices", invUpserts);
+        await chunkedUpsert("pulse_job_expenses", expUpserts);
+        await chunkedUpsert("pulse_outgoing_items", outUpserts);
+        await chunkedUpsert("pulse_contractor_entries", ceUpserts);
+      } catch (commitErr) {
+        const rbErrors = await rollbackCoreEntities_();
+        if (rbErrors.length > 0) {
+          console.error("[relationalAutomatorRepo] Core entity rollback errors:", rbErrors.join("; "));
+          throw new Error(`${commitErr.message} (rollback errors: ${rbErrors.join("; ")})`);
+        }
+        throw commitErr;
       }
-      await chunkedUpsert("pulse_retainer_periods", periodUpserts);
-      await chunkedUpsert("pulse_job_invoices", invUpserts);
-      await chunkedUpsert("pulse_job_expenses", expUpserts);
-      await chunkedUpsert("pulse_outgoing_items", outUpserts);
-      await chunkedUpsert("pulse_contractor_entries", ceUpserts);
 
       if (paymentTranchesReady && dirtyTrancheParents.size > 0) {
         const survivingParents = {

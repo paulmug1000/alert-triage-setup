@@ -42,9 +42,11 @@ export function fetchCustomerPaymentStatsCached({ clientId = "", clientName = ""
   const promise = fetch(`/api/portal/customer-payment-stats?${qs.toString()}`)
     .then((res) => (res.ok ? res.json().catch(() => null) : null))
     .then((data) => {
-      const stats = data?.success && data?.statsByCustomer ? data.statsByCustomer : {};
-      _clientCache.set(cacheKey, { ts: Date.now(), stats });
-      return stats;
+      if (data?.success && data?.statsByCustomer) {
+        _clientCache.set(cacheKey, { ts: Date.now(), stats: data.statsByCustomer });
+        return data.statsByCustomer;
+      }
+      return {};
     })
     .catch(() => ({}))
     .finally(() => {
@@ -65,6 +67,7 @@ export function useCustomerPaymentStatsHint({
 
   useEffect(() => {
     if (!enabled || (!clientId && !clientName)) {
+      setStatsByCustomer(null);
       return;
     }
     let active = true;

@@ -196,7 +196,7 @@ export default function ReconTimingShiftDrawer({
         }
 
         if (element.outboundCarry && nextCol) {
-          await fetch("/api/triage", {
+          const clearResp = await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -215,7 +215,11 @@ export default function ReconTimingShiftDrawer({
               clearNextOnly: true,
               nextValue: "",
             }),
-          }).catch(() => {});
+          });
+          const clearJson = await clearResp.json().catch(() => ({}));
+          if (!clearResp.ok || clearJson?.success === false) {
+            throw new Error(clearJson?.error || "Pinned current month, but failed to clear future carry-over.");
+          }
         }
         toast.success(`Pinned ${element.title} to ${formatReconGBP(element.bankActual)}.`);
       } else {

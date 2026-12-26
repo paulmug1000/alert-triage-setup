@@ -333,9 +333,9 @@ export default function InitialInvoiceSetupModal({
     <div
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         zIndex: 9999,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",

@@ -720,7 +720,7 @@ export default function PerformanceYTDView({
     const lbl = String(r?.label || "").trim().toLowerCase();
     if (r?.isPct) {
       if (lbl.includes("gross profit margin")) return formatPct(ytdGpMarginPct);
-      if (lbl.includes("overheads as %")) return formatPct(ytdOverheadsPct);
+      if (lbl.includes("overheads as %") || lbl.includes("outgoings as %") || lbl.includes("outgoings %")) return formatPct(ytdOverheadsPct);
       if (lbl.includes("operating profit %")) return formatPct(ytdOpMarginPct);
       if (lbl.includes("staff ratio") || lbl.includes("staff costs to")) return formatPct(ytdStaffRatioPct);
       return r.monthVals?.[r.monthVals.length - 1] || "";
@@ -818,7 +818,7 @@ export default function PerformanceYTDView({
     const fyName = (activeYear.fyLabel || activeYear.displayTitle || "YTD").replace(/[^a-zA-Z0-9_-]/g, "_");
     const dateStr = new Date().toISOString().split("T")[0];
 
-    const header = ["Line Item", ...(displayedMonths || []), "YTD Total"];
+    const header = ["Line item", ...(displayedMonths || []), "YTD total"];
     const rowsData = [];
     ytdRows.forEach((r, rIdx) => {
       if (rIdx < 2) return;

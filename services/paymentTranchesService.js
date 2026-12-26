@@ -349,7 +349,13 @@ export async function getEntityPaymentTranches({
       : Array.isArray(acct.bill_details?.payments)
         ? acct.bill_details.payments
         : [];
-    const parentGross = ROUND2(parentNet * (vatApplicable ? 1 + vatRate : 1));
+    const rawAcctTotal = acct.total !== null && acct.total !== undefined && acct.total !== "" ? Number(acct.total) : NaN;
+    const rawAcctTax = acct.tax_total !== null && acct.tax_total !== undefined && acct.tax_total !== "" ? Number(acct.tax_total) : NaN;
+    const parentGross = Number.isFinite(rawAcctTotal) && Math.abs(rawAcctTotal) > 0.005
+      ? ROUND2(rawAcctTotal)
+      : Number.isFinite(rawAcctTax)
+        ? ROUND2(parentNet + rawAcctTax)
+        : ROUND2(parentNet * (vatApplicable ? 1 + vatRate : 1));
     const remDueYmd =
       normalizePaymentDateYmd(acct.due_date || "") ||
       (domain === "ap_contractor_entry"
@@ -571,20 +577,97 @@ export async function saveEntityPaymentTranches({
     created_by: actor,
   }));
 
+  const prevTrancheSnapshots = Array.isArray(existing) ? existing.map((t) => ({ ...t })) : [];
+  let usedRpcReplace = false;
+  let wroteTranchesDirect = false;
+  const restorePrevTranches_ = async () => {
+    try {
+      if (status.tranchesTableReady) {
+        const { error: rbDelErr } = await supabase.from("pulse_payment_tranches").delete().eq("client_id", cid).eq("domain", domain).eq(fk, parent.id);
+        if (rbDelErr) console.warn("[paymentTranchesService] Rollback delete warning:", rbDelErr.message);
+        if (prevTrancheSnapshots.length > 0) {
+          const { error: rbInsErr } = await supabase.from("pulse_payment_tranches").insert(
+            prevTrancheSnapshots.map((t) => ({
+              client_id: cid,
+              client_name: t.client_name ?? resolvedClientName,
+              domain: t.domain || domain,
+              job_invoice_id: t.job_invoice_id ?? (domain === "ar_invoice" ? parent.id : null),
+              job_expense_id: t.job_expense_id ?? (domain === "ap_job_expense" ? parent.id : null),
+              contractor_entry_id: t.contractor_entry_id ?? (domain === "ap_contractor_entry" ? parent.id : null),
+              accounting_invoice_id: t.accounting_invoice_id ?? null,
+              accounting_direct_cost_id: t.accounting_direct_cost_id ?? null,
+              external_payment_id: t.external_payment_id || "",
+              tranche_index: t.tranche_index ?? 0,
+              tranche_kind: t.tranche_kind || "scheduled_instalment",
+              amount_net: t.amount_net ?? 0,
+              amount_vat: t.amount_vat ?? 0,
+              amount_gross: t.amount_gross ?? 0,
+              of_which_recharged: t.of_which_recharged ?? 0,
+              expected_or_paid_date: t.expected_or_paid_date || "",
+              override_payment_date: t.override_payment_date || "",
+              status: t.status || "scheduled",
+              notes: t.notes || "",
+              created_by: t.created_by || "",
+            }))
+          );
+          if (rbInsErr) console.warn("[paymentTranchesService] Rollback restore warning:", rbInsErr.message);
+        }
+      } else if (domain === "ap_contractor_entry") {
+        await patchContractorTranchesFallback(supabase, cid, parent.id, prevTrancheSnapshots);
+      } else {
+        const tableName = domain === "ar_invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
+        const rbPatch = buildFallbackEntityTranchesPatch(prevTrancheSnapshots, parent.field_notes);
+        const { error: rbFbErr } = await supabase.from(tableName).update(rbPatch).eq("client_id", cid).eq("id", parent.id);
+        if (rbFbErr) console.warn("[paymentTranchesService] Rollback fallback warning:", rbFbErr.message);
+      }
+    } catch (rbErr) {
+      console.error("[paymentTranchesService] Rollback warning:", rbErr?.message || rbErr);
+    }
+  };
+
   if (status.tranchesTableReady) {
-    const { error: delErr } = await supabase
-      .from("pulse_payment_tranches")
-      .delete()
-      .eq("client_id", cid)
-      .eq("domain", domain)
-      .eq(fk, parent.id);
-    if (delErr) throw new Error(`Failed clearing previous payment schedule: ${delErr.message}`);
-    if (rowsToPersist.length > 0) {
-      const { error: insErr } = await supabase.from("pulse_payment_tranches").insert(rowsToPersist);
-      if (insErr) throw new Error(`Failed saving payment schedule: ${insErr.message}`);
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("replace_payment_tranches_tx", {
+        p_client_id: cid,
+        p_domain: domain,
+        p_fk_col: fk,
+        p_parent_id: parent.id,
+        p_rows: rowsToPersist,
+      });
+      if (!rpcRes?.error) {
+        usedRpcReplace = true;
+      } else {
+        const msg = String(rpcRes.error?.message || "");
+        const code = String(rpcRes.error?.code || "");
+        const missingRpc =
+          code === "PGRST202" ||
+          code === "42883" ||
+          /schema cache|could not find the function|does not exist/i.test(msg);
+        if (!missingRpc) {
+          throw new Error(`Failed saving payment schedule atomically: ${msg}`);
+        }
+      }
+    }
+    if (!usedRpcReplace) {
+      const { error: delErr } = await supabase
+        .from("pulse_payment_tranches")
+        .delete()
+        .eq("client_id", cid)
+        .eq("domain", domain)
+        .eq(fk, parent.id);
+      if (delErr) throw new Error(`Failed clearing previous payment schedule: ${delErr.message}`);
+      wroteTranchesDirect = true;
+      if (rowsToPersist.length > 0) {
+        const { error: insErr } = await supabase.from("pulse_payment_tranches").insert(rowsToPersist);
+        if (insErr) {
+          await restorePrevTranches_();
+          throw new Error(`Failed saving payment schedule: ${insErr.message}`);
+        }
+      }
     }
   } else if (domain === "ap_contractor_entry") {
     await patchContractorTranchesFallback(supabase, cid, parent.id, rowsToPersist);
+    wroteTranchesDirect = true;
   } else {
     const tableName = domain === "ar_invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
     const fbPatch = buildFallbackEntityTranchesPatch(rowsToPersist, parent.field_notes);
@@ -594,96 +677,107 @@ export async function saveEntityPaymentTranches({
       .eq("client_id", cid)
       .eq("id", parent.id);
     if (fbErr) throw new Error(`Failed saving payment schedule fallback: ${fbErr.message}`);
+    wroteTranchesDirect = true;
   }
 
   // Keep parent row effective payment date aligned to earliest open tranche
   const nextPayYmd = nextNormalized.nextOpenDateYmd || "";
   const syncTabs = [];
-  if (domain === "ar_invoice") {
-    if (nextPayYmd) {
-      const sendYmd = normalizePaymentDateYmd(parent.send_date);
-      const nextDays = sendYmd ? Math.max(0, Math.round(diffDaysYmd(sendYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
-      const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
-      if (nextRawCells.length > 0) {
-        while (nextRawCells.length <= 3) nextRawCells.push("");
-        nextRawCells[3] = nextDays;
+  try {
+    if (domain === "ar_invoice") {
+      if (nextPayYmd) {
+        const sendYmd = normalizePaymentDateYmd(parent.send_date);
+        const nextDays = sendYmd ? Math.max(0, Math.round(diffDaysYmd(sendYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
+        const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
+        if (nextRawCells.length > 0) {
+          while (nextRawCells.length <= 3) nextRawCells.push("");
+          nextRawCells[3] = nextDays;
+        }
+        const { error: updErr } = await supabase
+          .from("pulse_job_invoices")
+          .update({
+            days_to_pay: nextDays,
+            ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
+          })
+          .eq("client_id", cid)
+          .eq("id", parent.id);
+        if (updErr) throw new Error(`Failed updating invoice timing: ${updErr.message}`);
       }
-      const { error: updErr } = await supabase
-        .from("pulse_job_invoices")
-        .update({
-          days_to_pay: nextDays,
-          ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
-        })
-        .eq("client_id", cid)
-        .eq("id", parent.id);
-      if (updErr) throw new Error(`Failed updating invoice timing: ${updErr.message}`);
-    }
-    syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
-  } else if (domain === "ap_job_expense") {
-    if (nextPayYmd) {
-      const recYmd = normalizePaymentDateYmd(parent.received_date);
-      const nextDays = recYmd ? Math.max(0, Math.round(diffDaysYmd(recYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
-      const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
-      if (nextRawCells.length > 0) {
-        while (nextRawCells.length <= 4) nextRawCells.push("");
-        nextRawCells[4] = nextDays;
+      syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
+    } else if (domain === "ap_job_expense") {
+      if (nextPayYmd) {
+        const recYmd = normalizePaymentDateYmd(parent.received_date);
+        const nextDays = recYmd ? Math.max(0, Math.round(diffDaysYmd(recYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
+        const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
+        if (nextRawCells.length > 0) {
+          while (nextRawCells.length <= 4) nextRawCells.push("");
+          nextRawCells[4] = nextDays;
+        }
+        const { error: updErr } = await supabase
+          .from("pulse_job_expenses")
+          .update({
+            days_to_pay: nextDays,
+            ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
+          })
+          .eq("client_id", cid)
+          .eq("id", parent.id);
+        if (updErr) throw new Error(`Failed updating expense timing: ${updErr.message}`);
       }
-      const { error: updErr } = await supabase
-        .from("pulse_job_expenses")
-        .update({
-          days_to_pay: nextDays,
-          ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
-        })
-        .eq("client_id", cid)
-        .eq("id", parent.id);
-      if (updErr) throw new Error(`Failed updating expense timing: ${updErr.message}`);
+      syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
+    } else {
+      if (nextPayYmd) {
+        const sheetPay = toSheetDateFormat(nextPayYmd) || nextPayYmd;
+        const { error: updErr } = await supabase
+          .from("pulse_contractor_entries")
+          .update({
+            payment_date: sheetPay,
+            raw_block: updateRawBlockPayDate(parent.raw_block, sheetPay),
+          })
+          .eq("client_id", cid)
+          .eq("id", parent.id);
+        if (updErr) throw new Error(`Failed updating contractor timing: ${updErr.message}`);
+      }
+      if (parent.outgoing_item_id && parent.period_ym) {
+        await syncOutgoingItemNotesAndTotalsForMonths({
+          supabase,
+          clientId: cid,
+          outgoingItemId: parent.outgoing_item_id,
+          touchedMonths: [String(parent.period_ym)],
+          updateAmounts: false,
+        }).catch(() => {});
+      }
+      syncTabs.push("Outgoings", "OutgNotes");
     }
-    syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
-  } else {
-    if (nextPayYmd) {
-      const sheetPay = toSheetDateFormat(nextPayYmd) || nextPayYmd;
-      const { error: updErr } = await supabase
-        .from("pulse_contractor_entries")
-        .update({
-          payment_date: sheetPay,
-          raw_block: updateRawBlockPayDate(parent.raw_block, sheetPay),
-        })
-        .eq("client_id", cid)
-        .eq("id", parent.id);
-      if (updErr) throw new Error(`Failed updating contractor timing: ${updErr.message}`);
+  } catch (parentErr) {
+    if (wroteTranchesDirect || usedRpcReplace) {
+      await restorePrevTranches_();
     }
-    if (parent.outgoing_item_id && parent.period_ym) {
-      await syncOutgoingItemNotesAndTotalsForMonths({
-        supabase,
-        clientId: cid,
-        outgoingItemId: parent.outgoing_item_id,
-        touchedMonths: [String(parent.period_ym)],
-        updateAmounts: false,
-      }).catch(() => {});
-    }
-    syncTabs.push("Outgoings", "OutgNotes");
+    throw parentErr;
   }
 
   const isPipeJobParent =
     domain !== "ap_contractor_entry" &&
     String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline";
 
-  await markClientRelationalInputsDirty(cid).catch(() => {});
-  await recalculateClientPureRelational({
-    clientId: cid,
-    clientName: resolvedClientName,
-    persist: true,
-    dirtyDomains:
-      domain === "ap_contractor_entry"
-        ? ["outgoings", "cash"]
-        : [isPipeJobParent ? "pipeline" : "confirmed", "cash"],
-  }).catch(() => {});
-  invalidateClientRelationalMasterCache(resolvedClientName);
-  await invalidatePmaClientCache(
-    sbCtx.clientSheetId,
-    sbCtx.masterSheetId,
-    ["jobs", "invoices", "directcosts", "outgoings", "cash", "views"]
-  ).catch(() => {});
+  try {
+    await markClientRelationalInputsDirty(cid).catch(() => {});
+    await recalculateClientPureRelational({
+      clientId: cid,
+      clientName: resolvedClientName,
+      persist: true,
+      dirtyDomains:
+        domain === "ap_contractor_entry"
+          ? ["outgoings", "cash"]
+          : [isPipeJobParent ? "pipeline" : "confirmed", "cash"],
+    });
+  } finally {
+    invalidateClientRelationalMasterCache(resolvedClientName);
+    await invalidatePmaClientCache(
+      sbCtx.clientSheetId,
+      sbCtx.masterSheetId,
+      ["jobs", "invoices", "directcosts", "outgoings", "cash", "views"]
+    ).catch(() => {});
+  }
   if (syncTabs.length > 0 && sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live" && resolvedClientName) {
     try {
       scheduleOutboundSheetBridgeSync(resolvedClientName, syncTabs);

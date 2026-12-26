@@ -24,6 +24,7 @@ import { useTriage } from "../../contexts/TriageContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
 import { filterIgnoredItemsForInboxDomain } from "../../utils/ignoredAccountingItemsHelpers";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -582,11 +583,12 @@ export default function UnassignedItemsModal({
       setPendingPreselectedJob(null);
       if (isMobile) setMobileStep("inbox");
     } catch (err) {
-      setIgnoreError(err?.message || "Failed to ignore selected items.");
+      const msg = err?.message || "Failed to ignore selected items.";
+      setIgnoreError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setIgnoreSubmitting(false);
     }
-  }, [ignoreSubmitting, selectedItems, isInvoice, isContractors, clientId, clientName, ignoreReasonInput, isMobile, appGlobals, onMutated]);
+  }, [ignoreSubmitting, selectedItems, isInvoice, isContractors, clientId, clientName, ignoreReasonInput, isMobile, isSysAdmin, appGlobals, onMutated]);
 
   const handleRestoreIgnoredItem = useCallback(async (ignoredItem) => {
     if (!ignoredItem || restoringKey) return;

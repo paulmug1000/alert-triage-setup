@@ -1160,7 +1160,7 @@ export default function Year0EditView({
             {onBackToSetup && (
               <button
                 type="button"
-                onClick={() => onBackToSetup(selectedClient?.clientName || "")}
+                onClick={() => guardAction(() => onBackToSetup(selectedClient?.clientName || ""))}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",

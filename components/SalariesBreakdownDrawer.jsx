@@ -299,7 +299,8 @@ export default function SalariesBreakdownDrawer({
             background: "#ffffff",
             borderRadius: compact ? "6px" : "8px",
             border: "1px solid #e2e8f0",
-            overflow: "hidden",
+            overflowX: "auto",
+            overflowY: "hidden",
           }}
         >
           <table
@@ -398,7 +399,7 @@ export default function SalariesBreakdownDrawer({
               </div>
             )}
 
-            <div style={{ background: "#ffffff", borderRadius: "6px", border: "1px solid #e2e8f0", overflow: "hidden" }}>
+            <div style={{ background: "#ffffff", borderRadius: "6px", border: "1px solid #e2e8f0", overflowX: "auto", overflowY: "hidden" }}>
               {isLoading && liveStaff.length === 0 ? (
                 <div
                   style={{

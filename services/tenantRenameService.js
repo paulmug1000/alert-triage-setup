@@ -262,69 +262,107 @@ async function rekeyTenantIntegrations_({
 
   const redisReady = await ensureRedisConnected().catch(() => false);
   const nowIso = new Date().toISOString();
+  const appliedVaultRollbacks = [];
 
-  for (const row of rows) {
-    const cleanTool = normalizeTenantClientKey(row.tool);
-    if (!cleanTool) continue;
+  try {
+    for (const row of rows) {
+      const cleanTool = normalizeTenantClientKey(row.tool);
+      if (!cleanTool) continue;
 
-    let parsedPayload = {};
-    try {
-      parsedPayload = row.encrypted_payload ? JSON.parse(row.encrypted_payload) : {};
-    } catch {
-      parsedPayload = {};
-    }
-
-    const nextPayload = /** @type {any} */ ({
-      ...parsedPayload,
-      tool: parsedPayload.tool || cleanTool,
-      clientKey: newNormKey,
-      clientName: newClientName,
-      masterSheetId: parsedPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "",
-      updatedAt: nowIso,
-    });
-
-    if (nextPayload.encryptedTokens && !nextPayload.isSharedGrant) {
-      const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
-      if (oldAadKey !== newNormKey) {
-        const decrypted = decryptWithCandidates_(nextPayload.encryptedTokens, cleanTool, [
-          parsedPayload.clientKey,
-          row.client_key,
-          oldNormKey,
-          oldClientName,
-        ]);
-        nextPayload.encryptedTokens = encryptPayload(decrypted, `${newNormKey}:${cleanTool}`);
+      let parsedPayload = {};
+      try {
+        parsedPayload = row.encrypted_payload ? JSON.parse(row.encrypted_payload) : {};
+      } catch {
+        parsedPayload = {};
       }
-    }
 
-    const serializedPayload = JSON.stringify(nextPayload);
-    const { error: updErr } = await sb
-      .from("tenant_integrations")
-      .update({
-        client_id: clientRow.id,
-        client_key: newNormKey,
-        encrypted_payload: serializedPayload,
-      })
-      .eq("id", row.id);
-    if (updErr) {
-      throw new Error(`Failed to update tenant_integrations (${cleanTool}): ${updErr.message}`);
-    }
+      const nextPayload = /** @type {any} */ ({
+        ...parsedPayload,
+        tool: parsedPayload.tool || cleanTool,
+        clientKey: newNormKey,
+        clientName: newClientName,
+        masterSheetId: parsedPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "",
+        updatedAt: nowIso,
+      });
 
-    if (redisReady && redisClient?.isOpen) {
+      if (nextPayload.encryptedTokens && !nextPayload.isSharedGrant) {
+        const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
+        if (oldAadKey !== newNormKey) {
+          const decrypted = decryptWithCandidates_(nextPayload.encryptedTokens, cleanTool, [
+            parsedPayload.clientKey,
+            row.client_key,
+            oldNormKey,
+            oldClientName,
+          ]);
+          nextPayload.encryptedTokens = encryptPayload(decrypted, `${newNormKey}:${cleanTool}`);
+        }
+      }
+
+      const serializedPayload = JSON.stringify(nextPayload);
+      const { error: updErr } = await sb
+        .from("tenant_integrations")
+        .update({
+          client_id: clientRow.id,
+          client_key: newNormKey,
+          encrypted_payload: serializedPayload,
+        })
+        .eq("id", row.id);
+      if (updErr) {
+        throw new Error(`Failed to update tenant_integrations (${cleanTool}): ${updErr.message}`);
+      }
+
       const oldRedisKey = getVaultRedisKey_(row.client_key || oldNormKey, cleanTool);
       const newRedisKey = getVaultRedisKey_(newNormKey, cleanTool);
-      if (oldRedisKey !== newRedisKey) {
-        await redisClient.del(oldRedisKey).catch(() => {});
-      }
-      await redisClient.set(newRedisKey, serializedPayload).catch(() => {});
-
       const mId = String(nextPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "").trim();
-      if (mId) {
-        const sheetIdxKey = getSheetIndexRedisKey_(mId, cleanTool);
-        await redisClient.set(sheetIdxKey, newRedisKey).catch(() => {});
+      const sheetIdxKey = mId ? getSheetIndexRedisKey_(mId, cleanTool) : "";
+      appliedVaultRollbacks.push({
+        id: row.id,
+        prevClientId: row.client_id,
+        prevClientKey: row.client_key,
+        prevEncryptedPayload: row.encrypted_payload,
+        oldRedisKey,
+        newRedisKey,
+        sheetIdxKey,
+      });
+
+      if (redisReady && redisClient?.isOpen) {
+        if (oldRedisKey !== newRedisKey) {
+          await redisClient.del(oldRedisKey).catch(() => {});
+        }
+        await redisClient.set(newRedisKey, serializedPayload).catch(() => {});
+        if (sheetIdxKey) {
+          await redisClient.set(sheetIdxKey, newRedisKey).catch(() => {});
+        }
+      }
+
+      summary.vaultIntegrationsUpdated += 1;
+    }
+  } catch (err) {
+    for (const rb of appliedVaultRollbacks.reverse()) {
+      const { error: rbErr } = await sb
+        .from("tenant_integrations")
+        .update({
+          client_id: rb.prevClientId,
+          client_key: rb.prevClientKey,
+          encrypted_payload: rb.prevEncryptedPayload,
+        })
+        .eq("id", rb.id);
+      if (rbErr) {
+        console.warn(`[tenantRenameService] Vault rollback warning (${rb.id}):`, rbErr.message);
+      }
+      if (redisReady && redisClient?.isOpen) {
+        if (rb.oldRedisKey !== rb.newRedisKey) {
+          await redisClient.del(rb.newRedisKey).catch(() => {});
+        }
+        if (rb.prevEncryptedPayload) {
+          await redisClient.set(rb.oldRedisKey, rb.prevEncryptedPayload).catch(() => {});
+        }
+        if (rb.sheetIdxKey) {
+          await redisClient.set(rb.sheetIdxKey, rb.oldRedisKey).catch(() => {});
+        }
       }
     }
-
-    summary.vaultIntegrationsUpdated += 1;
+    throw err;
   }
 }
 
@@ -337,84 +375,114 @@ async function renameKeyedTenantTables_({
   newNormKey,
   summary,
 }) {
-  const clientUpdateErr = (
-    await sb
-      .from("clients")
-      .update({ client_name: newClientName, normalized_key: newNormKey })
-      .eq("id", clientRow.id)
-  ).error;
-  if (clientUpdateErr) {
-    throw new Error(`Failed to update clients table: ${clientUpdateErr.message}`);
+  let coreUpdatedViaRpc = false;
+  if (typeof sb.rpc === "function") {
+    const rpcRes = await sb.rpc("rename_tenant_client_core_tx", {
+      p_client_id: clientRow.id,
+      p_old_name: oldClientName,
+      p_new_name: newClientName,
+      p_old_norm_key: oldNormKey,
+      p_new_norm_key: newNormKey,
+    });
+    if (!rpcRes?.error) {
+      coreUpdatedViaRpc = true;
+      const updatedList = Array.isArray(rpcRes?.data?.updated_tables) ? rpcRes.data.updated_tables : ["clients"];
+      for (const tbl of updatedList) {
+        if (tbl && !summary.tablesUpdated.includes(tbl)) summary.tablesUpdated.push(tbl);
+      }
+    } else {
+      const msg = String(rpcRes.error?.message || "");
+      const code = String(rpcRes.error?.code || "");
+      const missingRpc =
+        code === "PGRST202" ||
+        code === "42883" ||
+        /schema cache|could not find the function|does not exist/i.test(msg);
+      if (!missingRpc) {
+        throw new Error(`Atomic tenant core rename failed: ${msg}`);
+      }
+    }
   }
-  summary.tablesUpdated.push("clients");
 
-  const normKeyTables = ["client_setup_state", "tenant_key_info"];
-  for (const table of normKeyTables) {
-    const { error: byIdErr } = await sb
-      .from(table)
-      .update({ client_name: newClientName, normalized_key: newNormKey })
-      .eq("client_id", clientRow.id);
-    if (byIdErr) throw new Error(`Failed to update ${table} by client_id: ${byIdErr.message}`);
+  if (!coreUpdatedViaRpc) {
+    const clientUpdateErr = (
+      await sb
+        .from("clients")
+        .update({ client_name: newClientName, normalized_key: newNormKey })
+        .eq("id", clientRow.id)
+    ).error;
+    if (clientUpdateErr) {
+      throw new Error(`Failed to update clients table: ${clientUpdateErr.message}`);
+    }
+    summary.tablesUpdated.push("clients");
 
-    const { error: byNameErr } = await sb
-      .from(table)
-      .update({ client_name: newClientName, normalized_key: newNormKey })
-      .eq("client_name", oldClientName);
-    if (byNameErr) throw new Error(`Failed to update ${table} by client_name: ${byNameErr.message}`);
-
-    if (oldNormKey) {
-      const { error: byNormErr } = await sb
+    const normKeyTables = ["client_setup_state", "tenant_key_info"];
+    for (const table of normKeyTables) {
+      const { error: byIdErr } = await sb
         .from(table)
         .update({ client_name: newClientName, normalized_key: newNormKey })
-        .eq("normalized_key", oldNormKey);
-      if (byNormErr) throw new Error(`Failed to update ${table} by normalized_key: ${byNormErr.message}`);
-    }
-    summary.tablesUpdated.push(table);
-  }
+        .eq("client_id", clientRow.id);
+      if (byIdErr) throw new Error(`Failed to update ${table} by client_id: ${byIdErr.message}`);
 
-  for (const table of [
-    "sync_schedules",
-    "pulse_tax_bills",
-    "pulse_crm_overrides",
-    "pulse_job_commissions",
-    "pulse_job_commission_instalments",
-    "pulse_commission_payee_aliases",
-    "pulse_employee_bonuses",
-    "pulse_employee_adjustments",
-    "pulse_employee_terms",
-    "pulse_director_dividend_schedules",
-    "pulse_director_dividend_items",
-    "pulse_pipeline_snapshots",
-    "pulse_pipeline_snapshot_items",
-    "pulse_ye_journal_treatments",
-    "pulse_alerts",
-    "pulse_ignored_accounting_items",
-  ]) {
-    const isOptionalTbl = table !== "sync_schedules";
-    const { error: byIdErr } = await sb
-      .from(table)
-      .update({ client_name: newClientName })
-      .eq("client_id", clientRow.id);
-    if (byIdErr) {
-      const msg = String(byIdErr.message || "");
-      if (isOptionalTbl && (byIdErr.code === "42P01" || byIdErr.code === "PGRST205" || /does not exist|Could not find/i.test(msg))) {
-        continue;
+      const { error: byNameErr } = await sb
+        .from(table)
+        .update({ client_name: newClientName, normalized_key: newNormKey })
+        .eq("client_name", oldClientName);
+      if (byNameErr) throw new Error(`Failed to update ${table} by client_name: ${byNameErr.message}`);
+
+      if (oldNormKey) {
+        const { error: byNormErr } = await sb
+          .from(table)
+          .update({ client_name: newClientName, normalized_key: newNormKey })
+          .eq("normalized_key", oldNormKey);
+        if (byNormErr) throw new Error(`Failed to update ${table} by normalized_key: ${byNormErr.message}`);
       }
-      throw new Error(`Failed to update ${table} by client_id: ${msg}`);
+      summary.tablesUpdated.push(table);
     }
 
-    const { error: byNameErr } = await sb
-      .from(table)
-      .update({ client_name: newClientName })
-      .eq("client_name", oldClientName);
-    if (byNameErr) {
-      const msg = String(byNameErr.message || "");
-      if (isOptionalTbl && (byNameErr.code === "42P01" || byNameErr.code === "PGRST205" || /does not exist|Could not exist|Could not find/i.test(msg))) {
-        continue;
+    for (const table of [
+      "sync_schedules",
+      "pulse_tax_bills",
+      "pulse_crm_overrides",
+      "pulse_job_commissions",
+      "pulse_job_commission_instalments",
+      "pulse_commission_payee_aliases",
+      "pulse_employee_bonuses",
+      "pulse_employee_adjustments",
+      "pulse_employee_terms",
+      "pulse_director_dividend_schedules",
+      "pulse_director_dividend_items",
+      "pulse_pipeline_snapshots",
+      "pulse_pipeline_snapshot_items",
+      "pulse_ye_journal_treatments",
+      "pulse_alerts",
+      "pulse_ignored_accounting_items",
+    ]) {
+      const isOptionalTbl = table !== "sync_schedules";
+      const { error: byIdErr } = await sb
+        .from(table)
+        .update({ client_name: newClientName })
+        .eq("client_id", clientRow.id);
+      if (byIdErr) {
+        const msg = String(byIdErr.message || "");
+        if (isOptionalTbl && (byIdErr.code === "42P01" || byIdErr.code === "PGRST205" || /does not exist|Could not find/i.test(msg))) {
+          continue;
+        }
+        throw new Error(`Failed to update ${table} by client_id: ${msg}`);
       }
-      throw new Error(`Failed to update ${table} by client_name: ${msg}`);
+
+      const { error: byNameErr } = await sb
+        .from(table)
+        .update({ client_name: newClientName })
+        .eq("client_name", oldClientName);
+      if (byNameErr) {
+        const msg = String(byNameErr.message || "");
+        if (isOptionalTbl && (byNameErr.code === "42P01" || byNameErr.code === "PGRST205" || /does not exist|Could not exist|Could not find/i.test(msg))) {
+          continue;
+        }
+        throw new Error(`Failed to update ${table} by client_name: ${msg}`);
+      }
+      summary.tablesUpdated.push(table);
     }
-    summary.tablesUpdated.push(table);
   }
 
   // alert_memory: paginated rename client_name and patch clientName inside data_snapshot JSON
@@ -520,35 +588,36 @@ async function renameKeyedTenantTables_({
       .update({ client_name: newClientName })
       .eq("client_name", oldClientName);
     if (error) {
-      summary.warnings.push(`Table ${table} update warning: ${error.message}`);
-    } else {
-      summary.tablesUpdated.push(table);
+      const msg = String(error.message || "");
+      if (error.code === "42P01" || error.code === "PGRST205" || error.code === "42703" || /does not exist|schema cache|could not find the table/i.test(msg)) {
+        continue;
+      }
+      throw new Error(`Failed to update table ${table} during tenant rename: ${msg}`);
     }
+    if (!summary.tablesUpdated.includes(table)) summary.tablesUpdated.push(table);
   }
 
   // Phase 2-6D relational tables keyed by client_id / client_name
-  const seenRelTables = new Set(CLIENT_NAME_ONLY_TABLES);
-  for (const { table, keyedBy } of RELATIONAL_BACKUP_TABLES) {
-    if (keyedBy && keyedBy !== "client_id") continue;
-    if (seenRelTables.has(table)) continue;
-    seenRelTables.add(table);
-    try {
+  if (!coreUpdatedViaRpc) {
+    const seenRelTables = new Set(CLIENT_NAME_ONLY_TABLES);
+    for (const { table, keyedBy } of RELATIONAL_BACKUP_TABLES) {
+      if (keyedBy && keyedBy !== "client_id") continue;
+      if (seenRelTables.has(table)) continue;
+      seenRelTables.add(table);
       const { error: relErr } = await sb
         .from(table)
         .update({ client_name: newClientName })
         .eq("client_id", clientRow.id);
-      if (
-        relErr &&
-        !/42703|42P01|PGRST205|does not exist|schema cache|could not find the table/i.test(
-          String(relErr.message || "")
-        )
-      ) {
-        summary.warnings.push(`Relational table ${table} update warning: ${relErr.message}`);
-      } else if (!relErr) {
-        summary.tablesUpdated.push(table);
+      if (relErr) {
+        const msg = String(relErr.message || "");
+        if (
+          /42703|42P01|PGRST205|does not exist|schema cache|could not find the table/i.test(msg)
+        ) {
+          continue;
+        }
+        throw new Error(`Failed to update relational table ${table} during tenant rename: ${msg}`);
       }
-    } catch (rErr) {
-      summary.warnings.push(`Relational table ${table} update warning: ${rErr.message}`);
+      if (!summary.tablesUpdated.includes(table)) summary.tablesUpdated.push(table);
     }
   }
 }
@@ -711,10 +780,39 @@ async function rewriteTriageRedisAndBustCaches_({
     `sb-client-${newNormKey}`,
   ]);
   await invalidatePmaClientCache(clientRow.client_sheet_id || clientRow.id, clientRow.master_sheet_id, ["all"]);
-  if (!clientRow.client_sheet_id && oldNormKey) {
+  if (oldNormKey) {
     await invalidatePmaClientCache(`sb-client-${oldNormKey}`, clientRow.master_sheet_id, ["all"]).catch(() => {});
   }
+  if (newNormKey) {
+    await invalidatePmaClientCache(`sb-client-${newNormKey}`, clientRow.master_sheet_id, ["all"]).catch(() => {});
+  }
   await Promise.all([
+    import("./clientSettingsService.js").then(async (m) => {
+      if (typeof m.invalidateClientSettingsOnlyCache === "function") {
+        await m.invalidateClientSettingsOnlyCache(oldClientName, { includeCrmPreview: true }).catch(() => {});
+        await m.invalidateClientSettingsOnlyCache(newClientName, { includeCrmPreview: true }).catch(() => {});
+        if (clientRow.master_sheet_id) {
+          await m.invalidateClientSettingsOnlyCache(clientRow.master_sheet_id, { includeCrmPreview: true }).catch(() => {});
+        }
+        if (clientRow.client_sheet_id) {
+          await m.invalidateClientSettingsOnlyCache(clientRow.client_sheet_id, { includeCrmPreview: true }).catch(() => {});
+        }
+      }
+    }).catch(() => {}),
+    import("./cacheService.js").then((m) => {
+      if (m.memoryCache?.del) {
+        const l1Keys = [
+          `pulse:client_settings:${oldNormKey}`,
+          `pulse:client_settings:${newNormKey}`,
+          `pulse:client_settings_crm:${oldNormKey}`,
+          `pulse:client_settings_crm:${newNormKey}`,
+          `pulse:tolerance:c:${String(oldClientName || "").toLowerCase()}`,
+          `pulse:tolerance:c:${String(newClientName || "").toLowerCase()}`,
+          ...(clientRow.master_sheet_id ? [`pulse:tolerance:${clientRow.master_sheet_id}`] : []),
+        ];
+        for (const k of l1Keys) m.memoryCache.del(k);
+      }
+    }).catch(() => {}),
     import("./relationalMasterService.js").then((m) => {
       m.invalidateClientRelationalMasterCache(oldClientName);
       m.invalidateClientRelationalMasterCache(newClientName);
@@ -755,6 +853,7 @@ async function rewriteTriageRedisAndBustCaches_({
     }).catch(() => {}),
     import("./clientSheetBridgeService.js").then((m) => {
       m.invalidateBridgeClientNameCache(oldClientName);
+      m.invalidateBridgeClientNameCache(newClientName);
     }).catch(() => {}),
     import("./relationalFinancialsService.js").then((m) => {
       m.invalidateClientRelationalFinancialsCache?.(oldClientName);
@@ -781,13 +880,23 @@ async function rewriteTriageRedisAndBustCaches_({
     const keysToDelete = [
       `pulse:setup:${oldNormKey}`,
       `pulse:setup:${newNormKey}`,
+      `pulse:client_settings:${oldNormKey}`,
+      `pulse:client_settings:${newNormKey}`,
+      `pulse:client_settings_crm:${oldNormKey}`,
+      `pulse:client_settings_crm:${newNormKey}`,
+      `pulse:tolerance:c:${String(oldClientName || "").toLowerCase()}`,
+      `pulse:tolerance:c:${String(newClientName || "").toLowerCase()}`,
       `pulse:all_clients:${canonicalAcId}`,
       `pulse:portal:allClients:${canonicalAcId}`,
       "pulse:integrations:status_all",
       `salaries_data:${clientRow.id}`,
     ];
     if (clientRow.master_sheet_id) {
-      keysToDelete.push(`pulse:client_settings:${clientRow.master_sheet_id}`, `salaries_data:${clientRow.master_sheet_id}`);
+      keysToDelete.push(
+        `pulse:client_settings:${clientRow.master_sheet_id}`,
+        `pulse:tolerance:${clientRow.master_sheet_id}`,
+        `salaries_data:${clientRow.master_sheet_id}`
+      );
     }
     if (clientRow.client_sheet_id) {
       keysToDelete.push(`pulse:client_settings:${clientRow.client_sheet_id}`, `salaries_data:${clientRow.client_sheet_id}`);
@@ -890,16 +999,6 @@ export async function renameTenantClient({
     warnings: [],
   };
 
-  await rekeyTenantIntegrations_({
-    sb,
-    clientRow,
-    oldClientName: currentName,
-    newClientName: cleanNewName,
-    oldNormKey,
-    newNormKey,
-    summary,
-  });
-
   await renameKeyedTenantTables_({
     sb,
     clientRow,
@@ -919,6 +1018,16 @@ export async function renameTenantClient({
 
   await renameSystemConfigReferences_({
     sb,
+    oldClientName: currentName,
+    newClientName: cleanNewName,
+    oldNormKey,
+    newNormKey,
+    summary,
+  });
+
+  await rekeyTenantIntegrations_({
+    sb,
+    clientRow,
     oldClientName: currentName,
     newClientName: cleanNewName,
     oldNormKey,

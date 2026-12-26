@@ -413,21 +413,24 @@ export async function saveEmployeeTerm({
     await syncAlignedBudgetSalariesFromLive(supabase, sbCtx.clientId, {
       clientName: sbCtx.clientName,
       userEmail: createdBy,
-    }).catch(() => null);
+    });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    deferComparisonRecompute: true,
-  });
-  await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
-    "salaries",
-    "outgoings",
-    "budget",
-    "views",
-    "dashboard",
-    "performance",
-    "cash",
-  ]).catch(() => null);
+  try {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+      deferComparisonRecompute: true,
+    });
+  } finally {
+    await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
+      "salaries",
+      "outgoings",
+      "budget",
+      "views",
+      "dashboard",
+      "performance",
+      "cash",
+    ]).catch(() => null);
+  }
 
   return {
     success: true,
@@ -523,21 +526,24 @@ export async function deleteEmployeeTerm({
     await syncAlignedBudgetSalariesFromLive(supabase, sbCtx.clientId, {
       clientName: sbCtx.clientName,
       userEmail: String(sessionUser?.email || "user"),
-    }).catch(() => null);
+    });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    deferComparisonRecompute: true,
-  });
-  await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
-    "salaries",
-    "outgoings",
-    "budget",
-    "views",
-    "dashboard",
-    "performance",
-    "cash",
-  ]).catch(() => null);
+  try {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+      deferComparisonRecompute: true,
+    });
+  } finally {
+    await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
+      "salaries",
+      "outgoings",
+      "budget",
+      "views",
+      "dashboard",
+      "performance",
+      "cash",
+    ]).catch(() => null);
+  }
 
   return {
     success: true,
@@ -653,21 +659,24 @@ export async function saveEmployeeNiSettings({
     await syncAlignedBudgetSalariesFromLive(supabase, sbCtx.clientId, {
       clientName: sbCtx.clientName,
       userEmail: String(sessionUser?.email || "user"),
-    }).catch(() => null);
+    });
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
-    deferComparisonRecompute: true,
-  });
-  await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
-    "salaries",
-    "outgoings",
-    "budget",
-    "views",
-    "dashboard",
-    "performance",
-    "cash",
-  ]).catch(() => null);
+  try {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
+      deferComparisonRecompute: true,
+    });
+  } finally {
+    await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId, [
+      "salaries",
+      "outgoings",
+      "budget",
+      "views",
+      "dashboard",
+      "performance",
+      "cash",
+    ]).catch(() => null);
+  }
 
   return {
     success: true,

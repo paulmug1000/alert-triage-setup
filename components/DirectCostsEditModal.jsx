@@ -56,7 +56,10 @@ export default function DirectCostsEditModal({
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
   const [vat, setVat] = useState(/^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"));
   const [date, setDate] = useState(slot.date || "");
-  const [daysToPay, setDaysToPay] = useState(slot.daysToPay || 30);
+  const [daysToPay, setDaysToPay] = useState(() => {
+    const p = parseInt(String(slot.daysToPay ?? ""), 10);
+    return Number.isFinite(p) && p >= 0 ? p : 30;
+  });
   const [status, setStatus] = useState(slot.status || "");
   const [transactionId, setTransactionId] = useState(slot.transactionId || "");
   const [saving, setSaving] = useState(false);
@@ -237,7 +240,10 @@ export default function DirectCostsEditModal({
     amount: stripCurrency(slot.amount),
     vat: /^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"),
     date: slot.date || "",
-    daysToPay: slot.daysToPay || 30,
+    daysToPay: (() => {
+      const p = parseInt(String(slot.daysToPay ?? ""), 10);
+      return Number.isFinite(p) && p >= 0 ? p : 30;
+    })(),
     status: slot.status || "",
     transactionId: slot.transactionId || "",
   });
@@ -335,7 +341,7 @@ export default function DirectCostsEditModal({
             amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(stripCurrency(amount)) || 0) : (parseFloat(stripCurrency(amount)) || 0),
             vat: isLocked ? (slot.vat || vat) : vat,
             date: isLocked ? (slot.date || date) : date,
-            daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),
+            daysToPay: isPaid ? (() => { const sp = parseInt(String(slot.daysToPay ?? ""), 10); if (Number.isFinite(sp) && sp >= 0) return sp; const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })() : (() => { const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })(),
             status: isLocked ? (slot.status || status) : (isPlaceholder ? (slot.status || "") : status),
             transactionId: isLocked ? (slot.transactionId || transactionId) : transactionId,
           },
@@ -355,7 +361,7 @@ export default function DirectCostsEditModal({
         amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(stripCurrency(amount)) || 0) : (parseFloat(stripCurrency(amount)) || 0),
         vat: isLocked ? (slot.vat || vat) : vat,
         date: isLocked ? (slot.date || date) : date,
-        daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),
+        daysToPay: isPaid ? (() => { const sp = parseInt(String(slot.daysToPay ?? ""), 10); if (Number.isFinite(sp) && sp >= 0) return sp; const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })() : (() => { const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })(),
         status: isLocked ? (slot.status || status) : (isPlaceholder ? (slot.status || "") : status),
         transactionId: isLocked ? (slot.transactionId || transactionId) : transactionId,
       }, data);
@@ -593,7 +599,7 @@ export default function DirectCostsEditModal({
             amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(amount) || 0) : (parseFloat(amount) || 0),
             vat: isLocked ? (slot.vat || vat) : vat,
             date: isLocked ? (slot.date || date) : date,
-            daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),
+            daysToPay: isPaid ? (() => { const sp = parseInt(String(slot.daysToPay ?? ""), 10); if (Number.isFinite(sp) && sp >= 0) return sp; const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })() : (() => { const dp = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(dp) && dp >= 0 ? dp : 30; })(),
             status: isLocked ? (slot.status || status) : (isPlaceholder ? (slot.status || "") : status),
             transactionId: isLocked ? (slot.transactionId || transactionId) : transactionId,
           },
@@ -1403,7 +1409,7 @@ export default function DirectCostsEditModal({
                     border: "1px solid #94a3b8",
                     ...(isFieldLocked ? { background: "#f8fafc", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
                   }}
-                  placeholder="e.g. Photography & Studio hire"
+                  placeholder="e.g. Photography & studio hire"
                   value={description}
                   onChange={e => setDescription(e.target.value)}
                   disabled={isFieldLocked}

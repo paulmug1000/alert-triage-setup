@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { useAuth } from "../hooks/useAuth";
 import { useResizableSheetColumns } from "../hooks/useResizableSheetColumns";
 import { colIndexToLetter } from "../utils/masterComparisonSheetSpec";
 import {
@@ -51,6 +52,8 @@ export default function FormattedVirtualSheetModal({
   defaultRowRenderLimit = 370,
   onAfterMutate = undefined,
 }) {
+  const auth = useAuth?.();
+  const isSysAdmin = Boolean(auth?.user && !auth.user.isReadOnly && (auth.user.isAdmin || auth.user.role === "Admin"));
   const safeInitialTab = useMemo(() => {
     if (initialTab && tabs.includes(initialTab)) return initialTab;
     return tabs[0] || initialTab || "";
@@ -768,7 +771,7 @@ export default function FormattedVirtualSheetModal({
     hasUnsavedChanges: hasUnsavedCellEdit,
   });
 
-  if (!isOpen || !spec) return null;
+  if (!isOpen || !spec || !isSysAdmin) return null;
 
   const selR = anchorCell.r;
   const selC = anchorCell.c;

@@ -134,9 +134,10 @@ export default function IntegrationsView({
   onClearManagedClient,
   onStatusRefresh
 }) {
-  const isAdmin = propIsAdmin !== undefined
-    ? Boolean(propIsAdmin)
-    : Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const isAdmin = Boolean(
+    !user?.isReadOnly &&
+    (propIsAdmin !== undefined ? propIsAdmin : (user?.isAdmin || user?.role === "Admin"))
+  );
   const [clientsData, setClientsData] = useState([]);
   const [sharedXero, setSharedXero] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -200,9 +201,15 @@ export default function IntegrationsView({
         setSelectedTenantsMap((prev) => ({ ...initialTenants, ...prev }));
         return data.allClients || [];
       }
+      if (!isSilent) {
+        toast.error(data?.error || "Failed to load integration statuses.", { id: "pma-integrations-load" });
+      }
       return [];
     } catch (err) {
       console.error("Failed to load multi-client integrations status:", err);
+      if (!isSilent) {
+        toast.error(err?.message || "Failed to load integration statuses.", { id: "pma-integrations-load" });
+      }
       return [];
     } finally {
       if (!isSilent) setLoading(false);
@@ -303,9 +310,9 @@ export default function IntegrationsView({
                   }
                 };
                 if (integration === "googlesheet") {
-                  setGoogleSheetModalClient(mergedClient);
+                  setGoogleSheetModalClient((prev) => (prev ? mergedClient : null));
                 } else if (integration === "excel") {
-                  setExcelModalClient(mergedClient);
+                  setExcelModalClient((prev) => (prev ? mergedClient : null));
                 }
               }
             });
@@ -1294,7 +1301,7 @@ export default function IntegrationsView({
                         actionLoading={Boolean(actionLoadingMap[`${client.clientName}_xero_disconnect`])}
                         onTestToken={() => handleTestToken(client, "xero")}
                         brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_xero`])}
-                        brokerTestResult={brokerResultsMap[`${client.clientName}_xero`]}
+                        brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_xero`] : null}
                       />
                     ) : accToolType === "quickbooks" ? (
                       <QuickBooksCard
@@ -1305,7 +1312,7 @@ export default function IntegrationsView({
                         actionLoading={Boolean(actionLoadingMap[`${client.clientName}_quickbooks_disconnect`])}
                         onTestToken={() => handleTestToken(client, "quickbooks")}
                         brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_quickbooks`])}
-                        brokerTestResult={brokerResultsMap[`${client.clientName}_quickbooks`]}
+                        brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_quickbooks`] : null}
                       />
                     ) : (
                       <EmptyToolCard
@@ -1347,7 +1354,7 @@ export default function IntegrationsView({
                         actionLoading={Boolean(actionLoadingMap[`${client.clientName}_${crmToolType}_disconnect`])}
                         onTestToken={() => handleTestToken(client, crmToolType)}
                         brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_${crmToolType}`])}
-                        brokerTestResult={brokerResultsMap[`${client.clientName}_${crmToolType}`]}
+                        brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_${crmToolType}`] : null}
                       />
                     ) : (
                       <EmptyToolCard

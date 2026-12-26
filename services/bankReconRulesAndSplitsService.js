@@ -518,14 +518,44 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
     if (rule.action_mode === "split" && schema.splitsTableReady) {
       const signed = getReconItemSignedGross(item, isQbPeriod);
       const expanded = expandSplitTemplateForSignedAmount(signed, rule.split_template || []);
-      if (!expanded) continue;
+      if (!expanded || expanded.length === 0) continue;
+      if (expanded.length === 1) {
+        const singleLeg = expanded[0];
+        const nextRaw = Array.isArray(item.raw_row) && item.raw_row.length > 0 ? [...item.raw_row] : null;
+        if (nextRaw) {
+          const colIdx = item.item_type === "unreconciled" ? 9 : 16;
+          while (nextRaw.length <= colIdx) nextRaw.push("");
+          nextRaw[colIdx] = singleLeg.cash_category;
+        }
+        const { error: delOldErr } = await supabase
+          .from("pulse_bank_recon_item_splits")
+          .delete()
+          .eq("client_id", ctx.clientId)
+          .eq("bank_recon_item_id", item.id);
+        if (delOldErr) throw new Error(`Failed clearing old splits: ${delOldErr.message}`);
+        const { error: updSingleErr } = await supabase
+          .from("bank_recon_items")
+          .update({ category: singleLeg.cash_category, ...(nextRaw ? { raw_row: nextRaw } : {}), updated_at: nowIso })
+          .eq("id", item.id)
+          .eq("client_id", ctx.clientId);
+        if (updSingleErr) throw new Error(`Failed applying collapsed single-leg rule: ${updSingleErr.message}`);
+        if (item.item_type === "unreconciled") touchedUnrecon = true;
+        appliedCount += 1;
+        continue;
+      }
+      let validatedLegs;
+      try {
+        validatedLegs = validateAndNormalizeItemSplits(signed, expanded, DEFAULT_VALID_RECON_CATEGORIES);
+      } catch {
+        continue;
+      }
       const { error: delErr } = await supabase
         .from("pulse_bank_recon_item_splits")
         .delete()
         .eq("client_id", ctx.clientId)
         .eq("bank_recon_item_id", item.id);
       if (delErr) throw new Error(`Failed clearing old splits: ${delErr.message}`);
-      const insertRows = expanded.map((leg) => ({
+      const insertRows = validatedLegs.map((leg) => ({
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         bank_recon_item_id: item.id,
@@ -721,7 +751,14 @@ export async function saveBankReconItemSplits(
         .range(from, to)
     );
     const matching = (Array.isArray(candidates) ? candidates : []).filter((c) => matchesExpectedTx_(c, expectedTx, isQbPeriod));
-    if (matching.length === 1) targetItem = matching[0];
+    if (matching.length === 1) {
+      targetItem = matching[0];
+    } else if (matching.length > 1) {
+      const targetRow = Number.isInteger(Number(rowNum)) ? Number(rowNum) : 0;
+      targetItem = [...matching].sort(
+        (a, b) => Math.abs((Number(a.row_index) || 0) - targetRow) - Math.abs((Number(b.row_index) || 0) - targetRow)
+      )[0];
+    }
   }
   if (!targetItem) {
     throw new Error("Bank transaction could not be found. Please refresh and try again.");
@@ -805,6 +842,13 @@ export async function clearBankReconItemSplits(
   const cleanMonth = normalizeReconMonthKey4(monthKey);
   const cleanType = itemType === "unreconciled" ? "unreconciled" : "reconciled";
   const schema = await checkBankReconRulesAndSplitsSchemaStatus({ supabase });
+  const { data: periodRow } = await supabase
+    .from("bank_recon_periods")
+    .select("accounting_platform, platform_tag, raw_da1")
+    .eq("client_id", ctx.clientId)
+    .eq("month_key", cleanMonth)
+    .maybeSingle();
+  const isQbPeriod = /quick/i.test(String(periodRow?.platform_tag || periodRow?.raw_da1 || periodRow?.accounting_platform || ""));
   let targetItem = null;
   if (bankReconItemId) {
     const { data, error: itemErr } = await supabase
@@ -814,7 +858,7 @@ export async function clearBankReconItemSplits(
       .eq("id", bankReconItemId)
       .maybeSingle();
     if (itemErr) throw new Error(`Failed loading bank transaction: ${itemErr.message}`);
-    if (data && (!expectedTx || matchesExpectedTx_(data, expectedTx, false))) {
+    if (data && (!expectedTx || matchesExpectedTx_(data, expectedTx, isQbPeriod))) {
       targetItem = data;
     }
   }
@@ -827,7 +871,7 @@ export async function clearBankReconItemSplits(
       .eq("item_type", cleanType)
       .eq("row_index", Number(rowNum))
       .maybeSingle();
-    if (data && (!expectedTx || matchesExpectedTx_(data, expectedTx, false))) targetItem = data;
+    if (data && (!expectedTx || matchesExpectedTx_(data, expectedTx, isQbPeriod))) targetItem = data;
   }
   if (!targetItem && cleanMonth && expectedTx) {
     const { data: candidates } = await fetchAllPagedRows((from, to) =>
@@ -840,8 +884,15 @@ export async function clearBankReconItemSplits(
         .order("row_index", { ascending: true })
         .range(from, to)
     );
-    const matching = (Array.isArray(candidates) ? candidates : []).filter((c) => matchesExpectedTx_(c, expectedTx, false));
-    if (matching.length === 1) targetItem = matching[0];
+    const matching = (Array.isArray(candidates) ? candidates : []).filter((c) => matchesExpectedTx_(c, expectedTx, isQbPeriod));
+    if (matching.length === 1) {
+      targetItem = matching[0];
+    } else if (matching.length > 1) {
+      const targetRow = Number.isInteger(Number(rowNum)) ? Number(rowNum) : 0;
+      targetItem = [...matching].sort(
+        (a, b) => Math.abs((Number(a.row_index) || 0) - targetRow) - Math.abs((Number(b.row_index) || 0) - targetRow)
+      )[0];
+    }
   }
   if (!targetItem) throw new Error("Bank transaction not found.");
 
@@ -854,7 +905,7 @@ export async function clearBankReconItemSplits(
     if (delErr) throw new Error(`Failed clearing split lines: ${delErr.message}`);
   }
 
-  const signed = getReconItemSignedGross(targetItem);
+  const signed = getReconItemSignedGross(targetItem, isQbPeriod);
   const safeFallback =
     fallbackCategory && VALID_CAT_SET.has(fallbackCategory)
       ? fallbackCategory
@@ -1008,7 +1059,37 @@ export async function reconcileMonthBankReconSplitsAfterItemSync(
     try {
       normalized = validateAndNormalizeItemSplits(parentGross, targetSplits, DEFAULT_VALID_RECON_CATEGORIES);
     } catch {
-      continue;
+      const nonZeroLegs = (Array.isArray(targetSplits) ? targetSplits : []).filter(
+        (l) => Math.abs(Number(l?.gross_amount ?? l?.grossAmount ?? l?.amount) || 0) >= 0.005
+      );
+      if (nonZeroLegs.length >= 2) {
+        try {
+          normalized = validateAndNormalizeItemSplits(parentGross, nonZeroLegs, DEFAULT_VALID_RECON_CATEGORIES);
+        } catch {
+          normalized = null;
+        }
+      }
+      if (!normalized) {
+        const fallbackCat =
+          String(nonZeroLegs[0]?.cash_category || nonZeroLegs[0]?.cashCategory || "").trim() ||
+          (parentGross > 0 ? "Revenue" : "Outgoings");
+        if (isSplitReconCategory(item.category) && VALID_CAT_SET.has(fallbackCat)) {
+          const nextRaw = Array.isArray(item.raw_row) && item.raw_row.length > 0 ? [...item.raw_row] : null;
+          if (nextRaw) {
+            const colIdx = item.item_type === "unreconciled" ? 9 : 16;
+            while (nextRaw.length <= colIdx) nextRaw.push("");
+            nextRaw[colIdx] = fallbackCat;
+          }
+          const { error: revErr } = await supabase
+            .from("bank_recon_items")
+            .update({ category: fallbackCat, ...(nextRaw ? { raw_row: nextRaw } : {}), updated_at: nowIso })
+            .eq("id", item.id)
+            .eq("client_id", ctx.clientId);
+          if (revErr) console.warn("[bankReconRulesAndSplitsService] Revert orphan [Split] warning:", revErr.message);
+          deletedCount += 1;
+        }
+        continue;
+      }
     }
     const { error: delErr } = await supabase
       .from("pulse_bank_recon_item_splits")

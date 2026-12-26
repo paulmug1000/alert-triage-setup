@@ -1286,9 +1286,11 @@ export async function deleteUserByEmail(sheets, { email, actorEmail }) {
     }
   }
 
+  const revTs = Math.floor(Date.now() / 1000);
+  await recordUserRevokedAt(normalizedEmail, revTs).catch(() => {});
   if (redisClient?.isOpen) {
     await redisClient
-      .set(`${USER_REVOKED_AT_PREFIX}${normalizedEmail}`, String(Math.floor(Date.now() / 1000)), { EX: 7 * 86400 })
+      .set(`${USER_REVOKED_AT_PREFIX}${normalizedEmail}`, String(revTs), { EX: 7 * 86400 })
       .catch(() => { });
   }
 

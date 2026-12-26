@@ -152,30 +152,37 @@ export function computeExpensesOverheadsKpis({
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
   getItemAllocations = null,
+  useGrossProfitMethod = "Yes",
 } = {}) {
+  const useGpNo = String(useGrossProfitMethod || "Yes").trim().toLowerCase() === "no";
   const expensesList = Array.isArray(expenses) ? expenses : [];
   const expensesIndexByRef = new Map();
   expensesList.forEach((it, idx) => {
     if (it && typeof it === "object") expensesIndexByRef.set(it, idx);
   });
 
-  const isExcludedSystemOverhead = (item) => {
-    if (!item || typeof item !== "object") return true;
-    if (item.isDelivery) return true;
+  const getOverheadShare = (item) => {
+    if (!item || typeof item !== "object") return 0;
     const nm = String(item.name ?? item.category ?? "").trim().toLowerCase();
     const rn = Number(item.rowNumber ?? item.sheetRow ?? item.sheet_row_num);
-    if (rn === 225 || rn === 226) return true;
+    if (rn === 225 || rn === 226) return 0;
     if (/^recharged expenses\s*\((forecast|recovery)\)$/i.test(nm) || nm === "recharged expenses recovery") {
-      return true;
+      return 0;
     }
     if (item.isSystemRow && !isCommissionPhasingItem(item) && !isEmployeeCommissionItem(item)) {
-      return true;
+      return 0;
     }
-    return false;
+    if (useGpNo) return 1;
+    const hasExplicitDelPct = item.deliveryPct !== undefined && item.deliveryPct !== null && String(item.deliveryPct).trim() !== "";
+    if (hasExplicitDelPct) {
+      const pctNum = parseFloat(String(item.deliveryPct).replace(/%/g, "").trim());
+      if (Number.isFinite(pctNum)) return Math.max(0, 1 - clamp01(pctNum / 100));
+    }
+    return item.isDelivery ? 0 : 1;
   };
 
   const sourceList = Array.isArray(allExpenses) && allExpenses.length > 0 ? allExpenses : expensesList;
-  const overheadItems = sourceList.filter((item) => !isExcludedSystemOverhead(item));
+  const overheadItems = sourceList.filter((item) => getOverheadShare(item) > 0.0001);
 
   const curYmd = String(todayYmd || getTodayLocalIsoDate()).slice(0, 10);
   const currentYm = /^\d{4}-\d{2}/.test(curYmd) ? curYmd.slice(0, 7) : "";
@@ -203,7 +210,8 @@ export function computeExpensesOverheadsKpis({
 
     const itemVectors = overheadItems.map((item, idx) => {
       const allocs = resolveAllocs(item, yr, idx);
-      const vec = Array.from({ length: mCount }, (_, m) => parseMoney(allocs?.[m], thousandsSeparator) || 0);
+      const ohShare = getOverheadShare(item);
+      const vec = Array.from({ length: mCount }, (_, m) => (parseMoney(allocs?.[m], thousandsSeparator) || 0) * ohShare);
       return { item, vec };
     });
 
@@ -480,8 +488,10 @@ export function computeSalariesAndDividendsKpis({
   thousandsSeparator = ",",
   todayYmd = getTodayLocalIsoDate(),
   isSeniorRestricted = false,
+  useGrossProfitMethod = "Yes",
 } = {}) {
   if (isSeniorRestricted) return null;
+  const useGpNo = String(useGrossProfitMethod || "Yes").trim().toLowerCase() === "no";
 
   const curYmd = String(todayYmd || getTodayLocalIsoDate()).slice(0, 10);
   const currentYm = /^\d{4}-\d{2}/.test(curYmd) ? curYmd.slice(0, 7) : "";
@@ -563,9 +573,14 @@ export function computeSalariesAndDividendsKpis({
     : [];
 
   const getMonthEmployerAndDiv = (yr, mIdx) => {
-    const salDel = Number(outgoingsMeta?.salariesDel?.[yr - 1]?.[mIdx]) || 0;
-    const salNonDel = Number(outgoingsMeta?.salariesNonDel?.[yr - 1]?.[mIdx]) || 0;
+    let salDel = Number(outgoingsMeta?.salariesDel?.[yr - 1]?.[mIdx]) || 0;
+    let salNonDel = Number(outgoingsMeta?.salariesNonDel?.[yr - 1]?.[mIdx]) || 0;
     const salariesTotal = salDel + salNonDel;
+    if (useGpNo && totalFte > 0 && salNonDel === 0 && nonDeliveryFte > 0) {
+      const delRatio = clamp01(deliveryFte / totalFte);
+      salDel = salariesTotal * delRatio;
+      salNonDel = salariesTotal - salDel;
+    }
 
     let divDel = 0;
     let divNonDel = 0;
@@ -1143,11 +1158,18 @@ export function computePortalCashflowKpis({
   return {
     basisLabel,
     currentIdx,
-    latestClosing: {
-      amount: round2(Number(series[0]) || 0),
-      monthLabel: rollingMonths[0] || "",
-      index: 0,
-    },
+    latestClosing: (() => {
+      const latestIdx = currentIdx > 0 ? currentIdx - 1 : 0;
+      const firstYm = Array.isArray(rollingMonthKeys) ? String(rollingMonthKeys[latestIdx] || "").trim() : "";
+      const todayYm = typeof todayYmd === "string" && /^\d{4}-\d{2}/.test(todayYmd) ? todayYmd.slice(0, 7) : "";
+      const isFutureHorizon = Boolean(firstYm && todayYm && firstYm >= todayYm && currentIdx === 0);
+      return {
+        amount: round2(Number(series[latestIdx]) || 0),
+        monthLabel: rollingMonths[latestIdx] || "",
+        index: latestIdx,
+        ...(isFutureHorizon ? { isProjectedHorizonStart: true } : {}),
+      };
+    })(),
     thisMonthNet: {
       amount: netAmount,
       inflows,

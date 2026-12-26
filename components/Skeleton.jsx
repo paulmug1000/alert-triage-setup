@@ -2528,7 +2528,7 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
               top: "1.5px",
             }}
           >
-            Management Area
+            Management area
           </span>
         </div>
 

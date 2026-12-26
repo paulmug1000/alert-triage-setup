@@ -263,6 +263,7 @@ const REVALIDATABLE_JOB_PROACTIVE_TYPES = new Set([
   "retainer_schedule_anomaly",
   "sheet_bridge_retainer_edit",
   "duplicate_confirmed_job",
+  "stale_unrecon_gap",
 ]);
 
 /**
@@ -304,7 +305,7 @@ export async function handleRevalidateProactiveAlert(sheets, {
   const bundle = await preloadClientRelationalProactiveBundle(sbCtx, {
     includeMasterMeta: true,
     includeJobs: true,
-    includeInputs: false,
+    includeInputs: alertType === "stale_unrecon_gap",
     includeFinancials: false,
     includeInvoices: alertType === "revenue_mismatch" || alertType === "uninvoiced_revenue" || alertType === "uninvoiced_new_job" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit" || alertType === "duplicate_confirmed_job",
     includePl: false,
@@ -3996,6 +3997,19 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
       clientName: sbCtx.clientName || clientName || "Unknown",
       details: summaryMsg,
     }), 25);
+
+  if (resolved && alertKey) {
+    await resolveSingleProactiveAlertInMemoryAndCache({
+      sheets,
+      acId: null,
+      clientName: sbCtx.clientName || clientName,
+      alertType: "stale_unrecon_gap",
+      alertKey,
+      rowIndex: null,
+      resolution: summaryMsg,
+      sessionId,
+    }).catch(() => {});
+  }
 
   await invalidatePmaClientCache(
     effectiveClientSheetId || null,

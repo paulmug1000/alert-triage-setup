@@ -833,6 +833,7 @@ export function BudgetSalariesSection({ ctx }) {
                               align="left"
                               compact={true}
                               truncate={true}
+                              isSysAdmin={isSysAdmin}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.nameCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.nameCol, name)}
                               note={row[activeMetaCols.nameCol]?.note || ""}
@@ -1046,6 +1047,7 @@ export function BudgetSalariesSection({ ctx }) {
                               align="center"
                               isPercent={true}
                               compact={true}
+                              isSysAdmin={isSysAdmin}
                               isSelected={selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === activeMetaCols.delCol}
                               editableOpts={getEditableOpts(sheetRow, activeMetaCols.delCol, delPct)}
                               note={row[activeMetaCols.delCol]?.note || ""}
@@ -1284,6 +1286,7 @@ export function BudgetSalariesSection({ ctx }) {
                             align="center"
                             isPercent={true}
                             compact={true}
+                            isSysAdmin={isSysAdmin}
                             isSelected={selectedExpCell?.sheetRow === 119 && selectedExpCell?.colIdx === 4}
                             editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v ?? "0%")}
                             note={matrix[118][4]?.note || ""}

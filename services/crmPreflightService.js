@@ -195,6 +195,9 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
         return { ok: false, reason: "internal_gsheet_id" };
       }
 
+      if (accessToken === "manual_link") {
+        return { ok: false, reason: "gsheet_service_account_skip" };
+      }
       const driveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(extracted)}?fields=id,version,modifiedTime&supportsAllDrives=true`;
       const res = await fetchJsonWithTimeout_(driveUrl, {
         method: "GET",

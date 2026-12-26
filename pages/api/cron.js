@@ -357,6 +357,8 @@ export default async function handler(req, res) {
 
   if (onlyMasterSync) {
     const isolatedMasterSyncTask = (async () => {
+      let lockToken = "";
+      let heldLock = false;
       try {
         const execControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!execControls.automationsEnabled) {
@@ -365,7 +367,13 @@ export default async function handler(req, res) {
         }
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
-          await redisClient.set(MASTER_SYNC_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
+          lockToken = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+          const acquired = await redisClient.set(MASTER_SYNC_INFLIGHT_KEY, lockToken, { NX: true, EX: 180 }).catch(() => null);
+          if (acquired !== "OK") {
+            console.log("CRON (isolated): Skipping native master syncs (another worker already holds MASTER_SYNC_INFLIGHT_KEY).");
+            return;
+          }
+          heldLock = true;
         }
         console.log("CRON (isolated): Checking and dispatching due native master syncs across all tenants...");
         const syncDispatchRes = await dispatchDueNativeMasterSyncs({
@@ -383,9 +391,14 @@ export default async function handler(req, res) {
       } catch (syncErr) {
         console.error("❌ CRON (isolated master sync) failed:", syncErr.message);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(MASTER_SYNC_INFLIGHT_KEY).catch(() => { });
+        if (heldLock && lockToken) {
+          await ensureRedisConnected().catch(() => { });
+          if (redisClient?.isOpen) {
+            const cur = await redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null);
+            if (cur === lockToken) {
+              await redisClient.del(MASTER_SYNC_INFLIGHT_KEY).catch(() => { });
+            }
+          }
         }
       }
     })();
@@ -668,32 +681,40 @@ export default async function handler(req, res) {
         console.log("CRON: Skipping scheduled automations (global Automations toggle is off).");
       } else {
         try {
-          let dispatchedIsolatedSync = false;
-          try {
-            const syncSelfRes = await fetch(`${baseUrl}/api/cron?onlyMasterSync=true`, {
-              method: "POST",
-              headers: cronHeaders,
-              redirect: "manual",
-              body: JSON.stringify({ onlyMasterSync: true, secret: cronSecret }),
-            });
-            if (syncSelfRes && syncSelfRes.ok) {
-              dispatchedIsolatedSync = true;
-              console.log("CRON: Dispatched isolated native master sync worker.");
-            } else {
-              console.warn(`⚠️ CRON: Isolated master sync dispatch returned HTTP ${syncSelfRes?.status}; falling back inline.`);
+          await ensureRedisConnected().catch(() => { });
+          const alreadyInFlight = redisClient?.isOpen
+            ? await redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null)
+            : null;
+          if (alreadyInFlight) {
+            console.log("CRON: Skipping native master sync dispatch (isolated worker already in flight).");
+          } else {
+            let dispatchedIsolatedSync = false;
+            try {
+              const syncSelfRes = await fetch(`${baseUrl}/api/cron?onlyMasterSync=true`, {
+                method: "POST",
+                headers: cronHeaders,
+                redirect: "manual",
+                body: JSON.stringify({ onlyMasterSync: true, secret: cronSecret }),
+              });
+              if (syncSelfRes && syncSelfRes.ok) {
+                dispatchedIsolatedSync = true;
+                console.log("CRON: Dispatched isolated native master sync worker.");
+              } else {
+                console.warn(`⚠️ CRON: Isolated master sync dispatch returned HTTP ${syncSelfRes?.status}; falling back inline.`);
+              }
+            } catch (dispSyncErr) {
+              console.warn(`⚠️ CRON: Isolated master sync self-dispatch failed (${dispSyncErr.message}); falling back inline.`);
             }
-          } catch (dispSyncErr) {
-            console.warn(`⚠️ CRON: Isolated master sync self-dispatch failed (${dispSyncErr.message}); falling back inline.`);
-          }
-          if (!dispatchedIsolatedSync) {
-            console.log("CRON: Running due native master sync dispatch inline...");
-            const syncDispatchRes = await dispatchDueNativeMasterSyncs({
-              baseUrl,
-              cronSecret,
-              bypassToken,
-              maxConcurrency: 3,
-            });
-            console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
+            if (!dispatchedIsolatedSync) {
+              console.log("CRON: Running due native master sync dispatch inline...");
+              const syncDispatchRes = await dispatchDueNativeMasterSyncs({
+                baseUrl,
+                cronSecret,
+                bypassToken,
+                maxConcurrency: 3,
+              });
+              console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
+            }
           }
         } catch (syncErr) {
           console.warn("⚠️ CRON: Error in dispatchDueNativeMasterSyncs:", syncErr.message);

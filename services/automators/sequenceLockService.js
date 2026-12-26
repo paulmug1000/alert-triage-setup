@@ -377,7 +377,8 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
   })();
   const sb = opts?.supabase || getSupabaseAdmin();
   const rKey = seqLockRedisKey_(ctxOrClient, domain);
-  let rToken = null;
+  const candidateToken = crypto.randomUUID();
+  let rToken = candidateToken;
   let acquiredRedis = false;
 
   if (rKey) {
@@ -386,9 +387,10 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
         await ensureRedisConnected(300).catch(() => false);
       }
       if (redisClient?.isOpen) {
-        const candidateToken = crypto.randomUUID();
         const ttlSecs = Math.max(60, Math.ceil(SEQUENCE_LOCK_STALE_MS / 1000));
-        const res = await redisClient.set(rKey, candidateToken, { NX: true, EX: ttlSecs });
+        const res = opts?.force
+          ? await redisClient.set(rKey, candidateToken, { EX: ttlSecs })
+          : await redisClient.set(rKey, candidateToken, { NX: true, EX: ttlSecs });
         if (res !== "OK") {
           return { ok: false, alreadyLocked: true, reason: "already_locked" };
         }
@@ -423,9 +425,16 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
     const res = await updateSequenceLockSlot_(
       ctxOrClient,
       domain,
-      { locked: true, locked_at: toIsoSafe_(nowDate), ...(rToken ? { lock_token: rToken } : {}) },
+      { locked: true, locked_at: toIsoSafe_(nowDate), lock_token: rToken },
       { ...opts, nowDate }
     );
+    if (res?.ok && sb && !opts?.force && !acquiredRedis) {
+      const verifyRow = await resolveScheduleRow_(sb, ctxOrClient);
+      const verifyToken = verifyRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
+      if (verifyToken && verifyToken !== rToken) {
+        return { ok: false, alreadyLocked: true, reason: "already_locked" };
+      }
+    }
     if (res?.ok && rKey && rToken) {
       _activeSeqLockTokens.set(rKey, rToken);
     } else if (!res?.ok && acquiredRedis && rKey && rToken && redisClient?.isOpen) {
@@ -434,7 +443,7 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
         if (cur === rToken) await redisClient.del(rKey);
       } catch { }
     }
-    return res;
+    return res?.ok ? { ...res, lockToken: rToken } : res;
   } catch (err) {
     if (acquiredRedis && rKey && rToken && redisClient?.isOpen) {
       try {
@@ -448,6 +457,15 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
 
 export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
   const rKey = seqLockRedisKey_(ctxOrClient, domain);
+  const expectedToken = opts?.lockToken ? String(opts.lockToken) : (rKey ? _activeSeqLockTokens.get(rKey) || "" : "");
+  const sb = opts?.supabase || getSupabaseAdmin();
+  if (sb && expectedToken && !opts?.force) {
+    const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
+    const storedToken = existingRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
+    if (storedToken && storedToken !== expectedToken) {
+      return { ok: false, reason: "not_lock_owner" };
+    }
+  }
   const res = await updateSequenceLockSlot_(
     ctxOrClient,
     domain,
@@ -455,8 +473,8 @@ export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Dat
     { ...opts, nowDate }
   );
   if (rKey) {
-    const heldToken = _activeSeqLockTokens.get(rKey) || null;
-    _activeSeqLockTokens.delete(rKey);
+    const heldToken = expectedToken || _activeSeqLockTokens.get(rKey) || null;
+    if (_activeSeqLockTokens.get(rKey) === heldToken) _activeSeqLockTokens.delete(rKey);
     try {
       if (!redisClient?.isOpen) {
         await ensureRedisConnected(250).catch(() => false);

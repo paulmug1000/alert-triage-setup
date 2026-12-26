@@ -138,15 +138,16 @@ export function formatInvoiceNoByRule_(rawInvoiceNo, formatRule = "Full", invoic
   }
   if (rule === "right4") {
     const groups = nText.match(/\d+/g);
-    const digits = groups ? groups[groups.length - 1].slice(-4) : "";
+    const digits = groups ? groups.join("").slice(-4) : "";
     return digits ? (isCn ? `CN-${digits}` : digits) : "";
   }
   if (rule === "right5") {
-    const tail = nText.slice(-5);
-    return isCn && !/^(?:CN|CR)/i.test(tail) ? `CN-${tail}` : tail;
+    const groups = nText.match(/\d+/g);
+    const digits = groups ? groups.join("").slice(-5) : nText.slice(-5);
+    return digits ? (isCn && !/^(?:CN|CR)/i.test(digits) ? `CN-${digits}` : digits) : "";
   }
   const groups = nText.match(/\d+/g);
-  const digits = groups ? groups[groups.length - 1].slice(-3) : "";
+  const digits = groups ? groups.join("").slice(-3) : "";
   return digits ? (isCn ? `CN-${digits}` : digits) : "";
 }
 
@@ -1048,7 +1049,18 @@ export function buildTriageSplitInvoiceRecommendation_({
   }
 
   const allocations = [];
+  const negativeUnmatched = [];
   for (const g of grouped.values()) {
+    if (g.amount < -0.005) {
+      // Surface negative/credit line groups explicitly instead of silently omitting them
+      negativeUnmatched.push({
+        description: g.lineDescriptions.join("; ") || g.job.jobName || "Credit adjustment line",
+        amount: g.amount,
+        lineIds: g.lineIds,
+        reason: "negative_credit_line",
+      });
+      continue;
+    }
     if (g.amount <= 0.005) continue;
     const job = g.job;
     const isFixedRet = Boolean(job.isRetainer && !job.isVariableRetainer);
@@ -1113,15 +1125,16 @@ export function buildTriageSplitInvoiceRecommendation_({
     });
   }
 
+  const allUnmatchedLines = [...unmatchedLines, ...negativeUnmatched];
   const allocatedTotal = round2_(allocations.reduce((s, a) => s + a.amount, 0));
   const totalInv = round2_(invoiceAmount > 0 ? invoiceAmount : nonZeroLines.reduce((s, l) => s + l.amount, 0));
   const unallocatedTotal = round2_(Math.max(0, totalInv - allocatedTotal));
-  const isFullSplit = Math.abs(totalInv - allocatedTotal) <= 0.05 && unmatchedLines.length === 0;
+  const isFullSplit = Math.abs(totalInv - allocatedTotal) <= 0.05 && allUnmatchedLines.length === 0;
 
   const hasEnoughSignal =
     allocations.length >= 2 ||
     (allocations.length === 1 &&
-      unmatchedLines.length >= 1 &&
+      allUnmatchedLines.length >= 1 &&
       allocatedTotal < totalInv * 0.85 &&
       allocations[0].matchedBy === "project_code");
 
@@ -1134,7 +1147,7 @@ export function buildTriageSplitInvoiceRecommendation_({
   const summaryNames = allocations.map((a) => `"${a.jobName}" (£${a.amount.toFixed(2)})`).join(", ");
   const explanation = isFullSplit
     ? `Line items on invoice #${invoiceRef} (£${totalInv.toFixed(2)}) match ${allocations.length} confirmed jobs: ${summaryNames}.`
-    : `Matched £${allocatedTotal.toFixed(2)} of £${totalInv.toFixed(2)} across ${summaryNames}. £${unallocatedTotal.toFixed(2)} across ${unmatchedLines.length} line item${unmatchedLines.length === 1 ? "" : "s"} remains unallocated.`;
+    : `Matched £${allocatedTotal.toFixed(2)} of £${totalInv.toFixed(2)} across ${summaryNames}. £${unallocatedTotal.toFixed(2)} across ${allUnmatchedLines.length} line item${allUnmatchedLines.length === 1 ? "" : "s"} remains unallocated.`;
 
   return {
     optionId: 1,

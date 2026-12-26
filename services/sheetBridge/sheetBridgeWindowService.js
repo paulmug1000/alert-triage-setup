@@ -275,7 +275,7 @@ export function shiftSheetMonthlyFormulaForWindow(formulaStr, tabName = "Cash", 
   const warnings = [];
   let inWindow = true;
   const segments = formulaStr.split(/("(?:[^"]|"")*")/);
-  const cellRefRe = /((?:'[^']+'|[A-Za-z_][A-Za-z0-9_ ]*)!)?(\$?)([A-Z]{1,3})(\$?)([0-9]{1,5})\b/g;
+  const cellRefRe = /((?:'[^']+'|[A-Za-z_][A-Za-z0-9_ ]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([0-9]{1,5})\b/g;
 
   for (let i = 0; i < segments.length; i += 2) {
     const seg = segments[i];
@@ -1889,15 +1889,22 @@ function reprojectEntityNotesAndFormulas_({
     if (PROTOTYPE_KEYS.has(ymKey) || typeof fVal !== "string" || !fVal.trim().startsWith("=")) continue;
     const origin = nextYmOrigins[ymKey];
     let effectiveFormula = fVal;
+    let formulaInWindow = true;
     if (origin?.formula && origin?.windowStartYm) {
       const netDm = monthsDiffBetweenIsoDates_(`${origin.windowStartYm}-01`, newBridgeCal.fyStartIso);
       if (Number.isInteger(netDm)) {
         const res = shiftSheetMonthlyFormulaForWindow(origin.formula, tabName, { deltaMonths: netDm });
         if (res.inWindow) effectiveFormula = res.shiftedFormula;
+        else formulaInWindow = false;
       }
     } else if (deltaMonths !== 0) {
       const res = shiftSheetMonthlyFormulaForWindow(fVal, tabName, { deltaMonths });
       if (res.inWindow) effectiveFormula = res.shiftedFormula;
+      else formulaInWindow = false;
+    }
+    if (!formulaInWindow) {
+      // Preserve nextYmFormulas / origin for rollback restoration (cat106.2), but never emit unshifted A1 ref into nextCustomF (B04-07)
+      continue;
     }
     nextYmFormulas[ymKey] = effectiveFormula;
     const targetCol = newKeyToCol.get(ymKey);
@@ -2146,15 +2153,18 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
         if (!target.nextCustomF._ymFormulaOrigins) target.nextCustomF._ymFormulaOrigins = {};
         const origin = pooledYmOrigins[ym];
         let effF = fVal;
+        let formulaInWindow = true;
         if (origin?.formula && origin?.windowStartYm) {
           target.nextCustomF._ymFormulaOrigins[ym] = origin;
           const netDm = monthsDiffBetweenIsoDates_(`${origin.windowStartYm}-01`, newBridgeCal.fyStartIso);
           if (Number.isInteger(netDm)) {
             const sh = shiftSheetMonthlyFormulaForWindow(origin.formula, "Budget", { deltaMonths: netDm });
             if (sh.inWindow) effF = sh.shiftedFormula;
+            else formulaInWindow = false;
           }
         }
         target.nextCustomF._ymFormulas[ym] = effF;
+        if (!formulaInWindow) continue;
         const col = newStdYmToCol.get(ym);
         if (Number.isInteger(col)) target.nextCustomF[String(col)] = effF;
       }
@@ -2383,17 +2393,21 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       if (!Number.isInteger(r0) || !ym) continue;
       const origin = nbYmOrig[semKey];
       let effF = fVal;
+      let formulaInWindow = true;
       if (origin?.formula && origin?.windowStartYm) {
         const netDm = monthsDiffBetweenIsoDates_(`${origin.windowStartYm}-01`, newBridgeCal.fyStartIso);
         if (Number.isInteger(netDm)) {
           const sh = shiftSheetMonthlyFormulaForWindow(origin.formula, "NBtoFind", { deltaMonths: netDm });
           if (sh.inWindow) effF = sh.shiftedFormula;
+          else formulaInWindow = false;
         }
       } else if (dm !== 0) {
         const sh = shiftSheetMonthlyFormulaForWindow(fVal, "NBtoFind", { deltaMonths: dm });
         if (sh.inWindow) effF = sh.shiftedFormula;
+        else formulaInWindow = false;
       }
       nbYmF[semKey] = effF;
+      if (!formulaInWindow) continue;
       const c0 = newStdYmToCol.get(ym);
       if (Number.isInteger(c0)) nextNbCustomF[`${r0}:${c0}`] = effF;
     }

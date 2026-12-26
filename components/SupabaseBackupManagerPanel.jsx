@@ -105,8 +105,10 @@ export default function SupabaseBackupManagerPanel({
     }
   }, []);
 
+  const backupsReqSeqRef = useRef(0);
   const loadBackups = useCallback(
     async (overrideClient, overrideAllClients) => {
+      const reqSeq = ++backupsReqSeqRef.current;
       const targetClient = overrideClient !== undefined ? overrideClient : activeClientName;
       const allFlag = overrideAllClients !== undefined ? overrideAllClients : showAllClients;
       setLoading(true);
@@ -122,16 +124,20 @@ export default function SupabaseBackupManagerPanel({
           }),
         });
         const data = await res.json();
+        if (backupsReqSeqRef.current !== reqSeq) return;
         if (data.success) {
           applyBackupResponse(data);
+        } else {
+          onFeedback?.({ type: "error", text: data.error || "Could not load backups." });
         }
-      } catch (_) {
-        // Ignore background load error
+      } catch (err) {
+        if (backupsReqSeqRef.current !== reqSeq) return;
+        onFeedback?.({ type: "error", text: err?.message || "Could not load backups." });
       } finally {
-        setLoading(false);
+        if (backupsReqSeqRef.current === reqSeq) setLoading(false);
       }
     },
-    [activeClientName, automationCommanderSheetId, showAllClients, applyBackupResponse]
+    [activeClientName, automationCommanderSheetId, showAllClients, applyBackupResponse, onFeedback]
   );
 
   useEffect(() => {

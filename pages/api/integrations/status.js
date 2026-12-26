@@ -122,7 +122,7 @@ export default async function handler(req, res) {
           if (c.integrations?.[accTool]?.reconnectRequired) attentionCount++;
           if (c.integrations?.[crmTool]?.reconnectRequired) attentionCount++;
         }
-        if (cachedData.sharedXero?.reconnectRequired) attentionCount++;
+        if (sessionUser.isAdmin && cachedData.sharedXero?.reconnectRequired) attentionCount++;
 
         return res.status(200).json({
           success: true,
@@ -433,7 +433,7 @@ export default async function handler(req, res) {
         if (c.integrations?.[accTool]?.reconnectRequired) attentionCount++;
         if (c.integrations?.[crmTool]?.reconnectRequired) attentionCount++;
       }
-      if (sharedXero?.reconnectRequired) attentionCount++;
+      if (sessionUser.isAdmin && sharedXero?.reconnectRequired) attentionCount++;
 
       const scopedClientConfigs = sessionUser.isAdmin
         ? clientConfigs

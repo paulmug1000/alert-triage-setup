@@ -184,7 +184,8 @@ export default function RetainerSplitInvoiceModal({
               alertKey,
               rowIndex: alertMeta?.rowIndex,
               alertData: alertMeta,
-              clientName: effectiveClientName || alertMeta?.endClientName || "",
+              clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
+              clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
               sessionId: sessionId || "",
               resolution: activeSplitMode === "recharged_expense"
                 ? "Invoice recorded with recharged expenses on retainer"

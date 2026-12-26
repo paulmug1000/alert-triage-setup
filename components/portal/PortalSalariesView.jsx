@@ -236,6 +236,7 @@ export default function PortalSalariesView({
       : rawDataProp;
   const userRole = String(user?.role || "").trim();
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || userRole === "Admin" || isAdmin));
+  const canEnterFormula = Boolean(isAdmin && surface !== "portal");
   const isClientManager = Boolean(!isReadOnly && userRole === "ClientManager");
   const canManagePayroll = Boolean(!isReadOnly && (isSysAdmin || isClientManager));
   const salariesData = data?.salaries;
@@ -975,17 +976,17 @@ export default function PortalSalariesView({
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
     if (!s || s === "—" || s === "-") return "";
-    if (isAdmin && s.startsWith("=")) return s;
+    if (canEnterFormula && s.startsWith("=")) return s;
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
-  }, [isAdmin, thousandsSeparator]);
+  }, [canEnterFormula, thousandsSeparator]);
 
   const formatSalaryCellDisplay = useCallback((emp, colIdx) => {
     if (!emp) return "";
     const raw = isEditing ? (editValues[emp.empKey]?.[colIdx] ?? emp.cells[colIdx]) : emp.cells[colIdx];
     const str = raw !== undefined && raw !== null ? String(raw) : "";
     if (colIdx === 2) {
-      if (isAdmin && str.trim().startsWith("=")) return str.trim();
+      if (canEnterFormula && str.trim().startsWith("=")) return str.trim();
       const n = parseMoney(str, thousandsSeparator);
       return formatMoney(n, 0, currencySymbol, thousandsSeparator);
     }
@@ -996,7 +997,7 @@ export default function PortalSalariesView({
       return str.toLowerCase().startsWith("y") ? "Yes" : "No";
     }
     return str;
-  }, [isEditing, editValues, isAdmin, thousandsSeparator, currencySymbol]);
+  }, [isEditing, editValues, canEnterFormula, thousandsSeparator, currencySymbol]);
 
   const applyDirectSalaryChanges = useCallback(async (
     rawChanges,
@@ -1036,7 +1037,7 @@ export default function PortalSalariesView({
         nextCells[5] = nextCells[5] ? formatToDMmmYy(nextCells[5]) : "";
         nextCells[7] = String(nextCells[7] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
         nextCells[8] = String(nextCells[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
-        if (!(isAdmin && String(nextCells[2] || "").trim().startsWith("="))) {
+        if (!(canEnterFormula && String(nextCells[2] || "").trim().startsWith("="))) {
           const salNum = parseMoney(nextCells[2], thousandsSeparator);
           nextCells[2] = formatMoney(salNum, 0, currencySymbol, thousandsSeparator);
         }
@@ -1174,6 +1175,7 @@ export default function PortalSalariesView({
     allEmployees,
     headers.length,
     showGridNotice,
+    canEnterFormula,
     isAdmin,
     isSysAdmin,
     thousandsSeparator,
@@ -1239,7 +1241,7 @@ export default function PortalSalariesView({
     if (initialText !== null) {
       seedVal = String(initialText);
     } else if (colIdx === 2) {
-      if (isAdmin && String(curDisplay).trim().startsWith("=")) {
+      if (canEnterFormula && String(curDisplay).trim().startsWith("=")) {
         seedVal = String(curDisplay).trim();
       } else {
         const curNum = Math.round(parseMoney(curDisplay, thousandsSeparator) * 100) / 100;
@@ -1262,7 +1264,7 @@ export default function PortalSalariesView({
     setInlineEdit(nextEdit);
     setInlineEditValue(seedVal);
     setSaveError(null);
-  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, isAdmin, thousandsSeparator, setSaveError]);
+  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, canEnterFormula, thousandsSeparator, setSaveError]);
 
   const commitInlineSalaryEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
     const active = inlineEditRef.current;
@@ -1284,7 +1286,7 @@ export default function PortalSalariesView({
       parseMoneyFn: parseMoney,
       toInputDateYmdFn: toInputDateYMD,
       formatToDMmmYyFn: formatToDMmmYy,
-      allowFormula: Boolean(isAdmin),
+      allowFormula: Boolean(canEnterFormula),
     });
 
     if (!norm.valid) {
@@ -1323,7 +1325,7 @@ export default function PortalSalariesView({
   }, [
     currencySymbol,
     thousandsSeparator,
-    isAdmin,
+    canEnterFormula,
     showGridNotice,
     empOrderMap,
     headers.length,
@@ -1390,7 +1392,7 @@ export default function PortalSalariesView({
         parseMoneyFn: parseMoney,
         toInputDateYmdFn: toInputDateYMD,
         formatToDMmmYyFn: formatToDMmmYy,
-        allowFormula: Boolean(isAdmin),
+        allowFormula: Boolean(canEnterFormula),
       });
       if (!norm.valid) {
         skippedInvalid += 1;
@@ -1414,7 +1416,7 @@ export default function PortalSalariesView({
     headers.length,
     currencySymbol,
     thousandsSeparator,
-    isAdmin,
+    canEnterFormula,
     showGridNotice,
   ]);
 
@@ -1511,7 +1513,7 @@ export default function PortalSalariesView({
         parseMoneyFn: parseMoney,
         toInputDateYmdFn: toInputDateYMD,
         formatToDMmmYyFn: formatToDMmmYy,
-        allowFormula: Boolean(isAdmin),
+        allowFormula: Boolean(canEnterFormula),
       });
       if (!norm.valid) {
         skippedInvalid += 1;
@@ -1531,7 +1533,7 @@ export default function PortalSalariesView({
     headers.length,
     currencySymbol,
     thousandsSeparator,
-    isAdmin,
+    canEnterFormula,
     applyBatchEditUpdates,
     showGridNotice,
   ]);
@@ -3069,7 +3071,7 @@ export default function PortalSalariesView({
                     </th>
                   );
                 })}
-                {!isReadOnly && (
+                {!isSeniorRestricted && (
                   <th
                     style={{
                       padding: "7px 4px",
@@ -3086,7 +3088,7 @@ export default function PortalSalariesView({
             <tbody>
               {displayedEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={headers.length + (!isReadOnly ? 1 : 0)} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
+                  <td colSpan={headers.length + (!isSeniorRestricted ? 1 : 0)} style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
                     {allEmployees.length > 0 && hasActiveFilter ? (
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                         <span>No employees match your current search or filter.</span>
@@ -3861,7 +3863,7 @@ export default function PortalSalariesView({
             <DirectorDividendsPanel
               clientId={clientId}
               clientName={clientName}
-              surface={canManagePayroll ? "pma" : "portal"}
+              surface={surface}
               dividendsMeta={effectiveMatrixData?.directorDividends || null}
               employees={tempAdjustmentEmployees}
               fyLabels={fyLabels}
@@ -4251,7 +4253,7 @@ export default function PortalSalariesView({
           onSaved={refreshAllSalaryData}
           isSysAdmin={isSysAdmin}
           mode="live"
-          surface={canManagePayroll ? "pma" : "portal"}
+          surface={surface}
           budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
         />
       )}
@@ -4263,7 +4265,7 @@ export default function PortalSalariesView({
           onClose={() => setTermsModalEmp(null)}
           clientId={clientId}
           clientName={clientName}
-          surface={canManagePayroll ? "pma" : "portal"}
+          surface={surface}
           employee={termsModalEmp}
           initialTerms={
             effectiveMatrixData?.employeeTermsByEmployeeId?.[termsModalEmp?.employeeUuid] || []
@@ -4286,7 +4288,7 @@ export default function PortalSalariesView({
           currencySymbol={currencySymbol}
           isSysAdmin={isSysAdmin}
           mode="live"
-          surface={canManagePayroll ? "pma" : "portal"}
+          surface={surface}
           initialTab={tempAdjustmentsOpen?.initialTab || "list"}
           initialEmployeeId={tempAdjustmentsOpen?.initialEmployeeId || ""}
           onSaved={refreshAllSalaryData}

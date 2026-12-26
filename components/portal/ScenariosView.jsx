@@ -69,6 +69,8 @@ export default function ScenariosView({
   error,
   onRefresh,
   isSenior = false,
+  isReadOnly = false,
+  showCashMenu = true,
   canManagePrivacy = false,
   showExpansionBreakdowns = true,
   showKpis = true,
@@ -146,6 +148,7 @@ export default function ScenariosView({
   const [adjsByYear, setAdjsByYear] = useState({});
   const [rawAdjInputsByYear, setRawAdjInputsByYear] = useState({});
   const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "runway"
+  const effectiveViewMode = showCashMenu ? viewMode : "pnl";
   const isMobileLabels = useIsMobileViewport(640);
   const pnlTableScrollRef = useRef(null);
   const mobileCols = useMobileMatrixColSizes(pnlTableScrollRef, isMobileLabels, {
@@ -260,8 +263,13 @@ export default function ScenariosView({
           setCachedClientData(clientId, scenariosCacheType, json.scenarios);
         }
         setSavedScenarios(json.scenarios);
+      } else if (!Array.isArray(cachedEntry?.data)) {
+        setScenarioError(json?.error || "Unable to load saved scenarios.");
       }
-    } catch (_) {
+    } catch (err) {
+      if (!Array.isArray(cachedEntry?.data)) {
+        setScenarioError(err?.message || "Unable to load saved scenarios.");
+      }
     } finally {
       if (!effectiveSilent) setLoadingScenarios(false);
       setScenariosFetched(true);
@@ -486,9 +494,9 @@ export default function ScenariosView({
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
     const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), ["pnl", "runway"]);
-    if (matchedMode) {
+    if (matchedMode && (matchedMode !== "runway" || showCashMenu)) {
       setViewMode(matchedMode);
-    } else if (popstateTick > 0) {
+    } else if (popstateTick > 0 || !showCashMenu) {
       setViewMode("pnl");
     }
 
@@ -518,7 +526,7 @@ export default function ScenariosView({
     }
 
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years]);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years, showCashMenu]);
 
   const visibleSavedScenarios = useMemo(
     () => (canManagePrivacy ? savedScenarios : savedScenarios.filter((s) => !s?.is_private && !s?.isPrivate)),
@@ -565,7 +573,7 @@ export default function ScenariosView({
   }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeYear, pipelineSort, scenariosFetched, scenarioHydratedKey, activeScenarioId]);
 
   const handleSaveScenario = async ({ asNew = false } = {}) => {
-    if (!clientId || savingScenario) return false;
+    if (isReadOnly || !clientId || savingScenario) return false;
     const cleanName = String(scenarioName || "").trim();
     if (!cleanName) {
       setScenarioError("Please enter a scenario name before saving.");
@@ -618,7 +626,7 @@ export default function ScenariosView({
   };
 
   const handleDeleteScenario = async (scId) => {
-    if (!clientId || !scId || savingScenario) return;
+    if (isReadOnly || !clientId || !scId || savingScenario) return;
     setSavingScenario(true);
     setScenarioError("");
     try {
@@ -1651,6 +1659,7 @@ export default function ScenariosView({
             onSaveScenario={handleSaveScenario}
             onResetScenario={() => setConfirmResetOpen(true)}
             onDeleteScenario={handleDeleteScenario}
+            isReadOnly={isReadOnly}
           />
         </div>
       </div>
@@ -1682,9 +1691,9 @@ export default function ScenariosView({
           >
             {[
               { id: "pnl", label: "Performance" },
-              { id: "runway", label: "Cashflow" },
+              ...(showCashMenu ? [{ id: "runway", label: "Cashflow" }] : []),
             ].map((tab) => {
-              const active = viewMode === tab.id;
+              const active = effectiveViewMode === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -1714,6 +1723,7 @@ export default function ScenariosView({
         </div>
 
         {viewMode === "runway" && (
+        showCashMenu ? (
         <ScenariosCashRunwayPanel
           cashRunway={cashRunway}
           loadingCash={loadingCash}
@@ -1731,6 +1741,7 @@ export default function ScenariosView({
           compareApi={compareApi}
           isSenior={Boolean(isSenior)}
         />
+        ) : null
       )}
 
       {/* 1. TOP SECTION: Full Financial Year Performance Table */}
@@ -3299,6 +3310,7 @@ export default function ScenariosView({
           recurringAdjustments={recurringAdjustments}
           setRecurringAdjustments={setRecurringAdjustments}
           isSenior={Boolean(isSenior)}
+          isReadOnly={isReadOnly}
           isYear0={isYear0}
           isScenarioDataReady={isScenarioDataReady}
           currencySymbol={currencySymbol}

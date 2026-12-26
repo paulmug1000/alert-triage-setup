@@ -1641,7 +1641,7 @@ export async function reconcileClientPulseAlerts(
           } else {
             situationChanged = evaluateTimestampNewer_(alert.timestamp, oldPayload.timestamp);
           }
-        } else if (derived.category === "proactive" && existing.status === "accepted") {
+        } else if (derived.category === "proactive" && (existing.status === "accepted" || existing.status === "ignored")) {
           const evalRes = evaluateProactiveAcceptedSituationChange_(alert, oldPayload, { isLegacyMatch });
           situationChanged = evalRes.situationChanged;
           revivalChanges = evalRes.changes;
@@ -1985,6 +1985,31 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
   }
 }
 
+async function findPulseAlertIdsBySyntheticCompatHashes_(sb, hashes = [], { clientId = null, extraCols = "" } = {}) {
+  const cleanHex = [...new Set(
+    (Array.isArray(hashes) ? hashes : [hashes])
+      .map((h) => String(h || "").trim().toLowerCase())
+      .filter((h) => /^[0-9a-f]{16}$/.test(h))
+  )];
+  if (!sb || cleanHex.length === 0) return [];
+  const hexSet = new Set(cleanHex);
+  const selectCols = extraCols
+    ? `id, client_id, alert_type, subject_key, legacy_fingerprint_hash, ${extraCols}`
+    : "id, client_id, alert_type, subject_key, legacy_fingerprint_hash";
+  const { data: emptyFpRows } = await fetchAllPagedRows((from, to) => {
+    let emptyQ = sb
+      .from("pulse_alerts")
+      .select(selectCols)
+      .eq("legacy_fingerprint_hash", "")
+      .order("id", { ascending: true });
+    if (clientId) emptyQ = emptyQ.eq("client_id", clientId);
+    return emptyQ.range(from, to);
+  });
+  return (Array.isArray(emptyFpRows) ? emptyFpRows : []).filter((r) =>
+    hexSet.has(String(buildCompatFingerprintForPulseRow_(r) || "").toLowerCase())
+  );
+}
+
 export async function mirrorUnignoreAlertToPulseAlerts({ fingerprintHash = "", clientName = "" } = {}) {
   try {
     const sb = getSupabaseAdmin();
@@ -1992,23 +2017,38 @@ export async function mirrorUnignoreAlertToPulseAlerts({ fingerprintHash = "", c
     const schema = await checkPulseAlertsSchemaStatus(sb);
     if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
 
+    const unignorePatch = {
+      status: "active",
+      ignore_reason: "",
+      review_after_date: "",
+      handled_condition_hash: "",
+      permanently_ignored_in_inbox: false,
+      last_rechecked_at: new Date().toISOString(),
+    };
+    let resolvedClientId = null;
     let q = sb
       .from("pulse_alerts")
-      .update({
-        status: "active",
-        ignore_reason: "",
-        review_after_date: "",
-        handled_condition_hash: "",
-        permanently_ignored_in_inbox: false,
-        last_rechecked_at: new Date().toISOString(),
-      })
+      .update(unignorePatch)
       .eq("legacy_fingerprint_hash", fingerprintHash);
     if (clientName) {
       const cl = await resolveClientRow_(sb, { clientName });
-      if (cl?.id) q = q.eq("client_id", cl.id);
+      if (cl?.id) {
+        resolvedClientId = cl.id;
+        q = q.eq("client_id", cl.id);
+      }
     }
-    const { error } = await q;
+    const { data: updatedRows, error } = await q.select("id");
     if (error) throw new Error(error.message);
+    if ((!updatedRows || updatedRows.length === 0) && /^[0-9a-f]{16}$/i.test(String(fingerprintHash).trim())) {
+      const matched = await findPulseAlertIdsBySyntheticCompatHashes_(sb, [fingerprintHash], { clientId: resolvedClientId });
+      const matchedIds = matched.map((r) => r.id).filter(Boolean);
+      if (matchedIds.length > 0) {
+        let synQ = sb.from("pulse_alerts").update(unignorePatch).in("id", matchedIds);
+        if (resolvedClientId) synQ = synQ.eq("client_id", resolvedClientId);
+        const { error: synErr } = await synQ;
+        if (synErr) throw new Error(synErr.message);
+      }
+    }
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorUnignoreAlertToPulseAlerts] warning:", err?.message || err);
@@ -2110,11 +2150,30 @@ export async function mirrorAcceptedAlertToPulseAlerts({
       last_rechecked_at: nowIso,
       ...(schema.cachedOptionsReady ? { cached_options_json: "" } : {}),
     };
-    const { error: updErr } = await sb
+    let resolvedAcceptClientId = null;
+    let acceptQ = sb
       .from("pulse_alerts")
       .update(acceptedPatch)
       .eq("legacy_fingerprint_hash", fingerprintHash);
+    if (effClientName) {
+      const cl = await resolveClientRow_(sb, { clientName: effClientName });
+      if (cl?.id) {
+        resolvedAcceptClientId = cl.id;
+        acceptQ = acceptQ.eq("client_id", cl.id);
+      }
+    }
+    const { data: updatedAcceptRows, error: updErr } = await acceptQ.select("id");
     if (updErr) throw new Error(updErr.message);
+    if ((!updatedAcceptRows || updatedAcceptRows.length === 0) && /^[0-9a-f]{16}$/i.test(String(fingerprintHash).trim())) {
+      const matched = await findPulseAlertIdsBySyntheticCompatHashes_(sb, [fingerprintHash], { clientId: resolvedAcceptClientId });
+      const matchedIds = matched.map((r) => r.id).filter(Boolean);
+      if (matchedIds.length > 0) {
+        let synQ = sb.from("pulse_alerts").update(acceptedPatch).in("id", matchedIds);
+        if (resolvedAcceptClientId) synQ = synQ.eq("client_id", resolvedAcceptClientId);
+        const { error: synErr } = await synQ;
+        if (synErr) throw new Error(synErr.message);
+      }
+    }
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorAcceptedAlertToPulseAlerts] warning:", err?.message || err);
@@ -2220,12 +2279,28 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
 
     if (hashes.length === 0) return { skipped: true };
 
+    let resolvedSnoozeClientId = null;
+    if (clientName || alert?.clientName) {
+      const cl = await resolveClientRow_(sb, { clientName: clientName || alert?.clientName });
+      if (cl?.id) resolvedSnoozeClientId = cl.id;
+    }
+
     if (op === "unsnooze") {
-      const { error: unsnoozeErr } = await sb
-        .from("pulse_alerts")
-        .update({ status: "active", snoozed_until: null, last_rechecked_at: nowIso })
-        .in("legacy_fingerprint_hash", hashes);
+      const unsnoozePatch = { status: "active", snoozed_until: null, last_rechecked_at: nowIso };
+      let uq = sb.from("pulse_alerts").update(unsnoozePatch).in("legacy_fingerprint_hash", hashes);
+      if (resolvedSnoozeClientId) uq = uq.eq("client_id", resolvedSnoozeClientId);
+      const { data: uRows, error: unsnoozeErr } = await uq.select("id");
       if (unsnoozeErr) throw new Error(unsnoozeErr.message);
+      if (!uRows || uRows.length === 0) {
+        const matched = await findPulseAlertIdsBySyntheticCompatHashes_(sb, hashes, { clientId: resolvedSnoozeClientId });
+        const matchedIds = matched.map((r) => r.id).filter(Boolean);
+        if (matchedIds.length > 0) {
+          let synQ = sb.from("pulse_alerts").update(unsnoozePatch).in("id", matchedIds);
+          if (resolvedSnoozeClientId) synQ = synQ.eq("client_id", resolvedSnoozeClientId);
+          const { error: synErr } = await synQ;
+          if (synErr) throw new Error(synErr.message);
+        }
+      }
       if (schema.tasksFkReady) {
         const { error: taskUnsnoozeErr } = await sb
           .from("pma_tasks")
@@ -2234,26 +2309,44 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
         if (taskUnsnoozeErr) throw new Error(taskUnsnoozeErr.message);
       }
     } else if (op === "resolve") {
-      const { error: resolveErr } = await sb
-        .from("pulse_alerts")
-        .update({
-          status: "snoozed_resolved",
-          auto_resolved_reason: "",
-          actioned_at: nowIso,
-          actioned_by_email: String(sessionUser?.email || ""),
-          actioned_by_name: String(sessionUser?.name || ""),
-          last_rechecked_at: nowIso,
-        })
-        .in("legacy_fingerprint_hash", hashes);
+      const resolvePatch = {
+        status: "snoozed_resolved",
+        auto_resolved_reason: "",
+        actioned_at: nowIso,
+        actioned_by_email: String(sessionUser?.email || ""),
+        actioned_by_name: String(sessionUser?.name || ""),
+        last_rechecked_at: nowIso,
+      };
+      let rq = sb.from("pulse_alerts").update(resolvePatch).in("legacy_fingerprint_hash", hashes);
+      if (resolvedSnoozeClientId) rq = rq.eq("client_id", resolvedSnoozeClientId);
+      const { data: rRows, error: resolveErr } = await rq.select("id");
       if (resolveErr) throw new Error(resolveErr.message);
+      if (!rRows || rRows.length === 0) {
+        const matched = await findPulseAlertIdsBySyntheticCompatHashes_(sb, hashes, { clientId: resolvedSnoozeClientId });
+        const matchedIds = matched.map((r) => r.id).filter(Boolean);
+        if (matchedIds.length > 0) {
+          let synQ = sb.from("pulse_alerts").update(resolvePatch).in("id", matchedIds);
+          if (resolvedSnoozeClientId) synQ = synQ.eq("client_id", resolvedSnoozeClientId);
+          const { error: synErr } = await synQ;
+          if (synErr) throw new Error(synErr.message);
+        }
+      }
     } else if (op === "note" && noteText) {
-      const { data: existing } = await fetchAllPagedRows(() =>
-        sb
+      let { data: existing } = await fetchAllPagedRows(() => {
+        let eq = sb
           .from("pulse_alerts")
           .select("id, further_notes")
           .in("legacy_fingerprint_hash", hashes)
-          .order("id", { ascending: true })
-      );
+          .order("id", { ascending: true });
+        if (resolvedSnoozeClientId) eq = eq.eq("client_id", resolvedSnoozeClientId);
+        return eq;
+      });
+      if (!existing || existing.length === 0) {
+        existing = await findPulseAlertIdsBySyntheticCompatHashes_(sb, hashes, {
+          clientId: resolvedSnoozeClientId,
+          extraCols: "further_notes",
+        });
+      }
       for (const r of existing || []) {
         const nextNotes = [
           ...(Array.isArray(r.further_notes) ? r.further_notes : []),
@@ -2683,12 +2776,27 @@ export async function mirrorDeleteAlertToPulseAlerts({
     }
 
     let q = sb.from("pulse_alerts").delete().eq("legacy_fingerprint_hash", cleanHash);
+    let resolvedClientId = null;
     if (clientName) {
       const cl = await resolveClientRow_(sb, { clientName });
-      if (cl?.id) q = q.eq("client_id", cl.id);
+      if (cl?.id) {
+        resolvedClientId = cl.id;
+        q = q.eq("client_id", cl.id);
+      }
     }
-    const { error } = await q;
+    const { data: deletedRows, error } = await q.select("id");
     if (error) throw new Error(error.message);
+    // Fallback for synthetic 16-char compat hashes when legacy_fingerprint_hash is empty (B06a-05)
+    if ((!deletedRows || deletedRows.length === 0) && /^[0-9a-f]{16}$/i.test(cleanHash)) {
+      const matched = await findPulseAlertIdsBySyntheticCompatHashes_(sb, [cleanHash], { clientId: resolvedClientId });
+      const matchedIds = matched.map((r) => r.id).filter(Boolean);
+      if (matchedIds.length > 0) {
+        let synDelQ = sb.from("pulse_alerts").delete().in("id", matchedIds);
+        if (resolvedClientId) synDelQ = synDelQ.eq("client_id", resolvedClientId);
+        const { error: synDelErr } = await synDelQ;
+        if (synDelErr) throw new Error(synDelErr.message);
+      }
+    }
     return { skipped: false };
   } catch (err) {
     console.warn("[mirrorDeleteAlertToPulseAlerts] warning:", err?.message || err);

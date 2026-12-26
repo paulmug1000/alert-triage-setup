@@ -20,8 +20,11 @@ export default function OutgoingsContractorPickerModal({
   clientName,
   expense,
   onSelectCell,
-  isAdmin = false
+  isAdmin = false,
+  currencySymbol: propCurrencySymbol = "",
 }) {
+  const [loadedCurrencySymbol, setLoadedCurrencySymbol] = useState("£");
+  const currencySymbol = propCurrencySymbol || loadedCurrencySymbol || "£";
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [contractors, setContractors] = useState([]);
@@ -47,7 +50,8 @@ export default function OutgoingsContractorPickerModal({
         })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to load Outgoings data");
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to load contractor data");
+      if (data.currencySymbol) setLoadedCurrencySymbol(data.currencySymbol);
 
       const isSameClient = prevClientIdRef.current === clientId;
       prevClientIdRef.current = clientId;
@@ -87,7 +91,7 @@ export default function OutgoingsContractorPickerModal({
         setMonthWindowOffset(Math.max(0, Math.min(maxOffset, targetMonthIdx - 2)));
       }
     } catch (err) {
-      const rawErr = err.message || "Failed to load Outgoings data";
+      const rawErr = err.message || "Failed to load contractor data";
       setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
       setLoading(false);
@@ -214,7 +218,7 @@ export default function OutgoingsContractorPickerModal({
 
   if (!isOpen) return null;
 
-  const expAmountStr = `£${(parseFloat(String(expense?.amount || "0").replace(/[£$€,\s]/g, "")) || 0).toFixed(2)}`;
+  const expAmountStr = `${currencySymbol}${(parseFloat(String(expense?.amount || "0").replace(/[£$€,\s]/g, "")) || 0).toFixed(2)}`;
 
   const modalContent = (
     <div
@@ -256,7 +260,7 @@ export default function OutgoingsContractorPickerModal({
         }}>
           <div>
             <h2 style={{ fontSize: "17px", fontWeight: "700", color: "#0f172a", margin: 0 }}>
-              Place Expense against Contractor (Outgoings)
+              {isAdmin ? "Place expense against contractor (Outgoings)" : "Place expense against contractor"}
             </h2>
             <div style={{ fontSize: "13px", color: "#64748b", marginTop: "3px" }}>
               Placing <strong style={{ color: "#059669" }}>{expAmountStr}</strong>
@@ -559,7 +563,7 @@ export default function OutgoingsContractorPickerModal({
                               <div>{m.label}</div>
                               {isLikelyMonth && (
                                 <span style={{ fontSize: "9px", color: "#059669", fontWeight: "700", textTransform: "uppercase" }}>
-                                  ★ Expense Month
+                                  Expense month
                                 </span>
                               )}
                             </div>
@@ -676,7 +680,7 @@ export default function OutgoingsContractorPickerModal({
                                   borderRadius: "10px", background: "#dcfce7",
                                   color: "#166534", fontWeight: "700", border: "1px solid #bbf7d0"
                                 }}>
-                                  ★ Likely Match
+                                  Likely match
                                 </span>
                               )}
                             </div>
@@ -767,7 +771,7 @@ export default function OutgoingsContractorPickerModal({
                                       color: isLikelyCell ? "#ffffff" : "#047857"
                                     }}
                                   >
-                                    {isLikelyCell ? "Place Here" : "+ Place"}
+                                    {isLikelyCell ? "Place here" : "+ Place"}
                                   </button>
                                 </div>
                               </td>
@@ -816,8 +820,8 @@ export default function OutgoingsContractorPickerModal({
                   Placeholder exists
                 </h3>
                 <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
-                  This month already contains a placeholder / gap of <strong>£{totalManual.toFixed(2)}</strong>.<br />
-                  You are placing 1 expense totaling <strong>£{expAmount.toFixed(2)}</strong> against <strong>{contractor.name}</strong> ({month.label}).<br /><br />
+                  This month already contains a placeholder / gap of <strong>{currencySymbol}{totalManual.toFixed(2)}</strong>.<br />
+                  You are placing 1 expense totaling <strong>{currencySymbol}{expAmount.toFixed(2)}</strong> against <strong>{contractor.name}</strong> ({month.label}).<br /><br />
                   Would you like to replace it, keep both, or use up part of the estimate?
                 </p>
                 <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", flexWrap: "wrap" }}>

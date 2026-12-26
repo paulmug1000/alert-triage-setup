@@ -1037,12 +1037,14 @@ export function evaluateJobSemanticFormulasInMemory({
     };
 
     if (/date/i.test(fieldName) && !/err_check/i.test(fieldName)) {
+      const canonicalField =
+        entityKind === "job_expense" && fieldName === "date" ? "received_date" : fieldName;
       const formatted =
         typeof rawVal === "number" && rawVal >= 20000 && rawVal <= 90000
           ? toSheetDateFormat(rawVal)
           : String(rawVal).trim();
-      if (String(targetObj[fieldName] ?? "") !== String(formatted)) {
-        targetObj[fieldName] = formatted;
+      if (String(targetObj[canonicalField] ?? "") !== String(formatted)) {
+        targetObj[canonicalField] = formatted;
         changedCount++;
       }
       return;

@@ -374,7 +374,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
   const tabType = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
   const tabName = tabType === "pipeline" ? "Pipeline" : "Confirmed";
   const defaultDaysToPay = Math.max(0, Math.min(365, Math.round(Number(tki?.default_days_to_pay) || 30)));
-  const horizonMonths = Math.max(12, Math.min(60, Math.round(Number(tki?.no_end_date_retainer_months) || 18)));
+  const horizonMonths = Math.max(12, Math.min(120, Math.round(Number(tki?.no_end_date_retainer_months) || 18)));
   const todayYm = getLondonTodayYm_();
 
   const mergedPeriodsForCompile = existingPeriods.map((ep) => {
@@ -615,7 +615,8 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     }
 
     if (!hasRealExp && tabType === "confirmed") {
-      const targetDc = cp.expectsInvoice ? cp.expectedGroupDirectCosts : (cp.periodStatus === "paused" ? 0 : cp.monthlyDirectCosts);
+      // Only anchor billing-group months emit grouped placeholder direct costs (B02c-01)
+      const targetDc = cp.expectsInvoice ? cp.expectedGroupDirectCosts : 0;
       if (targetDc <= 0.005) {
         for (const ph of phExps) if (ph.id) placeholderExpDeletes.push(ph.id);
       } else {
@@ -688,7 +689,7 @@ export async function getRetainerLifecycleTimeline({
 }) {
   const { supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName);
   const state = await loadRetainerState_(supabase, sbCtx, { jobId, retainerSeriesId });
-  const horizonMonths = Math.max(12, Math.min(60, Math.round(Number(state.tki?.no_end_date_retainer_months) || 18)));
+  const horizonMonths = Math.max(12, Math.min(120, Math.round(Number(state.tki?.no_end_date_retainer_months) || 18)));
   const compiled = compileRetainerContractTimeline({
     series: state.seriesRow,
     job: state.jobRow,

@@ -3328,7 +3328,7 @@ export default function PortalJobEditModal({ ctx }) {
             clientName,
             defaultDaysToPay: 30,
           }}
-          surface="portal"
+          surface={surface || "portal"}
           currencySymbol={currencySymbol}
           onClose={() => setNewJobFromInvoice(null)}
           onMarkPullPending={() => { }}

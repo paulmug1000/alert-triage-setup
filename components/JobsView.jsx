@@ -105,6 +105,8 @@ export default function JobsView({
           (allOutgoingsClients || []).find((c) => c.clientName?.toLowerCase() === currentName) ||
           managedClient;
         setJobsClient(clientObj);
+        setJobsData(null);
+        setJobsKeyData(null);
         if (clientObj?.clientId) {
           loadJobsData(clientObj, "All");
         }
@@ -128,12 +130,15 @@ export default function JobsView({
       if (needsHydrateOrLoad) {
         prevInitialClientRef.current = initialClient;
         setJobsClient(clientObj);
+        setJobsData(null);
+        setJobsKeyData(null);
         if (resolvedClientId) {
           loadJobsData(clientObj, "All");
         }
       }
-    } else if (prevManagedClientRef.current) {
+    } else if (prevManagedClientRef.current || prevInitialClientRef.current) {
       prevManagedClientRef.current = null;
+      prevInitialClientRef.current = null;
       setJobsClient(null);
       setJobsData(null);
       setJobsKeyData(null);

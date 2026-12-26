@@ -28,8 +28,8 @@ import {
 } from "../../utils/jobRecognitionScheduleEngine.js";
 import { buildClosedMonthDateChangeAlertItem } from "../../services/proactiveAdvisoryAndActionChecks.js";
 import { ALERT_TYPE_MANIFEST, validateAlertTypeManifestCompleteness } from "../../services/relationalAlertsIdentityService.js";
-import { getAlertPriorityTier, getAlertSummaryHeading, PROACTIVE_TYPE_LABELS } from "../../utils/helpers.js";
-import { reconcileJobRecognitionScheduleOnJobMutation } from "../../services/jobRecognitionScheduleService.js";
+import { getAlertPriorityTier, getProactiveCardTitle, PROACTIVE_TYPE_LABELS } from "../../utils/helpers.js";
+import { reconcileJobRecognitionScheduleOnJobMutation, handleResolveClosedMonthDateChange } from "../../services/jobRecognitionScheduleService.js";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../..");
 
@@ -160,7 +160,7 @@ test("Cat217.2 — reconcileJobRecognitionScheduleOnJobMutation defaults to even
         },
         limit() {
           return Promise.resolve({
-            data: table === "pulse_cashflow_months" ? [{ period_ym: "2026-02", status: "Actual" }] : [],
+            data: table === "bank_recon_periods" ? [{ month_key: "2602", is_complete: true }] : [],
             error: null,
           });
         },
@@ -242,7 +242,7 @@ test("Cat217.3 — closed_month_date_change alert registration, priority, and co
   assert.equal(PROACTIVE_TYPE_LABELS.closed_month_date_change, "Closed-month project date change");
   assert.equal(getAlertPriorityTier("closed_month_date_change"), "action_required");
 
-  const heading = getAlertSummaryHeading({
+  const heading = getProactiveCardTitle({
     alertType: "closed_month_date_change",
     metadata: { endClientName: "Beta Co", jobName: "Website build" },
   });
@@ -345,4 +345,50 @@ test("Cat217.5 — baselineClosedPinsSnapshot preserves original closed-month ba
   assert.equal(impact.lockClosed.openRemainingRevenue, 6000);
   assert.equal(impact.lockClosed.openMonthsCount, 6);
   assert.equal(impact.lockClosed.openMonthlyRevenue, 1000);
+});
+
+test("Cat217.6 — handleResolveClosedMonthDateChange enforces auth, read-only, mode validation, and checks auth.authorized", async () => {
+  const makeMockRes = () => {
+    const out = { statusCode: 200, body: null };
+    return {
+      out,
+      status(code) {
+        out.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        out.body = payload;
+        return this;
+      },
+    };
+  };
+
+  // Unauthenticated -> 401
+  const r1 = makeMockRes();
+  await handleResolveClosedMonthDateChange({ body: {} }, r1, null);
+  assert.equal(r1.out.statusCode, 401);
+
+  // Read-only session -> 403
+  const r2 = makeMockRes();
+  await handleResolveClosedMonthDateChange(
+    { sessionUser: { email: "viewer@example.com", isReadOnly: true }, body: { mode: "even_all" } },
+    r2,
+    null
+  );
+  assert.equal(r2.out.statusCode, 403);
+
+  // Invalid mode -> 400
+  const r3 = makeMockRes();
+  await handleResolveClosedMonthDateChange(
+    { sessionUser: { email: "admin@example.com", isAdmin: true, role: "Admin" }, body: { mode: "bogus" } },
+    r3,
+    null
+  );
+  assert.equal(r3.out.statusCode, 400);
+
+  // Static check: verifyUserAuthorizedForSheet return object is checked via !auth?.authorized
+  const svcSrc = fs.readFileSync(path.join(ROOT, "services/jobRecognitionScheduleService.js"), "utf8");
+  assert.ok(svcSrc.includes("!auth?.authorized"), "Must check !auth?.authorized on verifyUserAuthorizedForSheet result");
+  assert.ok(svcSrc.includes("isUserAuthorizedForClient"), "Must check isUserAuthorizedForClient");
+  assert.ok(svcSrc.includes("unwrapSheetId"), "Must unwrap supplied sheet IDs before comparison");
 });

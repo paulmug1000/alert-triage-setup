@@ -22,7 +22,17 @@ function parseMoneyVal(val, thousandsSeparator = ",") {
   if (!s) return 0;
   s = s.replace(/[£$€\s]/g, "");
   if (thousandsSeparator === ".") {
-    s = s.replace(/\./g, "").replace(/,/g, ".");
+    // Disambiguate standard decimal strings (e.g. "1500.00" / "1234.5") from EU thousands-separated strings ("1.500", "1.500,25") (B02c-02)
+    if (s.includes(",")) {
+      s = s.replace(/\./g, "").replace(/,/g, ".");
+    } else {
+      const dotParts = s.split(".");
+      if (dotParts.length > 2) {
+        s = s.replace(/\./g, "");
+      } else if (dotParts.length === 2 && dotParts[1].length === 3 && /^\d+$/.test(dotParts[0].replace(/^-/, ""))) {
+        s = dotParts[0] + dotParts[1];
+      }
+    }
   } else {
     s = s.replace(/,/g, "");
   }

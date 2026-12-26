@@ -1363,7 +1363,9 @@ export async function handleUpdateViewCell(req, res, sheets) {
       await invalidatePmaClientCache(
         cleanClientArg,
         cleanMasterArg,
-        screenTab === "budget" ? ["views"] : ["outgoings", "views", "cash"]
+        screenTab === "budget"
+          ? ["views", "budget", "settings", "keyinfo", "outgoings", "jobs"]
+          : ["outgoings", "views", "cash", "settings", "keyinfo"]
       ).catch(() => { });
     }
 
@@ -1555,7 +1557,7 @@ export async function handleSpreadViewRow(req, res, sheets) {
       await invalidatePmaClientCache(
         cleanClientArg,
         cleanMasterArg,
-        ["views"]
+        ["views", "budget", "settings", "keyinfo", "outgoings", "jobs"]
       ).catch(() => { });
     }
 

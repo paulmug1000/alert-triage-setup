@@ -359,6 +359,7 @@ export function assembleUnifiedPortalDirectCosts({
   pulseStartYmd = "",
   ignoredDirectCosts = [],
   apPaymentRunConfig = null,
+  stalePushDays = null,
 } = {}) {
   const normalizedApRunCfg = normalizeApPaymentRunConfig(apPaymentRunConfig);
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
@@ -500,7 +501,10 @@ export function assembleUnifiedPortalDirectCosts({
         const rawStatus = canonicalizeExpenseStatus(exp.status || "");
         const slotAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
         const slotRecYmd = parseInvoiceDateToYmd(exp.recDate || exp.sendDate || exp.date);
-        const slotDays = parseDaysNumber(exp.days, 30);
+        const slotDaysRaw = exp.days !== null && exp.days !== undefined && String(exp.days).trim() !== ""
+          ? parseDaysNumber(exp.days, null)
+          : null;
+        const slotDays = slotDaysRaw;
         const slotVatYes = parseYesNoVat(exp.vat, true);
 
         const isPlaceholder =
@@ -544,6 +548,9 @@ export function assembleUnifiedPortalDirectCosts({
           appId: rawAppId,
           vendor: String(exp.vendor || "").trim(),
           costType: String(exp.costType || "").trim(),
+          slotOverridePaymentDate: String(exp.overridePaymentDate || exp.override_payment_date || "").trim(),
+          slotOverrideNote: String(exp.overrideNote || exp.override_note || "").trim(),
+          slotOverrideStatus: String(exp.overrideStatus || exp.override_status || "").trim(),
           isChild: Boolean(exp.isChild),
           ...(childRowNumForSlot > 0 ? { childRowNum: childRowNumForSlot } : {}),
           rowOffset: derivedRowOffset,
@@ -1221,9 +1228,21 @@ export function assembleUnifiedPortalDirectCosts({
     }
 
     const termsDueDate = acctDueYmd || (recDate ? addDaysToYmd(recDate, effectiveTermsDays) : "");
-    const slotOverrideDate = String(matchedAcct?.overridePaymentDate || "").trim();
-    const slotOverrideNote = String(matchedAcct?.overrideNote || "").trim();
-    const slotOverrideStatus = String(matchedAcct?.overrideStatus || "").trim();
+    const slotOverrideDate = String(
+      matchedAcct?.overridePaymentDate ||
+        attachedJobs.find((aj) => aj?.slotOverridePaymentDate)?.slotOverridePaymentDate ||
+        ""
+    ).trim();
+    const slotOverrideNote = String(
+      matchedAcct?.overrideNote ||
+        attachedJobs.find((aj) => aj?.slotOverrideNote)?.slotOverrideNote ||
+        ""
+    ).trim();
+    const slotOverrideStatus = String(
+      matchedAcct?.overrideStatus ||
+        attachedJobs.find((aj) => aj?.slotOverrideStatus)?.slotOverrideStatus ||
+        ""
+    ).trim();
     let paymentDateSource = status === "Paid" ? "actual" : "terms";
     let hasActiveOverride = false;
     let hasLapsedOverride = false;
@@ -1253,6 +1272,7 @@ export function assembleUnifiedPortalDirectCosts({
         rollPastDueToFuture: true,
         existingDaysToPay: effectiveTermsDays,
         hasAttachedSlot: attachedJobs.length > 0,
+        ...(stalePushDays !== null && stalePushDays !== undefined ? { stalePushDays } : {}),
       });
       paymentDate = resolvedAp.effectivePaymentDateYmd || paymentDate;
       daysToPay = resolvedAp.effectiveDaysToPay;

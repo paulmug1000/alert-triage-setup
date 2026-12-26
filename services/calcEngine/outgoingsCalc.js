@@ -2333,8 +2333,10 @@ export function computeOutgoingsRollups({
     R237[m] = profitShareNone ? "" : confProfit * profitSharePct;
 
     let r245Val = 0;
-    // Verbatim Google Sheets `if(AL$111=0, 0, ...)`: blank "" !== 0 is true when a112 === 0!
-    if (R111[m] !== 0) {
+    // Verbatim Google Sheets `if(AL$111=0, 0, ...)`: blank "" !== 0 in bridge-live mode; pure-relational bridgeOff uses numeric 0 check
+    const isBridgeOffRow = String(tenantKeyInfo?.sheet_bridge_mode || "live").trim().toLowerCase() === "off";
+    const r111ActiveFor245 = isBridgeOffRow ? Math.abs(toNumOrZero(R111[m])) > 1e-9 : R111[m] !== 0;
+    if (r111ActiveFor245) {
       const psFactor = r6 + r7Num === 0 ? 1 : profitSharePct * (r6 / (r6 + r7Num));
       const raw245 = innerBase - confProfit * psFactor;
       r245Val = raw245 < 0 ? 0 : raw245;
@@ -2468,6 +2470,10 @@ export function computeOutgoingsRollups({
   for (let m = 0; m < totalMonths; m++) {
     let r242 = 0;
     for (const rc of contr12_111ForCash) {
+      if (rc.hasCustomCashOrVat && Array.isArray(rc.grossCashOut)) {
+        r242 += toNumOrZero(rc.grossCashOut[m]);
+        continue;
+      }
       const vm = rc.vatYes ? 1 + vatRate : 1;
       if (rc.payTiming === "Curr") {
         r242 += m === 0 ? rc.vals[0] * vm * rc.colF : rc.vals[m] * vm;
@@ -2490,8 +2496,8 @@ export function computeOutgoingsRollups({
 
     let r250 = 0;
     for (const re of exp125_226ForCash) {
-      // Exact Google Sheets case-sensitive `REGEXMATCH($A, "Depreciation")`
-      if (re.name.includes("Depreciation")) continue;
+      // Exact Google Sheets case-sensitive `REGEXMATCH($A, "Depreciation")` in bridge-live mode; case-insensitive in bridgeOff
+      if (bridgeOff ? /depreciation/i.test(re.name) : re.name.includes("Depreciation")) continue;
       // Cash-neutral reclassified employee commissions (cash stays on Salaries / Cash!R8)
       if (re.isEmployeeCommissionExpense) continue;
       if (re.hasCustomCashOrVat && Array.isArray(re.grossCashOut)) {

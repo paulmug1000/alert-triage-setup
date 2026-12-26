@@ -59,6 +59,13 @@ export default class ErrorBoundary extends React.Component {
     }
   }
 
+  componentDidUpdate(prevProps) {
+    const self = /** @type {any} */ (this);
+    if (self.state.hasError && self.props.resetKey !== prevProps.resetKey) {
+      self.setState({ hasError: false, errorMessage: "", isChunkError: false });
+    }
+  }
+
   handleReset = () => {
     const self = /** @type {any} */ (this);
     self.setState({ hasError: false, errorMessage: "", isChunkError: false });

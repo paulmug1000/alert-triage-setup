@@ -213,18 +213,13 @@ export default async function handler(req, res) {
       }
 
       invalidateCustomerPaymentStatsCache(auth.clientId);
-      let reconciled = { updatedCount: 0 };
-      try {
-        reconciled = await reconcileClientUnpaidInvoiceEffectiveDates({
-          clientId: auth.clientId,
-          clientName: verifiedName,
-          supabase,
-        });
-      } catch (recErr) {
-        console.warn("Warning reconciling unpaid invoice payment dates:", recErr?.message || recErr);
-      }
+      const reconciled = await reconcileClientUnpaidInvoiceEffectiveDates({
+        clientId: auth.clientId,
+        clientName: verifiedName,
+        supabase,
+      });
 
-      await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, null, [
+      await invalidatePmaClientCache(auth.clientSheetId || auth.clientId, auth.masterSheetId || null, [
         "invoices",
         "jobs",
         "cash",

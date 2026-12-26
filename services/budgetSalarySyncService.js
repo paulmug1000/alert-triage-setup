@@ -67,7 +67,16 @@ const ISO_YM_RE = /^\d{4}-\d{2}$/;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 function resolveBudFyStartYmsFromLookups_(ymLookups) {
-  return [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  const out = [];
+  const colToYm = ymLookups?.Budget?.colToYm;
+  for (let fy = 0; fy < 15; fy++) {
+    const c = 6 + fy * 15;
+    const ym = colToYm ? String(colToYm.get(c) || "").trim() : "";
+    if (ym) out.push(ym);
+    else if (fy < 3) out.push("");
+    else break;
+  }
+  return out;
 }
 
 export async function fetchAllClientBudgetRows_(supabase, clientId) {
@@ -878,6 +887,18 @@ export async function syncBudgetFySalariesFromLive({
       if (divInsErr) throw new Error(`Failed creating synced budget dividends row: ${divInsErr.message}`);
     }
   }
+  // B02b-10: Delete obsolete Budget dividend rows removed from Live Salaries
+  if (unmatchedBudDivs.length > 0) {
+    const staleBudDivIds = unmatchedBudDivs.map((b) => b?.id).filter(Boolean);
+    if (staleBudDivIds.length > 0) {
+      const { error: delDivErr } = await supabase
+        .from("pulse_budget_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", staleBudDivIds);
+      if (delDivErr) throw new Error(`Failed deleting removed budget dividends rows: ${delDivErr.message}`);
+    }
+  }
 
   // 3. Sync Salary increase rules + Planned one-off bonuses in `budget_rollups`
   const liveById = new Map(liveEmployeesRaw.filter((e) => e?.id).map((e) => [String(e.id), e]));
@@ -1129,9 +1150,7 @@ export function resolveBudgetFyStartYmForTarget({
   const numCol = colIdx !== null && colIdx !== undefined && colIdx !== "" ? Number(colIdx) : NaN;
   if (Number.isInteger(numCol)) {
     const inferredIdx =
-      numCol >= 6 && numCol <= 17 ? 0
-      : numCol >= 21 && numCol <= 32 ? 1
-      : numCol >= 36 && numCol <= 47 ? 2
+      numCol >= 6 && (numCol - 6) % 15 <= 11 ? Math.floor((numCol - 6) / 15)
       : numCol === 20 ? 1
       : numCol === 35 ? 2
       : (numCol >= 67 && numCol <= 70) ? 1
@@ -1143,8 +1162,8 @@ export function resolveBudgetFyStartYmForTarget({
   const cleanPeriodYm = String(periodYm || "").trim();
   if (ISO_YM_RE.test(cleanPeriodYm)) {
     const mappedCol = ymLookups?.Budget?.ymToCol?.get(cleanPeriodYm);
-    if (Number.isInteger(mappedCol)) {
-      const mFyIdx = mappedCol < 18 ? 0 : mappedCol < 33 ? 1 : 2;
+    if (Number.isInteger(mappedCol) && mappedCol >= 6) {
+      const mFyIdx = Math.floor((mappedCol - 6) / 15);
       if (fyStartYms[mFyIdx]) return fyStartYms[mFyIdx];
     }
     for (const fyStart of fyStartYms) {

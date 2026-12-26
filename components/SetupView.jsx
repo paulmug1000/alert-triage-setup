@@ -134,9 +134,12 @@ export default function SetupView({
       const data = await res.json();
       if (data.success && Array.isArray(data.clients)) {
         setOverviewClients(data.clients);
+      } else {
+        toast.error(data?.error || "Failed to load client setup overview.", { id: "pma-setup-overview" });
       }
     } catch (err) {
       console.error("Error loading setup overview:", err);
+      toast.error(err?.message || "Failed to load client setup overview.", { id: "pma-setup-overview" });
     } finally {
       setOverviewLoading(false);
     }
@@ -157,7 +160,9 @@ export default function SetupView({
   }, [allOutgoingsClients, selectedClientName, config?.clientId]);
 
   // Load client setup config
+  const loadConfigSeqRef = useRef(0);
   const loadConfig = useCallback(async (client) => {
+    const reqSeq = ++loadConfigSeqRef.current;
     if (!client) return;
     setLoading(true);
     setFeedback(null);
@@ -166,6 +171,7 @@ export default function SetupView({
         `/api/setup/config?clientName=${encodeURIComponent(client.clientName)}${client.clientId ? `&clientId=${encodeURIComponent(client.clientId)}` : ""}`
       );
       const data = await res.json();
+      if (loadConfigSeqRef.current !== reqSeq) return;
       if (data.success && data.config) {
         setConfig(data.config);
         setSetupMode(Boolean(data.config.setupMode));
@@ -178,10 +184,11 @@ export default function SetupView({
         throw new Error(data.error || "Failed to load setup configuration");
       }
     } catch (err) {
+      if (loadConfigSeqRef.current !== reqSeq) return;
       console.error("loadConfig error:", err);
       setFeedback({ type: "error", message: err.message });
     } finally {
-      setLoading(false);
+      if (loadConfigSeqRef.current === reqSeq) setLoading(false);
     }
   }, [setFeedback]);
 
@@ -1406,7 +1413,7 @@ export default function SetupView({
                     </button>
                     <button
                       type="submit"
-                      disabled={saving}
+                      disabled={Boolean(user?.isReadOnly) || saving}
                       style={{
                         padding: "10px 24px",
                         borderRadius: "8px",
@@ -1415,7 +1422,7 @@ export default function SetupView({
                         fontSize: "14px",
                         fontWeight: "600",
                         border: "none",
-                        cursor: "pointer",
+                        cursor: Boolean(user?.isReadOnly) || saving ? "not-allowed" : "pointer",
                         boxShadow: "0 2px 4px rgba(2, 63, 152, 0.25)",
                         display: "inline-flex",
                         alignItems: "center",
@@ -1440,8 +1447,8 @@ export default function SetupView({
           client={selectedClient}
           initialTab={activeSheetEditor}
           onClose={() => setActiveSheetEditor(null)}
-          isAdmin={user?.isAdmin || user?.role === "Admin"}
-          isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
+          isAdmin={Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
+          isSysAdmin={Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"))}
         />
       )}
 

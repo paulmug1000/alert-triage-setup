@@ -197,10 +197,10 @@ export default function ActivityView({
     if (t.includes("paid")) return "Paid";
     if (t.includes("gap")) return "Gap";
     if (t.includes("match")) return "Matched";
-    if (t.includes("vat")) return "VAT Updated";
+    if (t.includes("vat")) return "VAT updated";
     if (t.includes("overdue")) return "Overdue";
     if (t.includes("manual")) return "Manual";
-    if (t.includes("date")) return "Date Moved";
+    if (t.includes("date")) return "Date moved";
     if (t.includes("update") || t.includes("adjust") || t.includes("import")) return "Updated";
     return text || defaultLabel;
   };
@@ -340,7 +340,7 @@ export default function ActivityView({
     const matchedExpenses = details.matchedExpenses ||
       (Array.isArray(details.expenses) ? details.expenses.filter(e => e.sheet && !e.statusType?.includes("manual") && !e.action?.toLowerCase().includes("manual")) : []);
     const manualAdjustments = details.manualAdjustments ||
-      (Array.isArray(details.expenses) ? details.expenses.filter(e => e.sheet && (e.statusType?.includes("manual") || e.action?.toLowerCase().includes("manual") || e.action === "Date Moved")) : []);
+      (Array.isArray(details.expenses) ? details.expenses.filter(e => e.sheet && (e.statusType?.includes("manual") || e.action?.toLowerCase().includes("manual") || e.action?.toLowerCase() === "date moved")) : []);
 
     const hasAccountingInvoices = accountingInvoices.length > 0;
     const hasMatchedInvoices = matchedInvoices.length > 0;
@@ -485,7 +485,7 @@ export default function ActivityView({
                       )}
                       {gap.rawChanges && (
                         <span style={{ fontSize: "10.5px", color: "#64748b", fontStyle: "italic" }}>
-                          {gap.rawChanges}
+                          {effectiveIsAdmin ? gap.rawChanges : sanitizeSpreadsheetTerms(String(gap.rawChanges))}
                         </span>
                       )}
                     </div>
@@ -1024,7 +1024,7 @@ export default function ActivityView({
               {details.opportunities.map((op, i) => (
                 <li key={i}>
                   {op.name ? <strong>{op.name}: </strong> : null}
-                  <span>{op.details || op.note || JSON.stringify(op)}</span>
+                  <span>{effectiveIsAdmin ? (op.details || op.note || JSON.stringify(op)) : sanitizeSpreadsheetTerms(String(op.details || op.note || JSON.stringify(op)))}</span>
                 </li>
               ))}
             </ul>
@@ -1040,7 +1040,7 @@ export default function ActivityView({
             <ul style={{ margin: "0", paddingLeft: "18px", lineHeight: "1.5", fontSize: "11px", color: "#64748b" }}>
               {details.skippedJobs.map((sj, i) => (
                 <li key={i}>
-                  <code style={{ fontSize: "10.5px", color: "#0369a1" }}>{sj.projectCode}</code>: {sj.reason}
+                  <code style={{ fontSize: "10.5px", color: "#0369a1" }}>{sj.projectCode}</code>: {effectiveIsAdmin ? sj.reason : sanitizeSpreadsheetTerms(String(sj.reason || ""))}
                 </li>
               ))}
             </ul>
@@ -1132,7 +1132,7 @@ export default function ActivityView({
               {Object.entries(details.changes).map(([field, val], i) => (
                 <div key={i} style={{ fontFamily: "monospace", fontSize: "11px" }}>
                   <span style={{ fontWeight: "600", color: "#0f766e" }}>{field}:</span>{" "}
-                  <span style={{ color: "#334155" }}>{JSON.stringify(val)}</span>
+                  <span style={{ color: "#334155" }}>{effectiveIsAdmin ? JSON.stringify(val) : sanitizeSpreadsheetTerms(JSON.stringify(val))}</span>
                 </div>
               ))}
             </div>

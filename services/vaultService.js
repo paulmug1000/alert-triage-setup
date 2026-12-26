@@ -846,7 +846,7 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
     }
 
     // Otherwise, check Central Shared Xero Grant strictly by explicit bound tenantId UUID (never fuzzy client name)
-    const sharedGrant = await getSharedXeroGrant();
+    const sharedGrant = await getSharedXeroGrant({ bypassL1 });
     if (sharedGrant && sharedGrant.status === "connected" && sharedGrant.tokens) {
       const matchedTenant = await resolveExplicitSharedXeroTenant_({
         record,

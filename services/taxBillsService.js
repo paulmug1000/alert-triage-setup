@@ -367,16 +367,58 @@ export function computeExpectedCashAdjustmentsForTaxType({
     });
   }
 
+  const secondaryDesiredByYm = new Map();
+  if (taxType === "vat" && !isTransfersMode) {
+    for (const [ym, cashVal] of outflowByYm.entries()) {
+      if (!suppressedDefaultYms.has(ym)) continue;
+      const bridgeColIdx = bridgeYmToColIdx.get(ym) ?? null;
+      const pulseColIdx = pulseYmToColIdx.get(ym) ?? null;
+      const colLetter = bridgeColIdx ? colIndexToLetter(bridgeColIdx + 1) : "";
+      const secRef = "@{cash.secondary.vat_incl_pipeline}";
+      const secSemanticFormula =
+        Math.abs(cashVal) < 0.005
+          ? `=-${secRef}`
+          : `=${round2(cashVal).toFixed(2)}-${secRef}`;
+      const secFormula = colLetter
+        ? (Math.abs(cashVal) < 0.005 ? `=-${colLetter}63` : `=${round2(cashVal).toFixed(2)}-${colLetter}63`)
+        : secSemanticFormula;
+      secondaryDesiredByYm.set(ym, {
+        action: "upsert",
+        periodYm: ym,
+        sheetRowNum: 64,
+        sheetColIdx: bridgeColIdx || pulseColIdx,
+        bridgeColIdx,
+        lineKey: "VAT incl pipeline adjustment",
+        formula: secFormula,
+        semanticFormula: secSemanticFormula,
+        numericValue: null,
+        rawValue: "",
+        cellNote: [...new Set(notesByYm.get(ym) || [])].join(" | ").slice(0, 1000),
+        billIds: [...(billIdsByYm.get(ym) || [])],
+      });
+    }
+  }
+
   // Track existing adjustments on adjRowNum to clean up obsolete managed rows or detect conflicts
   const existingAdjByYm = new Map();
   const obsoleteManagedYms = [];
+  const existingSecondaryAdjByYm = new Map();
+  const obsoleteSecondaryManagedYms = [];
   for (const ex of existingAdjustments || []) {
-    if (!ex || Number(ex.sheet_row_num) !== adjRowNum) continue;
+    if (!ex) continue;
+    const rn = Number(ex.sheet_row_num);
     const ym = String(ex.period_ym || "").trim();
     if (!YM_RE.test(ym)) continue;
-    existingAdjByYm.set(ym, ex);
-    if (ex.managed_by_tax_bills === true && !desiredByYm.has(ym)) {
-      obsoleteManagedYms.push(ym);
+    if (rn === adjRowNum) {
+      existingAdjByYm.set(ym, ex);
+      if (ex.managed_by_tax_bills === true && !desiredByYm.has(ym)) {
+        obsoleteManagedYms.push(ym);
+      }
+    } else if (taxType === "vat" && rn === 64) {
+      existingSecondaryAdjByYm.set(ym, ex);
+      if (ex.managed_by_tax_bills === true && !secondaryDesiredByYm.has(ym)) {
+        obsoleteSecondaryManagedYms.push(ym);
+      }
     }
   }
 
@@ -386,6 +428,10 @@ export function computeExpectedCashAdjustmentsForTaxType({
     desiredByYm,
     obsoleteManagedYms,
     existingAdjByYm,
+    secondaryAdjRowNum: taxType === "vat" ? 64 : null,
+    secondaryDesiredByYm,
+    obsoleteSecondaryManagedYms,
+    existingSecondaryAdjByYm,
   };
 }
 
@@ -1879,6 +1925,47 @@ async function syncTaxBillsToCashAdjustments_(
       continue;
     }
     if (ex?.id) toDeleteIds.push(ex.id);
+  }
+
+  // B01-02: Keep Cash Table 2 Row 64 paired with Standard-mode confirmed VAT bills so pipeline VAT never leaks
+  if (taxType === "vat" && plan.secondaryDesiredByYm instanceof Map) {
+    for (const [ym, desired] of plan.secondaryDesiredByYm.entries()) {
+      const ex = plan.existingSecondaryAdjByYm?.get(ym);
+      if (ex && schemaStatus.cashManagedColsReady && ex.managed_by_tax_bills === false && hasNonEmptyManualAdjustment_(ex) && !forceReapply) {
+        continue;
+      }
+      const lineKey = ex?.line_key || desired.lineKey;
+      const sem = buildCashSemanticKeys_({
+        rowNum: 64,
+        colIdx: desired.sheetColIdx ?? 0,
+        lineKey,
+        periodYm: ym,
+      });
+      /** @type {Record<string, any>} */
+      const rec = {
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName || "",
+        sheet_row_num: 64,
+        sheet_col_idx: desired.bridgeColIdx || (ex?.sheet_col_idx ?? null),
+        period_ym: ym,
+        line_key: lineKey,
+        ...(schema8ef?.cashReady ? { section_key: sem.section_key, semantic_line_key: ex?.semantic_line_key || sem.semantic_line_key } : {}),
+        formula: desired.formula,
+        ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: desired.semanticFormula } : {}),
+        numeric_value: desired.numericValue,
+        raw_value: desired.rawValue,
+        cell_note: desired.cellNote,
+        ...(schemaStatus.cashManagedColsReady
+          ? { managed_by_tax_bills: true, managed_tax_bill_ids: desired.billIds }
+          : {}),
+      };
+      if (ex?.id) toUpsert.push({ id: ex.id, ...rec });
+      else toInsert.push(rec);
+    }
+    for (const obsYm of plan.obsoleteSecondaryManagedYms || []) {
+      const ex = plan.existingSecondaryAdjByYm?.get(obsYm);
+      if (ex?.id) toDeleteIds.push(ex.id);
+    }
   }
 
   if (toDeleteIds.length > 0) {

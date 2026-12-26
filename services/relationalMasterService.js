@@ -21,6 +21,7 @@ import {
 import { compactGrid2D, pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
+import { redisClient } from "./redisClient.js";
 import {
   checkStage6SchemaStatus,
   loadTenantConnectorConfig,
@@ -144,12 +145,20 @@ export function readMigration0014Sql() {
   return _cachedMigration0014Sql;
 }
 
+const BUNDLE_INV_TS_MASTER_PREFIX = "pulse:bundle_inv_ts:master:";
+const _localMasterBundleInvTs = new Map();
+
 export function invalidateClientRelationalMasterCache(clientName) {
   const key = String(clientName || "").trim().toLowerCase();
+  const nowMs = Date.now();
   if (!key) {
     _masterBundleCache.clear();
     _inFlightMasterBundle.clear();
     return;
+  }
+  _localMasterBundleInvTs.set(key, nowMs);
+  if (redisClient?.isOpen) {
+    redisClient.set(`${BUNDLE_INV_TS_MASTER_PREFIX}${key}`, String(nowMs), { EX: 120 }).catch(() => { });
   }
   _masterBundleCache.delete(key);
   _inFlightMasterBundle.delete(key);
@@ -2560,7 +2569,10 @@ export async function reconcileClientMasterIngestionFromGrids(
     while (_pendingMasterReconcileByClient.has(key)) {
       const next = _pendingMasterReconcileByClient.get(key);
       _pendingMasterReconcileByClient.delete(key);
-      lastSummary = await runSingleMasterReconcilePass_(ctx, [...next.tabs], next.opts);
+      const { withClientReconcileRedisLock } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      lastSummary = await withClientReconcileRedisLock(ctx.clientId, "master", () =>
+        runSingleMasterReconcilePass_(ctx, [...next.tabs], next.opts)
+      );
     }
     return lastSummary;
   })();
@@ -2782,42 +2794,58 @@ export async function preloadClientRelationalMasterBundle(
 
   const cached = _masterBundleCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    const loadedSet =
-      cached.bundle.loadedTables instanceof Set
-        ? cached.bundle.loadedTables
-        : new Set(ALL_MASTER_BUNDLE_TABLES);
-    const missingTables = requestedTables.filter((t) => !loadedSet.has(t));
-    if (missingTables.length === 0) {
-      return cached.bundle;
-    }
-
-    const upgradePromise = (async () => {
-      const supabase = getSupabaseAdmin();
-      const fetched = await Promise.all(
-        missingTables.map(async (tKey) => [tKey, await fetchMasterBundleTable_(supabase, ctx.clientId, tKey)])
-      );
-      for (const [tKey, rows] of fetched) {
-        if (tKey === "invoices") cached.bundle.accountingInvoices = rows;
-        else if (tKey === "directCosts") cached.bundle.accountingDirectCosts = rows;
-        else if (tKey === "plLines") cached.bundle.accountingPlLines = rows;
-        else if (tKey === "crmDeals") cached.bundle.crmDeals = rows;
-        else if (tKey === "timeEntries") cached.bundle.timeEntries = rows;
-        loadedSet.add(tKey);
-        for (const affectedTab of RAW_TABS_BY_BUNDLE_TABLE[tKey] || []) {
-          cached.bundle.evaluatedTabsCache?.delete(affectedTab);
+    let stillFresh = true;
+    const localInv = _localMasterBundleInvTs.get(cacheKey) || 0;
+    if (localInv > 0 && (cached.storedAt || 0) <= localInv) {
+      stillFresh = false;
+    } else if (redisClient?.isOpen && cacheKey) {
+      try {
+        const remoteInv = Number(await redisClient.get(`${BUNDLE_INV_TS_MASTER_PREFIX}${cacheKey}`).catch(() => 0)) || 0;
+        if (remoteInv > 0 && (cached.storedAt || 0) <= remoteInv) {
+          stillFresh = false;
         }
+      } catch { }
+    }
+    if (!stillFresh) {
+      _masterBundleCache.delete(cacheKey);
+    } else {
+      const loadedSet =
+        cached.bundle.loadedTables instanceof Set
+          ? cached.bundle.loadedTables
+          : new Set(ALL_MASTER_BUNDLE_TABLES);
+      const missingTables = requestedTables.filter((t) => !loadedSet.has(t));
+      if (missingTables.length === 0) {
+        return cached.bundle;
       }
-      cached.bundle.loadedTables = loadedSet;
-      cached.expiresAt = Date.now() + MASTER_BUNDLE_TTL_MS;
-      return cached.bundle;
-    })();
 
-    _inFlightMasterBundle.set(cacheKey, upgradePromise);
-    try {
-      return await upgradePromise;
-    } finally {
-      if (_inFlightMasterBundle.get(cacheKey) === upgradePromise) {
-        _inFlightMasterBundle.delete(cacheKey);
+      const upgradePromise = (async () => {
+        const supabase = getSupabaseAdmin();
+        const fetched = await Promise.all(
+          missingTables.map(async (tKey) => [tKey, await fetchMasterBundleTable_(supabase, ctx.clientId, tKey)])
+        );
+        for (const [tKey, rows] of fetched) {
+          if (tKey === "invoices") cached.bundle.accountingInvoices = rows;
+          else if (tKey === "directCosts") cached.bundle.accountingDirectCosts = rows;
+          else if (tKey === "plLines") cached.bundle.accountingPlLines = rows;
+          else if (tKey === "crmDeals") cached.bundle.crmDeals = rows;
+          else if (tKey === "timeEntries") cached.bundle.timeEntries = rows;
+          loadedSet.add(tKey);
+          for (const affectedTab of RAW_TABS_BY_BUNDLE_TABLE[tKey] || []) {
+            cached.bundle.evaluatedTabsCache?.delete(affectedTab);
+          }
+        }
+        cached.bundle.loadedTables = loadedSet;
+        cached.expiresAt = Date.now() + MASTER_BUNDLE_TTL_MS;
+        return cached.bundle;
+      })();
+
+      _inFlightMasterBundle.set(cacheKey, upgradePromise);
+      try {
+        return await upgradePromise;
+      } finally {
+        if (_inFlightMasterBundle.get(cacheKey) === upgradePromise) {
+          _inFlightMasterBundle.delete(cacheKey);
+        }
       }
     }
   }
@@ -2845,9 +2873,11 @@ export async function preloadClientRelationalMasterBundle(
       evaluatedTabsCache: new Map(),
     };
 
+    const storedAt = Date.now();
     _masterBundleCache.set(cacheKey, {
       bundle,
-      expiresAt: Date.now() + MASTER_BUNDLE_TTL_MS,
+      storedAt,
+      expiresAt: storedAt + MASTER_BUNDLE_TTL_MS,
     });
     return bundle;
   })();

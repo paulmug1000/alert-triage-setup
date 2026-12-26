@@ -155,26 +155,28 @@ function areSsrAssignedClientsEqual(a, b) {
   return arrA.every((val, i) => val === arrB[i]);
 }
 
-async function loadLiveUserForSsr(email) {
+async function loadLiveUserForSsr(email, { bypassCache = false } = {}) {
   const normEmail = String(email || "").toLowerCase().trim();
   if (!normEmail) return { found: false, user: null };
 
   // 1. Fast Redis check (pma:users:list is invalidated whenever users are created/updated/deleted)
-  try {
-    await ensureRedisConnected(1000);
-    if (redisClient?.isOpen) {
-      const rawUsers = await Promise.race([
-        redisClient.get(REDIS_USERS_KEY),
-        new Promise((resolve) => setTimeout(() => resolve(null), 1500))
-      ]);
-      if (rawUsers) {
-        const parsed = JSON.parse(rawUsers);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return { found: true, user: parsed.find((u) => u.email === normEmail) || null };
+  if (!bypassCache) {
+    try {
+      await ensureRedisConnected(1000);
+      if (redisClient?.isOpen) {
+        const rawUsers = await Promise.race([
+          redisClient.get(REDIS_USERS_KEY),
+          new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+        ]);
+        if (rawUsers) {
+          const parsed = JSON.parse(rawUsers);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return { found: true, user: parsed.find((u) => u.email === normEmail) || null };
+          }
         }
       }
-    }
-  } catch { }
+    } catch { }
+  }
 
   // 2. Supabase fallback when Redis cache was busted or cold
   try {
@@ -272,6 +274,7 @@ export async function getSsrLiveSessionUser(req, res = null) {
     return null;
   }
 
+  let forceBypassUserCache = false;
   try {
     await ensureRedisConnected(1000);
     if (redisClient?.isOpen) {
@@ -292,14 +295,17 @@ export async function getSsrLiveSessionUser(req, res = null) {
     }
     const normEmailForRev = String(sessionUser.email || "").toLowerCase().trim();
     const effectiveRevokedAt = await getEffectiveUserRevokedAt(normEmailForRev);
-    if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0) && !sessionUser._jti) {
-      if (res) setSsrSessionCookie(res, "", 0);
-      return null;
+    if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0)) {
+      if (!sessionUser._jti) {
+        if (res) setSsrSessionCookie(res, "", 0);
+        return null;
+      }
+      forceBypassUserCache = true;
     }
   } catch { }
 
   try {
-    const lookup = await loadLiveUserForSsr(sessionUser.email);
+    const lookup = await loadLiveUserForSsr(sessionUser.email, { bypassCache: forceBypassUserCache });
     if (!lookup.found) return null;
 
     const liveUser = lookup.user;

@@ -392,12 +392,23 @@ function formatBudgetMatrixFromRecord_(budRecord, parseCellFn, normalizeDatesFn)
 function buildBudgetItemMetaEntry_(item, rn, ymLookup = null, colFilter = null) {
   const entry = {
     id: item.id || null,
+    name: item.name || "",
     section: item.section || "",
     fyStartYm: item.fy_start_ym || null,
     unpinned: item?.sheet_row_num == null,
     sortOrder: Number.isFinite(Number(item?.sort_order)) ? Number(item.sort_order) : null,
   };
   if (item.section === "salary" || (rn >= 58 && rn <= 112)) {
+    const rawS = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+    if (Array.isArray(rawS._employeeTerms) && rawS._employeeTerms.length > 0) {
+      entry.employeeTerms = rawS._employeeTerms;
+    }
+    if (rawS._niCalculationMethod && String(rawS._niCalculationMethod).trim() !== "standard") {
+      entry.niCalculationMethod = String(rawS._niCalculationMethod).trim();
+    }
+    if (rawS._directorAppointedDate) {
+      entry.directorAppointedDate = String(rawS._directorAppointedDate).trim();
+    }
     const cf = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
     const ff = item.field_formulas && typeof item.field_formulas === "object" ? item.field_formulas : {};
     const mv = item.monthly_values && typeof item.monthly_values === "object" ? item.monthly_values : {};
@@ -2512,7 +2523,9 @@ export async function saveCashflowReconCellsDirect({
           capturedBy: "eom_recon",
         });
       }
-    } catch { }
+    } catch (snapErr) {
+      console.warn("[saveCashflowReconCellsDirect] Pre-recon snapshot warning:", snapErr?.message || snapErr);
+    }
   }
 
   await flush();
@@ -2542,7 +2555,7 @@ export async function saveCashflowReconCellsDirect({
     }
   }
 
-  // Best-effort: mark matching tax-bill instalments as paid when Recon reconciles Cash row 20 or 22
+  // Mark matching tax-bill instalments as paid when Recon reconciles Cash row 20 or 22
   const taxReconUpdates = resolvedUpdateCoords.filter((c) => c.rowNum === 20 || c.rowNum === 22);
   if (taxReconUpdates.length > 0) {
     try {
@@ -2557,7 +2570,9 @@ export async function saveCashflowReconCellsDirect({
           });
         }
       }
-    } catch { }
+    } catch (taxErr) {
+      console.warn("[saveCashflowReconCellsDirect] Tax bill instalment sync warning:", taxErr?.message || taxErr);
+    }
   }
 
   const resolvedBgChanges = (bgChanges || []).map((ch) => {

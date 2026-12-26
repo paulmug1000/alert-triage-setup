@@ -87,8 +87,8 @@ export default function EomCrossCheckStep4Overheads({
               {isMissing
                 ? `No P&L data is synced yet for ${targetMonthLabel}.`
                 : isAligned && mismatched.length === 0
-                  ? `All Pulse overhead categories match ${accountingTool} (plus Cashflow recon P&L adjustments) within £1.00. Scheduled depreciation is bridged separately in Step 5.`
-                  : `Showing only categories with a difference greater than £1.00. Click any category to inspect surrounding months and supplier bills, or run Push outgoings to pull updated actuals from ${accountingTool}.`}
+                  ? `All Pulse overhead categories match ${accountingTool} (plus Cashflow recon P&L adjustments) within ${currencySymbol}1.00. Scheduled depreciation is bridged separately in Step 5.`
+                  : `Showing only categories with a difference greater than ${currencySymbol}1.00. Click any category to inspect surrounding months and supplier bills, or run Push outgoings to pull updated actuals from ${accountingTool}.`}
             </p>
           </div>
           {onOpenPushOutgoings && (
@@ -130,7 +130,7 @@ export default function EomCrossCheckStep4Overheads({
             </div>
           ) : (
             <div style={{ padding: "12px 14px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#047857", fontSize: "13px", fontWeight: 600 }}>
-              Every overhead category matches {accountingTool} within £1.00.
+              Every overhead category matches {accountingTool} within {currencySymbol}1.00.
             </div>
           )}
 

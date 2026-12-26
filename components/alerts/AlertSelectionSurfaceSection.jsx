@@ -989,7 +989,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                       <div key={type} style={{ marginBottom: "20px" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
                           <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
-                            <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive Alert"}</span>
+                            <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}</span>
                             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                           </h3>
                           {proactiveBulkMode && groupKeys.length > 0 && (

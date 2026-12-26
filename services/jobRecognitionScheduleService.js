@@ -190,8 +190,34 @@ function toDbSchedulePayloadRows_(clientId, clientName, jobId, rows) {
   }));
 }
 
-async function replacePersistedScheduleRows_(supabase, clientId, clientName, jobId, rows, status, jobRow, nextModes) {
+async function replacePersistedScheduleRows_(supabase, clientId, clientName, jobId, rows, status, jobRow, nextModes, jobPatch = null) {
   if (status?.schedulesTableReady) {
+    const payload = toDbSchedulePayloadRows_(clientId, clientName, jobId, rows).filter((r) => YM_RE.test(r.period_ym));
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("replace_job_recognition_schedules_tx", {
+        p_client_id: clientId,
+        p_job_id: jobId,
+        p_rows: payload,
+        p_job_patch: jobPatch || null,
+      });
+      if (!rpcRes?.error) {
+        return { jobUpdatedInRpc: Boolean(jobPatch) };
+      }
+      const msg = String(rpcRes.error?.message || "");
+      const code = String(rpcRes.error?.code || "");
+      const missingRpc =
+        code === "PGRST202" ||
+        code === "42883" ||
+        /schema cache|could not find the function|does not exist/i.test(msg);
+      if (!missingRpc && !isMissingJobRecognitionSchedulesSchemaError(rpcRes.error)) {
+        throw new Error(`Failed replacing job recognition schedule atomically: ${msg}`);
+      }
+    }
+    const { data: prevRows } = await supabase
+      .from("pulse_job_recognition_schedules")
+      .select("client_id, client_name, job_id, period_ym, revenue_mode, revenue_amount, milestone_pct, milestone_label, direct_cost_mode, direct_cost_amount, locked_at, locked_by, notes")
+      .eq("client_id", clientId)
+      .eq("job_id", jobId);
     const { error: delErr } = await supabase
       .from("pulse_job_recognition_schedules")
       .delete()
@@ -200,14 +226,17 @@ async function replacePersistedScheduleRows_(supabase, clientId, clientName, job
     if (delErr && !isMissingJobRecognitionSchedulesSchemaError(delErr)) {
       throw new Error(`Failed replacing job recognition schedule: ${delErr.message}`);
     }
-    const payload = toDbSchedulePayloadRows_(clientId, clientName, jobId, rows).filter((r) => YM_RE.test(r.period_ym));
     if (payload.length > 0) {
       const { error: insErr } = await supabase.from("pulse_job_recognition_schedules").insert(payload);
       if (insErr && !isMissingJobRecognitionSchedulesSchemaError(insErr)) {
+        if (Array.isArray(prevRows) && prevRows.length > 0) {
+          const { error: rbErr } = await supabase.from("pulse_job_recognition_schedules").insert(prevRows);
+          if (rbErr) console.warn("[jobRecognitionScheduleService] Rollback insert warning:", rbErr.message);
+        }
         throw new Error(`Failed inserting job recognition schedule: ${insErr.message}`);
       }
     }
-    return;
+    return { jobUpdatedInRpc: false, prevRows: Array.isArray(prevRows) ? prevRows : [] };
   }
   // Pre-0075 fallback in pulse_jobs.field_notes._recognitionSchedule
   const patch = buildFallbackJobRecognitionSchedulePatch(
@@ -226,6 +255,7 @@ async function replacePersistedScheduleRows_(supabase, clientId, clientName, job
     .eq("client_id", clientId)
     .eq("id", jobId);
   if (fbErr) throw new Error(`Failed saving recognition schedule fallback: ${fbErr.message}`);
+  return { jobUpdatedInRpc: false, prevRows: null };
 }
 
 /**
@@ -450,24 +480,32 @@ export async function saveJobRecognitionSchedule({
       const prevPinnedRev = (prev?.revenue_mode ?? prev?.revenueMode) === "closed_pin";
       const prevPinnedDc = (prev?.direct_cost_mode ?? prev?.directCostMode) === "closed_pin";
 
-      if (isClosed && !allowUnlock && (prevPinnedRev || prevPinnedDc)) {
-        nextRows.push({
-          periodYm: ym,
-          revenueMode: prevPinnedRev ? "closed_pin" : String(inc?.revenueMode ?? inc?.revenue_mode ?? "auto"),
-          revenueAmount: prevPinnedRev
-            ? Number(prev?.revenue_amount ?? prev?.revenueAmount ?? 0)
-            : Number(inc?.revenueAmount ?? inc?.revenue_amount ?? 0),
-          milestonePct: 0,
-          milestoneLabel: String(inc?.milestoneLabel ?? prev?.milestone_label ?? ""),
-          directCostMode: prevPinnedDc ? "closed_pin" : String(inc?.directCostMode ?? inc?.direct_cost_mode ?? "follow_revenue"),
-          directCostAmount: prevPinnedDc
-            ? Number(prev?.direct_cost_amount ?? prev?.directCostAmount ?? 0)
-            : Number(inc?.directCostAmount ?? inc?.direct_cost_amount ?? 0),
-          lockedAt: prev?.locked_at ?? prev?.lockedAt ?? nowIso,
-          lockedBy: String(prev?.locked_by ?? prev?.lockedBy ?? actor),
-          notes: String(inc?.notes ?? prev?.notes ?? ""),
-        });
-        continue;
+      if (isClosed && !allowUnlock && (prevPinnedRev || prevPinnedDc || nextRecMode === "custom_schedule")) {
+        // B02a-F6: Prevent switching straight_line -> custom_schedule from silently mutating closed months
+        const defaultSlRev = prevPinnedRev
+          ? Number(prev?.revenue_amount ?? prev?.revenueAmount ?? 0)
+          : (prev ? Number(inc?.revenueAmount ?? inc?.revenue_amount ?? 0) : null);
+        const defaultSlDc = prevPinnedDc
+          ? Number(prev?.direct_cost_amount ?? prev?.directCostAmount ?? 0)
+          : (prev ? Number(inc?.directCostAmount ?? inc?.direct_cost_amount ?? 0) : null);
+        if (prev && (prevPinnedRev || prevPinnedDc)) {
+          nextRows.push({
+            periodYm: ym,
+            revenueMode: prevPinnedRev ? "closed_pin" : String(inc?.revenueMode ?? inc?.revenue_mode ?? "auto"),
+            revenueAmount: defaultSlRev ?? 0,
+            milestonePct: 0,
+            milestoneLabel: String(inc?.milestoneLabel ?? prev?.milestone_label ?? ""),
+            directCostMode: prevPinnedDc ? "closed_pin" : String(inc?.directCostMode ?? inc?.direct_cost_mode ?? "follow_revenue"),
+            directCostAmount: defaultSlDc ?? 0,
+            lockedAt: prev?.locked_at ?? prev?.lockedAt ?? nowIso,
+            lockedBy: String(prev?.locked_by ?? prev?.lockedBy ?? actor),
+            notes: String(inc?.notes ?? prev?.notes ?? ""),
+          });
+          continue;
+        }
+        if (!prev && inc) {
+          throw new Error(`Month ${ym} is closed. Admin/ClientManager unlock is required to override closed months.`);
+        }
       }
       if (!inc) continue;
       nextRows.push({
@@ -499,11 +537,6 @@ export async function saveJobRecognitionSchedule({
     throw new Error(compiled.validationError || "Invalid recognition schedule.");
   }
 
-  await replacePersistedScheduleRows_(supabase, cid, resolvedName, jobId, nextRows, status, jobRow, {
-    recognitionMode: nextRecMode,
-    directCostPhasingMode: nextDcMode,
-  });
-
   const prevExtraObj =
     jobRow.extra_fields && typeof jobRow.extra_fields === "object"
       ? { ...jobRow.extra_fields }
@@ -523,13 +556,28 @@ export async function saveJobRecognitionSchedule({
         }
       : {}),
   };
-  const { error: jobUpdErr } = await supabase
-    .from("pulse_jobs")
-    .update(jobPatch)
-    .eq("client_id", cid)
-    .eq("id", jobId);
-  if (jobUpdErr) {
-    throw new Error(`Failed updating job recognition metadata: ${jobUpdErr.message}`);
+  const replaceRes = await replacePersistedScheduleRows_(supabase, cid, resolvedName, jobId, nextRows, status, jobRow, {
+    recognitionMode: nextRecMode,
+    directCostPhasingMode: nextDcMode,
+  }, jobPatch);
+
+  if (!replaceRes?.jobUpdatedInRpc) {
+    const { error: jobUpdErr } = await supabase
+      .from("pulse_jobs")
+      .update(jobPatch)
+      .eq("client_id", cid)
+      .eq("id", jobId);
+    if (jobUpdErr) {
+      if (status?.schedulesTableReady && Array.isArray(replaceRes?.prevRows)) {
+        const { error: rbDelErr } = await supabase.from("pulse_job_recognition_schedules").delete().eq("client_id", cid).eq("job_id", jobId);
+        if (rbDelErr) console.warn("[jobRecognitionScheduleService] Rollback delete warning:", rbDelErr.message);
+        if (replaceRes.prevRows.length > 0) {
+          const { error: rbInsErr } = await supabase.from("pulse_job_recognition_schedules").insert(replaceRes.prevRows);
+          if (rbInsErr) console.warn("[jobRecognitionScheduleService] Rollback restore warning:", rbInsErr.message);
+        }
+      }
+      throw new Error(`Failed updating job recognition metadata: ${jobUpdErr.message}`);
+    }
   }
 
   if (hadPendingClosedMonthAlert) {
@@ -544,13 +592,16 @@ export async function saveJobRecognitionSchedule({
     }).catch(() => {});
   }
 
-  await markClientRelationalInputsDirty(cid).catch(() => {});
-  await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true });
-  await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
-    "jobs",
-    "views",
-    "commissions",
-  ]).catch(() => {});
+  try {
+    await markClientRelationalInputsDirty(cid).catch(() => {});
+    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true });
+  } finally {
+    await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
+      "jobs",
+      "views",
+      "commissions",
+    ]).catch(() => {});
+  }
 
   const tabName = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
   if (String(sbCtx.sheetBridgeMode || "").toLowerCase() !== "off") {
@@ -1160,7 +1211,15 @@ export async function handleResolveClosedMonthDateChange(req, res, sheets) {
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: "Authentication required." });
     }
-    if (sessionUser.isReadOnly) {
+    const {
+      isReadOnlySession,
+      isUserAuthorizedForClient,
+      verifyUserAuthorizedForSheet,
+      getCanonicalAcSheetId,
+    } = await import("./userPermissions.js");
+    const { unwrapSheetId } = await import("./sheetTokenService.js");
+
+    if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify project recognition." });
     }
     const cleanMode = String(mode || "").trim().toLowerCase();
@@ -1168,27 +1227,60 @@ export async function handleResolveClosedMonthDateChange(req, res, sheets) {
       return res.status(400).json({ success: false, error: "Please choose a valid spread mode." });
     }
 
+    if (!req.isSystemAuthorized && !sessionUser.isAdmin && clientName && !isUserAuthorizedForClient(sessionUser, clientName)) {
+      return res.status(403).json({ success: false, error: "Forbidden: Access denied to this workspace." });
+    }
+
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       return res.status(500).json({ success: false, error: "Database is not configured." });
     }
 
+    const reqClientSheetId = String(body.clientSheetId || "").trim();
+    const reqMasterSheetId = String(body.masterSheetId || "").trim();
     const sbCtx = await resolveSupabaseSheetContext({
       clientId: String(reqClientId || "").trim(),
       clientName: String(clientName || "").trim(),
+      ...(reqClientSheetId ? { spreadsheetId: reqClientSheetId } : {}),
     });
     if (!sbCtx?.clientId) {
       return res.status(404).json({ success: false, error: "Workspace not found." });
     }
 
-    const { verifyUserAuthorizedForSheet } = await import("./userPermissions.js");
-    const isAuth = req.isSystemAuthorized
-      ? true
-      : await verifyUserAuthorizedForSheet(sessionUser, sbCtx.clientSheetId || "", sbCtx.clientName || clientName, {
-          requireWrite: true,
-        });
-    if (!isAuth) {
-      return res.status(403).json({ success: false, error: "Not authorized to update this workspace." });
+    if (!req.isSystemAuthorized) {
+      if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, sbCtx.clientName)) {
+        return res.status(403).json({ success: false, error: "Forbidden: Access denied to this workspace." });
+      }
+      const idsToVerify = [...new Set([reqClientSheetId, reqMasterSheetId, sbCtx.clientSheetId].filter(Boolean))];
+      for (const sid of idsToVerify) {
+        const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, sbCtx.clientName, sheets);
+        if (!auth?.authorized) {
+          return res.status(auth?.status || 403).json({
+            success: false,
+            error: isSysAdmin
+              ? (auth?.error || "Forbidden")
+              : sanitizeSpreadsheetTerms(auth?.error || "Forbidden: Access denied to this workspace."),
+          });
+        }
+      }
+      if (reqClientSheetId) {
+        const rawCId = unwrapSheetId(reqClientSheetId);
+        const validClientIds = new Set(
+          [sbCtx.clientSheetId, sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : ""].filter(Boolean)
+        );
+        if (rawCId && validClientIds.size > 0 && !validClientIds.has(rawCId)) {
+          return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+        }
+      }
+      if (reqMasterSheetId) {
+        const rawMId = unwrapSheetId(reqMasterSheetId);
+        const validMasterIds = new Set(
+          [sbCtx.masterSheetId, sbCtx.normalizedKey ? `sb-master-${sbCtx.normalizedKey}` : ""].filter(Boolean)
+        );
+        if (rawMId && validMasterIds.size > 0 && !validMasterIds.has(rawMId)) {
+          return res.status(403).json({ success: false, error: "Forbidden: Client reference mismatch." });
+        }
+      }
     }
 
     const status = await checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
@@ -1276,7 +1368,7 @@ export async function handleResolveClosedMonthDateChange(req, res, sheets) {
         ? `Locked closed months and spread remainder across open months for ${jobRow.customer_name || ""} — ${jobRow.job_name || ""}`
         : `Kept even spread across all months (including closed) for ${jobRow.customer_name || ""} — ${jobRow.job_name || ""}`;
 
-    const acId = process.env.AUTOMATION_COMMANDER_SHEET_ID || "";
+    const acId = getCanonicalAcSheetId();
     const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
     if (alertKey) {
       await resolveSingleProactiveAlertInMemoryAndCache({

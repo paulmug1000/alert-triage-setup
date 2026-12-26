@@ -37,7 +37,7 @@ function formatScheduleLabel(cfg) {
     return `Weekly (${wd})`;
   }
   if (norm.mode === "monthly_days") {
-    const days = Array.isArray(norm.monthDays) && norm.monthDays.length > 0 ? norm.monthDays : [31];
+    const days = Array.isArray(norm.monthDays) && norm.monthDays.length > 0 ? norm.monthDays : [28];
     return `Monthly (${days.map(formatOrdinalDay).join(", ")})`;
   }
   return "Bill terms";
@@ -49,7 +49,7 @@ function parseMonthDaysInput(raw) {
     .map((s) => parseInt(s, 10))
     .filter((n) => Number.isFinite(n) && n >= 1 && n <= 31);
   const unique = [...new Set(nums)].sort((a, b) => a - b);
-  return unique.length > 0 ? unique.slice(0, 6) : [31];
+  return unique.length > 0 ? unique.slice(0, 6) : [28];
 }
 
 export default function ApPaymentRunSchedulePill({

@@ -490,6 +490,21 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
     if (!prevLatest || segIdx >= prevLatest.segIdx) {
       highestSegByParent.set(parent, { segIdx, row: segRow });
     }
+    if (segIdx >= 1) {
+      const segScalars = {
+        segIdx,
+        employeeId: tag?.employeeId || null,
+        fte_salary: segRow.fte_salary,
+        fte: segRow.fte,
+        delivery_pct: segRow.delivery_pct,
+        pension_pct: segRow.pension_pct,
+        student_loan_plan: segRow.student_loan_plan,
+        start_date: segRow.start_date,
+        end_date: segRow.end_date,
+      };
+      if (!Array.isArray(parent._inboundTermSegments)) parent._inboundTermSegments = [];
+      parent._inboundTermSegments.push(segScalars);
+    }
 
     // Sum overlapping segment monthly override values back onto parent (preserving non-segment months)
     const segOv = segRow.monthly_overrides && typeof segRow.monthly_overrides === "object" ? segRow.monthly_overrides : {};

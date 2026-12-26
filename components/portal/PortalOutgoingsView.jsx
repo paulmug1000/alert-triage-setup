@@ -316,7 +316,11 @@ export default function PortalOutgoingsView({
     !rawDataProp.salaries
       ? rawDataProp.data
       : rawDataProp;
-  const isSysAdmin = Boolean(!isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const isSysAdmin = Boolean(
+    !isReadOnly &&
+    user?.role !== "ClientManager" &&
+    (isAdmin || user?.isAdmin || user?.role === "Admin")
+  );
   const canManageExpenses = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
   const canManageContractors = canManageExpenses;
   const appGlobals = useOptionalAppGlobals();

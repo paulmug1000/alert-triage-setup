@@ -2753,9 +2753,12 @@ export default function PortalDirectCostsView({
           }
           .is-portal-dc .portal-dc-top-controls-bar,
           .is-portal-dc .portal-mobile-sort-row,
-          .is-portal-dc .portal-dc-inline-summary,
           .is-portal-dc .portal-contractors-switcher-row[data-inbox-only="true"] {
             display: none !important;
+          }
+          .is-portal-dc .portal-dc-inline-summary {
+            flex-wrap: wrap !important;
+            gap: 6px 10px !important;
           }
           .is-portal-dc .portal-filter-container {
             padding: 0 !important;

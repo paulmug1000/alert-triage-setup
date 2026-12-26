@@ -418,7 +418,7 @@ export default function ReportingTab({
       return;
     }
 
-    const targetClients = hasOverrideClients
+    let targetClients = hasOverrideClients
       ? overrideClients
       : clients.filter(c => selectedClients.has(c.clientName));
     if (mode !== "EMAIL" && targetClients.some(c => !c.folderUrl)) {
@@ -431,6 +431,14 @@ export default function ReportingTab({
         return;
       }
       if (!window.confirm(`Warning: The following client(s) do not have a Management Reports folder configured:\n- ${missing.join("\n- ")}\n\nDo you want to continue for the remaining clients?`)) {
+        return;
+      }
+      targetClients = targetClients.filter(c => Boolean(c.folderUrl));
+      if (targetClients.length === 0) {
+        setStatusMsg({
+          type: "error",
+          text: "No selected clients have a management reports folder configured."
+        });
         return;
       }
     }

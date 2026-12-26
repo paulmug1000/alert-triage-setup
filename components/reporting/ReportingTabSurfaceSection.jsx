@@ -1995,7 +1995,7 @@ export default function ReportingTabSurfaceSection({
                                                   <input
                                                     type="checkbox"
                                                     checked={Boolean(row.checked)}
-                                                    onChange={() => handleToggleOverheadRow(row.sheetRow)}
+                                                    onChange={() => handleToggleOverheadRow(row)}
                                                     style={{ cursor: "pointer" }}
                                                   />
                                                 )}

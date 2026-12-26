@@ -39,7 +39,7 @@ import {
   updateOutgoingNotesBatchDirect,
 } from "./relationalWorkspaceService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
-import { resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
+import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { parseOutgoingsMonthHeaders_, parseOutgoingsNoteParts_, getAllClients } from "./workspacesShared.js";
 import {
@@ -1990,7 +1990,7 @@ export async function handleSetMakingUpCosZero(req, res, sheets) {
     }
 
     // Invalidate caches
-    await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash"]).catch(() => { });
+    await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash", "settings", "keyinfo"]).catch(() => { });
 
     const bgLog = logPmaActivity(sheets, {
       automationCommanderSheetId,
@@ -2049,9 +2049,13 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
       targetPct: formattedPct,
     });
     if (directCosTarget?.handled) {
+      const effName = directCosTarget.clientName || clientName;
+      try {
+        const { invalidateClientSettingsOnlyCache } = await import("./clientSettingsService.js");
+        if (effName) await invalidateClientSettingsOnlyCache(effName, { includeCrmPreview: false }).catch(() => { });
+      } catch { }
       if (redisClient?.isOpen) {
         try {
-          const effName = directCosTarget.clientName || clientName;
           if (effName) await redisClient.del(getSettingsRedisKey(effName));
           await redisClient.del(`pulse:client_settings:${sheetIdClean}`);
           const outgoingsCacheKey = `pulse:pma:outgoings:${sheetIdClean}`;
@@ -2065,7 +2069,12 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
           }
         } catch { }
       }
-      await invalidatePmaClientCache(sheetIdClean, null, ["outgoings", "views", "cash"]).catch(() => { });
+      memoryCache.del(`pulse:client_settings:${sheetIdClean}`);
+      await invalidatePmaClientCache(
+        sheetIdClean,
+        req.body?.masterSheetId || null,
+        ["outgoings", "views", "cash", "settings", "setup", "keyinfo"]
+      ).catch(() => { });
       const bgTargetLog = logPmaActivity(sheets, {
         automationCommanderSheetId,
         clientName: directCosTarget.clientName || clientName || "",

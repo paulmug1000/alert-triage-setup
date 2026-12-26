@@ -75,7 +75,7 @@ function collectYmsFromRangeList_(roleHires = [], extraYms = []) {
   }
   if (minYm && hasOpenEnd) {
     const [sy, sm] = minYm.split("-").map(Number);
-    const openEndDate = new Date(Date.UTC(sy, sm - 1 + 119, 1));
+    const openEndDate = new Date(Date.UTC(sy, sm - 1 + 179, 1));
     const openEndYm = `${openEndDate.getUTCFullYear()}-${String(openEndDate.getUTCMonth() + 1).padStart(2, "0")}`;
     if (!maxYm || openEndYm > maxYm) maxYm = openEndYm;
   }
@@ -83,7 +83,7 @@ function collectYmsFromRangeList_(roleHires = [], extraYms = []) {
     const [sy, sm] = minYm.split("-").map(Number);
     const [ey, em] = maxYm.split("-").map(Number);
     const total = (ey - sy) * 12 + (em - sm) + 1;
-    const cap = Math.min(144, Math.max(1, total));
+    const cap = Math.min(180, Math.max(1, total));
     for (let i = 0; i < cap; i++) {
       const d = new Date(Date.UTC(sy, sm - 1 + i, 1));
       ymSet.add(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);

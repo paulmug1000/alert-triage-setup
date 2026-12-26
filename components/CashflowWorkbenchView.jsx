@@ -1213,7 +1213,7 @@ export default function CashflowWorkbenchView({
     }
     setDismissingNew(true);
     try {
-      await fetch("/api/triage", {
+      const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1223,11 +1223,17 @@ export default function CashflowWorkbenchView({
           clientName: selectedClient
         })
       });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || json?.success === false) {
+        if (!silent) toast.error(isAdmin ? (json?.error || "Failed to dismiss new transaction highlights.") : sanitizeSpreadsheetTerms(json?.error || "Failed to dismiss new transaction highlights."), { id: "cashflow-wb-api" });
+        return;
+      }
       setBankTxns(prev => prev.map(t => ({ ...t, isNew: false })));
       if (!silent) toast.success("New transaction highlights marked as reviewed", { id: "cashflow-wb-api" });
     } catch (err) {
       if (!silent) {
         console.warn("Failed to dismiss new transaction highlights:", err);
+        toast.error(isAdmin ? (err?.message || "Failed to dismiss new transaction highlights.") : sanitizeSpreadsheetTerms(err?.message || "Failed to dismiss new transaction highlights."), { id: "cashflow-wb-api" });
       }
     } finally {
       setDismissingNew(false);
@@ -1265,18 +1271,33 @@ export default function CashflowWorkbenchView({
   useEffect(() => {
     setTaxDrawerOpen(false);
     setTaxTxnsListOpen(false);
+    setShowPasteModal(false);
+    setIsGuidedSetupOpen(false);
+    setParsedItems([]);
+    setCustomModal(null);
+    setTabError("");
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
+    const staleArgs = pendingDebounceArgsRef.current;
     pendingDebounceArgsRef.current = null;
+    if (staleArgs) {
+      triggerAutoSync(staleArgs.txnsToSave, staleArgs.unreconToSave, staleArgs.options).catch(() => {});
+    }
     needsRefreshAfterQueueRef.current = false;
     return () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
+      const pendingOnUnmount = pendingDebounceArgsRef.current;
+      pendingDebounceArgsRef.current = null;
+      if (pendingOnUnmount) {
+        triggerAutoSync(pendingOnUnmount.txnsToSave, pendingOnUnmount.unreconToSave, pendingOnUnmount.options).catch(() => {});
+      }
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedClient, tabName]);
 
   // Standardized category resolution with canonical casing

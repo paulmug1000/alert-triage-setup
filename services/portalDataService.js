@@ -165,7 +165,9 @@ function extractMarginRatio_(rawMath, rawDisp, rev, profit, thousandsSeparator) 
     const p = parseMoney(dispStr, thousandsSeparator);
     return dispStr.includes("%") || Math.abs(p) > 1 ? p / 100 : p;
   }
-  return rev ? profit / rev : 0;
+  if (!rev) return 0;
+  const ratio = profit / rev;
+  return profit < 0 && rev < 0 ? -ratio : ratio;
 }
 
 function parseCellMathValue_(rawMath, valDisp, isPercentRow, thousandsSeparator) {
@@ -375,6 +377,7 @@ function detectHasNBToFindFromGrids({
  * @param {any[]} [params.thresholdsRaw]
  * @param {Record<string, any>} [params.featureFlags]
  * @param {string} [params.clientName]
+ * @param {any} [params.corpTaxConfig]
  */
 export function buildPortalPayloadFromGrids({
   keyInfoData = [],
@@ -385,6 +388,7 @@ export function buildPortalPayloadFromGrids({
   thresholdsRaw = [],
   featureFlags = {},
   clientName = "",
+  corpTaxConfig = null,
 }) {
   const labelGrid = dashDisp;
 
@@ -458,6 +462,10 @@ export function buildPortalPayloadFromGrids({
     typeof featureFlags?.hasNBToFindMenu === "boolean"
       ? featureFlags.hasNBToFindMenu
       : hasNBToFindDashOnly;
+  const isNoGrossProfitMode =
+    String(keyInfoData[15]?.[1] || "")
+      .trim()
+      .toLowerCase() === "no";
   const numRows = showExtraRows ? 34 : 32;
 
   const zeroCcy = `${currencySymbol}0`;
@@ -473,13 +481,13 @@ export function buildPortalPayloadFromGrids({
     for (let i = 0; i < numRows; i++) {
       let label = labelGrid[i]?.[0] !== undefined ? String(labelGrid[i][0]) : "";
       const lowerLabel = label.trim().toLowerCase();
-      if (splitEnabled && mode === "Revenue") {
+      if (!isNoGrossProfitMode && splitEnabled && mode === "Revenue") {
         if (i === 12) {
           label = directCostsMode === "Pass-through" ? "Pass-through costs" : "Other expenses - delivery";
         } else if (i === 13) {
           label = directCostsMode === "Pass-through" ? "Other expenses - delivery" : "Hide";
         }
-      } else if (lowerLabel === "direct costs" || lowerLabel === "pass-through costs") {
+      } else if (!isNoGrossProfitMode && (lowerLabel === "direct costs" || lowerLabel === "pass-through costs")) {
         label = mode === "Revenue" && directCostsMode === "Pass-through" ? "Pass-through costs" : "Hide";
       }
       const rawDisp = entry ? entry.dispGrid?.[i]?.[entry.colIdx] : i === 0 ? `${MONTHS_SHORT[targetYM.month0]} ${String(targetYM.year).slice(-2)}` : "";
@@ -504,7 +512,9 @@ export function buildPortalPayloadFromGrids({
         : bannerKind === "next"
           ? `Next month’s ${revTopic} is forecast to be`
           : `This month’s ${revTopic} is forecast to be`;
-    const hText = `${prefix}\n${revText}\nwith gross profit of  ${gpText}  (${gpPctText})\nand operating profit of  ${opText}  (${opPctText})`;
+    const hText = isNoGrossProfitMode
+      ? `${prefix}\n${revText}\nand operating profit of  ${opText}  (${opPctText})`
+      : `${prefix}\n${revText}\nwith gross profit of  ${gpText}  (${gpPctText})\nand operating profit of  ${opText}  (${opPctText})`;
 
     const mPeriod = rows[0]?.value || "";
     const mStatus = rows[1]?.value || "Forecast";
@@ -549,14 +559,14 @@ export function buildPortalPayloadFromGrids({
       isYear0: false,
       revenueMonths: readGrid12(dashDisp, dashMath, startC, 8),
       operatingProfitMonths: readGrid12(dashDisp, dashMath, startC, 29),
-      nonOpIncomeMonths: new Array(12).fill(0),
-      nonOpExpenseMonths: new Array(12).fill(0),
+      nonOpIncomeMonths: dashDisp?.[36] ? readGrid12(dashDisp, dashMath, startC, 36) : new Array(12).fill(0),
+      nonOpExpenseMonths: dashDisp?.[37] ? readGrid12(dashDisp, dashMath, startC, 37) : new Array(12).fill(0),
       monthStatuses: Array.from({ length: 12 }, (_, m) => String(dashDisp?.[1]?.[startC + m] || "Forecast").trim()),
     });
   }
   const gridBopList = computeMultiYearBelowOperatingProfit({
     yearsInput: gridBopInputs,
-    corpTaxConfig: null,
+    corpTaxConfig: corpTaxConfig || null,
     isBudget: false,
   });
   const resolveMonthBopSnap = (mBlock) => {
@@ -652,7 +662,7 @@ export function buildPortalPayloadFromGrids({
       const fallbackLabel = `${MONTHS_SHORT[ym.month0]} ${String(ym.year).slice(-2)}`;
       monthsFormatted.push(entry?.label || fallbackLabel);
       revenue.push(readNumericCell(entry, 8));
-      grossProfit.push(readNumericCell(entry, 17));
+      if (!isNoGrossProfitMode) grossProfit.push(readNumericCell(entry, 17));
       operatingProfit.push(readNumericCell(entry, 29));
     }
 
@@ -810,6 +820,7 @@ export function buildPortalPayloadFromGrids({
  * @param {any[]} [params.year0Math]
  * @param {Record<string, any>} [params.featureFlags]
  * @param {any[]} [params.thresholdsRaw]
+ * @param {any} [params.corpTaxConfig]
  */
 export function buildPortalPerformanceFromGrids({
   keyInfoData = [],
@@ -819,6 +830,7 @@ export function buildPortalPerformanceFromGrids({
   year0Math = [],
   featureFlags = {},
   thresholdsRaw = [],
+  corpTaxConfig = null,
 }) {
   const labelGrid = dashDisp;
 
@@ -868,6 +880,10 @@ export function buildPortalPerformanceFromGrids({
     typeof featureFlags?.hasNBToFindMenu === "boolean"
       ? featureFlags.hasNBToFindMenu
       : hasNBToFindDashOnly;
+  const isNoGrossProfitMode =
+    String(keyInfoData[15]?.[1] || "")
+      .trim()
+      .toLowerCase() === "no";
   const numRows = showExtraRows ? 34 : 32;
 
   const thresholds = thresholdsRaw.slice(0, 18).map((v) => {
@@ -926,7 +942,7 @@ export function buildPortalPerformanceFromGrids({
   for (let i = 0; i < numRows; i++) {
     lineItemLabels.push(labelGrid[i]?.[0] !== undefined ? String(labelGrid[i][0]).trim() : "");
   }
-  if (mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
+  if (!isNoGrossProfitMode && mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
     if (directCostsMode === "Contractors") {
       lineItemLabels[12] = "Other expenses - delivery";
       lineItemLabels[13] = "Hide";
@@ -1038,14 +1054,14 @@ export function buildPortalPerformanceFromGrids({
       isYear0: yIdx === 0,
       revenueMonths: readRow12(8),
       operatingProfitMonths: readRow12(29),
-      nonOpIncomeMonths: new Array(12).fill(0),
-      nonOpExpenseMonths: new Array(12).fill(0),
+      nonOpIncomeMonths: yr.rows?.[36] ? readRow12(36) : new Array(12).fill(0),
+      nonOpExpenseMonths: yr.rows?.[37] ? readRow12(37) : new Array(12).fill(0),
       monthStatuses: yIdx === 0 ? new Array(12).fill("Actual") : yr.monthStatuses || [],
     };
   });
   const perfBopList = computeMultiYearBelowOperatingProfit({
     yearsInput: perfBopInputs,
-    corpTaxConfig: null,
+    corpTaxConfig: corpTaxConfig || null,
     isBudget: false,
   });
   years.forEach((yr, idx) => {
@@ -1310,6 +1326,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         thresholdsRaw,
         featureFlags: gridNbFeatureFlags,
         clientName,
+        corpTaxConfig: relKeyInfoExtra?.corpTaxConfig || null,
       });
 
     const performanceData =
@@ -1322,6 +1339,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
         year0Math,
         thresholdsRaw,
         featureFlags,
+        corpTaxConfig: relKeyInfoExtra?.corpTaxConfig || null,
       });
 
     if (saveToCache) {

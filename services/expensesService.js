@@ -2394,7 +2394,7 @@ export async function importExpensesFySpreadsheet({
         fyStartYm: targetFyStartYm,
         visibility: "pinned",
         items: matchedPinItems.slice(i, i + 250),
-      }).catch(() => {});
+      });
     }
   }
 

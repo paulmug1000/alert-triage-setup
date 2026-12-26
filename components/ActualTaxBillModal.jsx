@@ -97,6 +97,9 @@ export default function ActualTaxBillModal({
     return [...map.entries()].map(([ym, label]) => ({ ym, label }));
   }, [horizonMonths, billContext]);
 
+  const monthOptionsRef = useRef(monthOptions);
+  monthOptionsRef.current = monthOptions;
+
   useEffect(() => {
     if (!isOpen || !billContext) return;
     setError(null);
@@ -123,7 +126,7 @@ export default function ActualTaxBillModal({
     setDirection(nextDirection);
     setAbsAmountStr(nextAbsAmountStr);
 
-    const defaultYm = billContext.defaultDueYm || monthOptions[0]?.ym || "";
+    const defaultYm = billContext.defaultDueYm || monthOptionsRef.current[0]?.ym || "";
     const nextMode = existing?.cashflowMode
       ? existing.cashflowMode
       : isTransfersMode
@@ -236,7 +239,7 @@ export default function ActualTaxBillModal({
       reference: nextReference,
       notes: nextNotes,
     });
-  }, [isOpen, billContext, isTransfersMode, monthOptions]);
+  }, [isOpen, billContext, isTransfersMode]);
 
   const signedActualAmount = useMemo(() => {
     if (direction === "nil") return 0;
@@ -844,33 +847,124 @@ export default function ActualTaxBillModal({
 
               {cashflowMode === "transfers_rebalance" && (
                 <div style={{ paddingLeft: "22px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <select
-                      value={rebalanceDirection}
-                      onChange={(e) => setRebalanceDirection(e.target.value)}
-                      style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
-                    >
-                      <option value="topup">Top-up transfer to tax account (outflow)</option>
-                      <option value="sweepback">Sweepback from tax account (inflow)</option>
-                    </select>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={rebalanceAbsStr}
-                      onChange={(e) => setRebalanceAbsStr(e.target.value)}
-                      style={{ width: "130px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
-                    />
-                    <select
-                      value={rebalanceSingleYm}
-                      onChange={(e) => setRebalanceSingleYm(e.target.value)}
-                      style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
-                    >
-                      {monthOptions.map((m) => (
-                        <option key={m.ym} value={m.ym}>{m.label}</option>
-                      ))}
-                    </select>
+                  <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "12px" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                      <input
+                        type="radio"
+                        name="rebalanceScheduleMode"
+                        checked={rebalanceScheduleMode === "single"}
+                        onChange={() => setRebalanceScheduleMode("single")}
+                      />
+                      <span>Single transfer</span>
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                      <input
+                        type="radio"
+                        name="rebalanceScheduleMode"
+                        checked={rebalanceScheduleMode === "split"}
+                        onChange={() => {
+                          setRebalanceScheduleMode("split");
+                          if (rebalanceItems.length < 2) {
+                            const signedTot = rebalanceDirection === "sweepback" ? -Math.abs(parseAmt(rebalanceAbsStr)) : Math.abs(parseAmt(rebalanceAbsStr));
+                            const half = round2(signedTot / 2);
+                            const nextYm = monthOptions[Math.min(monthOptions.length - 1, Math.max(0, monthOptions.findIndex((m) => m.ym === rebalanceSingleYm) + 1))]?.ym || rebalanceSingleYm;
+                            setRebalanceItems([
+                              { id: createInstId(), payment_ym: rebalanceSingleYm, amountStr: String(half), note: "" },
+                              { id: createInstId(), payment_ym: nextYm, amountStr: String(round2(signedTot - half)), note: "" },
+                            ]);
+                          }
+                        }}
+                      />
+                      <span>Split across months</span>
+                    </label>
                   </div>
+                  {rebalanceScheduleMode === "single" ? (
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      <select
+                        value={rebalanceDirection}
+                        onChange={(e) => setRebalanceDirection(e.target.value)}
+                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                      >
+                        <option value="topup">Top-up transfer to tax account (outflow)</option>
+                        <option value="sweepback">Sweepback from tax account (inflow)</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={rebalanceAbsStr}
+                        onChange={(e) => setRebalanceAbsStr(e.target.value)}
+                        style={{ width: "130px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
+                      />
+                      <select
+                        value={rebalanceSingleYm}
+                        onChange={(e) => setRebalanceSingleYm(e.target.value)}
+                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                      >
+                        {monthOptions.map((m) => (
+                          <option key={m.ym} value={m.ym}>{m.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                      {rebalanceItems.map((inst, idx) => (
+                        <div key={inst.id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <span style={{ fontSize: "11.5px", color: "#64748b", width: "20px" }}>#{idx + 1}</span>
+                          <select
+                            value={inst.payment_ym}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, payment_ym: val } : r)));
+                            }}
+                            style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                          >
+                            {monthOptions.map((m) => (
+                              <option key={m.ym} value={m.ym}>{m.label}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={inst.amountStr}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, amountStr: val } : r)));
+                            }}
+                            style={{ width: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
+                          />
+                          <input
+                            type="text"
+                            placeholder="Optional note"
+                            value={inst.note}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, note: val } : r)));
+                            }}
+                            style={{ flex: "1 1 120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                          />
+                          {rebalanceItems.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setRebalanceItems((prev) => prev.filter((r) => r.id !== inst.id))}
+                              style={{ padding: "3px 7px", borderRadius: "4px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "11px", cursor: "pointer" }}
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setRebalanceItems((prev) => [...prev, { id: createInstId(), payment_ym: rebalanceSingleYm || monthOptions[0]?.ym || "", amountStr: "0", note: "" }])}
+                          style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                        >
+                          + Add instalment
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

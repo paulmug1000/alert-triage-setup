@@ -473,30 +473,36 @@ export default function NavShell({
       setPortalClients(clients);
       return;
     }
+    if (!user || hasManagedClientSelector) return;
     try {
-      const stored = localStorage.getItem("pulse_cached_all_clients");
+      const scopedKey = user?.email ? getScopedStorageKey("pulse_portal_clients_cache", user.email) : "";
+      const stored = scopedKey ? localStorage.getItem(scopedKey) : null;
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) setPortalClients(parsed);
       }
     } catch { }
-    if (!user || hasManagedClientSelector) return;
+    const controller = new AbortController();
     setClientsLoading(true);
-    fetch("/api/portal/clients")
+    fetch("/api/portal/clients", { signal: controller.signal })
       .then((r) => r.json())
       .then((d) => {
         if (d.success && Array.isArray(d.clients)) {
           setPortalClients(d.clients);
           try {
-            localStorage.setItem("pulse_portal_clients_cache", JSON.stringify(d.clients));
             if (user?.email) {
               localStorage.setItem(getScopedStorageKey("pulse_portal_clients_cache", user.email), JSON.stringify(d.clients));
             }
           } catch { }
         }
       })
-      .catch((e) => console.error("NavShell: failed to fetch clients", e))
-      .finally(() => setClientsLoading(false));
+      .catch((e) => {
+        if (e?.name !== "AbortError") console.error("NavShell: failed to fetch clients", e);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setClientsLoading(false);
+      });
+    return () => controller.abort();
   }, [clients, user, hasManagedClientSelector]);
 
   // Close dropdowns when clicking outside
@@ -1066,7 +1072,7 @@ export default function NavShell({
                         background: "#f8fafc"
                       }}
                     >
-                      Select Client
+                      Select client
                     </div>
 
                     {portalClients.length > 5 && (

@@ -27,8 +27,8 @@ const MONTH_NAME_MAP = {
   dec: 11, december: 11,
 };
 
-const INTERNAL_FY_SLOT_RE = /^(?:fy\s*[0-9]|year\s*[0-9]|total)$/i;
-const LEADING_INTERNAL_FY_RE = /^(?:fy\s*[0-9]|year\s*[0-9])(?=\s|$|\()/i;
+const INTERNAL_FY_SLOT_RE = /^(?:fy\s*(?:1[0-9]|0?[0-9])|year\s*(?:1[0-9]|0?[0-9])|total)$/i;
+const LEADING_INTERNAL_FY_RE = /^(?:fy\s*(?:1[0-9]|0?[0-9])|year\s*(?:1[0-9]|0?[0-9]))(?=\s|$|\()/i;
 
 function parseYearMonthFromAny_(val) {
   if (val === null || val === undefined) return null;

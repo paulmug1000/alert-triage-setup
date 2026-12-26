@@ -213,8 +213,20 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
   const [syncCellToEntries, setSyncCellToEntries] = useState(false);
 
   useEffect(() => {
+    setBlocks(initialBlocksList);
+    setTopNote(editCellData.topNote ?? contractor.cells?.[colLetter]?.topNote ?? "");
+    setNewAmount("");
+    setNewDescription("");
+    setNewPayDate(defaultPayDate);
+    setShowAddForm(false);
+    setAddError("");
+    setEditError("");
+    setSavedMsg("");
+    setSplitAmts({});
+    dirtyRef.current = false;
     setViewingDetailsBlock(editCellData?.initialViewingBlock || null);
     setSyncCellToEntries(false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editCellData]);
 
   // Month & Timing Date calculations (matching GAS 7_Cost_Sync.gs)
@@ -308,6 +320,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       }
     }
 
+    let hasNewPendingBlock = false;
     if (newAmount.trim() !== "") {
       const pendingAmt = parseFloat(newAmount);
       if (isNaN(pendingAmt) || pendingAmt <= 0) {
@@ -323,8 +336,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         description: newDescription.trim() || `${contractor.name} expense`,
       };
       currentBlocks.push(newBlock);
-      setBlocks(currentBlocks);
-      blocksRef.current = currentBlocks;
+      hasNewPendingBlock = true;
       dirtyRef.current = true;
     }
 
@@ -347,13 +359,20 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       isTopNoteOnlyOnValueOnlyCell ? undefined : currentBlocks,
       topNote
     );
-    setSaving(false);
     if (ok === false) {
+      setSaving(false);
       setEditError("Failed to save changes. Please try again.");
       return;
     }
-    setSavedMsg("Saved ✓");
+    if (hasNewPendingBlock) {
+      setBlocks(currentBlocks);
+      blocksRef.current = currentBlocks;
+      setNewAmount("");
+      setNewDescription("");
+    }
+    setSavedMsg("Saved");
     await new Promise(r => setTimeout(r, 600));
+    setSaving(false);
     onClose();
   };
 
@@ -397,7 +416,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       } else {
         setSplitAmts(prev => ({ ...prev, [`${blockIdx}_${targetCol}`]: "" }));
         setSyncCellToEntries(false);
-        setSavedMsg("Split saved ✓");
+        setSavedMsg("Split saved");
       }
     } finally {
       setSaving(false);
@@ -442,7 +461,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         setEditError("Failed to move item. Please try again.");
       } else {
         setSyncCellToEntries(false);
-        setSavedMsg("Moved ✓");
+        setSavedMsg("Moved");
       }
     } finally {
       setSaving(false);
@@ -1084,6 +1103,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 </div>
               </div>
 
+              {!isRealBill && !isPaid && (
               <div style={{ marginTop: "10px", borderTop: "1px solid rgba(0,0,0,0.06)", paddingTop: "10px" }}>
                 <div style={{ fontSize: "11px", color: "#666", marginBottom: "6px" }}>Split portion to another month:</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -1114,6 +1134,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                   {!prevMonth && !nextMonth && <span style={{ fontSize: "11px", color: "#bbb" }}>No adjacent months visible</span>}
                 </div>
               </div>
+              )}
               <div style={{ marginTop: "8px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "11px", color: "#666" }}>Move to:</span>
                 <select

@@ -2461,7 +2461,7 @@ export default function AlertSelectionView({
     if (type.startsWith("expense") || type === "contractorsDashboardDiscr" || type === "passThroughDashboardDiscr") {
       const flags = alert.data?.flags || [];
       const isMissing = String(flags[0] || "").trim() === "1";
-      if (isMissing) return "Missing Expense";
+      if (isMissing) return "Missing expense";
       const expFlagNames = [null, isAdmin ? "Duplicate app ID" : "Duplicate in Pulse", "Description mismatch", "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
       const active = flags.map((v, i) => String(v || "").trim() === "1" && expFlagNames[i] ? expFlagNames[i] : null).filter(Boolean);
       return active.length > 0 ? `Mismatch: ${active.join(", ")}` : "";

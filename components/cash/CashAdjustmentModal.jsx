@@ -4,6 +4,7 @@ import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const CASH_CATEGORIES = [
   { targetRowKey: "cash_incoming_adjustment", categoryKey: "cashConfInflow", label: "Cash incoming", defaultDirection: "inflow" },
@@ -401,7 +402,8 @@ export default function CashAdjustmentModal({
       onSaved?.(json);
       onClose?.();
     } catch (err) {
-      setError(err.message || "Failed to save adjustment.");
+      const rawMsg = err.message || "Failed to save adjustment.";
+      setError(sanitizeSpreadsheetTerms(rawMsg));
     } finally {
       setSaving(false);
     }

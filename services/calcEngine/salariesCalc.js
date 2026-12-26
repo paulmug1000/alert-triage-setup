@@ -323,7 +323,7 @@ function resolveEmployeeOverrideValue_(emp, empCtx, ym, colIdx, fieldKey, monthl
   const s = String(raw).trim();
   if (!s) return null;
   if (s.startsWith("=")) {
-    return evaluateEmployeeOverrideFormula_(s, empCtx);
+    return evaluateEmployeeOverrideFormula_(s, empCtx, monthlySalaryColIdx, monthlySalaryVal);
   }
   const n = toNum_(s, NaN);
   return Number.isFinite(n) ? n : null;

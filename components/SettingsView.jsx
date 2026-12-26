@@ -882,7 +882,7 @@ export default function SettingsView({
                               toast.error(e.message || "Failed to run checks", { id: "settings-proactive" });
                             }
                           }} style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "12px", cursor: isLoading ? "default" : "pointer", whiteSpace: "nowrap" }}>
-                            {isLoading ? <><Spinner size={12} />Running...</> : "▶ Run Checks Now"}
+                            {isLoading ? <><Spinner size={12} />Running...</> : "Run checks now"}
                           </button>
                         </div>
                       </div>

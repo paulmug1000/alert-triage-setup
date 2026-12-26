@@ -11,6 +11,7 @@
  * - Making up CoS (Budget!B142) defaulted to 0%
  */
 
+import { ukTaxYearCodeForYm } from "../utils/payrollCalcCore.js";
 import {
   getSheetsClient,
   withRetry,
@@ -151,7 +152,8 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
     const taxTables = tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object"
       ? tki.payroll_tax_tables
       : {};
-    const fyYrCode = String(startDate.getFullYear()).slice(-2);
+    const fyStartYmStr = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, "0")}`;
+    const fyYrCode = ukTaxYearCodeForYm(fyStartYmStr) || String(startDate.getFullYear()).slice(-2);
     const chosenTable =
       taxTables[fyYrCode] ||
       Object.values(taxTables).find((tb) => tb && typeof tb === "object" && Object.keys(tb).length > 0) ||

@@ -200,6 +200,7 @@ export interface DirectCostAllocationLegInput {
   outgoingItemUuid?: string | null;
   periodYm?: string;
   netAmount: number;
+  vatAmount?: number | string | null;
   vatApplicable?: string;
   description?: string;
   notes?: string;

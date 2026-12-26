@@ -15,6 +15,8 @@ import {
   REDIS_CLIENTS_REGISTRY_KEY,
   get2TierCache,
   del2TierCache,
+  invalidatePmaClientCache,
+  invalidateSheetIdClientMetaCache,
 } from "../../../services/cacheService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
@@ -345,6 +347,31 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
 
   if (error) throw new Error(error.message);
   return normalizeClientStatusFromDb_(data);
+}
+
+async function invalidateSingleClientCaches_(clientRow) {
+  if (!clientRow) return;
+  const id = clientRow.id || null;
+  const name = clientRow.client_name || null;
+  const clientSheetId = clientRow.client_sheet_id || null;
+  const masterSheetId = clientRow.master_sheet_id || null;
+  invalidateSheetIdClientMetaCache([id, name, clientSheetId, masterSheetId].filter(Boolean));
+  await invalidatePmaClientCache(clientSheetId || id, masterSheetId || null, ["all"]).catch(() => { });
+  await Promise.allSettled([
+    import("../../../services/tenantKeyInfoService.js").then(({ invalidateTenantKeyInfoCache }) =>
+      invalidateTenantKeyInfoCache(name, id)
+    ),
+    import("../../../services/masterEngineCore.js").then(({ invalidateMasterEngineCache }) => {
+      if (name) invalidateMasterEngineCache(name, null, null, { invalidateSheetContext: true });
+    }),
+    import("../../../services/setupService.js").then(({ invalidatePortalLiveGateCache }) => {
+      if (name) invalidatePortalLiveGateCache(name);
+    }),
+    import("../../../services/metricSeriesService.js").then(({ invalidateClientMetricSeriesCache }) => {
+      if (id) invalidateClientMetricSeriesCache(id);
+      if (name) invalidateClientMetricSeriesCache(name);
+    }),
+  ]);
 }
 
 async function invalidateClientsCache_(acId, extraExcludedNames = []) {
@@ -683,6 +710,7 @@ export default async function handler(req, res) {
         });
       }
       await invalidateClientsCache_(acId);
+      await invalidateSingleClientCaches_(saved);
       await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         clientName: saved.client_name,
@@ -729,6 +757,9 @@ export default async function handler(req, res) {
         });
       }
       await invalidateClientsCache_(acId);
+      for (const savedClient of savedClients) {
+        await invalidateSingleClientCaches_(savedClient);
+      }
       await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId: acId,
         clientName: savedClients.length === 1 ? savedClients[0].client_name : "Global",
@@ -754,11 +785,13 @@ export default async function handler(req, res) {
       const sb = getSupabaseAdmin();
       let resolvedClientName = cleanName;
       let resolvedNormKey = "";
+      let existingClientMeta = null;
       {
-        let lookupQuery = sb.from("clients").select("client_name, normalized_key");
+        let lookupQuery = sb.from("clients").select("id, client_name, normalized_key, client_sheet_id, master_sheet_id");
         lookupQuery = cleanId ? lookupQuery.eq("id", cleanId) : lookupQuery.eq("client_name", cleanName);
         const { data: existingClient, error: lookupErr } = await lookupQuery.maybeSingle();
         if (lookupErr) throw new Error(`Failed to look up client before delete: ${lookupErr.message}`);
+        existingClientMeta = existingClient || null;
         if (!resolvedClientName && existingClient?.client_name) {
           resolvedClientName = String(existingClient.client_name).trim();
         }
@@ -839,6 +872,13 @@ export default async function handler(req, res) {
         });
       }
       await invalidateClientsCache_(acId, resolvedClientName ? [resolvedClientName] : []);
+      await invalidateSingleClientCaches_(
+        existingClientMeta || {
+          id: cleanId || null,
+          client_name: resolvedClientName || null,
+          normalized_key: resolvedNormKey || null,
+        }
+      );
       await invalidateTasksCache().catch(() => { });
       await invalidateUsersCache().catch(() => { });
       await logPmaActivityLazy_(sheets, {

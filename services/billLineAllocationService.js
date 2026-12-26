@@ -299,7 +299,11 @@ export async function allocateSupplierBillAcrossTargets({
       seenLineIds.add(lid);
     }
     const vatApp = String(raw.vatApplicable || (billTotals.hasVat ? "Yes" : "No")).trim().toLowerCase() === "no" ? "No" : "Yes";
-    const vatAmt = vatApp === "Yes" ? ROUND2(netAmt * billVatRate) : 0;
+    const explicitVatAmt =
+      raw.vatAmount !== undefined && raw.vatAmount !== null && raw.vatAmount !== "" && Number.isFinite(Number(raw.vatAmount))
+        ? ROUND2(Number(raw.vatAmount))
+        : null;
+    const vatAmt = vatApp === "Yes" ? (explicitVatAmt !== null ? explicitVatAmt : ROUND2(netAmt * billVatRate)) : 0;
     const grossAmt = ROUND2(netAmt + vatAmt);
     const periodYm = monthYmFromDate(billRecYmd, raw.periodYm || "");
     const desc = sanitizeFormulaInput(
@@ -385,354 +389,516 @@ export async function allocateSupplierBillAcrossTargets({
     );
   }
 
+  // Pre-validate every leg target BEFORE mutating or deleting any prior allocation rows
+  const targetJobsById = new Map();
+  const targetOutgoingsById = new Map();
+  for (const leg of cleanLegs) {
+    if (leg.targetDomain === "job_expense") {
+      if (!targetJobsById.has(leg.jobUuid)) {
+        const { data: job, error: jobErr } = await supabase
+          .from("pulse_jobs")
+          .select("id, customer_name, job_name, direct_costs, tab_type")
+          .eq("client_id", cid)
+          .eq("id", leg.jobUuid)
+          .eq("tab_type", "confirmed")
+          .maybeSingle();
+        if (jobErr || !job?.id) {
+          throw new Error("Target Confirmed job was not found.");
+        }
+        targetJobsById.set(leg.jobUuid, job);
+      }
+    } else if (leg.targetDomain === "contractor_entry") {
+      if (!targetOutgoingsById.has(leg.outgoingItemUuid)) {
+        const { data: outgRow, error: outgErr } = await supabase
+          .from("pulse_outgoing_items")
+          .select("id, section, name, sheet_row_num, monthly_ym_amounts")
+          .eq("client_id", cid)
+          .eq("id", leg.outgoingItemUuid)
+          .maybeSingle();
+        if (outgErr || !outgRow || String(outgRow.section || "").toLowerCase() !== "contractor") {
+          throw new Error("Target monthly contractor was not found.");
+        }
+        targetOutgoingsById.set(leg.outgoingItemUuid, outgRow);
+      }
+    } else {
+      if (!targetOutgoingsById.has(leg.outgoingItemUuid)) {
+        const { data: outgRow, error: outgErr } = await supabase
+          .from("pulse_outgoing_items")
+          .select("id, section, name, sheet_row_num, monthly_ym_amounts")
+          .eq("client_id", cid)
+          .eq("id", leg.outgoingItemUuid)
+          .maybeSingle();
+        if (outgErr || !outgRow || String(outgRow.section || "").toLowerCase() !== "expense") {
+          throw new Error("Target overhead expense category was not found.");
+        }
+        targetOutgoingsById.set(leg.outgoingItemUuid, outgRow);
+      }
+    }
+  }
+
+  // Snapshot replaced rows and touched parent balances for rollback on any failure
+  const prevJobExpSnapshots = existingJobExps.map((r) => ({ ...r }));
+  const prevContrSnapshots = existingContrEntries.map((r) => ({ ...r }));
+  const prevAllocSnapshots = existingAllocRows.map((r) => ({ ...r }));
+  const prevTkiExtraSnapshot =
+    !status.allocationsTableReady && tki?.key_info_extra && typeof tki.key_info_extra === "object"
+      ? JSON.parse(JSON.stringify(tki.key_info_extra))
+      : null;
+  const origJobDcById = new Map();
+  for (const [jId, jRow] of targetJobsById.entries()) {
+    origJobDcById.set(jId, parseMoneyNum(jRow.direct_costs));
+  }
+  const origOutgYmById = new Map();
+  for (const [oId, oRow] of targetOutgoingsById.entries()) {
+    const ymClone =
+      oRow.monthly_ym_amounts && typeof oRow.monthly_ym_amounts === "object"
+        ? { ...oRow.monthly_ym_amounts }
+        : {};
+    origOutgYmById.set(oId, ymClone);
+  }
+  // Track any replaced prior amounts so re-allocating with updateJobBudget / addToOverheadForecast does not double-bump
+  const priorJobAllocByJobId = new Map();
+  if (replaceExistingAllocations) {
+    for (const r of existingJobExps) {
+      if (r.job_id) priorJobAllocByJobId.set(r.job_id, ROUND2((priorJobAllocByJobId.get(r.job_id) || 0) + parseMoneyNum(r.amount)));
+    }
+  }
+  const priorOverheadAllocByKey = new Map();
+  if (replaceExistingAllocations) {
+    for (const a of existingOverheadAllocs) {
+      if (a.outgoing_item_id && a.period_ym) {
+        const k = `${a.outgoing_item_id}::${a.period_ym}`;
+        priorOverheadAllocByKey.set(k, ROUND2((priorOverheadAllocByKey.get(k) || 0) + parseMoneyNum(a.net_amount)));
+      }
+    }
+  }
+  const deletedPrevJobExpIds = [];
+  const deletedPrevContrIds = [];
+  const deletedPrevAllocIds = [];
+  const insertedJobExpIds = [];
+  const insertedContrIds = [];
+  const insertedAllocIds = [];
+  const mutatedJobDcIds = new Set();
+  const mutatedOutgIds = new Set();
+
+  const rollbackAllocationWrites_ = async () => {
+    try {
+      if (insertedAllocIds.length > 0) {
+        const { error: e } = await supabase.from("pulse_direct_cost_allocations").delete().eq("client_id", cid).in("id", insertedAllocIds);
+        if (e) console.warn("[billLineAllocationService] Rollback alloc delete warning:", e.message);
+      }
+      if (insertedJobExpIds.length > 0) {
+        const { error: e } = await supabase.from("pulse_job_expenses").delete().eq("client_id", cid).in("id", insertedJobExpIds);
+        if (e) console.warn("[billLineAllocationService] Rollback job expense delete warning:", e.message);
+      }
+      if (insertedContrIds.length > 0) {
+        const { error: e } = await supabase.from("pulse_contractor_entries").delete().eq("client_id", cid).in("id", insertedContrIds);
+        if (e) console.warn("[billLineAllocationService] Rollback contractor delete warning:", e.message);
+      }
+      if (deletedPrevJobExpIds.length > 0) {
+        const toRestore = prevJobExpSnapshots.filter((r) => deletedPrevJobExpIds.includes(r.id));
+        if (toRestore.length > 0) {
+          const { error: e } = await supabase.from("pulse_job_expenses").upsert(toRestore, { onConflict: "id" });
+          if (e) console.warn("[billLineAllocationService] Rollback job expense restore warning:", e.message);
+        }
+      }
+      if (deletedPrevContrIds.length > 0) {
+        const toRestore = prevContrSnapshots.filter((r) => deletedPrevContrIds.includes(r.id));
+        if (toRestore.length > 0) {
+          const { error: e } = await supabase.from("pulse_contractor_entries").upsert(toRestore, { onConflict: "id" });
+          if (e) console.warn("[billLineAllocationService] Rollback contractor restore warning:", e.message);
+        }
+      }
+      if (status.allocationsTableReady && deletedPrevAllocIds.length > 0) {
+        const toRestore = prevAllocSnapshots.filter((r) => deletedPrevAllocIds.includes(r.id));
+        if (toRestore.length > 0) {
+          const { error: e } = await supabase.from("pulse_direct_cost_allocations").upsert(toRestore, { onConflict: "id" });
+          if (e) console.warn("[billLineAllocationService] Rollback alloc restore warning:", e.message);
+        }
+      }
+      for (const jId of mutatedJobDcIds) {
+        if (origJobDcById.has(jId)) {
+          const { error: e } = await supabase.from("pulse_jobs").update({ direct_costs: origJobDcById.get(jId) }).eq("client_id", cid).eq("id", jId);
+          if (e) console.warn("[billLineAllocationService] Rollback job direct_costs warning:", e.message);
+        }
+      }
+      for (const oId of mutatedOutgIds) {
+        if (origOutgYmById.has(oId)) {
+          const { error: e } = await supabase.from("pulse_outgoing_items").update({ monthly_ym_amounts: origOutgYmById.get(oId) }).eq("client_id", cid).eq("id", oId);
+          if (e) console.warn("[billLineAllocationService] Rollback outgoing ym warning:", e.message);
+        }
+      }
+      if (!status.allocationsTableReady && prevTkiExtraSnapshot) {
+        const { error: e } = await supabase.from("tenant_key_info").update({ key_info_extra: prevTkiExtraSnapshot }).eq("client_id", cid);
+        if (e) console.warn("[billLineAllocationService] Rollback key_info_extra warning:", e.message);
+      }
+    } catch (rbErr) {
+      console.error("[billLineAllocationService] Rollback warning:", rbErr?.message || rbErr);
+    }
+  };
+
   // If replacing existing allocations, clear prior legs cleanly
   const touchedTabs = new Set();
   const touchedOutgoingMonths = new Set();
-  if (replaceExistingAllocations) {
-    if (existingJobExps.length > 0) {
-      const delIds = existingJobExps.map((r) => r.id);
-      const { error: delExpErr } = await supabase
-        .from("pulse_job_expenses")
-        .delete()
-        .eq("client_id", cid)
-        .in("id", delIds);
-      if (delExpErr) throw new Error(`Failed clearing previous job expense allocations: ${delExpErr.message}`);
-      touchedTabs.add("Confirmed");
-    }
-    if (existingContrEntries.length > 0) {
-      const delIds = existingContrEntries.map((r) => r.id);
-      for (const ce of existingContrEntries) {
-        if (ce.outgoing_item_id && ce.period_ym) touchedOutgoingMonths.add(`${ce.outgoing_item_id}::${ce.period_ym}`);
-      }
-      const { error: delCeErr } = await supabase
-        .from("pulse_contractor_entries")
-        .delete()
-        .eq("client_id", cid)
-        .in("id", delIds);
-      if (delCeErr) throw new Error(`Failed clearing previous contractor allocations: ${delCeErr.message}`);
-      touchedTabs.add("Outgoings");
-      touchedTabs.add("OutgNotes");
-    }
-    if (status.allocationsTableReady && existingAllocRows.length > 0) {
-      const { error: delAllocErr } = await supabase
-        .from("pulse_direct_cost_allocations")
-        .delete()
-        .eq("client_id", cid)
-        .eq("accounting_direct_cost_id", acctRow.id);
-      if (delAllocErr) throw new Error(`Failed clearing previous allocation records: ${delAllocErr.message}`);
-    }
-  }
-
   const createdRecords = [];
   const overheadFallbackEntries = [];
 
-  for (const leg of cleanLegs) {
-    if (leg.targetDomain === "job_expense") {
-      const { data: job, error: jobErr } = await supabase
-        .from("pulse_jobs")
-        .select("id, customer_name, job_name, direct_costs, tab_type")
-        .eq("client_id", cid)
-        .eq("id", leg.jobUuid)
-        .eq("tab_type", "confirmed")
-        .maybeSingle();
-      if (jobErr || !job?.id) {
-        throw new Error("Target Confirmed job was not found.");
+  try {
+    if (replaceExistingAllocations) {
+      if (existingJobExps.length > 0) {
+        const delIds = existingJobExps.map((r) => r.id);
+        const { error: delExpErr } = await supabase
+          .from("pulse_job_expenses")
+          .delete()
+          .eq("client_id", cid)
+          .in("id", delIds);
+        if (delExpErr) throw new Error(`Failed clearing previous job expense allocations: ${delExpErr.message}`);
+        deletedPrevJobExpIds.push(...delIds);
+        touchedTabs.add("Confirmed");
       }
-      const { data: currExps } = await supabase
-        .from("pulse_job_expenses")
-        .select("id, row_offset, slot_index, slot_order")
-        .eq("client_id", cid)
-        .eq("job_id", job.id)
-        .limit(500);
-      const occupied = new Set((currExps || []).map((e) => `${Number(e.row_offset) || 0}:${Number(e.slot_index) || 0}`));
-      let chosenOffset = 0;
-      let chosenSlot = 0;
-      outer: for (let off = 0; off < 100; off++) {
-        for (let sl = 0; sl < 3; sl++) {
-          if (!occupied.has(`${off}:${sl}`)) {
-            chosenOffset = off;
-            chosenSlot = sl;
-            break outer;
+      if (existingContrEntries.length > 0) {
+        const delIds = existingContrEntries.map((r) => r.id);
+        for (const ce of existingContrEntries) {
+          if (ce.outgoing_item_id && ce.period_ym) touchedOutgoingMonths.add(`${ce.outgoing_item_id}::${ce.period_ym}`);
+        }
+        const { error: delCeErr } = await supabase
+          .from("pulse_contractor_entries")
+          .delete()
+          .eq("client_id", cid)
+          .in("id", delIds);
+        if (delCeErr) throw new Error(`Failed clearing previous contractor allocations: ${delCeErr.message}`);
+        deletedPrevContrIds.push(...delIds);
+        touchedTabs.add("Outgoings");
+        touchedTabs.add("OutgNotes");
+      }
+      if (status.allocationsTableReady && existingAllocRows.length > 0) {
+        const { error: delAllocErr } = await supabase
+          .from("pulse_direct_cost_allocations")
+          .delete()
+          .eq("client_id", cid)
+          .eq("accounting_direct_cost_id", acctRow.id);
+        if (delAllocErr) throw new Error(`Failed clearing previous allocation records: ${delAllocErr.message}`);
+        deletedPrevAllocIds.push(...existingAllocRows.map((r) => r.id));
+      }
+    }
+
+    const subtractedJobBudgets = new Set();
+    const subtractedOverheadKeys = new Set();
+
+    for (const leg of cleanLegs) {
+      if (leg.targetDomain === "job_expense") {
+        const job = targetJobsById.get(leg.jobUuid);
+        const { data: currExps } = await supabase
+          .from("pulse_job_expenses")
+          .select("id, row_offset, slot_index, slot_order")
+          .eq("client_id", cid)
+          .eq("job_id", job.id)
+          .limit(500);
+        const occupied = new Set((currExps || []).map((e) => `${Number(e.row_offset) || 0}:${Number(e.slot_index) || 0}`));
+        let chosenOffset = 0;
+        let chosenSlot = 0;
+        outer: for (let off = 0; off < 100; off++) {
+          for (let sl = 0; sl < 3; sl++) {
+            if (!occupied.has(`${off}:${sl}`)) {
+              chosenOffset = off;
+              chosenSlot = sl;
+              break outer;
+            }
           }
         }
-      }
-      const nextOrder = (currExps || []).reduce((m, e) => Math.max(m, Number(e.slot_order) || 0), -1) + 1;
-      const linePatch = buildDirectCostLineIdsDbPatch(
-        { accounting_line_ids: leg.accountingLineIds, field_notes: {} },
-        { typedReady: status.jobExpensesLineAllocReady, existingFieldNotes: {} }
-      );
-      const rawCells = [
-        leg.description,
-        leg.netAmount,
-        leg.vatApplicable,
-        billSheetRec,
-        billDaysToPay,
-        billStatus,
-        canonicalExtId,
-      ];
-      const { data: insExp, error: insExpErr } = await supabase
-        .from("pulse_job_expenses")
-        .insert({
-          client_id: cid,
-          client_name: resolvedClientName,
-          job_id: job.id,
-          retainer_period_id: leg.retainerPeriodId || null,
-          accounting_direct_cost_id: acctRow.id,
-          row_offset: chosenOffset,
-          slot_index: chosenSlot,
-          slot_order: nextOrder,
+        const nextOrder = (currExps || []).reduce((m, e) => Math.max(m, Number(e.slot_order) || 0), -1) + 1;
+        const linePatch = buildDirectCostLineIdsDbPatch(
+          { accounting_line_ids: leg.accountingLineIds, field_notes: {} },
+          { typedReady: status.jobExpensesLineAllocReady, existingFieldNotes: {} }
+        );
+        const rawCells = [
+          leg.description,
+          leg.netAmount,
+          leg.vatApplicable,
+          billSheetRec,
+          billDaysToPay,
+          billStatus,
+          canonicalExtId,
+        ];
+        const { data: insExp, error: insExpErr } = await supabase
+          .from("pulse_job_expenses")
+          .insert({
+            client_id: cid,
+            client_name: resolvedClientName,
+            job_id: job.id,
+            retainer_period_id: leg.retainerPeriodId || null,
+            accounting_direct_cost_id: acctRow.id,
+            row_offset: chosenOffset,
+            slot_index: chosenSlot,
+            slot_order: nextOrder,
+            description: leg.description,
+            amount: leg.netAmount,
+            vat_applicable: leg.vatApplicable,
+            received_date: billSheetRec,
+            days_to_pay: billDaysToPay,
+            status: billStatus,
+            external_app_id: canonicalExtId,
+            is_placeholder: false,
+            raw_cells: rawCells,
+            ...linePatch,
+          })
+          .select("id")
+          .single();
+        if (insExpErr) throw new Error(`Failed creating job expense allocation: ${insExpErr.message}`);
+        insertedJobExpIds.push(insExp.id);
+
+        if (leg.updateJobBudget && Math.abs(leg.netAmount) > 0.005) {
+          const priorSub =
+            replaceExistingAllocations && !subtractedJobBudgets.has(job.id)
+              ? priorJobAllocByJobId.get(job.id) || 0
+              : 0;
+          subtractedJobBudgets.add(job.id);
+          const nextDc = ROUND2(parseMoneyNum(job.direct_costs) - priorSub + leg.netAmount);
+          const { error: budErr } = await supabase
+            .from("pulse_jobs")
+            .update({ direct_costs: nextDc })
+            .eq("client_id", cid)
+            .eq("id", job.id);
+          if (budErr) throw new Error(`Failed updating job direct cost budget: ${budErr.message}`);
+          job.direct_costs = nextDc;
+          mutatedJobDcIds.add(job.id);
+        }
+
+        createdRecords.push({
+          targetDomain: "job_expense",
+          jobExpenseId: insExp.id,
+          jobUuid: job.id,
+          contractorEntryId: null,
+          outgoingItemId: null,
+          leg,
+        });
+        touchedTabs.add("Confirmed");
+      } else if (leg.targetDomain === "contractor_entry") {
+        const outgRow = targetOutgoingsById.get(leg.outgoingItemUuid);
+        const { data: existingMonthEntries } = await supabase
+          .from("pulse_contractor_entries")
+          .select("id, block_order")
+          .eq("client_id", cid)
+          .eq("outgoing_item_id", outgRow.id)
+          .eq("period_ym", leg.periodYm)
+          .limit(200);
+        const nextBlockOrder = (existingMonthEntries || []).reduce((m, r) => Math.max(m, Number(r.block_order) || 0), -1) + 1;
+        const rawBlock = buildCanonicalOutgRawBlock({
+          appId: canonicalExtId,
+          netAmount: leg.netAmount,
+          status: billStatus,
+          recDate: billSheetRec,
+          payDate: billSheetPay,
           description: leg.description,
-          amount: leg.netAmount,
+        });
+        const linePatch = status.contractorEntriesLineAllocReady
+          ? { accounting_line_ids: leg.accountingLineIds }
+          : {};
+        const { data: insCe, error: insCeErr } = await supabase
+          .from("pulse_contractor_entries")
+          .insert({
+            client_id: cid,
+            client_name: resolvedClientName,
+            outgoing_item_id: outgRow.id,
+            accounting_direct_cost_id: acctRow.id,
+            entry_type: "bill",
+            period_ym: leg.periodYm,
+            sheet_row_num: outgRow.sheet_row_num ?? null,
+            block_order: nextBlockOrder,
+            external_app_id: canonicalExtId,
+            amount: leg.netAmount,
+            status: billStatus,
+            received_date: billSheetRec,
+            payment_date: billSheetPay,
+            description: leg.description,
+            is_placeholder: false,
+            raw_block: rawBlock,
+            ...linePatch,
+          })
+          .select("id")
+          .single();
+        if (insCeErr) throw new Error(`Failed creating contractor allocation: ${insCeErr.message}`);
+        insertedContrIds.push(insCe.id);
+
+        touchedOutgoingMonths.add(`${outgRow.id}::${leg.periodYm}`);
+        createdRecords.push({
+          targetDomain: "contractor_entry",
+          jobExpenseId: null,
+          contractorEntryId: insCe.id,
+          outgoingItemId: outgRow.id,
+          leg,
+        });
+        touchedTabs.add("Outgoings");
+        touchedTabs.add("OutgNotes");
+      } else {
+        // outgoing_overhead
+        const outgRow = targetOutgoingsById.get(leg.outgoingItemUuid);
+        if (leg.addToOverheadForecast) {
+          const ymMap = outgRow.monthly_ym_amounts && typeof outgRow.monthly_ym_amounts === "object"
+            ? { ...outgRow.monthly_ym_amounts }
+            : {};
+          const ohKey = `${outgRow.id}::${leg.periodYm}`;
+          const priorSub =
+            replaceExistingAllocations && !subtractedOverheadKeys.has(ohKey)
+              ? priorOverheadAllocByKey.get(ohKey) || 0
+              : 0;
+          subtractedOverheadKeys.add(ohKey);
+          ymMap[leg.periodYm] = ROUND2(parseMoneyNum(ymMap[leg.periodYm]) - priorSub + leg.netAmount);
+          const { error: ohErr } = await supabase
+            .from("pulse_outgoing_items")
+            .update({ monthly_ym_amounts: ymMap })
+            .eq("client_id", cid)
+            .eq("id", outgRow.id);
+          if (ohErr) throw new Error(`Failed updating overhead forecast: ${ohErr.message}`);
+          outgRow.monthly_ym_amounts = ymMap;
+          mutatedOutgIds.add(outgRow.id);
+          touchedTabs.add("Outgoings");
+        }
+        const allocRec = {
+          targetDomain: "outgoing_overhead",
+          jobExpenseId: null,
+          contractorEntryId: null,
+          outgoingItemId: outgRow.id,
+          outgoingItemName: outgRow.name || "Overhead",
+          leg,
+        };
+        createdRecords.push(allocRec);
+        overheadFallbackEntries.push({
+          client_id: cid,
+          accounting_direct_cost_id: acctRow.id,
+          external_app_id: canonicalExtId,
+          target_domain: "outgoing_overhead",
+          outgoing_item_id: outgRow.id,
+          outgoing_item_name: outgRow.name || "Overhead",
+          period_ym: leg.periodYm,
+          net_amount: leg.netAmount,
+          vat_amount: leg.vatAmount,
+          gross_amount: leg.grossAmount,
           vat_applicable: leg.vatApplicable,
           received_date: billSheetRec,
-          days_to_pay: billDaysToPay,
+          paid_date: billSheetPay,
           status: billStatus,
-          external_app_id: canonicalExtId,
-          is_placeholder: false,
-          raw_cells: rawCells,
-          ...linePatch,
-        })
-        .select("id")
-        .single();
-      if (insExpErr) throw new Error(`Failed creating job expense allocation: ${insExpErr.message}`);
-
-      if (leg.updateJobBudget && Math.abs(leg.netAmount) > 0.005) {
-        const nextDc = ROUND2(parseMoneyNum(job.direct_costs) + leg.netAmount);
-        const { error: budErr } = await supabase
-          .from("pulse_jobs")
-          .update({ direct_costs: nextDc })
-          .eq("client_id", cid)
-          .eq("id", job.id);
-        if (budErr) console.warn("[billLineAllocationService] Budget bump warning:", budErr.message);
-      }
-
-      createdRecords.push({
-        targetDomain: "job_expense",
-        jobExpenseId: insExp.id,
-        jobUuid: job.id,
-        contractorEntryId: null,
-        outgoingItemId: null,
-        leg,
-      });
-      touchedTabs.add("Confirmed");
-    } else if (leg.targetDomain === "contractor_entry") {
-      const { data: outgRow, error: outgErr } = await supabase
-        .from("pulse_outgoing_items")
-        .select("id, section, name, sheet_row_num, monthly_ym_amounts")
-        .eq("client_id", cid)
-        .eq("id", leg.outgoingItemUuid)
-        .maybeSingle();
-      if (outgErr || !outgRow || String(outgRow.section || "").toLowerCase() !== "contractor") {
-        throw new Error("Target monthly contractor was not found.");
-      }
-      const { data: existingMonthEntries } = await supabase
-        .from("pulse_contractor_entries")
-        .select("id, block_order")
-        .eq("client_id", cid)
-        .eq("outgoing_item_id", outgRow.id)
-        .eq("period_ym", leg.periodYm)
-        .limit(200);
-      const nextBlockOrder = (existingMonthEntries || []).reduce((m, r) => Math.max(m, Number(r.block_order) || 0), -1) + 1;
-      const rawBlock = buildCanonicalOutgRawBlock({
-        appId: canonicalExtId,
-        netAmount: leg.netAmount,
-        status: billStatus,
-        recDate: billSheetRec,
-        payDate: billSheetPay,
-        description: leg.description,
-      });
-      const linePatch = status.contractorEntriesLineAllocReady
-        ? { accounting_line_ids: leg.accountingLineIds }
-        : {};
-      const { data: insCe, error: insCeErr } = await supabase
-        .from("pulse_contractor_entries")
-        .insert({
-          client_id: cid,
-          client_name: resolvedClientName,
-          outgoing_item_id: outgRow.id,
-          accounting_direct_cost_id: acctRow.id,
-          entry_type: "bill",
-          period_ym: leg.periodYm,
-          sheet_row_num: outgRow.sheet_row_num ?? null,
-          block_order: nextBlockOrder,
-          external_app_id: canonicalExtId,
-          amount: leg.netAmount,
-          status: billStatus,
-          received_date: billSheetRec,
-          payment_date: billSheetPay,
           description: leg.description,
-          is_placeholder: false,
-          raw_block: rawBlock,
-          ...linePatch,
-        })
-        .select("id")
-        .single();
-      if (insCeErr) throw new Error(`Failed creating contractor allocation: ${insCeErr.message}`);
-
-      touchedOutgoingMonths.add(`${outgRow.id}::${leg.periodYm}`);
-      createdRecords.push({
-        targetDomain: "contractor_entry",
-        jobExpenseId: null,
-        contractorEntryId: insCe.id,
-        outgoingItemId: outgRow.id,
-        leg,
-      });
-      touchedTabs.add("Outgoings");
-      touchedTabs.add("OutgNotes");
-    } else {
-      // outgoing_overhead
-      const { data: outgRow, error: outgErr } = await supabase
-        .from("pulse_outgoing_items")
-        .select("id, section, name, monthly_ym_amounts")
-        .eq("client_id", cid)
-        .eq("id", leg.outgoingItemUuid)
-        .maybeSingle();
-      if (outgErr || !outgRow || String(outgRow.section || "").toLowerCase() !== "expense") {
-        throw new Error("Target overhead expense category was not found.");
+          notes: leg.notes,
+          accounting_line_ids: leg.accountingLineIds,
+        });
       }
-      if (leg.addToOverheadForecast) {
-        const ymMap = outgRow.monthly_ym_amounts && typeof outgRow.monthly_ym_amounts === "object"
+    }
+
+    // Recompute touched contractor monthly totals from pulse_contractor_entries
+    for (const key of touchedOutgoingMonths) {
+      const [outgId, ym] = key.split("::");
+      if (!outgId || !ym) continue;
+      const [{ data: entries }, { data: outgRow }] = await Promise.all([
+        supabase
+          .from("pulse_contractor_entries")
+          .select("amount, entry_type")
+          .eq("client_id", cid)
+          .eq("outgoing_item_id", outgId)
+          .eq("period_ym", ym)
+          .limit(500),
+        supabase
+          .from("pulse_outgoing_items")
+          .select("monthly_ym_amounts")
+          .eq("client_id", cid)
+          .eq("id", outgId)
+          .maybeSingle(),
+      ]);
+      const total = ROUND2(
+        (entries || [])
+          .filter((e) => e.entry_type !== "note")
+          .reduce((s, e) => s + parseMoneyNum(e.amount), 0)
+      );
+      const nextYmMap =
+        outgRow?.monthly_ym_amounts && typeof outgRow.monthly_ym_amounts === "object"
           ? { ...outgRow.monthly_ym_amounts }
           : {};
-        ymMap[leg.periodYm] = ROUND2(parseMoneyNum(ymMap[leg.periodYm]) + leg.netAmount);
-        const { error: ohErr } = await supabase
-          .from("pulse_outgoing_items")
-          .update({ monthly_ym_amounts: ymMap })
-          .eq("client_id", cid)
-          .eq("id", outgRow.id);
-        if (ohErr) console.warn("[billLineAllocationService] Overhead forecast update warning:", ohErr.message);
-        touchedTabs.add("Outgoings");
-      }
-      const allocRec = {
-        targetDomain: "outgoing_overhead",
-        jobExpenseId: null,
-        contractorEntryId: null,
-        outgoingItemId: outgRow.id,
-        outgoingItemName: outgRow.name || "Overhead",
-        leg,
-      };
-      createdRecords.push(allocRec);
-      overheadFallbackEntries.push({
+      nextYmMap[ym] = total;
+      const { error: sumErr } = await supabase
+        .from("pulse_outgoing_items")
+        .update({ monthly_ym_amounts: nextYmMap })
+        .eq("client_id", cid)
+        .eq("id", outgId);
+      if (sumErr) throw new Error(`Failed syncing contractor monthly total: ${sumErr.message}`);
+      mutatedOutgIds.add(outgId);
+    }
+
+    // Persist allocation ledger rows (typed table when 0073 ready, else key_info_extra fallback)
+    if (status.allocationsTableReady) {
+      const allocRows = createdRecords.map((cr) => ({
         client_id: cid,
+        client_name: resolvedClientName,
         accounting_direct_cost_id: acctRow.id,
         external_app_id: canonicalExtId,
-        target_domain: "outgoing_overhead",
-        outgoing_item_id: outgRow.id,
-        outgoing_item_name: outgRow.name || "Overhead",
-        period_ym: leg.periodYm,
-        net_amount: leg.netAmount,
-        vat_amount: leg.vatAmount,
-        gross_amount: leg.grossAmount,
-        vat_applicable: leg.vatApplicable,
-        received_date: billSheetRec,
-        paid_date: billSheetPay,
-        status: billStatus,
-        description: leg.description,
-        notes: leg.notes,
-        accounting_line_ids: leg.accountingLineIds,
-      });
-    }
-  }
-
-  // Recompute touched contractor monthly totals from pulse_contractor_entries
-  for (const key of touchedOutgoingMonths) {
-    const [outgId, ym] = key.split("::");
-    if (!outgId || !ym) continue;
-    const [{ data: entries }, { data: outgRow }] = await Promise.all([
-      supabase
-        .from("pulse_contractor_entries")
-        .select("amount, entry_type")
+        accounting_line_ids: cr.leg.accountingLineIds,
+        target_domain: cr.targetDomain,
+        job_expense_id: cr.jobExpenseId || null,
+        contractor_entry_id: cr.contractorEntryId || null,
+        outgoing_item_id: cr.outgoingItemId || null,
+        period_ym: cr.leg.periodYm,
+        net_amount: cr.leg.netAmount,
+        vat_amount: cr.leg.vatAmount,
+        gross_amount: cr.leg.grossAmount,
+        vat_applicable: cr.leg.vatApplicable,
+        description: cr.leg.description,
+        notes: cr.leg.notes,
+        created_by: actor,
+      }));
+      const { data: insAllocs, error: allocInsErr } = await supabase
+        .from("pulse_direct_cost_allocations")
+        .insert(allocRows)
+        .select("id");
+      if (allocInsErr) {
+        throw new Error(`Failed saving direct cost allocation ledger: ${allocInsErr.message}`);
+      }
+      if (Array.isArray(insAllocs)) insertedAllocIds.push(...insAllocs.map((r) => r.id));
+    } else if (overheadFallbackEntries.length > 0 || replaceExistingAllocations) {
+      const { data: tkiRows } = await supabase
+        .from("tenant_key_info")
+        .select("key_info_extra")
         .eq("client_id", cid)
-        .eq("outgoing_item_id", outgId)
-        .eq("period_ym", ym)
-        .limit(500),
-      supabase
-        .from("pulse_outgoing_items")
-        .select("monthly_ym_amounts")
-        .eq("client_id", cid)
-        .eq("id", outgId)
-        .maybeSingle(),
-    ]);
-    const total = ROUND2(
-      (entries || [])
-        .filter((e) => e.entry_type !== "note")
-        .reduce((s, e) => s + parseMoneyNum(e.amount), 0)
-    );
-    const nextYmMap =
-      outgRow?.monthly_ym_amounts && typeof outgRow.monthly_ym_amounts === "object"
-        ? { ...outgRow.monthly_ym_amounts }
-        : {};
-    nextYmMap[ym] = total;
-    const { error: sumErr } = await supabase
-      .from("pulse_outgoing_items")
-      .update({ monthly_ym_amounts: nextYmMap })
-      .eq("client_id", cid)
-      .eq("id", outgId);
-    if (sumErr) console.warn("[billLineAllocationService] Contractor total sync warning:", sumErr.message);
-  }
-
-  // Persist allocation ledger rows (typed table when 0073 ready, else key_info_extra fallback)
-  if (status.allocationsTableReady) {
-    const allocRows = createdRecords.map((cr) => ({
-      client_id: cid,
-      client_name: resolvedClientName,
-      accounting_direct_cost_id: acctRow.id,
-      external_app_id: canonicalExtId,
-      accounting_line_ids: cr.leg.accountingLineIds,
-      target_domain: cr.targetDomain,
-      job_expense_id: cr.jobExpenseId || null,
-      contractor_entry_id: cr.contractorEntryId || null,
-      outgoing_item_id: cr.outgoingItemId || null,
-      period_ym: cr.leg.periodYm,
-      net_amount: cr.leg.netAmount,
-      vat_amount: cr.leg.vatAmount,
-      gross_amount: cr.leg.grossAmount,
-      vat_applicable: cr.leg.vatApplicable,
-      description: cr.leg.description,
-      notes: cr.leg.notes,
-      created_by: actor,
-    }));
-    const { error: allocInsErr } = await supabase
-      .from("pulse_direct_cost_allocations")
-      .insert(allocRows);
-    if (allocInsErr) {
-      throw new Error(`Failed saving direct cost allocation ledger: ${allocInsErr.message}`);
+        .limit(1);
+      const nextExtra =
+        tkiRows?.[0]?.key_info_extra && typeof tkiRows[0].key_info_extra === "object"
+          ? { ...tkiRows[0].key_info_extra }
+          : {};
+      const prevList = Array.isArray(nextExtra.directCostOverheadAllocations)
+        ? nextExtra.directCostOverheadAllocations
+        : [];
+      const filtered = replaceExistingAllocations
+        ? prevList.filter((a) => a.accounting_direct_cost_id !== acctRow.id)
+        : prevList;
+      nextExtra.directCostOverheadAllocations = [...filtered, ...overheadFallbackEntries];
+      const { error: fbErr } = await supabase
+        .from("tenant_key_info")
+        .update({ key_info_extra: nextExtra })
+        .eq("client_id", cid);
+      if (fbErr) throw new Error(`Failed saving overhead allocation fallback: ${fbErr.message}`);
     }
-  } else if (overheadFallbackEntries.length > 0 || replaceExistingAllocations) {
-    const { data: tkiRows } = await supabase
-      .from("tenant_key_info")
-      .select("key_info_extra")
-      .eq("client_id", cid)
-      .limit(1);
-    const nextExtra =
-      tkiRows?.[0]?.key_info_extra && typeof tkiRows[0].key_info_extra === "object"
-        ? { ...tkiRows[0].key_info_extra }
-        : {};
-    const prevList = Array.isArray(nextExtra.directCostOverheadAllocations)
-      ? nextExtra.directCostOverheadAllocations
-      : [];
-    const filtered = replaceExistingAllocations
-      ? prevList.filter((a) => a.accounting_direct_cost_id !== acctRow.id)
-      : prevList;
-    nextExtra.directCostOverheadAllocations = [...filtered, ...overheadFallbackEntries];
-    const { error: fbErr } = await supabase
-      .from("tenant_key_info")
-      .update({ key_info_extra: nextExtra })
-      .eq("client_id", cid);
-    if (fbErr) throw new Error(`Failed saving overhead allocation fallback: ${fbErr.message}`);
+  } catch (writeErr) {
+    await rollbackAllocationWrites_();
+    throw writeErr;
   }
 
   // Trigger pure-relational recalc, DirComp recompute, cache invalidation & Sheet Bridge sync
-  await markClientRelationalInputsDirty(cid).catch(() => {});
-  await recalculateClientPureRelational({
-    clientId: cid,
-    clientName: resolvedClientName,
-    persist: true,
-    dirtyDomains: ["confirmed", "outgoings", "cash"],
-  }).catch(() => {});
+  try {
+    await markClientRelationalInputsDirty(cid).catch(() => {});
+    await recalculateClientPureRelational({
+      clientId: cid,
+      clientName: resolvedClientName,
+      persist: true,
+      dirtyDomains: ["confirmed", "outgoings", "cash"],
+    });
+  } finally {
+    invalidateClientRelationalMasterCache(resolvedClientName);
+    invalidateClientNativeMasterCompCache(resolvedClientName);
+    await invalidatePmaClientCache(
+      sbCtx.clientSheetId,
+      sbCtx.masterSheetId,
+      ["jobs", "outgoings", "cash", "views", "directcosts"]
+    ).catch(() => {});
+  }
 
-  invalidateClientRelationalMasterCache(resolvedClientName);
-  invalidateClientNativeMasterCompCache(resolvedClientName);
   await computeAndPersistNativeMasterComparisons(sbCtx, {
     source: "db",
     domains: ["dir"],
@@ -746,12 +912,6 @@ export async function allocateSupplierBillAcrossTargets({
       expenseIds: [canonicalExtId],
     }).catch(() => {});
   }
-
-  await invalidatePmaClientCache(
-    sbCtx.clientSheetId,
-    sbCtx.masterSheetId,
-    ["jobs", "outgoings", "cash", "views", "directcosts"]
-  ).catch(() => {});
 
   if (touchedTabs.size > 0 && sbCtx.clientSheetId && sbCtx.sheetBridgeMode === "live") {
     try {

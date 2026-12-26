@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../../Spinner";
 import UnmappedPlCategoriesBanner from "../../UnmappedPlCategoriesBanner";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
@@ -27,6 +27,11 @@ export default function ReconStep4CloseAndPush({
   const [markingActual, setMarkingActual] = useState(false);
   const [confirmFormulaOverride, setConfirmFormulaOverride] = useState(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    setConfirmFormulaOverride(null);
+    setError("");
+  }, [clientId, clientName, reconData?.targetMonthKey]);
 
   const fmtErr = (msg, fallback) => (isAdmin ? msg || fallback : sanitizeSpreadsheetTerms(msg || fallback));
 

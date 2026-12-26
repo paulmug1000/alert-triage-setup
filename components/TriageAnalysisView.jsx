@@ -344,7 +344,7 @@ export default function TriageAnalysisView({
               if (resData?.success && Array.isArray(resData.options)) {
                 setClientAlerts((prev) =>
                   prev.map((item) =>
-                    item => alertsShareIdentity(item, sibAlert)
+                    alertsShareIdentity(item, sibAlert)
                       ? { ...item, options: resData.options }
                       : item
                   )
@@ -405,7 +405,7 @@ export default function TriageAnalysisView({
 
     const isRetainer = String(jobRow.projectRetainer || jobRow.jobType || "").toLowerCase().includes("retainer");
     const slotLabel = customLabel || (createNewRow
-      ? (isExpenseType ? "New Direct Cost" : "New Invoice Entry")
+      ? (isExpenseType ? "New direct cost" : "New invoice entry")
       : (isExpenseType
         ? `Direct Cost ${slotNum || 1}`
         : (isRetainer ? `Month ${slotNum || 1} Invoice` : `Invoice ${slotNum || 1}`)
@@ -1032,7 +1032,7 @@ export default function TriageAnalysisView({
         </div>
         <div style={styles.alertHeader}>
           <h2 className="pma-alert-detail-title" style={styles.alertTitle}>
-            {alert.clientName || alert.type || "Financial Alert"}
+            {alert.clientName || alert.type || "Financial alert"}
             {isAdmin && fromCache && (
               <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <span style={styles.cacheBadge}>Cached</span>
@@ -1799,7 +1799,7 @@ export default function TriageAnalysisView({
                 <button className="triage-btn"
                   onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }}
                   style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
-                  ← Back to Alert List
+                  ← Back to alert list
                 </button>
               </div>
             )}

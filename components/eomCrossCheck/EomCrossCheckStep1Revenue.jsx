@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import {
@@ -56,6 +56,12 @@ export default function EomCrossCheckStep1Revenue({
   const [showSyncDetails, setShowSyncDetails] = useState(false);
   const [showPhasingGroup, setShowPhasingGroup] = useState(false);
   const [showMatchedGroup, setShowMatchedGroup] = useState(false);
+
+  useEffect(() => {
+    setShowSyncDetails(false);
+    setShowPhasingGroup(false);
+    setShowMatchedGroup(false);
+  }, [targetMonthLabel, revenueStep]);
 
   const invoicePlSync = revenueStep?.invoicePlSync || {};
   const comparison = revenueStep?.customerComparison || null;
@@ -473,7 +479,7 @@ export default function EomCrossCheckStep1Revenue({
               {hasSyncMissing
                 ? `No P&L report data is synced yet for ${targetMonthLabel}. Click "Sync & run check" above.`
                 : syncAligned
-                  ? `All confirmed invoices and ${accountingTool} P&L income for ${targetMonthLabel} align within £1.00.`
+                  ? `All confirmed invoices and ${accountingTool} P&L income for ${targetMonthLabel} align within ${currencySymbol}1.00.`
                   : `There is a ${fmtCrossCheckSigned(invoicePlSync.variance, currencySymbol)} difference between Pulse confirmed invoices (${fmtCrossCheckMoney(invoicePlSync.pulseAmount, currencySymbol)}) and ${accountingTool} P&L income (${fmtCrossCheckMoney(invoicePlSync.accountingAmount, currencySymbol)}). Review the unmatched items below before moving on.`}
             </p>
           </div>

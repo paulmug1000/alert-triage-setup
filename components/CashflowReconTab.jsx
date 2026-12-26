@@ -256,7 +256,8 @@ export default function CashflowReconTab({
       });
       setSuccessMsg("Salaries explanation note saved to cashflow adjustment.");
     } catch (err) {
-      toast.error(err.message || "Failed to save salaries note", { id: "cashflow-recon-error" });
+      const msg = err?.message || "Failed to save salaries note";
+      toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "cashflow-recon-error" });
     } finally {
       setApplyingSalariesNote(false);
     }
@@ -327,7 +328,8 @@ export default function CashflowReconTab({
       });
       setSuccessMsg("FX / settlement explanation note saved to adjustment.");
     } catch (err) {
-      toast.error(err.message || "Failed to save FX / settlement variance note", { id: "cashflow-recon-error" });
+      const msg = err?.message || "Failed to save FX / settlement variance note";
+      toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "cashflow-recon-error" });
     }
   };
 
@@ -611,7 +613,7 @@ export default function CashflowReconTab({
     } catch (err) {
       if (isStale()) return;
       console.error("Error loading cashflow recon data:", err);
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       if (!isStale()) {
         if (silent) {
@@ -621,7 +623,7 @@ export default function CashflowReconTab({
         }
       }
     }
-  }, [selectedClient, allOutgoingsClients, effectiveMonthKey, setSuccessMsg]);
+  }, [selectedClient, allOutgoingsClients, effectiveMonthKey, setSuccessMsg, isAdmin]);
 
   useEffect(() => {
     setLiveSignedActuals(null);
@@ -1150,7 +1152,7 @@ export default function CashflowReconTab({
       );
     } catch (err) {
       console.error("Error toggling resolved:", err);
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setResolvingCellKey(null);
     }
@@ -1488,7 +1490,7 @@ export default function CashflowReconTab({
       await loadData(selectedClient, { silent: true });
     } catch (err) {
       console.error("Error saving adjustment:", err);
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
       await loadData(selectedClient, { silent: true });
     } finally {
       setSavingEdit(false);
@@ -1498,7 +1500,8 @@ export default function CashflowReconTab({
   // Use Recon Figures: Calculate formula and check for overwrite
   const handleUseReconFigures = (row, targetMonthCell) => {
     if (!effectiveReconActuals) {
-      setError(reconData?.reconError ? `Cannot apply recon figures: ${reconData.reconError}` : "No recon actuals available for this month.");
+      const rErr = reconData?.reconError ? (isAdmin ? reconData.reconError : sanitizeSpreadsheetTerms(reconData.reconError)) : "";
+      setError(rErr ? `Cannot apply reconciliation figures: ${rErr}` : "No reconciliation actuals available for this month.");
       return;
     }
 

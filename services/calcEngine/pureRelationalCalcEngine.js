@@ -330,27 +330,27 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
 }
 
 async function acquireClientRecalcRedisLock_(cid) {
-  if (!cid) return null;
+  if (!cid) return { lockKey: null, token: null, localOnly: true };
   if (!redisClient?.isOpen) {
     await ensureRedisConnected(250).catch(() => false);
   }
-  if (!redisClient?.isOpen) return null;
+  if (!redisClient?.isOpen) return { lockKey: null, token: null, localOnly: true };
   const lockKey = `${RECALC_LOCK_PREFIX}${cid}`;
   const token = crypto.randomUUID();
   for (let attempt = 0; attempt < 320; attempt++) {
     try {
       const acquired = await redisClient.set(lockKey, token, { NX: true, EX: 45 });
-      if (acquired === "OK") return { lockKey, token };
+      if (acquired === "OK") return { lockKey, token, localOnly: false, timedOut: false };
     } catch {
-      return null;
+      return { lockKey, token: null, localOnly: false, timedOut: true };
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  return null;
+  return { lockKey, token: null, localOnly: false, timedOut: true };
 }
 
 async function releaseClientRecalcRedisLock_(lockHandle) {
-  if (!lockHandle) return;
+  if (!lockHandle?.lockKey || !lockHandle?.token) return;
   if (!redisClient?.isOpen) {
     await ensureRedisConnected(250).catch(() => false);
   }
@@ -361,6 +361,44 @@ async function releaseClientRecalcRedisLock_(lockHandle) {
       await redisClient.del(lockHandle.lockKey);
     }
   } catch { }
+}
+
+export async function withClientReconcileRedisLock(clientId, scope, fn) {
+  const cid = String(clientId || "").trim();
+  const sc = String(scope || "reconcile").trim().toLowerCase();
+  if (!cid) return await fn();
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(250).catch(() => false);
+  }
+  if (!redisClient?.isOpen) return await fn();
+  const lockKey = `pulse:reconcile_lock:${sc}:${cid}`;
+  const token = crypto.randomUUID();
+  let acquired = false;
+  for (let attempt = 0; attempt < 160; attempt++) {
+    try {
+      const res = await redisClient.set(lockKey, token, { NX: true, EX: 60 });
+      if (res === "OK") {
+        acquired = true;
+        break;
+      }
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (!acquired) {
+    throw new Error(`Reconcile lock busy for client ${cid} (${sc}); please retry.`);
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      if (redisClient?.isOpen) {
+        const cur = await redisClient.get(lockKey);
+        if (cur === token) await redisClient.del(lockKey);
+      }
+    } catch { }
+  }
 }
 
 
@@ -1260,7 +1298,7 @@ function hasBudgetFormulaInNb_(nbToFindRow) {
   return false;
 }
 
-const DAG_DOMAIN_ALIASES = Object.freeze({
+export const DAG_DOMAIN_ALIASES = Object.freeze({
   jobs: ["confirmed", "pipeline"],
   nbtofind: ["nb_to_find"],
   vat_actuals: ["outgoings"],
@@ -1365,6 +1403,7 @@ export function expandDirtyDagClosure_(dirtyDomains = null, { nbToFindRow = null
     } else if (anyBudgetTarget) {
       c.runNb = true;
       c.runDash = true;
+      c.runGp = true;
     }
   }
   if (set.has("nb_to_find")) {

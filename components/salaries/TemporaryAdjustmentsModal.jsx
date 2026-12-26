@@ -95,6 +95,7 @@ export default function TemporaryAdjustmentsModal({
   fyLabel = "",
   initialTab = "list", // "list" | "form" | "pull" | "policy"
   initialEmployeeId = "",
+  readOnly = false,
   onSaved,
 }) {
   const mobileViewport = useMobileVisualViewport(true);
@@ -392,6 +393,7 @@ export default function TemporaryAdjustmentsModal({
 
   const handleSaveDraft = async (e) => {
     e?.preventDefault?.();
+    if (readOnly || saving) return;
     if (!draftValidation.valid) {
       setError(draftValidation.errors[0]);
       return;
@@ -669,9 +671,9 @@ export default function TemporaryAdjustmentsModal({
       onClick={() => !saving && onClose?.()}
       style={{
         position: "fixed",
-        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.58)",
         display: "flex",
         alignItems: "center",

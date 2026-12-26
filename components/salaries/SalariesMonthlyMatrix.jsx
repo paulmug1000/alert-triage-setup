@@ -234,6 +234,8 @@ export default function SalariesMonthlyMatrix({
     });
   }, [fyMonths]);
 
+  const isMatrixFiltered = Boolean(String(searchTerm || "").trim() || (deliveryFilter && deliveryFilter !== "all"));
+
   // Footer totals per month in FY
   const monthFooterTotals = useMemo(() => {
     return fyMonths.map((m, mIdx) => {
@@ -256,6 +258,29 @@ export default function SalariesMonthlyMatrix({
           total: delGross + nonDelGross,
         };
       }
+      if (isMatrixFiltered) {
+        let del = 0;
+        let nonDel = 0;
+        for (const row of matrixRows) {
+          const ea = row.monthMap.get(mIdx);
+          if (!ea) continue;
+          const tot = getEaNum(ea, "totalCost") || (
+            getEaNum(ea, "salary") +
+            getEaNum(ea, "erNi") +
+            getEaNum(ea, "erPension")
+          );
+          const frac = parseDelPct(row.deliveryPct) / 100;
+          del += tot * frac;
+          nonDel += tot * (1 - frac);
+        }
+        return {
+          delivery: del,
+          nonDelivery: nonDel,
+          credits: 0,
+          profitShareRelease: 0,
+          total: del + nonDel,
+        };
+      }
       const sn = m.summaryNum || {};
       const del = Number(sn.totalDeliveryStaffCostPostEA) || parseSalaryNum(m.summary?.totalDeliveryStaffCostPostEA);
       const nonDel = Number(sn.totalNonDeliveryStaffCostPostEA) || parseSalaryNum(m.summary?.totalNonDeliveryStaffCostPostEA);
@@ -270,7 +295,7 @@ export default function SalariesMonthlyMatrix({
         total: del + nonDel - psRel,
       };
     });
-  }, [fyMonths, matrixRows, metric]);
+  }, [fyMonths, matrixRows, metric, isMatrixFiltered]);
 
   const fyGrandTotals = useMemo(() => {
     return monthFooterTotals.reduce(

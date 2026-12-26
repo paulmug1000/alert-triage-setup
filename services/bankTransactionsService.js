@@ -23,6 +23,7 @@ import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } 
 import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { loadTenantReconMeta } from "./stage6SchemaStatus.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { normalizeBankAccountKey } from "../utils/bankAccountMatchHelpers.js";
 import {
   VALID_RECON_CATEGORIES,
   parseAmount,
@@ -297,6 +298,7 @@ export async function fetchClientReconciledBankTransactions({
   // 1. Read tracked bank accounts from TenantKeyInfo / pulse_recon_configs (relational) or KeyInfo!H12:H21 + H23:I28
   let trackedAccountNames = prefetchedContext?.trackedAccountNames;
   let trackedNonCashAccountNames = prefetchedContext?.trackedNonCashAccountNames;
+  let taxReserveAccountNames = prefetchedContext?.taxReserveAccountNames instanceof Set ? prefetchedContext.taxReserveAccountNames : new Set();
   if (!Array.isArray(trackedAccountNames) || !Array.isArray(trackedNonCashAccountNames)) {
     const useRelationalKeyInfo = Boolean(
       sbCtx?.clientId &&
@@ -317,7 +319,7 @@ export async function fetchClientReconciledBankTransactions({
             ? tki.key_info_extra.trackedTaxReserveAccounts
             : [];
           const bankDetailsList = Array.isArray(tki.bank_account_details) ? tki.bank_account_details : [];
-          const taxReserveNames = new Set(
+          taxReserveAccountNames = new Set(
             [
               ...taxReserveExcl.map((a) => String(typeof a === "string" ? a : (a?.name || "")).trim().toLowerCase()),
               ...bankDetailsList
@@ -325,6 +327,8 @@ export async function fetchClientReconciledBankTransactions({
                 .map((a) => String(a?.name || "").trim().toLowerCase()),
             ].filter(Boolean)
           );
+          if (prefetchedContext) prefetchedContext.taxReserveAccountNames = taxReserveAccountNames;
+          const taxReserveNames = taxReserveAccountNames;
           const rawCash = Array.isArray(tki.tracked_bank_accounts) && tki.tracked_bank_accounts.length > 0
             ? tki.tracked_bank_accounts
             : bankDetailsList;
@@ -493,22 +497,36 @@ export async function fetchClientReconciledBankTransactions({
       if (prefetchedContext) prefetchedContext.xeroAccounts = allXeroAccounts;
     }
 
-    // Match tracked cash account names
-    const matchedAccounts = allXeroAccounts.filter(acc => {
-      return trackedAccountNames.some(tracked => {
-        const tLower = tracked.toLowerCase();
-        const aLower = (acc.name || "").toLowerCase();
-        return aLower.includes(tLower) || tLower.includes(aLower);
+    // Match tracked non-cash account names strictly (exact normalized name or code)
+    const matchAccountListStrict_ = (acc, nameList) => {
+      const aNameKey = normalizeBankAccountKey(acc?.name || "");
+      const aIdKey = String(acc?.id || "").trim().toLowerCase();
+      const aCodeKey = String(acc?.code || "").trim().toLowerCase();
+      return nameList.some((tracked) => {
+        const tRaw = String(tracked || "").trim().toLowerCase();
+        if (!tRaw) return false;
+        if (aIdKey && tRaw === aIdKey) return true;
+        if (aCodeKey && tRaw === aCodeKey) return true;
+        const tNameKey = normalizeBankAccountKey(tRaw);
+        return Boolean(aNameKey && tNameKey && aNameKey === tNameKey);
       });
-    });
+    };
+    const isTaxReserveAccount_ = (acc) => {
+      const aLower = String(acc?.name || "").trim().toLowerCase();
+      const aNorm = normalizeBankAccountKey(aLower);
+      if (taxReserveAccountNames.has(aLower)) return true;
+      for (const tr of taxReserveAccountNames) {
+        if (aNorm && normalizeBankAccountKey(tr) === aNorm) return true;
+      }
+      return false;
+    };
 
-    // Match tracked non-cash account names
-    const matchedNonCashAccounts = allXeroAccounts.filter(acc => {
-      return trackedNonCashAccountNames.some(tracked => {
-        const tLower = tracked.toLowerCase();
-        const aLower = (acc.name || "").toLowerCase();
-        return aLower.includes(tLower) || tLower.includes(aLower);
-      });
+    const matchedNonCashAccounts = allXeroAccounts.filter((acc) => matchAccountListStrict_(acc, trackedNonCashAccountNames));
+    const nonCashIdSet = new Set(matchedNonCashAccounts.map((a) => String(a?.id || a?.name || "").toLowerCase()));
+    const matchedAccounts = allXeroAccounts.filter((acc) => {
+      if (isTaxReserveAccount_(acc)) return false;
+      if (nonCashIdSet.has(String(acc?.id || acc?.name || "").toLowerCase())) return false;
+      return matchAccountListStrict_(acc, trackedAccountNames);
     });
 
     // Query transactions for each matched cash account
@@ -613,20 +631,34 @@ export async function fetchClientReconciledBankTransactions({
       allQBAccounts = await withQBRetry((tok) => fetchQuickBooksBankAccounts(tok, realmId));
       if (prefetchedContext) prefetchedContext.qbAccounts = allQBAccounts;
     }
-    const matchedAccounts = allQBAccounts.filter(acc => {
-      return trackedAccountNames.some(tracked => {
-        const tLower = tracked.toLowerCase();
-        const aLower = (acc.name || "").toLowerCase();
-        return aLower.includes(tLower) || tLower.includes(aLower);
+    const matchQbAccountStrict_ = (acc, nameList) => {
+      const aNameKey = normalizeBankAccountKey(acc?.name || "");
+      const aIdKey = String(acc?.id || "").trim().toLowerCase();
+      const aCodeKey = String(acc?.code || "").trim().toLowerCase();
+      return nameList.some((tracked) => {
+        const tRaw = String(tracked || "").trim().toLowerCase();
+        if (!tRaw) return false;
+        if (aIdKey && tRaw === aIdKey) return true;
+        if (aCodeKey && tRaw === aCodeKey) return true;
+        const tNameKey = normalizeBankAccountKey(tRaw);
+        return Boolean(aNameKey && tNameKey && aNameKey === tNameKey);
       });
-    });
-
-    const matchedNonCashAccounts = allQBAccounts.filter(acc => {
-      return trackedNonCashAccountNames.some(tracked => {
-        const tLower = tracked.toLowerCase();
-        const aLower = (acc.name || "").toLowerCase();
-        return aLower.includes(tLower) || tLower.includes(aLower);
-      });
+    };
+    const isQbTaxReserve_ = (acc) => {
+      const aLower = String(acc?.name || "").trim().toLowerCase();
+      const aNorm = normalizeBankAccountKey(aLower);
+      if (taxReserveAccountNames.has(aLower)) return true;
+      for (const tr of taxReserveAccountNames) {
+        if (aNorm && normalizeBankAccountKey(tr) === aNorm) return true;
+      }
+      return false;
+    };
+    const matchedNonCashAccounts = allQBAccounts.filter((acc) => matchQbAccountStrict_(acc, trackedNonCashAccountNames));
+    const qbNonCashIds = new Set(matchedNonCashAccounts.map((a) => String(a?.id || a?.name || "").toLowerCase()));
+    const matchedAccounts = allQBAccounts.filter((acc) => {
+      if (isQbTaxReserve_(acc)) return false;
+      if (qbNonCashIds.has(String(acc?.id || acc?.name || "").toLowerCase())) return false;
+      return matchQbAccountStrict_(acc, trackedAccountNames);
     });
 
     for (const acc of matchedAccounts) {
@@ -3348,7 +3380,18 @@ export async function autoReconcileClientBankTransactions({
 
     const defaultAccount = trackedBankAccounts[0] || "";
 
+    const monthRecByRow = new Map();
+    if (typeof reconBundle !== "undefined" && reconBundle?.itemsByMonth?.get) {
+      const mList = reconBundle.itemsByMonth.get(tabName) || [];
+      for (const it of mList) {
+        if (it?.item_type === "reconciled" && Number.isInteger(Number(it.row_index))) {
+          monthRecByRow.set(Number(it.row_index), it);
+        }
+      }
+    }
     const currentBankTxns = rawTx.map((r, i) => {
+      const rowNum = i + 3;
+      const metaIt = monthRecByRow.get(rowNum) || null;
       const date = r[1] || r[0] || "";
       const accountName = String(r[2] || "").trim();
       const payee = r[3] || r[4] || "";
@@ -3358,7 +3401,10 @@ export async function autoReconcileClientBankTransactions({
       const inAmt = r[9] || "";
       const category = String(r[16] || "").trim();
       return {
-        rowNum: i + 3,
+        rowNum,
+        ...(metaIt?.id ? { id: metaIt.id } : {}),
+        ...(metaIt?.source_id || metaIt?.metadata?.sourceId ? { sourceId: metaIt.source_id || metaIt.metadata?.sourceId } : {}),
+        ...(Array.isArray(metaIt?.splits) && metaIt.splits.length > 0 ? { splits: metaIt.splits } : {}),
         date,
         accountName: accountName || defaultAccount,
         payee,
@@ -3368,7 +3414,7 @@ export async function autoReconcileClientBankTransactions({
         inAmount: inAmt,
         category,
         suggestedCategory: category,
-        isNew: existingNewRowNums.has(i + 3)
+        isNew: existingNewRowNums.has(rowNum)
       };
     }).filter(t => t.date || t.payee || t.outAmount || t.inAmount);
 

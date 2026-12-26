@@ -14,7 +14,7 @@ import InvoicesNewJobModal from "./InvoicesNewJobModal";
 import { InvoiceDetailsContent } from "./InvoiceDetailsModal";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef } from "./PlaceholderPill";
 import { useCustomerPaymentStatsHint } from "../utils/useCustomerPaymentStatsHint";
-import { addDaysYmd, diffDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine";
+import { diffDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine";
 import { toAssignmentMonthKey, pickFirstAvailableMoveTargetSlot } from "../utils/jobItemsHelpers";
 import {
   isConfirmedFixedRetainerJob,
@@ -44,7 +44,10 @@ export default function InvoicesEditModal({
   const [invoiceNo, setInvoiceNo] = useState(slot.ref || "");
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
   const [sentDate, setSentDate] = useState(slot.sentDate || "");
-  const [daysToPay, setDaysToPay] = useState(slot.daysToPay || 30);
+  const [daysToPay, setDaysToPay] = useState(() => {
+    const p = parseInt(String(slot.daysToPay ?? ""), 10);
+    return Number.isFinite(p) && p >= 0 ? p : 30;
+  });
   const [overridePaymentDate, setOverridePaymentDate] = useState(() => normalizePaymentDateYmd(slot.overridePaymentDate || ""));
   const [overrideNote, setOverrideNote] = useState(() => String(slot.overrideNote || ""));
   const [resetPaymentOverride, setResetPaymentOverride] = useState(false);
@@ -280,7 +283,10 @@ export default function InvoicesEditModal({
     invoiceNo: slot.ref || "",
     amount: stripCurrency(slot.amount),
     sentDate: slot.sentDate || "",
-    daysToPay: slot.daysToPay || 30,
+    daysToPay: (() => {
+      const p = parseInt(String(slot.daysToPay ?? ""), 10);
+      return Number.isFinite(p) && p >= 0 ? p : 30;
+    })(),
     overridePaymentDate: normalizePaymentDateYmd(slot.overridePaymentDate || ""),
     overrideNote: String(slot.overrideNote || ""),
     status: slot.status || "",
@@ -432,7 +438,7 @@ export default function InvoicesEditModal({
             invoiceNo,
             amount: parseFloat(amount) || 0,
             sentDate,
-            daysToPay: parseInt(daysToPay) || 30,
+            daysToPay: (() => { const p = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(p) && p >= 0 ? p : 30; })(),
             status,
             ...(resetPaymentOverride
               ? { resetPaymentOverride: true }
@@ -465,7 +471,7 @@ export default function InvoicesEditModal({
         ref: invoiceNo,
         amount: parseFloat(amount) || 0,
         sentDate,
-        daysToPay: parseInt(daysToPay) || 30,
+        daysToPay: (() => { const p = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(p) && p >= 0 ? p : 30; })(),
         status,
         ...rechPayload,
       }, data);
@@ -643,8 +649,16 @@ export default function InvoicesEditModal({
             invoiceNo,
             amount: parseFloat(amount) || 0,
             sentDate,
-            daysToPay: parseInt(daysToPay) || 30,
+            daysToPay: (() => { const p = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(p) && p >= 0 ? p : 30; })(),
             status: status || "",
+            ...(resetPaymentOverride
+              ? { resetPaymentOverride: true }
+              : overridePaymentDate
+                ? {
+                    overridePaymentDate,
+                    overrideNote: String(overrideNote || "").trim().slice(0, 240),
+                  }
+                : {}),
             ...(isConfirmedTab ? {
               ofWhichRechgd: parseFloat(ofWhichRechgd) || 0,
               costMonth: (parseFloat(ofWhichRechgd) || 0) > 0 ? costMonth : ""
@@ -675,7 +689,7 @@ export default function InvoicesEditModal({
             invoiceNo,
             amount: parseFloat(amount) || 0,
             sentDate,
-            daysToPay: parseInt(daysToPay) || 30,
+            daysToPay: (() => { const p = parseInt(String(daysToPay ?? ""), 10); return Number.isFinite(p) && p >= 0 ? p : 30; })(),
             status,
             ...(isConfirmedTab ? {
               ofWhichRechgd: parseFloat(ofWhichRechgd) || 0,
@@ -848,7 +862,7 @@ export default function InvoicesEditModal({
       if (!resp.ok || !resData.success) {
         const rawErr = resData.error || "Failed to delete invoice";
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
-        return;
+        return false;
       }
       if (deletedSlotRef && removeAssignedAppId) {
         removeAssignedAppId(deletedSlotRef, targetClientName);
@@ -863,7 +877,7 @@ export default function InvoicesEditModal({
         alert(resData.message || "This invoice had already changed or been removed. Refreshing job details.");
         onInvoiceDeleted?.({ rowNum, slotNum, ref: deletedSlotRef, resData });
         onClose();
-        return;
+        return true;
       }
       const restored = resData.restoredPlaceholderSlot;
       const isRestoredInDeletedSlot =
@@ -882,10 +896,12 @@ export default function InvoicesEditModal({
       onUpdateInvoiceJobs(rowNum, slotNum, slotPayload, resData);
       onInvoiceDeleted?.({ rowNum, slotNum, ref: deletedSlotRef, resData });
       onClose();
+      return true;
     } catch (e) {
       console.error("update_invoice_slot delete error:", e);
       const errMsg = e?.message || "Failed to delete invoice";
       alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -1622,12 +1638,6 @@ export default function InvoicesEditModal({
                     onChange={e => {
                       const val = e.target.value;
                       setDaysToPay(val);
-                      setResetPaymentOverride(false);
-                      const sendYmd = normalizePaymentDateYmd(sentDate);
-                      const num = parseInt(String(val).trim(), 10);
-                      if (sendYmd && Number.isFinite(num) && num >= 0 && num <= 3650) {
-                        setOverridePaymentDate(addDaysYmd(sendYmd, num));
-                      }
                     }}
                     disabled={isPaid || isAutoLocked}
                     title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once an invoice is marked as paid." : undefined)}
@@ -1920,8 +1930,8 @@ export default function InvoicesEditModal({
           onClose={() => setShowNewJobModal(false)}
           onMarkPullPending={onMarkPullPending}
           onSuccess={async () => {
-            await doDelete();
-            setShowNewJobModal(false);
+            const ok = await doDelete();
+            if (ok) setShowNewJobModal(false);
           }}
         />
       )}

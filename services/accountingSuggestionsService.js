@@ -107,7 +107,18 @@ export function deriveVatQuarterCycle(endMonth) {
 export async function resolveAccountingToolAuth(clientName, masterSheetId) {
   const unwrappedId = masterSheetId ? unwrapSheetId(String(masterSheetId).trim()) : "";
   const cleanMasterId = unwrappedId ? (extractSheetIdFromUrl(unwrappedId) || unwrappedId) : "";
-  const candidateTools = ["xero", "quickbooks"];
+  let candidateTools = ["xero", "quickbooks"];
+  try {
+    const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
+    const cInfo = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
+    if (cInfo?.clientId) {
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(cInfo.clientId, { includeConnectorState: false }).catch(() => null);
+      const prefTool = String(tki?.accounting_tool || "").trim().toLowerCase();
+      if (prefTool.includes("quick")) candidateTools = ["quickbooks", "xero"];
+      else if (prefTool.includes("xero")) candidateTools = ["xero", "quickbooks"];
+    }
+  } catch { }
 
   for (const tool of candidateTools) {
     const record = await getIntegrationTokens({

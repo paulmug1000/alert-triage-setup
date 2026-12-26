@@ -89,6 +89,30 @@ export default async function handler(req, res) {
         bypassCache === "true" || bypassCache === true,
         { minBypassAgeMs: sessionUser.isAdmin ? 0 : 15000 }
       );
+      if (!sessionUser.isAdmin && data && typeof data === "object") {
+        const { inputsReadMode: _irm, masterSheetId: _msId, clientSheetId: _csId, ...safeData } = data;
+        if (safeData.sections && typeof safeData.sections === "object") {
+          const cleanSections = { ...safeData.sections };
+          for (const [sk, sv] of Object.entries(cleanSections)) {
+            if (!sv || typeof sv !== "object" || !sv.fyData) continue;
+            const cleanFyData = { ...sv.fyData };
+            for (const [fk, fv] of Object.entries(cleanFyData)) {
+              if (!fv || !Array.isArray(fv.months)) continue;
+              cleanFyData[fk] = {
+                ...fv,
+                months: fv.months.map((m) =>
+                  m && typeof m === "object" && typeof m.note === "string"
+                    ? { ...m, note: sanitizeSpreadsheetTerms(m.note) }
+                    : m
+                ),
+              };
+            }
+            cleanSections[sk] = { ...sv, fyData: cleanFyData };
+          }
+          safeData.sections = cleanSections;
+        }
+        return res.status(200).json(safeData);
+      }
       return res.status(200).json(data);
     } catch (err) {
       console.error("Error in GET /api/pma/nbtofind:", err);

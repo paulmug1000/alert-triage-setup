@@ -814,10 +814,11 @@ export default function PortalNBToFindView({
       const newStr = String(ed.editValue ?? "").trim();
       const normalizedNew = normalizeCurrency(newStr);
       const isFormulaVal = newStr.startsWith("=");
+      if (isFormulaVal && !isSysAdmin) {
+        return;
+      }
       const sendValue = isFormulaVal
-        ? isSysAdmin
-          ? newStr
-          : ""
+        ? newStr
         : (() => {
             const p = parseNbAmount(newStr, thousandsSeparator);
             return Number.isFinite(p) ? String(Math.round(p)) : newStr;

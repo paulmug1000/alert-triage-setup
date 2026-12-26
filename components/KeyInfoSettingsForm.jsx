@@ -35,11 +35,11 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
   // Form Fields
   const [startDate, setStartDate] = useState("");
   const [vatQuarters, setVatQuarters] = useState("Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
-  const [vatMonths, setVatMonths] = useState("Feb, May, Aug, Nov");
-  const [vatScheme, setVatScheme] = useState("Cash");
+  const [vatMonths, setVatMonths] = useState("Feb, May, Aug, Nov, Feb");
+  const [vatScheme, setVatScheme] = useState("Accrual");
   const [vatRate, setVatRate] = useState("20%");
   const [payeCycle, setPayeCycle] = useState("Monthly");
-  const [revenueFocus, setRevenueFocus] = useState("Income");
+  const [revenueFocus, setRevenueFocus] = useState("Revenue");
   const [invoiceMethod, setInvoiceMethod] = useState("Whole");
   const [directCostsMode, setDirectCostsMode] = useState("Contractors");
   const [profitShare, setProfitShare] = useState("0%");
@@ -271,7 +271,7 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
             }}
             style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
           >
-            <option value="Income">Income (Default)</option>
+            <option value="Income">Income (default)</option>
             <option value="Revenue">Revenue</option>
           </select>
         </div>

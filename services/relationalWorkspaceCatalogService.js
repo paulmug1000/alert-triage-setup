@@ -2857,6 +2857,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
     updatedInvoices: updatedArrays.invoices,
     updatedDirectExpenses: updatedArrays.directExpenses,
     ...(followUpResult ? { retainerFollowUp: followUpResult } : {}),
+    ...(followUpResult && followUpResult.success === false ? { followUpWarning: followUpResult.error || "Retainer follow-up failed." } : {}),
     ...(keepJobBudget ? { keptJobBudget: true } : {}),
     ...(isSysAdmin ? { childRowNumbers: realChildNums } : {}),
     ...(reconcRes.mutRes?.updatedRevenue !== undefined ? { updatedRevenue: reconcRes.mutRes.updatedRevenue } : {}),
@@ -3228,7 +3229,10 @@ export async function moveAccountingItemToJobDirect({
             newRetainerMonthlyFee,
             isSysAdmin,
           }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
-          return { retainerFollowUp: fRes };
+          return {
+            retainerFollowUp: fRes,
+            ...(fRes && fRes.success === false ? { followUpWarning: fRes.error || "Retainer follow-up failed." } : {}),
+          };
         }
         return {};
       })()),
@@ -3465,7 +3469,10 @@ export async function moveAccountingItemToJobDirect({
             newPeriodDirectCosts,
             isSysAdmin,
           }).catch((err) => ({ success: false, error: err?.message || "Failed applying retainer period update." }));
-          return { retainerFollowUp: fRes };
+          return {
+            retainerFollowUp: fRes,
+            ...(fRes && fRes.success === false ? { followUpWarning: fRes.error || "Retainer follow-up failed." } : {}),
+          };
         }
         return {};
       })()),

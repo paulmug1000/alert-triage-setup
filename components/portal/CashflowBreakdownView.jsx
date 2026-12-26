@@ -817,7 +817,7 @@ export default function CashflowBreakdownView({
     rows.push([]);
 
     if (activeCategory === "cashInvoicesSent") {
-      rows.push(["Confirmed Invoices"]);
+      rows.push(["Confirmed invoices"]);
       rows.push(["Date", "Client", "Job", "Type", "Ref", "Ex VAT", "VAT", "Total", "Status"]);
       (invoicesSentData?.confirmed || []).forEach((inv) => {
         rows.push([
@@ -833,7 +833,7 @@ export default function CashflowBreakdownView({
         ]);
       });
       rows.push([]);
-      rows.push(["Pipeline Invoices"]);
+      rows.push(["Pipeline invoices"]);
       rows.push(["Date", "Client", "Job", "Type", "Ref", "Ex VAT", "VAT", "Total", "Status"]);
       (invoicesSentData?.pipeline || []).forEach((inv) => {
         rows.push([

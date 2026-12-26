@@ -12,6 +12,7 @@ import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import CashBankBreakdownModal from "./CashBankBreakdownModal";
 import EditClientSelector from "./EditClientSelector";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
 import {
   CASH_ACTUAL_CLOSING_ROW_KEY,
@@ -304,12 +305,12 @@ export default function CashEditView({
     } catch (err) {
       if (isStale()) return;
       console.error("loadCashData error:", err);
-      if (!silent) setError(err.message || "Failed to load cash data");
+      if (!silent) setError(isSysAdmin ? (err.message || "Failed to load cash data") : sanitizeSpreadsheetTerms(err.message || "Failed to load cash data"));
     } finally {
       if (shouldPauseManual) resumeBackgroundPreload?.();
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload]);
+  }, [isSysAdmin, getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, safeFetchOnce, pauseBackgroundPreload, resumeBackgroundPreload]);
 
   // Initialize Matrix and Rows from API payload
   const initDataState = (payload, preserveViewState = false) => {
@@ -936,7 +937,7 @@ export default function CashEditView({
         setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
       }, 2500);
     } catch (err) {
-      setBankModalError(err.message || "Failed to save bank balances");
+      setBankModalError(isSysAdmin ? (err.message || "Failed to save bank balances") : sanitizeSpreadsheetTerms(err.message || "Failed to save bank balances"));
     } finally {
       setBankModalSaving(false);
     }
@@ -1014,7 +1015,7 @@ export default function CashEditView({
         setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
       }, 2500);
     } catch (err) {
-      setBankModalError(err.message || "Failed to clear actual closing balance");
+      setBankModalError(isSysAdmin ? (err.message || "Failed to clear actual closing balance") : sanitizeSpreadsheetTerms(err.message || "Failed to clear actual closing balance"));
     } finally {
       setBankModalSaving(false);
     }
@@ -2378,7 +2379,7 @@ export default function CashEditView({
         billContext={taxBillModalCtx}
         taxPaymentMethod={taxBillsScheduleMeta.taxPaymentMethod || "Standard"}
         currencySymbol={currencySymbol}
-        thousandsSeparator=","
+        thousandsSeparator={cashData?.thousandsSeparator || ","}
         horizonMonths={taxBillsScheduleMeta.horizonMonths || []}
         onSaved={async () => {
           const cid = getClientId(selectedClient);

@@ -1883,7 +1883,7 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     throw new Error(`Microsoft Graph API Error (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
   }
 
-  const excelData = res.json?.text || res.json?.values || [];
+  const excelData = res.json?.values || res.json?.text || [];
   if (!excelData || excelData.length === 0) {
     return {
       toolLabel: "Excel",
@@ -2379,7 +2379,11 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
   const existingCount = countExistingCrmDataRows_(existingGrid);
   if (existingCount >= 4 && Array.isArray(connectorOut.rows) && connectorOut.rows.length > 0) {
     const cIdx = connectorOut.headers.findIndex((h) => /client|company|org|account/i.test(String(h || "")));
-    const jIdx = connectorOut.headers.findIndex((h) => /deal|job|title|name|opp/i.test(String(h || "")));
+    const jIdx = connectorOut.headers.findIndex((h) => {
+      const hs = String(h || "").trim();
+      if (/\bid\b/i.test(hs)) return false;
+      return /deal|job|title|name|opp/i.test(hs);
+    });
     if (cIdx !== -1 && jIdx !== -1) {
       const blankKeyRows = connectorOut.rows.filter(
         (r) => String(r?.[cIdx] ?? "").trim() === "" && String(r?.[jIdx] ?? "").trim() === ""

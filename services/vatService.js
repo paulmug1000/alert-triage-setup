@@ -1113,15 +1113,18 @@ export async function saveCorpTaxRate({
 }) {
   if (!clientSheetId) throw new Error("Client Sheet ID is required.");
   const cleanSection = String(section || "").trim();
-  const cleanFyId = String(fyId || "").trim();
+  const cleanFyId = String(fyId || "").trim().toLowerCase();
   const rowNum = CORP_TAX_ROW_BY_SECTION[cleanSection];
-  const colLetter = CORP_TAX_COL_BY_FY[cleanFyId];
+  const fyMatch = /^fy([1-9]\d*)$/.exec(cleanFyId);
+  const fyNum = fyMatch ? parseInt(fyMatch[1], 10) : 0;
+  const colIdx0 = fyNum >= 1 ? 6 + (fyNum - 1) * 15 : -1;
+  const colLetter = CORP_TAX_COL_BY_FY[cleanFyId] || (colIdx0 >= 0 ? colIdxToLetter(colIdx0) : "");
 
   if (!rowNum) {
     throw new Error("Invalid corporation tax section. Expected 'cashflow' or 'actual'.");
   }
-  if (!colLetter) {
-    throw new Error("Invalid financial year identifier. Expected 'fy1', 'fy2', or 'fy3'.");
+  if (!colLetter || fyNum < 1 || fyNum > 15) {
+    throw new Error("Invalid financial year identifier. Expected 'fy1', 'fy2', 'fy3', etc.");
   }
 
   const parsedPct = typeof ratePct === "number" ? ratePct : parseFloat(String(ratePct ?? "").trim());
@@ -1138,7 +1141,7 @@ export async function saveCorpTaxRate({
     clientSheetId: cleanClientId,
     clientName: clientName || "",
     rowNum,
-    colIdx: colLetterToNum(colLetter) - 1,
+    colIdx: colIdx0 >= 0 ? colIdx0 : colLetterToNum(colLetter) - 1,
     value: decimalRate,
     deferBackgroundRecompute: true,
     confirmFormulaOverride,
@@ -1296,8 +1299,19 @@ export async function saveCorpTaxConfig({
     }).catch(() => {});
   }
 
+  const { markClientRelationalInputsDirty, recalculateClientPureRelational } = await import(
+    "./calcEngine/pureRelationalCalcEngine.js"
+  );
+  await markClientRelationalInputsDirty(sbCtx.clientId);
+  await recalculateClientPureRelational({
+    clientId: sbCtx.clientId,
+    clientName: sbCtx.clientName || clientName || "",
+    persist: true,
+    dirtyDomains: ["performance"],
+  });
+
   invalidateClientMetricSeriesCache(sbCtx.clientId);
-  await invalidatePmaClientCache(cleanClientId, null, [
+  await invalidatePmaClientCache(cleanClientId, sbCtx.masterSheetId || null, [
     "vat",
     "performance",
     "cash",
@@ -1305,6 +1319,8 @@ export async function saveCorpTaxConfig({
     "budget",
     "dashboard",
     "payload",
+    "settings",
+    "keyinfo",
   ]);
   await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName || cleanClientId).catch(() => {});
 

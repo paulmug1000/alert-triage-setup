@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import { downloadCsv } from "../utils/helpers";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { useAuth } from "../hooks/useAuth";
 
 const MASTER_COMP_TABS = ["InvComp", "DirComp", "CRMComp", "PLComp", "TimeComp", "Outgoings"];
 const BRIDGE_TABS = ["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "NBtoFind", "Salaries", "Budget", "Cash", "KeyInfo"];
@@ -49,6 +50,8 @@ export default function AdminRelationalInspectorModal({
   clientName = "APPTEST",
   initialTab = "relational",
 }) {
+  const auth = useAuth?.();
+  const isSysAdmin = Boolean(auth?.user && !auth.user.isReadOnly && (auth.user.isAdmin || auth.user.role === "Admin"));
   const [activeSection, setActiveSection] = useState(initialTab || "relational");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -284,7 +287,7 @@ export default function AdminRelationalInspectorModal({
       ? domainData.rows[selectedRowIdx]
       : null;
 
-  if (!isOpen) return null;
+  if (!isOpen || !isSysAdmin) return null;
 
   const sectionTabs = [
     { id: "relational", label: "Relational tables" },

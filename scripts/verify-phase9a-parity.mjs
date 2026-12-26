@@ -147,7 +147,7 @@ async function run() {
     }
 
     // Paginated loads of ALL relational inputs & rollup baseline for this client
-    const [jobs, invoices, expenses, retainerPeriods, retainerSeries, employees, outgoingItems, contractorEntries, baselineRollups, nbToFindRow, cfRows, dagStateRow] =
+    const [jobs, invoices, expenses, retainerPeriods, retainerSeries, employees, outgoingItems, contractorEntries, baselineRollups, nbToFindRow, cfRows, dagStateRow, paymentTranches] =
       await Promise.all([
         fetchAllPaginated(sb, "pulse_jobs", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_job_invoices", "*", (q) => q.eq("client_id", c.id)),
@@ -177,6 +177,7 @@ async function run() {
           .eq("scenario_id", "base")
           .maybeSingle()
           .then((r) => r.data || null),
+        fetchAllPaginated(sb, "pulse_payment_tranches", "*", (q) => q.eq("client_id", c.id)).catch(() => []),
       ]);
 
     const salBp = null;
@@ -213,13 +214,14 @@ async function run() {
     const storedUsesPipelineOverflow =
       storedDagV >= 3 || String(c?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "off";
     const storedUsesLegacyGpByPlRow49 = storedDagV < 4;
-    const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, retainerSeries, tenantKeyInfo: tki, tabType: "confirmed" });
+    const confirmedVectors = computeJobVectors({ jobs, invoices, expenses, retainerPeriods, retainerSeries, paymentTranches, tenantKeyInfo: tki, tabType: "confirmed" });
     const pipelineVectors = computeJobVectors({
       jobs,
       invoices,
       expenses,
       retainerPeriods,
       retainerSeries,
+      paymentTranches,
       tenantKeyInfo: tki,
       tabType: "pipeline",
       asOfDate: refDateIso,
@@ -233,6 +235,7 @@ async function run() {
         expenses,
         retainerPeriods,
         retainerSeries,
+        paymentTranches,
         tenantKeyInfo: tki,
         tabType: "pipeline",
         asOfDate: refDateIso,

@@ -603,6 +603,7 @@ export function decomposeAutoCommissionItem({
     const srcKind = item.source_kind || item.sourceKind;
     if (
       srcKind === "commission_auto" &&
+      effectMode === "delta" &&
       String(item.client_note ?? item.clientNote ?? "") === "" &&
       item.title === "Commission payout timing adjustment"
     ) {
@@ -612,6 +613,7 @@ export function decomposeAutoCommissionItem({
       action: "update_in_place",
       patch: {
         source_kind: "commission_auto",
+        effect_mode: "delta",
         title: "Commission payout timing adjustment",
         client_note: "",
         sort_order: 50,

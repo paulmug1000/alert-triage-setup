@@ -1462,7 +1462,7 @@ export function generateCommissionInstalments({
       const effStart = resolveEffectivePipelineStartYmd(job, tenantKeyInfo, refToday) || refToday;
       let totalMonths = 1;
       if (job.no_end_date || !job.end_date) {
-        totalMonths = Math.max(1, Math.trunc(toNum(tenantKeyInfo?.no_end_date_retainer_months, 12)));
+        totalMonths = Math.max(1, Math.trunc(toNum(tenantKeyInfo?.no_end_date_retainer_months, 18)));
       } else {
         totalMonths = countInclusiveMonthsBetweenYmds(effStart, toIsoYmdFromAny(job.end_date, effStart));
       }
@@ -1533,10 +1533,24 @@ export function generateCommissionInstalments({
   } else {
     // Standalone project OR one-off retainer commission
     const feeCtx = isRetainer && retainerSeries
-      ? {
-          feeRevenue: round2(Math.max(0, toNum(retainerSeries.base_revenue, 0))),
-          grossMargin: round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0)),
-        }
+      ? (() => {
+          const hasPeriods = Array.isArray(retainerPeriods) && retainerPeriods.length > 0;
+          if (hasPeriods) {
+            const sumPeriodRev = round2(
+              retainerPeriods.reduce((s, p) => s + toNum(p?.revenue, 0), 0)
+            );
+            const sumPeriodDc = round2(
+              retainerPeriods.reduce((s, p) => s + toNum(p?.direct_costs, 0), 0)
+            );
+            if (Math.abs(sumPeriodRev) > 0.005) {
+              return { feeRevenue: Math.max(0, sumPeriodRev), grossMargin: round2(sumPeriodRev - sumPeriodDc) };
+            }
+          }
+          return {
+            feeRevenue: round2(Math.max(0, toNum(retainerSeries.base_revenue, 0))),
+            grossMargin: round2(toNum(retainerSeries.base_revenue, 0) - toNum(retainerSeries.base_direct_costs, 0)),
+          };
+        })()
       : computeJobFeeAndMarginForCommission(job, invoices);
     const totalCommission = computeCommissionAgreementTotal({
       agreement,
@@ -1600,6 +1614,19 @@ export function generateCommissionInstalments({
           retainerPeriodId: null,
         }));
       }
+    } else if (remainingTarget < -0.005) {
+      // B01-10: Emit negative clawback adjustment slice when a credit note reduces commission below lockedSum
+      rawSlices = [
+        {
+          triggerDateYmd: refToday,
+          unweightedAmount: remainingTarget,
+          status: isPipeline ? "pipeline" : "payable",
+          jobInvoiceId: null,
+          jobId: job?.id || null,
+          retainerPeriodId: null,
+          description: `${jobLabel} (Credit note clawback)`,
+        },
+      ];
     }
   }
 

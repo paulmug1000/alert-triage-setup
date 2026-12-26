@@ -430,11 +430,12 @@ export default function ToolsView({
             cachedAt: Date.now(),
           });
         } else if (!cached) {
-          setEomStatusError(d.error || "Failed to load EoM data");
+          const msg = d.error || "Failed to load EoM data";
+          setEomStatusError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         }
       })
       .catch((e) => {
-        if (!cancelled && !cached) setEomStatusError(e.message);
+        if (!cancelled && !cached) setEomStatusError(isAdmin ? e.message : sanitizeSpreadsheetTerms(e.message));
       })
       .finally(() => {
         if (!cancelled) setEomStatusLoading(false);
@@ -446,6 +447,7 @@ export default function ToolsView({
   }, [
     userEmailKey,
     eomMonthKey,
+    isAdmin,
     setEomAllTasks,
     setEomClientSettings,
     setEomDefaultTasks,
@@ -1200,7 +1202,7 @@ export default function ToolsView({
     })
       .then(r => r.json())
       .then(d => {
-        if (!d.success) { setEomCashSaveStatus("error"); setEomCashSaveError(d.error || "Failed to save"); return; }
+        if (!d.success) { setEomCashSaveStatus("error"); setEomCashSaveError(isAdmin ? (d.error || "Failed to save") : sanitizeSpreadsheetTerms(d.error || "Failed to save")); return; }
         eomCashEntryDirtyRef.current = false;
         setEomCashCompletedClients(prev => Array.from(new Set([...(prev || []), savedClientName])));
         setEomSavedBreakdownsByMonth((prev) => ({
@@ -1240,7 +1242,7 @@ export default function ToolsView({
         if (eomCashSubView === "flow") handleCashSkip();
         else setEomCashSubView("list");
       })
-      .catch(e => { setEomCashSaveStatus("error"); setEomCashSaveError(e.message); });
+      .catch(e => { setEomCashSaveStatus("error"); setEomCashSaveError(isAdmin ? e.message : sanitizeSpreadsheetTerms(e.message)); });
   };
 
   const handleEomCreateBackup = (taskId, targetClientName = eomDetailClient) => {

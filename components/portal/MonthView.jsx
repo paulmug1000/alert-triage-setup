@@ -229,7 +229,7 @@ export default function MonthView({
   const thresholds = activeMonthData?.thresholds || payload?.currMonth?.thresholds || [0.5, 0.45, 0, 0, 0, 0.309, 0, 0, 0, 0, 0.15, 0.05];
   const headerSummaryText = activeMonthData?.headerText || "";
 
-  const monthPeriod = activeMonthData?.monthPeriod || "Current Month";
+  const monthPeriod = activeMonthData?.monthPeriod || "Current month";
 
   const getMonthIndexFromPeriod = (periodStr) => {
     if (!periodStr) return 0;
@@ -358,7 +358,7 @@ export default function MonthView({
     const cleanRows = currMonth.tableRows
       .filter((r) => r.label && r.label.toLowerCase() !== "hide" && (showNBToFind || !isNBToFindLabel(r.label)))
       .map((r) => [r.label, formatCurrencyString(r.value, null, currencySymbol, thousandsSeparator)]);
-    const header = [`Line Item`, `Amount (${monthPeriod})`];
+    const header = [`Line item`, `Amount (${monthPeriod})`];
     downloadCsv(`Pulse_${monthPeriod.replace(/\s+/g, "_")}.csv`, [header, ...cleanRows]);
   };
 
@@ -1191,7 +1191,8 @@ export default function MonthView({
                 )}
               </div>
 
-              {/* Column 2: Gross profit */}
+              {/* Column 2: Gross profit (hidden in No-GP mode, B15a-02) */}
+              {!isNoGrossProfitMode && (
               <div className="glance-col-gp">
                 <div>
                   <h4 style={{ margin: "0 0 3px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, lineHeight: 1.25, fontFamily: "var(--font-pulse-sans)" }}>
@@ -1248,6 +1249,7 @@ export default function MonthView({
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Column 3: Operating profit */}
               <div className="glance-col-op">
@@ -1344,9 +1346,10 @@ export default function MonthView({
               <HomeLineChart
                 months={chartData.months}
                 revenue={chartData.revenue || []}
-                grossProfit={chartData.grossProfit || []}
+                grossProfit={isNoGrossProfitMode ? [] : (chartData.grossProfit || [])}
                 operatingProfit={chartData.operatingProfit || []}
                 showTrendlines={chartData.showTrendlines}
+                isNoGrossProfitMode={isNoGrossProfitMode}
                 label1={chartData.label1 || primaryLabel}
                 label2={chartData.label2 || "Gross profit"}
                 label3={chartData.label3 || "Operating profit"}
@@ -1730,6 +1733,7 @@ function HomeLineChart({
   grossProfit: rawGrossProfit = [],
   operatingProfit: rawOperatingProfit = [],
   showTrendlines = false,
+  isNoGrossProfitMode = false,
   label1 = "Revenue",
   label2 = "Gross profit",
   label3 = "Operating profit",
@@ -1817,15 +1821,16 @@ function HomeLineChart({
     return data.map((_, i) => slope * i + intercept);
   };
 
+  const showGpSeries = !isNoGrossProfitMode && grossProfit.length > 0;
   const revTrend = showTrendlines && months.length > 1 ? calculateTrendline(revenue) : [];
-  const gpTrend = showTrendlines && months.length > 1 ? calculateTrendline(grossProfit) : [];
+  const gpTrend = showGpSeries && showTrendlines && months.length > 1 ? calculateTrendline(grossProfit) : [];
   const opTrend = showTrendlines && months.length > 1 ? calculateTrendline(operatingProfit) : [];
 
   const trendVals = showTrendlines
     ? [...revTrend, ...gpTrend, ...opTrend].filter((v) => typeof v === "number" && !isNaN(v))
     : [];
 
-  const allVals = [...revenue, ...grossProfit, ...operatingProfit, ...trendVals].filter(
+  const allVals = [...revenue, ...(showGpSeries ? grossProfit : []), ...operatingProfit, ...trendVals].filter(
     (v) => typeof v === "number" && !isNaN(v)
   );
   const rawMax = Math.max(...allVals, 10000);
@@ -1892,11 +1897,11 @@ function HomeLineChart({
   };
 
   const revPath = buildSmoothPath(revenue);
-  const gpPath = buildSmoothPath(grossProfit);
+  const gpPath = showGpSeries ? buildSmoothPath(grossProfit) : "";
   const opPath = buildSmoothPath(operatingProfit);
 
   const revArea = buildAreaPath(revPath, 0, months.length - 1);
-  const gpArea = buildAreaPath(gpPath, 0, months.length - 1);
+  const gpArea = showGpSeries ? buildAreaPath(gpPath, 0, months.length - 1) : "";
   const opArea = buildAreaPath(opPath, 0, months.length - 1);
 
   const formatShortMoney = (n) => {
@@ -2076,13 +2081,15 @@ function HomeLineChart({
           />
 
           {/* Gross Profit line */}
-          <path
-            d={gpPath}
-            fill="none"
-            stroke="#e69138"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          />
+          {showGpSeries && (
+            <path
+              d={gpPath}
+              fill="none"
+              stroke="#e69138"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+          )}
 
           {/* Operating Profit line */}
           <path
@@ -2164,16 +2171,18 @@ function HomeLineChart({
                 />
 
                 {/* Gross profit circle */}
-                <circle
-                  cx={cx}
-                  cy={cyGp}
-                  r={isHovered ? "4.5" : "3"}
-                  fill="#e69138"
-                  stroke="#ffffff"
-                  strokeWidth={isHovered ? "2" : "1.5"}
-                  style={{ cursor: "pointer", transition: "r 0.15s ease" }}
-                  onMouseEnter={() => triggerHover(cyGp)}
-                />
+                {showGpSeries && (
+                  <circle
+                    cx={cx}
+                    cy={cyGp}
+                    r={isHovered ? "4.5" : "3"}
+                    fill="#e69138"
+                    stroke="#ffffff"
+                    strokeWidth={isHovered ? "2" : "1.5"}
+                    style={{ cursor: "pointer", transition: "r 0.15s ease" }}
+                    onMouseEnter={() => triggerHover(cyGp)}
+                  />
+                )}
 
                 {/* Operating profit circle */}
                 <circle
@@ -2235,13 +2244,15 @@ function HomeLineChart({
               <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#9900ff", display: "inline-block" }} />
               <span>{label1}: <strong>{formatMoney(hoveredPoint.revVal, 0, currencySymbol, thousandsSeparator)}</strong></span>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#fde68a" }}>
-              <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#e69138", display: "inline-block" }} />
-              <span>
-                {label2}: <strong>{formatMoney(hoveredPoint.gpVal, 0, currencySymbol, thousandsSeparator)}</strong>
-                {hoveredPoint.gpMargin !== null && !isNaN(hoveredPoint.gpMargin) ? ` (${hoveredPoint.gpMargin}%)` : ""}
-              </span>
-            </div>
+            {showGpSeries && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#fde68a" }}>
+                <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#e69138", display: "inline-block" }} />
+                <span>
+                  {label2}: <strong>{formatMoney(hoveredPoint.gpVal, 0, currencySymbol, thousandsSeparator)}</strong>
+                  {hoveredPoint.gpMargin !== null && !isNaN(hoveredPoint.gpMargin) ? ` (${hoveredPoint.gpMargin}%)` : ""}
+                </span>
+              </div>
+            )}
             <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#93c5fd" }}>
               <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#1155cc", display: "inline-block" }} />
               <span>
@@ -2270,10 +2281,12 @@ function HomeLineChart({
           <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#9900ff", display: "inline-block" }} />
           <span style={{ color: "#334155", fontWeight: 500 }}>{label1}</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-          <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#e69138", display: "inline-block" }} />
-          <span style={{ color: "#334155", fontWeight: 500 }}>{label2}</span>
-        </div>
+        {showGpSeries && (
+          <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
+            <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#e69138", display: "inline-block" }} />
+            <span style={{ color: "#334155", fontWeight: 500 }}>{label2}</span>
+          </div>
+        )}
         <div style={{ display: "flex", alignItems: "center", gap: "5px" }}>
           <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#1155cc", display: "inline-block" }} />
           <span style={{ color: "#334155", fontWeight: 500 }}>{label3}</span>

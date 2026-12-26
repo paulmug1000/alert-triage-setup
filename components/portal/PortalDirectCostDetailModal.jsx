@@ -3707,7 +3707,7 @@ export default function PortalDirectCostDetailModal({
           {!item.isPlaceholder && hasAccountingIntegration && Boolean(item.appId || item.reference) && (
             <ExpenseDetailsContent
               embedded={true}
-              surface={effectiveSysAdmin ? "pma" : "portal"}
+              surface="portal"
               isAdmin={effectiveSysAdmin}
               clientId={clientId}
               clientName={clientName}

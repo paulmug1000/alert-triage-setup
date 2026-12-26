@@ -1134,6 +1134,11 @@ export function buildPortalJobsDirectFromBundle(
                 expenseUuid: relExp.id,
                 accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                 isPlaceholder: Boolean(relExp.is_placeholder),
+                overridePaymentDate: String(relExp.override_payment_date || "").trim(),
+                overrideNote: String(relExp.override_note || "").trim(),
+                overrideStatus: String(relExp.override_status || "").trim(),
+                termsDueDate: String(relExp.terms_due_date || "").trim(),
+                paymentDateSource: String(relExp.payment_date_source || "").trim(),
                 ...attachExpTranches_(relExp),
               }
             : {}),
@@ -1161,6 +1166,11 @@ export function buildPortalJobsDirectFromBundle(
                   expenseUuid: relExp.id,
                   accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                   isPlaceholder: Boolean(relExp.is_placeholder),
+                  overridePaymentDate: String(relExp.override_payment_date || "").trim(),
+                  overrideNote: String(relExp.override_note || "").trim(),
+                  overrideStatus: String(relExp.override_status || "").trim(),
+                  termsDueDate: String(relExp.terms_due_date || "").trim(),
+                  paymentDateSource: String(relExp.payment_date_source || "").trim(),
                   ...attachExpTranches_(relExp),
                 }
               : {}),
@@ -1268,7 +1278,7 @@ export function buildPortalJobsDirectFromBundle(
       adjEndDate: parseMonthDateToYmd_(rawErEnd, true),
       ...(() => {
         const extra = {};
-        const tkiCurrency = String(bundle?.tenantKeyInfo?.currency_code || bundle?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+        const tkiCurrency = String(bundle?.tenantKeyInfo?.primary_currency || bundle?.tenantKeyInfo?.currency_code || bundle?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
         const jCurrency = String(relJob?.currency_code || relJob?.raw_scalars?.currencyCode || "").trim().toUpperCase();
         const rawFx = Number(relJob?.fx_rate ?? relJob?.exchange_rate ?? relJob?.currency_rate ?? relJob?.raw_scalars?.exchangeRate ?? relJob?.raw_scalars?.fxRate);
         if (jCurrency && jCurrency !== tkiCurrency && Number.isFinite(rawFx) && rawFx > 0) {

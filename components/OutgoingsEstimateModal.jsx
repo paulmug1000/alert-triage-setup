@@ -125,7 +125,8 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
   );
 }
 
-export default function OutgoingsEstimateModal({ estimateData, outgoingsData, updateCell, onClose }) {
+export default function OutgoingsEstimateModal({ estimateData, outgoingsData, updateCell, onClose, currencySymbol = "£" }) {
+  const effectiveCurrencySymbol = currencySymbol || outgoingsData?.currencySymbol || "£";
   const { contractor } = estimateData;
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
@@ -171,7 +172,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
     setSaveError("");
     try {
       const manualId = generatePlaceholderId(contractor?.name, dateStr);
-      const existing = (contractor.cells?.[selectedMonth.colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"));
+      const existing = (contractor.cells?.[selectedMonth.colLetter]?.blocks || []).filter(b => !String(b?.appId || "").startsWith("UNRECON-GAP"));
       const ok = await updateCell(contractor, selectedMonth.colLetter, [...existing, {
         appId: manualId,
         amount: parsedAmountValue,
@@ -269,7 +270,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
             </select>
           </div>
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Amount (£) *</label>
+            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Amount ({effectiveCurrencySymbol}) *</label>
             <input type="number" step="0.01" min="0.01" value={amount} onChange={e => { setAmount(e.target.value); setSaveError(""); }} placeholder="0.00" autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>

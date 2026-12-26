@@ -1521,7 +1521,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
 
   if (tabName === "NBtoFind") {
     if (col0 === 0 && (row0 === 8 || row0 === 11 || row0 === 20)) return true;
-    return isThreeYearMonthCol && (row0 === 2 || row0 === 4 || row0 === 9 || row0 === 24);
+    return isThreeYearMonthCol && (row0 === 2 || row0 === 4 || row0 === 9 || row0 === 11 || row0 === 19 || row0 === 24);
   }
 
   if (tabName === "Budget") {
@@ -1578,6 +1578,18 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   }
 
   return false;
+}
+
+export function isNoteAllowedInBridgePosition(tabName, row0, col0, options = {}) {
+  // Outgoings Row 111 (row0 === 110, Making up CoS): formulas/values stay locked, while {App ID:...} cell notes sync bidirectionally (B04-02)
+  if (tabName === "Outgoings" && row0 === 110) {
+    return (
+      (col0 >= 6 && col0 <= 17) ||
+      (col0 >= 21 && col0 <= 32) ||
+      (col0 >= 36 && col0 <= 47)
+    );
+  }
+  return isCellInEditableBridgePosition(tabName, row0, col0, options);
 }
 
 const INVOICE_SEND_DATE_COLS_CONF_PIPE = new Set([43, 50, 57]); // AR, AY, BF (Inv 1/2/3 send_date)
@@ -2645,7 +2657,7 @@ export function computeThreeWayTabMerge({
       }
       if (
         directRelationalProjection &&
-        !isCellInEditableBridgePosition(tabName, coords.r0, coords.c0, { isJobCosting, headerRow, deliveredTargetCoord })
+        !isNoteAllowedInBridgePosition(tabName, coords.r0, coords.c0, { isJobCosting, headerRow, deliveredTargetCoord })
       ) {
         if (safeBaseNotes[k]) nextBaselineNotes[k] = safeBaseNotes[k];
         continue;

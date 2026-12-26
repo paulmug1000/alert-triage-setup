@@ -1592,6 +1592,7 @@ export async function createInitialRetainerJobs({
       const n = Number(pm) || 1;
       if (n === 2) return "bi-monthly";
       if (n === 3) return "quarterly";
+      if (n === 4) return "every 4 months";
       if (n === 6) return "semi-annual";
       if (n === 12) return "annual";
       return "monthly";

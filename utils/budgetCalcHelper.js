@@ -155,8 +155,21 @@ export function isBudgetPerFyEnabled(budgetItems = [], budgetRollups = null) {
 }
 
 export function getBudgetFyMetaCols(fyIdx = 0, perFyEnabled = false) {
-  const idx = Number.isInteger(Number(fyIdx)) ? Math.max(0, Math.min(2, Number(fyIdx))) : 0;
-  const band = BUDGET_FY_META_COLS[idx];
+  const rawIdx = Number(fyIdx);
+  const idx = Number.isInteger(rawIdx) && rawIdx >= 0 ? rawIdx : 0;
+  const band = idx < BUDGET_FY_META_COLS.length
+    ? BUDGET_FY_META_COLS[idx]
+    : {
+        fyIdx: idx,
+        monthStartCol: 6 + idx * 15,
+        totalCol: 19 + idx * 15,
+        nameCol: 5 + idx * 15,
+        equivCol: 6 + idx * 15,
+        startCol: 6 + idx * 15,
+        endCol: 6 + idx * 15,
+        delCol: 6 + idx * 15,
+        costCol: 6 + idx * 15,
+      };
   if (perFyEnabled) return band;
   return {
     ...band,

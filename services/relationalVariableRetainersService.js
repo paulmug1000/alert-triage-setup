@@ -3509,6 +3509,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     initialRechargedExpenses: totalRech,
     preserveJobCellNotes: job.cell_notes,
     preservedExtraFields: job.extra_fields,
+    skipCommit: true,
   });
 
   if (!varRes.success) {
@@ -3520,41 +3521,12 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     };
   }
 
-  // Migrate pulse_notes BEFORE deleting old job
+  // Migrate pulse_notes BEFORE deleting old job; roll back created series/jobs on failure
   const firstCreatedJobId = varRes.createdJobIds?.[0] || null;
   const targetActualJobId = varRes.targetActualJobId || firstCreatedJobId;
   const newFirstJobName = varRes.createdRowsForUi?.[0]?.jobName || finalJobNameRaw;
   const targetActualUiRow = (varRes.createdRowsForUi || []).find((r) => r.rowNum === varRes.targetActualRowNum) || varRes.createdRowsForUi?.[0];
   const targetActualJobName = targetActualUiRow?.jobName || newFirstJobName;
-
-  if (targetActualJobId) {
-    const { error: nChildErr } = await supabase
-      .from("pulse_notes")
-      .update({ job_id: targetActualJobId })
-      .eq("client_id", sbCtx.clientId)
-      .eq("job_id", job.id)
-      .in("entity_type", ["invoice", "job_expense"]);
-    if (nChildErr) throw new Error(`Failed migrating child notes during variable retainer conversion: ${nChildErr.message}`);
-  }
-  if (firstCreatedJobId) {
-    const { error: nJobErr } = await supabase
-      .from("pulse_notes")
-      .update({ job_id: firstCreatedJobId })
-      .eq("client_id", sbCtx.clientId)
-      .eq("job_id", job.id);
-    if (nJobErr) throw new Error(`Failed migrating job notes during variable retainer conversion: ${nJobErr.message}`);
-    const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
-    await relinkCommissionsForJobTransition({
-      supabase,
-      clientId: sbCtx.clientId,
-      fromJobId: job.id,
-      fromRetainerSeriesId: job.retainer_series_id || null,
-      toJobId: firstCreatedJobId,
-      toRetainerSeriesId: varRes.seriesId || null,
-      toTabType: "confirmed",
-      clearRetainerSeriesIfAbsent: true,
-    }).catch(() => { });
-  }
 
   const newJobKey = buildJobNoteKey({
     tabName: "Confirmed",
@@ -3569,63 +3541,108 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     projectCode: finalProjectCode,
   });
 
-  if (targetActualJobId && firstCreatedJobId && targetActualJobId !== firstCreatedJobId && targetActualJobKey !== oldJobKey) {
-    // Re-key child invoice/expense notes directly to Month M key BEFORE Month 0 relinkNotesForJobChange runs
-    const { data: childNotes } = await supabase
-      .from("pulse_notes")
-      .select("id, entity_key, parent_entity_key")
-      .eq("client_id", sbCtx.clientId)
-      .eq("job_id", targetActualJobId)
-      .in("entity_type", ["invoice", "job_expense"])
-      .is("deleted_at", null);
-    for (const cn of childNotes || []) {
-      let nextKey = cn.entity_key;
-      if (String(nextKey).startsWith(`invoice:job:${oldJobKey}:slot:`)) {
-        nextKey = nextKey.replace(`invoice:job:${oldJobKey}:slot:`, `invoice:job:${targetActualJobKey}:slot:`);
-      } else if (String(nextKey).startsWith(`job_expense:job:${oldJobKey}:slot:`)) {
-        nextKey = nextKey.replace(`job_expense:job:${oldJobKey}:slot:`, `job_expense:job:${targetActualJobKey}:slot:`);
-      }
-      const { error: cnErr } = await supabase
+  try {
+    if (targetActualJobId) {
+      const { error: nChildErr } = await supabase
         .from("pulse_notes")
-        .update({ parent_entity_key: targetActualJobKey, entity_key: nextKey })
-        .eq("id", cn.id);
-      if (cnErr) throw new Error(`Failed relinking child note ${cn.id}: ${cnErr.message}`);
+        .update({ job_id: targetActualJobId })
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id)
+        .in("entity_type", ["invoice", "job_expense"]);
+      if (nChildErr) throw new Error(`Failed migrating child notes during variable retainer conversion: ${nChildErr.message}`);
     }
-  }
+    if (firstCreatedJobId) {
+      const { error: nJobErr } = await supabase
+        .from("pulse_notes")
+        .update({ job_id: firstCreatedJobId })
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id);
+      if (nJobErr) throw new Error(`Failed migrating job notes during variable retainer conversion: ${nJobErr.message}`);
+      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: job.id,
+        fromRetainerSeriesId: job.retainer_series_id || null,
+        toJobId: firstCreatedJobId,
+        toRetainerSeriesId: varRes.seriesId || null,
+        toTabType: "confirmed",
+        clearRetainerSeriesIfAbsent: true,
+      });
+    }
 
-  await relinkNotesForJobChange({
-    clientName: sbCtx.clientName,
-    oldJobKey,
-    newJobKey,
-    newJobLabel: buildJobNoteLabel({ client: finalClient, jobName: newFirstJobName, projectCode: finalProjectCode }),
-    invoices: targetActualJobId === firstCreatedJobId ? elig.realInvoices : [],
-    directExpenses: targetActualJobId === firstCreatedJobId ? elig.realExpenses : [],
-  }).catch(() => { });
+    if (targetActualJobId && firstCreatedJobId && targetActualJobId !== firstCreatedJobId && targetActualJobKey !== oldJobKey) {
+      // Re-key child invoice/expense notes directly to Month M key BEFORE Month 0 relinkNotesForJobChange runs
+      const { data: childNotes } = await supabase
+        .from("pulse_notes")
+        .select("id, entity_key, parent_entity_key")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", targetActualJobId)
+        .in("entity_type", ["invoice", "job_expense"])
+        .is("deleted_at", null);
+      for (const cn of childNotes || []) {
+        let nextKey = cn.entity_key;
+        if (String(nextKey).startsWith(`invoice:job:${oldJobKey}:slot:`)) {
+          nextKey = nextKey.replace(`invoice:job:${oldJobKey}:slot:`, `invoice:job:${targetActualJobKey}:slot:`);
+        } else if (String(nextKey).startsWith(`job_expense:job:${oldJobKey}:slot:`)) {
+          nextKey = nextKey.replace(`job_expense:job:${oldJobKey}:slot:`, `job_expense:job:${targetActualJobKey}:slot:`);
+        }
+        const { error: cnErr } = await supabase
+          .from("pulse_notes")
+          .update({ parent_entity_key: targetActualJobKey, entity_key: nextKey })
+          .eq("id", cn.id);
+        if (cnErr) throw new Error(`Failed relinking child note ${cn.id}: ${cnErr.message}`);
+      }
+    }
 
-  if (targetActualJobId && firstCreatedJobId && targetActualJobId !== firstCreatedJobId) {
     await relinkNotesForJobChange({
       clientName: sbCtx.clientName,
-      oldJobKey: targetActualJobKey,
-      newJobKey: targetActualJobKey,
-      newJobLabel: buildJobNoteLabel({ client: finalClient, jobName: targetActualJobName, projectCode: finalProjectCode }),
-      invoices: elig.realInvoices,
-      directExpenses: elig.realExpenses,
-    }).catch(() => { });
-  }
+      oldJobKey,
+      newJobKey,
+      newJobLabel: buildJobNoteLabel({ client: finalClient, jobName: newFirstJobName, projectCode: finalProjectCode }),
+      invoices: targetActualJobId === firstCreatedJobId ? elig.realInvoices : [],
+      directExpenses: targetActualJobId === firstCreatedJobId ? elig.realExpenses : [],
+    }).catch((err) => {
+      console.warn("[relationalVariableRetainersService] relinkNotesForJobChange warning:", err?.message || err);
+    });
 
-  // Delete old job & related bridge/period/slot rows
-  const confDelResults = await Promise.all([
-    supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", job.id),
-    supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", job.id),
-    supabase.from("pulse_retainer_periods").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
-    supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
-    supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
-  ]);
-  for (const cdr of confDelResults) {
-    if (cdr?.error) throw new Error(`Failed deleting old job children after conversion: ${cdr.error.message}`);
+    if (targetActualJobId && firstCreatedJobId && targetActualJobId !== firstCreatedJobId) {
+      await relinkNotesForJobChange({
+        clientName: sbCtx.clientName,
+        oldJobKey: targetActualJobKey,
+        newJobKey: targetActualJobKey,
+        newJobLabel: buildJobNoteLabel({ client: finalClient, jobName: targetActualJobName, projectCode: finalProjectCode }),
+        invoices: elig.realInvoices,
+        directExpenses: elig.realExpenses,
+      }).catch((err) => {
+        console.warn("[relationalVariableRetainersService] relinkNotesForJobChange warning:", err?.message || err);
+      });
+    }
+
+    // Delete old job & related bridge/period/slot rows
+    const confDelResults = await Promise.all([
+      supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", job.id),
+      supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", job.id),
+      supabase.from("pulse_retainer_periods").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
+      supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
+      supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("job_id", job.id),
+    ]);
+    for (const cdr of confDelResults) {
+      if (cdr?.error) throw new Error(`Failed deleting old job children after conversion: ${cdr.error.message}`);
+    }
+    const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).eq("id", job.id);
+    if (delOldJobErr) throw new Error(`Failed deleting old job after conversion: ${delOldJobErr.message}`);
+  } catch (convErr) {
+    if (Array.isArray(varRes.createdJobIds) && varRes.createdJobIds.length > 0) {
+      const { error: rbJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).in("id", varRes.createdJobIds);
+      if (rbJobErr) console.warn("[relationalVariableRetainersService] Rollback jobs warning:", rbJobErr.message);
+    }
+    if (varRes.seriesId) {
+      const { error: rbSerErr } = await supabase.from("pulse_retainer_series").delete().eq("client_id", sbCtx.clientId).eq("id", varRes.seriesId);
+      if (rbSerErr) console.warn("[relationalVariableRetainersService] Rollback series warning:", rbSerErr.message);
+    }
+    throw convErr;
   }
-  const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).eq("id", job.id);
-  if (delOldJobErr) throw new Error(`Failed deleting old job after conversion: ${delOldJobErr.message}`);
 
   if (job.retainer_series_id) {
     const { count } = await supabase
@@ -3910,6 +3927,8 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
     delete nextExtra._periodDirectCostOverrides;
   }
 
+  const prevJobExtraSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
+  const prevPeriodSnap = matchedPeriodRow ? { direct_costs: matchedPeriodRow.direct_costs, metadata: matchedPeriodRow.metadata } : null;
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
     .update({ extra_fields: nextExtra })
@@ -3942,7 +3961,11 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
       })
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);
-    if (updPerErr) throw new Error(`Failed updating retainer period direct cost: ${updPerErr.message}`);
+    if (updPerErr) {
+      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+      if (rbErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbErr.message);
+      throw new Error(`Failed updating retainer period direct cost: ${updPerErr.message}`);
+    }
   }
 
   const updatedJob = { ...job, extra_fields: nextExtra };
@@ -3994,21 +4017,31 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   });
   const toInsert = nextExps.filter((e) => !e?.id || !existingIds.has(e.id));
 
-  if (toUpsert.length > 0) {
-    const { error: uErr } = await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
-    if (uErr) throw new Error(`Failed updating rebalanced retainer expenses: ${uErr.message}`);
-  }
-  if (toInsert.length > 0) {
-    const { error: iErr } = await supabase.from("pulse_job_expenses").insert(toInsert);
-    if (iErr) throw new Error(`Failed inserting rebalanced retainer expenses: ${iErr.message}`);
-  }
-  if (toDelete.length > 0) {
-    const { error: dErr } = await supabase
-      .from("pulse_job_expenses")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .in("id", toDelete);
-    if (dErr) throw new Error(`Failed deleting removed retainer expenses: ${dErr.message}`);
+  try {
+    if (toUpsert.length > 0) {
+      const { error: uErr } = await supabase.from("pulse_job_expenses").upsert(toUpsert, { onConflict: "id" });
+      if (uErr) throw new Error(`Failed updating rebalanced retainer expenses: ${uErr.message}`);
+    }
+    if (toInsert.length > 0) {
+      const { error: iErr } = await supabase.from("pulse_job_expenses").insert(toInsert);
+      if (iErr) throw new Error(`Failed inserting rebalanced retainer expenses: ${iErr.message}`);
+    }
+    if (toDelete.length > 0) {
+      const { error: dErr } = await supabase
+        .from("pulse_job_expenses")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", toDelete);
+      if (dErr) throw new Error(`Failed deleting removed retainer expenses: ${dErr.message}`);
+    }
+  } catch (expSyncErr) {
+    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+    if (rbJobErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbJobErr.message);
+    if (matchedPeriodRow && prevPeriodSnap) {
+      const { error: rbPerErr } = await supabase.from("pulse_retainer_periods").update(prevPeriodSnap).eq("id", matchedPeriodRow.id).eq("client_id", sbCtx.clientId);
+      if (rbPerErr) console.warn("[relationalVariableRetainersService] Rollback period warning:", rbPerErr.message);
+    }
+    throw expSyncErr;
   }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {
@@ -4361,7 +4394,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       parentRowNum: parseValidRowNum_(job.sheet_row_num),
       changeYear: parseInt(ymMatch[1], 10),
       changeMonth: parseInt(ymMatch[2], 10) - 1,
-      newMonthlyAmount: parsedAmt,
+      newMonthlyAmount: Math.round((parsedAmt / Math.max(1, intervalMonths)) * 100) / 100,
       changeWholeRetainer: false,
       singleMonthOnly: true,
       allowPlacedTargetPeriod: Boolean(allowPlacedPeriod),
@@ -4409,6 +4442,8 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     delete nextExtra._periodRevenueOverrides;
   }
 
+  const prevJobExtraRevSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
+  const prevPeriodRevSnap = matchedPeriodRow?.id ? { revenue: matchedPeriodRow.revenue, metadata: matchedPeriodRow.metadata } : null;
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
     .update({ extra_fields: nextExtra })
@@ -4430,76 +4465,90 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       })
       .eq("id", matchedPeriodRow.id)
       .eq("client_id", sbCtx.clientId);
-    if (updPeriodErr) throw new Error(`Failed updating retainer period revenue: ${updPeriodErr.message}`);
+    if (updPeriodErr) {
+      const { error: rbErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+      if (rbErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbErr.message);
+      throw new Error(`Failed updating retainer period revenue: ${updPeriodErr.message}`);
+    }
   }
 
   const { buildCompatRawCellsForInvoice, buildRetainerPeriodPlaceholderInvoice } = await import(
     "./domain/jobItemsDomainService.js"
   );
-  if (hasRealInvOnPeriod) {
-    let realFeeTotal = 0;
-    const leftoverPlaceholders = [];
-    for (const inv of periodInvs) {
-      const ref = String(inv?.invoice_ref || "").trim();
-      const st = String(inv?.status || "").trim().toLowerCase();
-      const isPlaceholder = isPlaceholderInvoice(ref, st) && !/sent|paid|overdue/i.test(st);
-      if (isPlaceholder) {
-        leftoverPlaceholders.push(inv);
-      } else {
-        realFeeTotal += (Number(inv.amount) || 0) - (Number(inv.of_which_recharged) || 0);
+  try {
+    if (hasRealInvOnPeriod) {
+      let realFeeTotal = 0;
+      const leftoverPlaceholders = [];
+      for (const inv of periodInvs) {
+        const ref = String(inv?.invoice_ref || "").trim();
+        const st = String(inv?.status || "").trim().toLowerCase();
+        const isPlaceholder = isPlaceholderInvoice(ref, st) && !/sent|paid|overdue/i.test(st);
+        if (isPlaceholder) {
+          leftoverPlaceholders.push(inv);
+        } else {
+          realFeeTotal += (Number(inv.amount) || 0) - (Number(inv.of_which_recharged) || 0);
+        }
       }
-    }
-    realFeeTotal = Math.round(realFeeTotal * 100) / 100;
-    if (realFeeTotal >= effectiveTargetRev - 0.01 && leftoverPlaceholders.length > 0) {
-      const delIds = leftoverPlaceholders.map((p) => p.id).filter(Boolean);
-      if (delIds.length > 0) {
-        const { error: delInvErr } = await supabase
-          .from("pulse_job_invoices")
-          .delete()
-          .eq("client_id", sbCtx.clientId)
-          .in("id", delIds);
-        if (delInvErr) throw new Error(`Failed clearing leftover retainer placeholder invoices: ${delInvErr.message}`);
+      realFeeTotal = Math.round(realFeeTotal * 100) / 100;
+      if (realFeeTotal >= effectiveTargetRev - 0.01 && leftoverPlaceholders.length > 0) {
+        const delIds = leftoverPlaceholders.map((p) => p.id).filter(Boolean);
+        if (delIds.length > 0) {
+          const { error: delInvErr } = await supabase
+            .from("pulse_job_invoices")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .in("id", delIds);
+          if (delInvErr) throw new Error(`Failed clearing leftover retainer placeholder invoices: ${delInvErr.message}`);
+        }
       }
-    }
-  } else {
-    const existingPrimaryInv = periodInvs.find((i) => Number(i.slot_index) === 0) || null;
-    if (existingPrimaryInv) {
-      const existingRech = Number(existingPrimaryInv.of_which_recharged) || 0;
-      const nextAmt = Math.round((effectiveTargetRev + existingRech) * 100) / 100;
-      const updatedInv = { ...existingPrimaryInv, amount: nextAmt };
-      updatedInv.raw_cells = buildCompatRawCellsForInvoice(updatedInv, true);
-      const { error: updInvErr } = await supabase
-        .from("pulse_job_invoices")
-        .update({ amount: nextAmt, raw_cells: updatedInv.raw_cells })
-        .eq("id", existingPrimaryInv.id)
-        .eq("client_id", sbCtx.clientId);
-      if (updInvErr) throw new Error(`Failed updating retainer period invoice amount: ${updInvErr.message}`);
     } else {
-      const parsedDefDays = parseInt(String(tolerances?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
-      const defDays = !Number.isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
-      const sendDay = Math.min(28, Math.max(1, parseInt(tolerances?.retainerInvoiceDay, 10) || 28));
-      let sendDateStr = "";
-      const ymM = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
-      if (ymM) {
-        const y = parseInt(ymM[1], 10);
-        const m0 = parseInt(ymM[2], 10) - 1;
-        const maxD = new Date(y, m0 + 1, 0).getDate();
-        sendDateStr = retMod.retFmtDate(new Date(y, m0, Math.min(sendDay, maxD)));
+      const existingPrimaryInv = periodInvs.find((i) => Number(i.slot_index) === 0) || null;
+      if (existingPrimaryInv) {
+        const existingRech = Number(existingPrimaryInv.of_which_recharged) || 0;
+        const nextAmt = Math.round((effectiveTargetRev + existingRech) * 100) / 100;
+        const updatedInv = { ...existingPrimaryInv, amount: nextAmt };
+        updatedInv.raw_cells = buildCompatRawCellsForInvoice(updatedInv, true);
+        const { error: updInvErr } = await supabase
+          .from("pulse_job_invoices")
+          .update({ amount: nextAmt, raw_cells: updatedInv.raw_cells })
+          .eq("id", existingPrimaryInv.id)
+          .eq("client_id", sbCtx.clientId);
+        if (updInvErr) throw new Error(`Failed updating retainer period invoice amount: ${updInvErr.message}`);
+      } else {
+        const parsedDefDays = parseInt(String(tolerances?.defaultDaysToPay ?? "").replace(/[^\d.-]/g, ""), 10);
+        const defDays = !Number.isNaN(parsedDefDays) && parsedDefDays >= 0 && parsedDefDays <= 365 ? parsedDefDays : 30;
+        const sendDay = Math.min(28, Math.max(1, parseInt(tolerances?.retainerInvoiceDay, 10) || 28));
+        let sendDateStr = "";
+        const ymM = /^(\d{4})-(\d{2})$/.exec(resolvedPeriodYm);
+        if (ymM) {
+          const y = parseInt(ymM[1], 10);
+          const m0 = parseInt(ymM[2], 10) - 1;
+          const maxD = new Date(y, m0 + 1, 0).getDate();
+          sendDateStr = retMod.retFmtDate(new Date(y, m0, Math.min(sendDay, maxD)));
+        }
+        const created = buildRetainerPeriodPlaceholderInvoice({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          job,
+          period: matchedPeriodRow,
+          previousSendDate: sendDateStr,
+          defaultDaysToPay: defDays,
+          slotOrder: resolvedPeriodIndex,
+          amount: effectiveTargetRev,
+          invoiceRef: "",
+        });
+        const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
+        if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);
       }
-      const created = buildRetainerPeriodPlaceholderInvoice({
-        clientId: sbCtx.clientId,
-        clientName: sbCtx.clientName,
-        job,
-        period: matchedPeriodRow,
-        previousSendDate: sendDateStr,
-        defaultDaysToPay: defDays,
-        slotOrder: resolvedPeriodIndex,
-        amount: effectiveTargetRev,
-        invoiceRef: "",
-      });
-      const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
-      if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);
     }
+  } catch (invRevErr) {
+    const { error: rbJobErr } = await supabase.from("pulse_jobs").update({ extra_fields: prevJobExtraRevSnap }).eq("id", job.id).eq("client_id", sbCtx.clientId);
+    if (rbJobErr) console.warn("[relationalVariableRetainersService] Rollback job extra warning:", rbJobErr.message);
+    if (matchedPeriodRow?.id && prevPeriodRevSnap) {
+      const { error: rbPerErr } = await supabase.from("pulse_retainer_periods").update(prevPeriodRevSnap).eq("id", matchedPeriodRow.id).eq("client_id", sbCtx.clientId);
+      if (rbPerErr) console.warn("[relationalVariableRetainersService] Rollback period warning:", rbPerErr.message);
+    }
+    throw invRevErr;
   }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, {

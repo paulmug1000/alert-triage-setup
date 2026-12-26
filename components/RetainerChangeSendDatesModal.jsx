@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
@@ -27,6 +27,15 @@ export default function RetainerChangeSendDatesModal({
   const [error, setError] = useState("");
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen && target));
   const bodyRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSendDay("28");
+    setCustomDay("");
+    setApplyTo("placeholders");
+    setSaving(false);
+    setError("");
+  }, [isOpen, target]);
 
   useModalEscape(Boolean(isOpen && target), onClose, {
     isSaving: Boolean(saving),
@@ -118,6 +127,7 @@ export default function RetainerChangeSendDatesModal({
     } catch (err) {
       const rawErr = err.message || "Failed to update retainer send dates.";
       setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+    } finally {
       setSaving(false);
     }
   };

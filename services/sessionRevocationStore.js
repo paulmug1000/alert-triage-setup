@@ -154,7 +154,7 @@ export async function getEffectiveUserRevokedAt(email) {
     }
   } catch { }
 
-  if (!redisChecked) {
+  if (latest === 0 || !redisChecked) {
     const dbTs = await getDbUserRevokedAt(norm);
     if (Number.isFinite(dbTs) && dbTs > latest) {
       latest = dbTs;

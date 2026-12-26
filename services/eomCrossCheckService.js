@@ -834,6 +834,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     tki,
     connCfg,
     confirmedJobsRes,
+    retainerPeriodsRes,
     jobInvoicesRes,
     jobExpensesRes,
     recognitionsRes,
@@ -858,6 +859,14 @@ export async function evaluateEomSingleMonthCrossCheck(
         .eq("tab_type", "confirmed")
         .order("id", { ascending: true })
     ),
+    fetchAllPagedRows((from, to) =>
+      sb
+        .from("pulse_retainer_periods")
+        .select("id, job_id, retainer_series_id, tab_type, period_index, period_ym, start_date, end_date, revenue, direct_costs, vat_applicable, rate_tier_id, period_status, is_manual_override, billing_group_key, metadata")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ).catch(() => ({ data: [] })),
     fetchAllPagedRows(() =>
       sb
         .from("pulse_job_invoices")
@@ -947,6 +956,7 @@ export async function evaluateEomSingleMonthCrossCheck(
   const isContrDirectCostsMode = String(safeTki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
 
   const confirmedJobs = Array.isArray(confirmedJobsRes?.data) ? confirmedJobsRes.data : [];
+  const retainerPeriods = Array.isArray(retainerPeriodsRes?.data) ? retainerPeriodsRes.data : [];
   const jobInvoices = Array.isArray(jobInvoicesRes?.data) ? jobInvoicesRes.data : [];
   const jobExpenses = Array.isArray(jobExpensesRes?.data) ? jobExpensesRes.data : [];
   const recognitions = Array.isArray(recognitionsRes?.data) ? recognitionsRes.data : [];
@@ -1162,7 +1172,7 @@ export async function evaluateEomSingleMonthCrossCheck(
         jobs: confirmedJobs,
         invoices: jobInvoices,
         expenses: jobExpenses,
-        retainerPeriods: [],
+        retainerPeriods,
         tenantKeyInfo: safeTki,
         tabType: "confirmed",
       });
@@ -1177,7 +1187,7 @@ export async function evaluateEomSingleMonthCrossCheck(
         bd[mIdx].confirmedItems.forEach((it, idx) => {
           const client = String(it?.customerName || "").trim();
           const sales = round2_(toNum_(it?.revenue));
-          if (!client || sales <= 0) return;
+          if (!client || Math.abs(sales) <= 0.005) return;
           const job = confirmedJobs.find((j) => j.id === it.jobId || (j.customer_name === client && j.job_name === it.jobName)) || null;
           targetPulseItems.push({
             id: `pulse-${idx}`,
@@ -1209,7 +1219,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     const jInvs = jobInvoicesByJob.get(job.id) || [];
     for (const inv of jInvs) {
       const rechAmt = round2_(toNum_(inv.of_which_recharged));
-      if (rechAmt <= 0 || !isRealPulseInvoice_(inv)) continue;
+      if (Math.abs(rechAmt) <= 0.005 || !isRealPulseInvoice_(inv)) continue;
       let dateMatches = false;
       const sentVal = inv.send_date;
       if (typeof sentVal === "number" && sentVal > 30000 && sentVal < 60000) {

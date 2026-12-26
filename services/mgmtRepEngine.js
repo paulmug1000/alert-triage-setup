@@ -1424,6 +1424,11 @@ export async function computeNativeMgmtRepForClient({
     const src = baseMgmt[r];
     return Array.isArray(src) ? [...src] : [];
   });
+  for (let r0 = 2524; r0 < Math.min(mgmtGrid.length, 2617); r0++) {
+    if (Array.isArray(mgmtGrid[r0]) && String(mgmtGrid[r0][0] || "").trim() === "Test") {
+      mgmtGrid[r0] = [];
+    }
+  }
 
   const getCell = (grid, r1, c1) => grid?.[r1 - 1]?.[c1 - 1] ?? "";
   const setCell = (r1, c1, val) => {
@@ -1800,9 +1805,13 @@ export async function computeNativeMgmtRepForClient({
           setCell(qr.mRow, 22, formatPercentWhole(qr.actVal));
           let budPct = 0;
           if (qBudRev.hasNum && Math.abs(qBudRev.val) > 0.0001) {
-            if (qr.dRow === 20) budPct = qBudGp.val / qBudRev.val;
-            else if (qr.dRow === 28) budPct = qBudNonDel.val / qBudRev.val;
-            else if (qr.dRow === 32) budPct = qBudOp.val / qBudRev.val;
+            const calcSignedQ_ = (num, den) => {
+              const r = num / den;
+              return num < 0 && den < 0 ? -r : r;
+            };
+            if (qr.dRow === 20) budPct = calcSignedQ_(qBudGp.val, qBudRev.val);
+            else if (qr.dRow === 28) budPct = calcSignedQ_(qBudNonDel.val, qBudRev.val);
+            else if (qr.dRow === 32) budPct = calcSignedQ_(qBudOp.val, qBudRev.val);
           }
           setCell(qr.mRow, 24, qBudRev.hasNum ? formatPercentWhole(budPct) : "");
         } else {
@@ -2400,8 +2409,13 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
           numAct = ytdSumsByMgmtRow[572]?.ytdActSum || 0;
           numBud = ytdSumsByMgmtRow[572]?.ytdBudSum || 0;
         }
-        if (totalCol1 <= 15) setCell(mRow, totalCol1, revAct !== 0 ? formatPercentWhole(numAct / revAct) : "0%");
-        setCell(mRow, 17, revBud !== 0 ? formatPercentWhole(numBud / revBud) : "0%");
+        const calcSignedRatio_ = (num, den) => {
+          if (!den) return 0;
+          const r = num / den;
+          return num < 0 && den < 0 ? -r : r;
+        };
+        if (totalCol1 <= 15) setCell(mRow, totalCol1, revAct !== 0 ? formatPercentWhole(calcSignedRatio_(numAct, revAct)) : "0%");
+        setCell(mRow, 17, revBud !== 0 ? formatPercentWhole(calcSignedRatio_(numBud, revBud)) : "0%");
         setCell(mRow, 19, "");
         setCell(mRow, 20, "");
       } else {

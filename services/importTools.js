@@ -1525,13 +1525,6 @@ Return ONLY valid JSON matching the exact schema below:
       }).catch(() => null);
     }
 
-    if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
-      await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
-        updateCount: writeResult.updateCount,
-        updatedBy: sessionUser?.email || "System",
-      }).catch((e) => console.warn("[Payroll Import] Non-fatal recordEomPayrollImport_ warning:", e?.message));
-    }
-
     if (writeResult.writeSuccess && (writeResult.requiresForecastResolution || writeResult.hasBlockingValidationWarnings)) {
       return res.status(200).json({
         success: true,
@@ -1545,6 +1538,13 @@ Return ONLY valid JSON matching the exact schema below:
         commissionsPrompt,
         ...writeResult,
       });
+    }
+
+    if (writeResult.writeSuccess && writeResult.updateCount > 0 && resolvedClientName && targetMonthKey) {
+      await recordEomPayrollImport_(sheets, automationCommanderSheetId, resolvedClientName, targetMonthKey, {
+        updateCount: writeResult.updateCount,
+        updatedBy: sessionUser?.email || "System",
+      }).catch((e) => console.warn("[Payroll Import] Non-fatal recordEomPayrollImport_ warning:", e?.message));
     }
 
     let eomTaskAutoCompleted = false;

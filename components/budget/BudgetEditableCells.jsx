@@ -411,7 +411,9 @@ export function EditableGridCell({
         ? str
         : isCurrency && typeof formatDisplay === "function"
           ? formatDisplay(parseNum(str))
-          : str;
+          : isPercent
+            ? formatBudgetPctDisplay(parseNum(str))
+            : "";
     }
     if (isCurrency && typeof formatDisplay === "function") {
       return formatDisplay(parseNum(str));

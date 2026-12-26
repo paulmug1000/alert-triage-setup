@@ -630,13 +630,12 @@ export function resolveInvoicePaymentDates({
     hasAttachedJobSlot &&
     cleanSend &&
     slotDaysNum !== null &&
-    !cleanStoredSource &&
-    slotDaysNum !== resolvedTermsDays &&
-    slotDaysNum !== safeDefaultDays
+    cleanStoredSource === "manual" &&
+    slotDaysNum !== resolvedTermsDays
   ) {
-    // Existing job slot or part-paid balance tranche has explicit edited days (e.g. 45d vs 30d terms)
+    // Only treat slotDaysNum as a deliberate override when explicitly tracked (B02b-13)
     effectiveDateYmd = addDaysYmd(cleanSend, slotDaysNum);
-    paymentDateSource = "terms";
+    paymentDateSource = "manual";
   } else {
     // Non-override baseline resolution
     const usePredictedBaseline = mode === "predicted" && hasPrediction && Boolean(predictedPaymentDateYmd);

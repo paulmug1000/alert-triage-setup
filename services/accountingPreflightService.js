@@ -239,34 +239,49 @@ export async function probeExternalAccountingFingerprint({
       };
 
       if (sequence === "invoice") {
-        const url =
-          "https://api.xero.com/api.xro/2.0/Invoices?where=Type%3d%3d%22ACCREC%22&page=1&order=UpdatedDateUTC%20DESC";
-        const res = await fetchWithTimeout_(url, { method: "GET", headers });
+        const [res, cnRes] = await Promise.all([
+          fetchWithTimeout_(
+            "https://api.xero.com/api.xro/2.0/Invoices?where=Type%3d%3d%22ACCREC%22&page=1&order=UpdatedDateUTC%20DESC",
+            { method: "GET", headers }
+          ),
+          fetchWithTimeout_(
+            "https://api.xero.com/api.xro/2.0/CreditNotes?where=Type%3d%3d%22ACCRECCREDIT%22&page=1&order=UpdatedDateUTC%20DESC",
+            { method: "GET", headers }
+          ),
+        ]);
         if (!res.ok && res.status !== 304) {
           return { ok: false, reason: `xero_inv_http_${res.status}` };
         }
+        if (!cnRes.ok && cnRes.status !== 304) {
+          return { ok: false, reason: `xero_cn_inv_http_${cnRes.status}` };
+        }
         const invs = res.status === 304 ? [] : res.data?.Invoices;
+        const cns = cnRes.status === 304 ? [] : (cnRes.data?.CreditNotes || []);
         if (!Array.isArray(invs)) {
           return { ok: false, reason: "xero_inv_malformed" };
         }
-        if (invs.length >= 100) {
+        if (invs.length >= 100 || (Array.isArray(cns) && cns.length >= 100)) {
           return { ok: false, reason: "xero_delta_page_full" };
         }
-        const items = invs
-          .map(
+        const items = [
+          ...invs.map(
             (x) =>
-              `${x.InvoiceID || ""}@${x.UpdatedDateUTC || ""}:${x.Status || ""}:${x.AmountPaid ?? ""}:${x.AmountDue ?? ""}:${x.SentToContact ?? ""}`
-          )
-          .sort();
+              `inv:${x.InvoiceID || ""}@${x.UpdatedDateUTC || ""}:${x.Status || ""}:${x.AmountPaid ?? ""}:${x.AmountDue ?? ""}:${x.SentToContact ?? ""}`
+          ),
+          ...(Array.isArray(cns) ? cns : []).map(
+            (x) =>
+              `cn:${x.CreditNoteID || ""}@${x.UpdatedDateUTC || ""}:${x.Status || ""}:${x.RemainingCredit ?? ""}:${x.Total ?? ""}`
+          ),
+        ].sort();
         const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
         return {
           ok: true,
           tool: "Xero",
-          fingerprint: `xero:inv:${tenantId}:since=${imsHeader}:n=${invs.length}:h=${sigHash}`,
+          fingerprint: `xero:inv:${tenantId}:since=${imsHeader}:n=${items.length}:h=${sigHash}`,
         };
       }
 
-      const [billsRes, bankRes, jnlRes] = await Promise.all([
+      const [billsRes, bankRes, jnlRes, billCnRes] = await Promise.all([
         fetchWithTimeout_(
           "https://api.xero.com/api.xro/2.0/Invoices?where=Type%3d%3d%22ACCPAY%22&page=1&order=UpdatedDateUTC%20DESC",
           { method: "GET", headers }
@@ -279,6 +294,10 @@ export async function probeExternalAccountingFingerprint({
           "https://api.xero.com/api.xro/2.0/ManualJournals?where=Status%3d%3d%22POSTED%22&page=1&order=UpdatedDateUTC%20DESC",
           { method: "GET", headers }
         ),
+        fetchWithTimeout_(
+          "https://api.xero.com/api.xro/2.0/CreditNotes?where=Type%3d%3d%22ACCPAYCREDIT%22&page=1&order=UpdatedDateUTC%20DESC",
+          { method: "GET", headers }
+        ),
       ]);
 
       if (!billsRes.ok && billsRes.status !== 304) {
@@ -286,6 +305,9 @@ export async function probeExternalAccountingFingerprint({
       }
       if (!bankRes.ok && bankRes.status !== 304) {
         return { ok: false, reason: `xero_bank_http_${bankRes.status}` };
+      }
+      if (!billCnRes.ok && billCnRes.status !== 304) {
+        return { ok: false, reason: `xero_cn_exp_http_${billCnRes.status}` };
       }
 
       let jnls = [];

@@ -986,6 +986,21 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         }
       }
       if (trimCount > 0) {
+        // Also prune orphaned non-invoiced multi-month retainer periods beyond effectiveEndVal
+        const pList = repo.getPeriodsForJob(job.id);
+        for (let pi = pList.length - 1; pi >= 0; pi--) {
+          const ymMatch = /^(\d{4})-(\d{2})$/.exec(String(pList[pi]?.period_ym || "").trim());
+          if (!ymMatch) continue;
+          const pVal = parseInt(ymMatch[1], 10) * 12 + (parseInt(ymMatch[2], 10) - 1);
+          if (pVal > effectiveEndVal) {
+            pList.splice(pi, 1);
+          }
+        }
+        periods.splice(
+          0,
+          periods.length,
+          ...[...pList].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0))
+        );
         logs.push(`[Retainers - Confirmed] Trimmed ${trimCount} excess child row(s) for ${job.customer_name} | ${job.job_name}`);
         fixesApplied++;
         repo.markJobTabDirty("Confirmed");
@@ -2480,7 +2495,19 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             days_to_pay: dDays,
           });
         }
-        const remNet = Math.max(0, round2_(effectiveTargetNetTotal - allocatedNet));
+        const vatRatioForDue =
+          summary.grossTotal > 0.01 && summary.netTotal > 0.01
+            ? summary.netTotal / summary.grossTotal
+            : 1;
+        const creditAdjustedMaxRem =
+          summary.amtDue > 0.005 && summary.grossTotal > 0.01
+            ? round2_(summary.amtDue * vatRatioForDue)
+            : null;
+        const rawCalcRemNet = Math.max(0, round2_(effectiveTargetNetTotal - allocatedNet));
+        const remNet =
+          creditAdjustedMaxRem !== null && creditAdjustedMaxRem < rawCalcRemNet - 0.01
+            ? Math.max(0, creditAdjustedMaxRem)
+            : rawCalcRemNet;
         if (remNet > 0.01) {
           const existingBalInv = jobLocs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv;
           const prevBalMeta = extractJobInvoiceTimingMeta(existingBalInv || baseInv);
@@ -4362,6 +4389,7 @@ export async function runPureInvoiceSequenceDirect(
     repoOverride = null,
     skipPull = false,
     evalOnly = false,
+    forceUnlock = false,
   } = {}
 ) {
   const progress = async (msg) => {
@@ -4419,8 +4447,22 @@ export async function runPureInvoiceSequenceDirect(
 
   dca.setCell("B4", "YES");
   dca.setCell("C4", nowDate);
+  let invLockHeld = false;
+  let invLockToken = "";
   if (!evalOnly && !dryRun && ctx?.clientId) {
-    await acquireSequenceLock(ctx, "invoice", nowDate).catch(() => { });
+    const lockRes = await acquireSequenceLock(ctx, "invoice", nowDate, { force: Boolean(forceUnlock) }).catch(() => null);
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        handled: true,
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        message: "The invoice automation sequence is already running for this client.",
+        logs: ["Skipped: invoice sequence lock is currently held by another active run."],
+      };
+    }
+    invLockHeld = Boolean(lockRes?.ok);
+    invLockToken = lockRes?.lockToken || "";
   }
 
   const logs = [];
@@ -4692,7 +4734,9 @@ export async function runPureInvoiceSequenceDirect(
           { source: "automator" }
         ).catch(() => {});
         await persistRollingExecHistory(ctx, "invoice", rolling.historyJson, { nowDate }).catch(() => {});
-        await releaseSequenceLock(ctx, "invoice", nowDate).catch(() => { });
+        if (invLockHeld) {
+          await releaseSequenceLock(ctx, "invoice", nowDate, invLockToken ? { lockToken: invLockToken } : {}).catch(() => { });
+        }
       }
     }
 

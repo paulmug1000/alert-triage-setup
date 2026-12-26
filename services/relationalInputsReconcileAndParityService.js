@@ -399,7 +399,16 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           ? { terms: preloadedBundle.employeeTerms }
           : await loadClientEmployeeTermsBundle(supabase, ctx.clientId).catch(() => ({ terms: [] }));
       const termRows = Array.isArray(empTermsBundle?.terms) ? empTermsBundle.terms : [];
-      if (termRows.length > 0 || (existing || []).some((e) => e?.ni_calculation_mode && e.ni_calculation_mode !== "standard")) {
+      const hasSalRules = Array.isArray(salRollups?.salaryIncreaseRules) && salRollups.salaryIncreaseRules.length > 0;
+      if (
+        termRows.length > 0 ||
+        hasSalRules ||
+        (existing || []).some(
+          (e) =>
+            (e?.ni_calculation_method && e.ni_calculation_method !== "standard") ||
+            (e?.ni_calculation_mode && e.ni_calculation_mode !== "standard")
+        )
+      ) {
         const termsByEmp = new Map();
         for (const tr of termRows) {
           if (!tr?.employee_id) continue;
@@ -1555,7 +1564,10 @@ export async function reconcileClientOperatingInputsFromGrids(
       _pendingInputReconcileByClient.delete(key);
       const tabsToRun = [...next.tabs];
       if (tabsToRun.length === 0) break;
-      lastSummary = await runSingleInputReconcilePass_(ctx, tabsToRun, next.opts);
+      const { withClientReconcileRedisLock } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      lastSummary = await withClientReconcileRedisLock(ctx.clientId, "inputs", () =>
+        runSingleInputReconcilePass_(ctx, tabsToRun, next.opts)
+      );
     }
     return lastSummary;
   })();

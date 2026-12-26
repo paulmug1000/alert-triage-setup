@@ -1700,7 +1700,7 @@ export async function dispatchDueNativeMasterSyncs({
       if (flags.in_flight_since) {
         const inFlightMs = new Date(flags.in_flight_since).getTime();
         const ageMs = Date.now() - inFlightMs;
-        if (!Number.isNaN(inFlightMs) && ageMs < 310_000) {
+        if (!Number.isNaN(inFlightMs) && ageMs < 360_000) {
           if (isSupa) activeInFlightCount++;
           console.log(
             `dispatchDueNativeMasterSyncs: Skipping ${clientName} (already in-flight for ${Math.round(ageMs / 1000)}s).`
@@ -2110,7 +2110,6 @@ export async function dispatchDueNativeMasterSyncs({
               if (pfRes.decision === "skip_unchanged") {
                 const nowIso = new Date().toISOString();
                 item.types = item.types.filter((t) => t !== "crm");
-                schedPatch.last_crm_run = nowIso;
                 if (nextFlags.crm_preflight?.pendingRecomputeRetry && cRow?.id) {
                   try {
                     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
@@ -2119,6 +2118,7 @@ export async function dispatchDueNativeMasterSyncs({
                       clientName: item.clientName,
                       persist: true,
                     });
+                    schedPatch.last_crm_run = nowIso;
                     invalidateMasterEngineCache(item.clientName, "client", null, { invalidateSheetContext: false });
                     nextFlags.crm_preflight = {
                       ...(nextFlags.crm_preflight || {}),

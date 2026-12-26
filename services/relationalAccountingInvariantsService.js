@@ -237,8 +237,8 @@ export async function verifyRelationalAccountingInvariants({
       }
 
       // 5. VAT service quarter-rollup verification
-      if (cl.client_sheet_id) {
-        const vatRes = await fetchVatData(cl.client_name, cl.client_sheet_id, true);
+      if (cl.client_sheet_id || cl.client_name) {
+        const vatRes = await fetchVatData(cl.client_name, cl.client_sheet_id || null, true);
         if (!Array.isArray(vatRes?.sections) || vatRes.sections.length < 2) {
           addViolation({
             kind: "vat_sections_missing",

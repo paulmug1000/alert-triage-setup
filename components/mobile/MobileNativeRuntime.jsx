@@ -387,6 +387,20 @@ export default function MobileNativeRuntime() {
             type="button"
             onClick={async () => {
               await cleanupMobileSessionOnLogout();
+              try {
+                ["pma_managed_client", "pulse_cached_all_clients", "pulse_portal_clients_cache"].forEach((k) => {
+                  localStorage.removeItem(k);
+                  sessionStorage.removeItem(k);
+                });
+                [localStorage, sessionStorage].forEach((store) => {
+                  for (let i = store.length - 1; i >= 0; i--) {
+                    const key = store.key(i);
+                    if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_"))) {
+                      store.removeItem(key);
+                    }
+                  }
+                });
+              } catch { }
               await fetch("/api/auth/logout", { method: "POST" }).catch(() => { });
               setIsLocked(false);
               window.location.href = "/pma";

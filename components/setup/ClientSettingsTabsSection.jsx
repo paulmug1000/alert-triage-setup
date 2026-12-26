@@ -96,7 +96,7 @@ export function ClientSettingsTabsSection({ ctx }) {
   return (
     <>
               {/* ── 1. MAIN (ADMIN ONLY) ────────────────────────────────────── */}
-              {activeSection === "main" && (
+              {effectiveIsAdmin && activeSection === "main" && (
                 <div>
                   <div style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                     <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>Main settings</h3>
@@ -249,7 +249,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           {renderAdminNote("main.employmentAllowanceEligible")}
                         </label>
                         <select
-                          value={settings.main?.employmentAllowanceEligible || "Yes"}
+                          value={settings.main?.employmentAllowanceEligible || "No"}
                           onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, employmentAllowanceEligible: e.target.value } }))}
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         >
@@ -1177,34 +1177,36 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderCellRef("KeyInfo!A120:B140")}
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                        {settings.customisation?.kpiColouring?.isParentFormula ? (
-                          <span style={{ fontSize: "11px", fontWeight: "600", color: "#166534", background: "#DCFCE7", padding: "4px 9px", borderRadius: "6px" }}>
-                            ✓ Using system defaults
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={handleResetKpi}
-                            disabled={saving || loading}
-                            style={{
-                              padding: "5px 10px",
-                              fontSize: "11px",
-                              fontWeight: "600",
-                              color: "#0066CC",
-                              background: "#FFFFFF",
-                              border: "1px solid #CBD5E1",
-                              borderRadius: "6px",
-                              cursor: saving || loading ? "wait" : "pointer",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px"
-                            }}
-                          >
-                            {saving ? <><Spinner size={11} color="#0066CC" /> Resetting...</> : "↺ Reset to system defaults"}
-                          </button>
-                        )}
-                      </div>
+                      {effectiveIsAdmin && (
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          {settings.customisation?.kpiColouring?.isParentFormula ? (
+                            <span style={{ fontSize: "11px", fontWeight: "600", color: "#166534", background: "#DCFCE7", padding: "4px 9px", borderRadius: "6px" }}>
+                              ✓ Using system defaults
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleResetKpi}
+                              disabled={saving || loading}
+                              style={{
+                                padding: "5px 10px",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                color: "#0066CC",
+                                background: "#FFFFFF",
+                                border: "1px solid #CBD5E1",
+                                borderRadius: "6px",
+                                cursor: saving || loading ? "wait" : "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px"
+                              }}
+                            >
+                              {saving ? <><Spinner size={11} color="#0066CC" /> Resetting...</> : "↺ Reset to system defaults"}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "14px" }}>
@@ -2733,7 +2735,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   {/* CRM Data Field Dropdown */}
                                   <div style={{ marginBottom: f.formatOptions.length > 0 ? "6px" : "0px" }}>
                                     <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
-                                      CRM DATA FIELD:
+                                      CRM data field:
                                     </label>
                                     <select
                                       value={mapping.crmField || ""}
@@ -2773,7 +2775,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   {f.formatOptions.length > 0 && (
                                     <div>
                                       <label style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
-                                        <span>TRANSFORMATION RULE:</span>
+                                        <span>Transformation rule:</span>
                                         {fieldNoteKey && renderAdminNote(fieldNoteKey)}
                                       </label>
                                       <select
@@ -2868,7 +2870,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   </div>
                                   <div style={{ marginBottom: isTermsCol ? "6px" : "0px" }}>
                                     <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
-                                      CRM DATA FIELD:
+                                      CRM data field:
                                     </label>
                                     <select
                                       value={currentVal}
@@ -2910,7 +2912,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                     <>
                                       <div style={{ marginBottom: "6px" }}>
                                         <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
-                                          DEFAULT TERMS (IF UNMAPPED / BLANK):
+                                          Default terms (if unmapped / blank):
                                         </label>
                                         <select
                                           value={defTrigger}
@@ -2973,7 +2975,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                       </div>
                                       <div>
                                         <label style={{ display: "block", fontSize: "10px", fontWeight: "600", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.4px", marginBottom: "2px" }}>
-                                          RETAINER DEFAULT:
+                                          Retainer default:
                                         </label>
                                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                           <select
@@ -3336,7 +3338,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                           <span style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A" }}>
-                            Job Classification Output:
+                            Job classification output:
                           </span>
                           <div style={{ display: "inline-flex", background: "#F1F5F9", borderRadius: "6px", padding: "2px" }}>
                             <button
@@ -3354,7 +3356,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 boxShadow: previewJobTab === "confirmed" ? "0 1px 2px rgba(0,0,0,0.05)" : "none"
                               }}
                             >
-                              Confirmed Deals ({crmPreviewLoading && displayedConfirmedJobs.length === 0 ? "..." : displayedConfirmedJobs.length})
+                              Confirmed deals ({crmPreviewLoading && displayedConfirmedJobs.length === 0 ? "..." : displayedConfirmedJobs.length})
                             </button>
                             <button
                               type="button"
@@ -3371,7 +3373,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                 boxShadow: previewJobTab === "pipeline" ? "0 1px 2px rgba(0,0,0,0.05)" : "none"
                               }}
                             >
-                              Pipeline Deals ({crmPreviewLoading && displayedPipelineJobs.length === 0 ? "..." : displayedPipelineJobs.length})
+                              Pipeline deals ({crmPreviewLoading && displayedPipelineJobs.length === 0 ? "..." : displayedPipelineJobs.length})
                             </button>
                           </div>
                         </div>
@@ -4164,7 +4166,7 @@ export function ClientSettingsTabsSection({ ctx }) {
               )}
 
               {/* ── 6. AUTOMATIONS (ADMIN ONLY - ALL DISPLAYED WITH HEADERS) ── */}
-              {activeSection === "automation" && (
+              {effectiveIsAdmin && activeSection === "automation" && (
                 <AutomationSettingsPanel
                   automation={settings.automation || {}}
                   onUpdateAutomation={(updater) =>

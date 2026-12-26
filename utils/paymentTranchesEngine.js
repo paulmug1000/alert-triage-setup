@@ -358,7 +358,7 @@ export function compileAccountingPaymentsToTranches({
     const p = cleanPays[i];
     const net = ROUND2(p.grossAmount * netRatio);
     paidNetSum = ROUND2(paidNetSum + net);
-    const vat = ROUND2(net * effVatRate);
+    const vat = effVatRate > 0 ? ROUND2(p.grossAmount - net) : 0;
     settled.push({
       trancheIndex: i,
       trancheKind: "actual_settled",
@@ -377,7 +377,7 @@ export function compileAccountingPaymentsToTranches({
   const remNet = ROUND2(pNet - paidNetSum);
   const openLegs = [];
 
-  if (Math.abs(remNet) > 0.01 && (Math.abs(toNum(amountDueGross, 0)) > 0.01 || Math.abs(remNet) > 0.01)) {
+  if (Math.abs(toNum(amountDueGross, 0)) > 0.01 && Math.abs(remNet) >= 0.01) {
     const prevOpen = (Array.isArray(existingOpenTranches) ? existingOpenTranches : []).filter((t) => !isSettledTranche(t));
     if (prevOpen.length >= 2) {
       // Preserve user-configured instalment schedule FIFO against incoming payments

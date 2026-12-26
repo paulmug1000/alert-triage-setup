@@ -2,13 +2,13 @@ import React, { useState } from "react";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
-function fmtGbp(val) {
+function fmtGbp(val, currencySymbol = "£") {
   const n = Math.round((Number(val) || 0) * 100) / 100;
   const abs = Math.abs(n).toLocaleString("en-GB", {
     minimumFractionDigits: Math.abs(n % 1) < 0.005 ? 0 : 2,
     maximumFractionDigits: 2,
   });
-  return n < 0 ? `-£${abs}` : `£${abs}`;
+  return n < 0 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`;
 }
 
 export default function StaleCarryoverAlertCard({
@@ -16,6 +16,7 @@ export default function StaleCarryoverAlertCard({
   user,
   clientId = "",
   clientName = "",
+  currencySymbol = "£",
   onResolved,
 }) {
   const [busy, setBusy] = useState(false);
@@ -105,7 +106,7 @@ export default function StaleCarryoverAlertCard({
           </span>
         )}
         <span>
-          <strong>Current amount:</strong> {fmtGbp(currentAmount)}
+          <strong>Current amount:</strong> {fmtGbp(currentAmount, currencySymbol)}
         </span>
         {totalCount > 0 && (
           <span>
@@ -153,7 +154,7 @@ export default function StaleCarryoverAlertCard({
                 cursor: busy ? "wait" : "pointer",
               }}
             >
-              Reduce carry-over to {fmtGbp(recommendedRemaining)}
+              Reduce carry-over to {fmtGbp(recommendedRemaining, currencySymbol)}
             </button>
           )}
         </div>

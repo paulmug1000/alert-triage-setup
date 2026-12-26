@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { downloadCsv } from "../utils/helpers";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { useAuth } from "../hooks/useAuth";
 import { useResizableSheetColumns } from "../hooks/useResizableSheetColumns";
 import {
   COMPARISON_SHEET_SPECS,
@@ -81,6 +82,8 @@ export default function MasterComparisonSheetModal({
   initialTab = "InvComp",
   onAfterMutate,
 }) {
+  const auth = useAuth?.();
+  const isSysAdmin = Boolean(auth?.user && !auth.user.isReadOnly && (auth.user.isAdmin || auth.user.role === "Admin"));
   const [activeTab, setActiveTab] = useState(
     COMPARISON_TABS.includes(initialTab) ? initialTab : "InvComp"
   );
@@ -415,7 +418,7 @@ export default function MasterComparisonSheetModal({
     hasUnsavedChanges: Boolean(editingTextCell && formulaBarDraft !== selectedCellDisplayed),
   });
 
-  if (!isOpen) return null;
+  if (!isOpen || !isSysAdmin) return null;
 
   const selR = selectedCell.r;
   const selC = selectedCell.c;

@@ -388,9 +388,23 @@ export function buildHmrcPaymentSchedule({
   monthsAhead = 18,
 } = {}) {
   if (!taxBills || typeof taxBills !== "object") return [];
+  const londonYm = (() => {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(new Date());
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      return y && m ? `${y}-${m}` : getCurrentLocalYm_();
+    } catch {
+      return getCurrentLocalYm_();
+    }
+  })();
   const cleanTodayYm = YM_RE.test(String(todayYm || "").trim())
     ? String(todayYm).trim()
-    : getCurrentLocalYm_();
+    : londonYm;
   const count = Math.max(1, Math.min(36, Math.floor(Number(monthsAhead) || 18)));
   const windowEndYm = addMonthsToYm_(cleanTodayYm, count - 1);
   const transfersFlag = Boolean(isTransfersMode);
@@ -456,7 +470,7 @@ function findNextVatReturn_({ vatBills, sections, fyConfigs, todayYm, prevYm, va
         amount = round2_(Number(pick.modelledAmount) + (Number(pick.pipelineVatDiff) || 0));
       }
       if (amount !== null) {
-        const dueYm = String(pick.defaultDueYm || "").trim() || (YM_RE.test(pick.periodEndYm) ? addMonthsToYm_(pick.periodEndYm, 1) : "");
+        const dueYm = String(pick.defaultDueYm || "").trim() || (YM_RE.test(pick.periodEndYm) ? addMonthsToYm_(pick.periodEndYm, 2) : "");
         return {
           amount,
           periodLabel: String(pick.periodLabel || ""),
@@ -493,7 +507,7 @@ function findNextVatReturn_({ vatBills, sections, fyConfigs, todayYm, prevYm, va
         periodLabel: String(g.periodLabel || ""),
         periodStartYm,
         periodEndYm,
-        dueYm: addMonthsToYm_(periodEndYm, 1),
+        dueYm: addMonthsToYm_(periodEndYm, 2),
       });
     }
   }
@@ -651,7 +665,7 @@ function computeCorpTaxYtd_({ fyConfigs, defaultFyIndex, corpTax, taxBills, toda
     (b) => b?.fyId === activeFy.id || (activeFy.fyStartYm && b?.periodStartYm === activeFy.fyStartYm)
   );
   const lastFyYm = monthCols.length > 0 ? monthColToYm_(monthCols[monthCols.length - 1]) : "";
-  const dueLabel = matchedBill?.defaultDueLabel || (lastFyYm ? formatYmShort_(addMonthsToYm_(lastFyYm, 9)) : "");
+  const dueLabel = matchedBill?.defaultDueLabel || (lastFyYm ? formatYmShort_(addMonthsToYm_(lastFyYm, 10)) : "");
 
   return {
     amount: round2_(ytdSum),
@@ -717,9 +731,23 @@ export function computeTaxesKpiSummary({
   isTransfersMode = false,
   todayYm = "",
 } = {}) {
+  const londonYm = (() => {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(new Date());
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      return y && m ? `${y}-${m}` : getCurrentLocalYm_();
+    } catch {
+      return getCurrentLocalYm_();
+    }
+  })();
   const cleanTodayYm = YM_RE.test(String(todayYm || "").trim())
     ? String(todayYm).trim()
-    : getCurrentLocalYm_();
+    : londonYm;
   const prevYm = addMonthsToYm_(cleanTodayYm, -1);
   const nextYm = addMonthsToYm_(cleanTodayYm, 1);
   const transfersFlag = Boolean(isTransfersMode);

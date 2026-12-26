@@ -1602,7 +1602,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
       </div>
 
       {/* Add Contractor Modal */}
-      {showAddContractorModal && (
+      {showAddContractorModal && !isReadOnly && (
         <AddContractorModal
           clientId={clientId}
           clientName={clientName}
@@ -1629,7 +1629,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
       {showCategoriesModal && !isReadOnly && (
         <ContractorCategoriesModal
           isOpen={showCategoriesModal}
-          surface="portal"
+          surface={surface || "portal"}
           clientId={clientId}
           clientName={clientName}
           fyStartYm={activeFyStartYm}
@@ -1644,7 +1644,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
       )}
 
       {/* Add Expense Modal */}
-      {showAddExpenseModal && (
+      {showAddExpenseModal && !isReadOnly && (
         <AddExpenseModal
           clientId={clientId}
           clientName={clientName}
@@ -1819,7 +1819,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
             clientId,
             clientName,
           }}
-          surface="portal"
+          surface={surface || "portal"}
           currencySymbol={currencySymbol}
           showCommitments={category === "contractors"}
           isReadOnly={isReadOnly}

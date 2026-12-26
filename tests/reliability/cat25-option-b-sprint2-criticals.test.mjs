@@ -156,7 +156,7 @@ test("FE-P-C1 + FE-P-C2 + FE-M-H8: PortalOutgoingsView emits per-unlocked-cell w
   const outViewSrc = readRel("components/portal/PortalOutgoingsView.jsx");
   assert.doesNotMatch(outViewSrc, /Outgoings!\$\{startCol\}\$\{item\.rowNumber\}:\$\{endCol\}\$\{item\.rowNumber\}/);
   assert.match(outViewSrc, /category === "contractors" && !isReadOnly/);
-  assert.match(outViewSrc, /surface="portal"/);
+  assert.match(outViewSrc, /surface="portal"|surface=\{surface \|\| "portal"\}/);
   assert.match(outViewSrc, /isReadOnly=\{isReadOnly\}/);
 
   const vendorModalSrc = readRel("components/OutgoingsEditVendorModal.jsx");
@@ -190,7 +190,7 @@ test("FE-P-C3: InvoicesNewJobModal and PortalJobsView use secured /api/portal/cr
   assert.match(invModalSrc, /!auth\.user\?\.isReadOnly && \(auth\.user\?\.isAdmin/);
 
   const jobsViewSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
-  assert.match(jobsViewSrc, /surface="portal"/);
+  assert.match(jobsViewSrc, /surface="portal"|surface=\{surface \|\| "portal"\}/);
   assert.match(jobsViewSrc, /setEditingJob\(\(prev\) => \(prev \? \{ \.\.\.prev, invoices: previousInvoices \} : prev\)\)/);
 
   const createJobApiSrc = readRel("pages/api/portal/create-job-from-invoice.js");

@@ -482,6 +482,7 @@ test("S2.3 pure_entity job writes work across Jobs Core, Catalog, Portal, Retain
       },
       isAdmin: true,
       canEnterFormulas: true,
+      closedMonthSpreadMode: "even_all",
     });
     assert.equal(portalSaveRes.handled, true);
     assert.equal(portalSaveRes.success, true);

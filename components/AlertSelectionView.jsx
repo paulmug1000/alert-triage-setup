@@ -870,6 +870,70 @@ export default function AlertSelectionView({
   const [crmCorrectionFeedback, setCrmCorrectionFeedback] = useState({});
   const [resolvingCrmOverride, setResolvingCrmOverride] = useState({});
   const [crmOverrideFeedback, setCrmOverrideFeedback] = useState({});
+  const [resolvingClosedMonthDate, setResolvingClosedMonthDate] = useState({});
+  const [closedMonthDateFeedback, setClosedMonthDateFeedback] = useState({});
+
+  const handleResolveClosedMonthDateChange = async (alert, payload = {}) => {
+    const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+    const m = alert.metadata || {};
+    const clientName = alert.clientName || selectedClient?.clientName;
+    const jobId = m.jobId || alert.jobUuid || "";
+    const projectCode = m.projectCode || alert.projectCode || "";
+    const mode = payload.mode === "lock_closed" ? "lock_closed" : "even_all";
+    if (!alertKey || !clientName || (!jobId && !projectCode)) return;
+
+    const clientInfo = getClientInfoForAlert(alert, clientName);
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+
+    setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: mode }));
+    setClosedMonthDateFeedback((prev) => ({ ...prev, [alertKey]: null }));
+
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_closed_month_date_change",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName,
+          jobId,
+          projectCode,
+          mode,
+          alertType: alert.alertType,
+          alertKey: alert.alertKey,
+          rowIndex: alert.rowIndex,
+          sessionId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to apply closed-month spread option.");
+      }
+
+      if (data.resolved) {
+        if (targetClientId) {
+          invalidateCachedClientData(targetClientId);
+        }
+        removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex, {
+          kind: "actioned",
+          label: "Updated",
+          toastMessage: mode === "lock_closed" ? "Closed months locked" : "Even spread confirmed",
+        });
+      } else {
+        setClosedMonthDateFeedback((prev) => ({
+          ...prev,
+          [alertKey]: { type: "info", text: data.message || "Updated." },
+        }));
+      }
+    } catch (err) {
+      setClosedMonthDateFeedback((prev) => ({
+        ...prev,
+        [alertKey]: { type: "error", text: err.message || "Request failed." },
+      }));
+    } finally {
+      setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: null }));
+    }
+  };
 
   const handleResolveCrmOverride = async (alert, payload = {}) => {
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
@@ -2923,6 +2987,7 @@ export default function AlertSelectionView({
     crmBlockFeedback,
     crmCorrectionFeedback,
     crmOverrideFeedback,
+    closedMonthDateFeedback,
     currentUser,
     deleteExpenseTarget,
     deleteInvoiceTarget,
@@ -2947,6 +3012,7 @@ export default function AlertSelectionView({
     handleProactiveAlertSnoozed,
     handleResolveCrmDataCorrection,
     handleResolveCrmOverride,
+    handleResolveClosedMonthDateChange,
     handleResolveCrmSyncBlock,
     handleResolveSalaryForecast,
     handleSavePartPaidDate,
@@ -2998,6 +3064,7 @@ export default function AlertSelectionView({
     resolvingCrmBlock,
     resolvingCrmCorrection,
     resolvingCrmOverride,
+    resolvingClosedMonthDate,
     resolvingSalaryForecast,
     retainerAlertResolution,
     retainerChangeSendDates,

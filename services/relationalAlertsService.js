@@ -3194,3 +3194,156 @@ export async function setClientAlertsExecMode(
     alertsExecMode: targetMode,
   };
 }
+
+/**
+ * Immediately upserts a proactive alert into `public.pulse_alerts` so events
+ * raised during automator runs (e.g. `closed_month_date_change`) appear right
+ * away without waiting for the next scheduled proactive sweep.
+ */
+export async function upsertImmediateProactivePulseAlert({
+  sb: injectedSb = null,
+  clientId = null,
+  clientName = "",
+  alert = null,
+} = {}) {
+  try {
+    const sb = injectedSb || getSupabaseAdmin();
+    if (!sb || !alert?.alertType) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const cl = await resolveClientRow_(sb, { clientId, clientName });
+    if (!cl?.id) return { skipped: true, reason: "client_not_found" };
+
+    const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+    const derived = deriveAlertSubjectAndCondition(alert, {
+      clientId: cl.id,
+      clientName: cl.client_name,
+      entityLookups: lookups,
+    });
+
+    const { data: existing, error: exErr } = await sb
+      .from("pulse_alerts")
+      .select(buildPulseAlertSelectCols_(Boolean(schema.cachedOptionsReady)))
+      .eq("client_id", cl.id)
+      .eq("alert_type", derived.alertType)
+      .eq("subject_key", derived.subjectKey)
+      .maybeSingle();
+    if (exErr) throw new Error(exErr.message);
+
+    const nowIso = new Date().toISOString();
+    const sameCondition = Boolean(existing?.handled_condition_hash && existing.handled_condition_hash === derived.conditionHash);
+    const nextStatus =
+      existing?.status === "snoozed" && sameCondition
+        ? "snoozed"
+        : "active";
+
+    const rawPayload = buildRowFromDerived_(derived, {
+      status: nextStatus,
+      alert_summary: String(alert.heading || alert.title || existing?.alert_summary || ""),
+      payload: safeJsonParse_(alert, {}),
+      first_seen_at: existing?.first_seen_at || nowIso,
+      last_seen_at: nowIso,
+      last_rechecked_at: nowIso,
+      handled_condition_hash: nextStatus === "active" ? null : (existing?.handled_condition_hash || null),
+      actioned_at: nextStatus === "active" ? null : (existing?.actioned_at || null),
+      action_taken: nextStatus === "active" ? "" : (existing?.action_taken || ""),
+      history: appendHistoryEntry_(existing?.history, {
+        at: nowIso,
+        event: existing ? "reopened_by_automation" : "created_by_automation",
+        by: "automation",
+      }),
+    });
+    const cleanPayload = sanitizeAlertRowFks_(rawPayload, lookups);
+
+    const { error: upsErr } = await sb
+      .from("pulse_alerts")
+      .upsert([cleanPayload], { onConflict: "client_id,alert_type,subject_key" });
+    if (upsErr) throw new Error(upsErr.message);
+
+    return { skipped: false, upserted: true, status: nextStatus, subjectKey: derived.subjectKey };
+  } catch (err) {
+    console.warn("[relationalAlertsService] upsertImmediateProactivePulseAlert warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Resolves any active or snoozed `pulse_alerts` row for `(clientId, alertType, jobId)`
+ * after a user actions the alert or explicitly saves a new recognition choice.
+ */
+export async function autoResolveProactivePulseAlertsForJob({
+  sb: injectedSb = null,
+  clientId = null,
+  alertType = "closed_month_date_change",
+  jobId = "",
+  actionTaken = "Resolved",
+  sessionUser = null,
+} = {}) {
+  try {
+    const sb = injectedSb || getSupabaseAdmin();
+    if (!sb || !clientId || !jobId) return { skipped: true };
+    const schema = await checkPulseAlertsSchemaStatus(sb);
+    if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
+
+    const { data: rows, error: selErr } = await sb
+      .from("pulse_alerts")
+      .select("id, subject_key, condition_hash, status, history")
+      .eq("client_id", clientId)
+      .eq("alert_type", alertType)
+      .in("status", ["active", "snoozed"])
+      .eq("job_id", jobId)
+      .limit(50);
+    if (selErr) throw new Error(selErr.message);
+
+    let targets = Array.isArray(rows) ? rows : [];
+    if (targets.length === 0) {
+      const { data: byKey, error: keyErr } = await sb
+        .from("pulse_alerts")
+        .select("id, subject_key, condition_hash, status, history")
+        .eq("client_id", clientId)
+        .eq("alert_type", alertType)
+        .in("status", ["active", "snoozed"])
+        .eq("subject_key", `job:${jobId}`)
+        .limit(50);
+      if (keyErr) throw new Error(keyErr.message);
+      targets = Array.isArray(byKey) ? byKey : [];
+    }
+    if (targets.length === 0) return { skipped: false, resolved: 0 };
+
+    const nowIso = new Date().toISOString();
+    const actorEmail = String(sessionUser?.email || "");
+    const actorName = String(sessionUser?.name || "");
+    let resolved = 0;
+
+    for (const row of targets) {
+      const { error: updErr } = await sb
+        .from("pulse_alerts")
+        .update({
+          status: "accepted",
+          handled_condition_hash: row.condition_hash || null,
+          actioned_at: nowIso,
+          actioned_by_email: actorEmail,
+          actioned_by_name: actorName,
+          action_kind: "actioned",
+          action_taken: String(actionTaken || "Resolved"),
+          last_rechecked_at: nowIso,
+          history: appendHistoryEntry_(row.history, {
+            at: nowIso,
+            event: "accepted",
+            by: actorEmail || "system",
+            actionTaken: String(actionTaken || "Resolved"),
+          }),
+        })
+        .eq("id", row.id)
+        .eq("client_id", clientId);
+      if (updErr) throw new Error(updErr.message);
+      resolved++;
+    }
+
+    return { skipped: false, resolved };
+  } catch (err) {
+    console.warn("[relationalAlertsService] autoResolveProactivePulseAlertsForJob warning:", err?.message || err);
+    return { skipped: true, error: err?.message || String(err) };
+  }
+}

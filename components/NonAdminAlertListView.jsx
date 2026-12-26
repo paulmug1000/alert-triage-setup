@@ -4,6 +4,7 @@ import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
 import CrmDataCorrectionAlertCard from "./CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "./CrmOverrideAlertCard";
+import ClosedMonthDateChangeAlertCard from "./alerts/ClosedMonthDateChangeAlertCard";
 import UninvoicedRevenueQuickActions from "./UninvoicedRevenueQuickActions";
 import ProactiveFinancialComparisonTable from "./alerts/ProactiveFinancialComparisonTable";
 import ProactiveFinancialImpactNote from "./alerts/ProactiveFinancialImpactNote";
@@ -111,6 +112,67 @@ export default function NonAdminAlertListView({
   const [crmCorrectionFeedback, setCrmCorrectionFeedback] = React.useState({});
   const [resolvingCrmOverride, setResolvingCrmOverride] = React.useState({});
   const [crmOverrideFeedback, setCrmOverrideFeedback] = React.useState({});
+  const [resolvingClosedMonthDate, setResolvingClosedMonthDate] = React.useState({});
+  const [closedMonthDateFeedback, setClosedMonthDateFeedback] = React.useState({});
+
+  const handleResolveClosedMonthDateChange = async (alert, payload = {}) => {
+    const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+    const m = alert.metadata || {};
+    const clientName = alert.clientName || selectedClient?.clientName;
+    const jobId = m.jobId || alert.jobUuid || "";
+    const projectCode = m.projectCode || alert.projectCode || "";
+    const mode = payload.mode === "lock_closed" ? "lock_closed" : "even_all";
+    if (!alertKey || !clientName || (!jobId && !projectCode)) return;
+
+    const clientInfo = getClientInfoForAlert(alert, clientName);
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+
+    setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: mode }));
+    setClosedMonthDateFeedback((prev) => ({ ...prev, [alertKey]: null }));
+
+    try {
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_closed_month_date_change",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName,
+          jobId,
+          projectCode,
+          mode,
+          alertType: alert.alertType,
+          alertKey: alert.alertKey,
+          rowIndex: alert.rowIndex,
+          sessionId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to apply closed-month spread option.");
+      }
+
+      if (data.resolved) {
+        if (typeof onRemoveResolvedProactiveAlert === "function") {
+          onRemoveResolvedProactiveAlert(alert.alertKey, alert.rowIndex);
+        } else if (typeof acknowledgeProactiveAlert === "function") {
+          acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex);
+        }
+      } else {
+        setClosedMonthDateFeedback((prev) => ({
+          ...prev,
+          [alertKey]: { type: "info", text: data.message || "Updated." },
+        }));
+      }
+    } catch (err) {
+      setClosedMonthDateFeedback((prev) => ({
+        ...prev,
+        [alertKey]: { type: "error", text: err.message || "Request failed." },
+      }));
+    } finally {
+      setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: null }));
+    }
+  };
 
   const handleResolveCrmOverride = async (alert, payload = {}) => {
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
@@ -1928,6 +1990,20 @@ export default function NonAdminAlertListView({
                               feedback={crmOverrideFeedback[ovKey]}
                               canAct={canUserOverrideCrm(user)}
                               onResolve={handleResolveCrmOverride}
+                            />
+                          );
+                        })()}
+
+                        {alert.alertType === "closed_month_date_change" && (() => {
+                          const cmKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                          return (
+                            <ClosedMonthDateChangeAlertCard
+                              alert={alert}
+                              busyMode={resolvingClosedMonthDate[cmKey]}
+                              feedback={closedMonthDateFeedback[cmKey]}
+                              canAct={!user?.isReadOnly}
+                              isSysAdmin={false}
+                              onResolve={handleResolveClosedMonthDateChange}
                             />
                           );
                         })()}

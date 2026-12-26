@@ -611,7 +611,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
-  if (alertType === "uninvoiced_new_job" || alertType === "uninvoiced_revenue") {
+  if (alertType === "uninvoiced_new_job" || alertType === "uninvoiced_revenue" || alertType === "closed_month_date_change") {
     const rowNum = m.confirmedRow || alertOrNa.confirmedRow || (alertOrNa.detail && alertOrNa.detail.match(/Row\s*(\d+)/i)?.[1]);
     return {
       isOutgoings: false,
@@ -3339,6 +3339,7 @@ const ACTION_REQUIRED_ALERT_TYPES = new Set([
   "unconfigured_initial_tax_placeholder",
   "sub_zero_cash_dip",
   "tax_pot_shortfall",
+  "closed_month_date_change",
   "invoiceDashboardDiscr",
   "contractorsDashboardDiscr",
   "passThroughDashboardDiscr",

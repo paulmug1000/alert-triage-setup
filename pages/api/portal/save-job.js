@@ -860,6 +860,7 @@ export default async function handler(req, res) {
     const crmOverrideDirect = Boolean((canOverrideCrm || isPortalAdmin) && crmOverride === true);
     const crmOverrideNoteDirect = String(crmOverrideNote || "").slice(0, 300);
     const confirmFormulaOverrideFlag = Boolean(confirmFormulaOverride);
+    const closedMonthSpreadMode = String(req.body?.closedMonthSpreadMode || normalizedJob?.closedMonthSpreadMode || "").trim().toLowerCase();
     const directSaveRes = await savePortalJobDirect({
       clientSheetId,
       clientName: verifiedClientName || clientName || "",
@@ -870,6 +871,7 @@ export default async function handler(req, res) {
       crmOverride: crmOverrideDirect,
       crmOverrideNote: crmOverrideNoteDirect,
       confirmFormulaOverride: confirmFormulaOverrideFlag,
+      closedMonthSpreadMode,
       userEmail: sessionUser.email || "",
       userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
       deferComparisonRecompute: true,
@@ -885,6 +887,12 @@ export default async function handler(req, res) {
             ? {
                 requiresFormulaOverride: true,
                 formulaConflicts: saveRes.formulaConflicts || [],
+              }
+            : {}),
+          ...(saveRes.requiresClosedMonthChoice
+            ? {
+                requiresClosedMonthChoice: true,
+                closedMonthImpact: saveRes.closedMonthImpact || null,
               }
             : {}),
         });

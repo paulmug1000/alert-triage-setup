@@ -109,6 +109,7 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   unmapped_pl_category: "pl_category",
   ye_journal_review: "ye_journal",
   fixed_depreciation_actuals_detected: "fixed_depreciation",
+  closed_month_date_change: "job_single",
   part_paid_balance: "part_paid",
   salary_forecast_in_actual_month: "employee_month",
   external_sheet_sync_error: "client_scoped_key",
@@ -144,7 +145,7 @@ export const ALERT_TYPE_MANIFEST = buildManifestEntries_();
 
 /**
  * Verifies 100% bidirectional parity between `ALERT_TYPE_MANIFEST` and the
- * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 38 proactive = 54).
+ * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 39 proactive = 55).
  */
 export function validateAlertTypeManifestCompleteness() {
   const expected = new Set([
@@ -512,6 +513,17 @@ function buildConditionHash_(src, alertType, category) {
       detail: String(src.detail || "").slice(0, 240),
     };
     parts.push(JSON.stringify(figures));
+    if (alertType === "closed_month_date_change") {
+      parts.push(
+        JSON.stringify({
+          appliedStartDate: String(meta.appliedStartDate ?? src.appliedStartDate ?? ""),
+          appliedEndDate: String(meta.appliedEndDate ?? src.appliedEndDate ?? ""),
+          reconciledThroughYm: String(meta.reconciledThroughYm ?? src.reconciledThroughYm ?? ""),
+          totalRevenue: normaliseForFingerprint(String(meta.totalRevenue ?? src.totalRevenue ?? "")),
+          totalDirectCosts: normaliseForFingerprint(String(meta.totalDirectCosts ?? src.totalDirectCosts ?? "")),
+        })
+      );
+    }
   } else if (category === "info") {
     parts.push(String(src.timestamp || ""));
     parts.push(String(src.summary || src.alertSummary || ""));

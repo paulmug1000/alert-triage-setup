@@ -83,6 +83,7 @@ import {
   checkTaxPotShortfalls_,
   checkPendingYeJournals_,
   checkFixedDepreciationActuals_,
+  checkClosedMonthDateChanges_,
   deduplicateProactiveJobAlerts_,
 } from "./proactiveChecks.js";
 import { hasActiveCrmIntegration, isActiveClientRow, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -1779,6 +1780,7 @@ export async function runRelationalProactiveChecksForClient(
     taxPotShortfallAlerts,
     pendingYeJournalAlerts,
     fixedDepActualsAlerts,
+    closedMonthDateAlerts,
   ] = await Promise.all([
     checkAutoLogErrors_(clientName, masterSheetId, sharedData),
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
@@ -1827,6 +1829,12 @@ export async function runRelationalProactiveChecksForClient(
       connectorConfig: relBundle.connectorConfig,
       plLinesOverride: relBundle.accountingPlLines,
     }),
+    checkClosedMonthDateChanges_({
+      clientId: ctx?.clientId,
+      clientName,
+      relBundle,
+      tenantKeyInfo: relBundle.tenantKeyInfo,
+    }),
   ]);
 
   const rawStandardAlerts = [
@@ -1861,6 +1869,7 @@ export async function runRelationalProactiveChecksForClient(
     ...taxPotShortfallAlerts,
     ...pendingYeJournalAlerts,
     ...fixedDepActualsAlerts,
+    ...closedMonthDateAlerts,
   ];
 
   // Precedence rules: uninvoiced_revenue > uninvoiced_new_job and under-invoiced revenue_mismatch for the same job
@@ -2059,6 +2068,7 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName }),
     checkPendingYeJournals_({ clientId: ctx?.clientId, clientName }),
     checkFixedDepreciationActuals_({ clientId: ctx?.clientId, clientName }),
+    checkClosedMonthDateChanges_({ clientId: ctx?.clientId, clientName }),
   ]);
 
   const filtered = deduplicateProactiveJobAlerts_(results.flat());

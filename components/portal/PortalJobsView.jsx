@@ -222,6 +222,8 @@ export default function PortalJobsView({
   const [extLinkModalTarget, setExtLinkModalTarget] = useState(null);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const [formulaOverrideSaving, setFormulaOverrideSaving] = useState(false);
+  const [closedMonthChoicePrompt, setClosedMonthChoicePrompt] = useState(null);
+  const [closedMonthChoiceSaving, setClosedMonthChoiceSaving] = useState(false);
   const [adminDeleteCrmOverride, setAdminDeleteCrmOverride] = useState(false);
   const [showVarRechargedCol, setShowVarRechargedCol] = useState(false);
   const editingJobBaselineRef = useRef("");
@@ -3708,7 +3710,7 @@ export default function PortalJobsView({
     }
   };
 
-  const handleSaveJob = async (e, { confirmFormulaOverride = false } = {}) => {
+  const handleSaveJob = async (e, { confirmFormulaOverride = false, closedMonthSpreadMode = "" } = {}) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isReadOnly) return;
     if (!editingJob.client?.trim() || !editingJob.jobName?.trim()) {
@@ -3951,7 +3953,9 @@ export default function PortalJobsView({
 
     let splitStrResult = "";
     const activeRecMode = String(editingJob?.recognitionMode || "straight_line");
-    if (activeRecMode !== "straight_line" && editingJob?._phasingCompiledSplitStr !== undefined) {
+    if (closedMonthSpreadMode === "even_all") {
+      splitStrResult = "";
+    } else if (activeRecMode !== "straight_line" && editingJob?._phasingCompiledSplitStr !== undefined) {
       splitStrResult = String(editingJob._phasingCompiledSplitStr || "");
     } else if (enableSplit && splitMonths.length > 0 && String(editingJob?.projectRetainer || "").toLowerCase() === "project") {
       const curLocked = lockedMonthsRef.current || {};
@@ -4051,6 +4055,7 @@ export default function PortalJobsView({
             ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
             : {}),
           ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
+          ...(closedMonthSpreadMode ? { closedMonthSpreadMode } : {}),
         }),
       });
 
@@ -4062,12 +4067,31 @@ export default function PortalJobsView({
         });
         return;
       }
+      if (res.status === 409 && resData?.requiresClosedMonthChoice) {
+        setClosedMonthChoicePrompt({
+          impact: resData.closedMonthImpact || {},
+          message: resData.error || "",
+          selectedMode: "even_all",
+        });
+        return;
+      }
       if (!resData.success) {
         throw new Error(resData.error || "Failed to save job");
       }
 
       // Optimistically update local job state immediately so new/promoted job is visible with zero delay
       const savedJob = { ...jobToSave };
+      if (resData.recognitionMode) {
+        savedJob.recognitionMode = resData.recognitionMode;
+      }
+      if (resData.compiledSplitTagString !== undefined) {
+        savedJob.splitStr = resData.compiledSplitTagString;
+        savedJob.unevenSplit = resData.compiledSplitTagString;
+      } else if (closedMonthSpreadMode === "even_all") {
+        savedJob.recognitionMode = "straight_line";
+        savedJob.splitStr = "";
+        savedJob.unevenSplit = "";
+      }
       const parsedRev = parseMoney(savedJob.revenue, thousandsSeparator);
       const parsedDc = parseMoney(savedJob.directCosts, thousandsSeparator);
       const targetType = isTargetConfirmedJob ? "Confirmed" : "Pipeline";
@@ -4449,6 +4473,10 @@ export default function PortalJobsView({
     formatSummaryNum,
     formulaOverridePrompt,
     formulaOverrideSaving,
+    closedMonthChoicePrompt,
+    closedMonthChoiceSaving,
+    setClosedMonthChoicePrompt,
+    setClosedMonthChoiceSaving,
     getDealAgreements,
     getDealCommissionSummary,
     getEntitySummary,

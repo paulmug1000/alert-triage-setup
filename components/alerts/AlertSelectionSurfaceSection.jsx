@@ -6,6 +6,7 @@ import AlertSnoozeMenu from "./AlertSnoozeMenu";
 import AnimatedAlertExitWrapper from "./AnimatedAlertExitWrapper";
 import CrmDataCorrectionAlertCard from "../CrmDataCorrectionAlertCard";
 import CrmOverrideAlertCard from "../CrmOverrideAlertCard";
+import ClosedMonthDateChangeAlertCard from "./ClosedMonthDateChangeAlertCard";
 import DateInput from "../DateInput";
 import DeleteExpenseFromPulseModal from "../DeleteExpenseFromPulseModal";
 import DeleteInvoiceFromPulseModal from "../DeleteInvoiceFromPulseModal";
@@ -76,6 +77,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
     crmBlockFeedback,
     crmCorrectionFeedback,
     crmOverrideFeedback,
+    closedMonthDateFeedback,
     currentUser,
     deleteExpenseTarget,
     deleteInvoiceTarget,
@@ -100,6 +102,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
     handleProactiveAlertSnoozed,
     handleResolveCrmDataCorrection,
     handleResolveCrmOverride,
+    handleResolveClosedMonthDateChange,
     handleResolveCrmSyncBlock,
     handleResolveSalaryForecast,
     handleSavePartPaidDate,
@@ -151,6 +154,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
     resolvingCrmBlock,
     resolvingCrmCorrection,
     resolvingCrmOverride,
+    resolvingClosedMonthDate,
     resolvingSalaryForecast,
     retainerAlertResolution,
     retainerChangeSendDates,
@@ -1913,6 +1917,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           feedback={crmOverrideFeedback[ovKey]}
                                           canAct={canUserOverrideCrm(currentUser)}
                                           onResolve={handleResolveCrmOverride}
+                                        />
+                                      );
+                                    })()}
+
+                                    {alert.alertType === "closed_month_date_change" && (() => {
+                                      const cmKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                                      return (
+                                        <ClosedMonthDateChangeAlertCard
+                                          alert={alert}
+                                          busyMode={resolvingClosedMonthDate[cmKey]}
+                                          feedback={closedMonthDateFeedback[cmKey]}
+                                          canAct={!currentUser?.isReadOnly}
+                                          isSysAdmin={Boolean(isAdmin)}
+                                          onResolve={handleResolveClosedMonthDateChange}
                                         />
                                       );
                                     })()}

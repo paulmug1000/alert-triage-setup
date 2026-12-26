@@ -30,12 +30,14 @@ import {
 import {
   buildJobDeliveryMonthsList,
   compileJobRecognitionSchedule,
+  evaluateClosedMonthDateChangeImpact,
+  parseJobDateToYmdParts,
   parseLegacySplitStrToScheduleRows,
   reconcileScheduleForJobMutation,
   VALID_DC_PHASING_MODES,
   VALID_RECOGNITION_MODES,
 } from "../utils/jobRecognitionScheduleEngine.js";
-import { parseVariableRetainerTag } from "../utils/helpers.js";
+import { parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -127,7 +129,7 @@ export async function loadSignedOffClosedMonthsSet(supabase, clientId) {
 
 async function readJobRow_(supabase, clientId, jobId, status) {
   const baseCols =
-    "id, client_id, client_name, tab_type, job_type, customer_name, job_name, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, field_notes";
+    "id, client_id, client_name, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, field_notes, extra_fields";
   const cols = status?.jobsModeColsReady ? `${baseCols}, recognition_mode, direct_cost_phasing_mode` : baseCols;
   const { data, error } = await supabase
     .from("pulse_jobs")
@@ -502,8 +504,18 @@ export async function saveJobRecognitionSchedule({
     directCostPhasingMode: nextDcMode,
   });
 
+  const prevExtraObj =
+    jobRow.extra_fields && typeof jobRow.extra_fields === "object"
+      ? { ...jobRow.extra_fields }
+      : null;
+  const hadPendingClosedMonthAlert = Boolean(prevExtraObj?._pendingClosedMonthDateAlert);
+  if (hadPendingClosedMonthAlert && prevExtraObj) {
+    delete prevExtraObj._pendingClosedMonthDateAlert;
+  }
+
   const jobPatch = {
     uneven_split: compiled.compiledSplitTagString,
+    ...(hadPendingClosedMonthAlert ? { extra_fields: prevExtraObj } : {}),
     ...(status.jobsModeColsReady
       ? {
           recognition_mode: nextRecMode,
@@ -518,6 +530,18 @@ export async function saveJobRecognitionSchedule({
     .eq("id", jobId);
   if (jobUpdErr) {
     throw new Error(`Failed updating job recognition metadata: ${jobUpdErr.message}`);
+  }
+
+  if (hadPendingClosedMonthAlert) {
+    const { autoResolveProactivePulseAlertsForJob } = await import("./relationalAlertsService.js");
+    await autoResolveProactivePulseAlertsForJob({
+      sb: supabase,
+      clientId: cid,
+      alertType: "closed_month_date_change",
+      jobId,
+      actionTaken: "Phasing schedule updated",
+      sessionUser,
+    }).catch(() => {});
   }
 
   await markClientRelationalInputsDirty(cid).catch(() => {});
@@ -560,8 +584,9 @@ export async function saveJobRecognitionSchedule({
 
 /**
  * Reconciles a job's recognition schedule immediately after a job edit (`save-job`,
- * `update_job_fields`, or CRM sync). Pins closed historical months automatically
- * unless an authorized Admin/ClientManager explicitly passed `unlockClosedMonths`.
+ * `update_job_fields`, or CRM sync). Defaults to straight-line even spread across
+ * all months unless the caller explicitly chose `closedMonthSpreadMode: "lock_closed"`
+ * or the job already carries user-locked `closed_pin` rows.
  *
  * @param {{
  *   supabase: any,
@@ -571,6 +596,7 @@ export async function saveJobRecognitionSchedule({
  *   nextJob: any,
  *   tenantKeyInfo?: any,
  *   unlockClosedMonths?: boolean,
+ *   closedMonthSpreadMode?: string,
  *   sessionUser?: any,
  * }} params
  */
@@ -582,6 +608,7 @@ export async function reconcileJobRecognitionScheduleOnJobMutation({
   nextJob,
   tenantKeyInfo = null,
   unlockClosedMonths = false,
+  closedMonthSpreadMode = "",
   sessionUser = null,
 }) {
   if (!supabase || !clientId || !prevJob?.id || !nextJob) return null;
@@ -603,13 +630,40 @@ export async function reconcileJobRecognitionScheduleOnJobMutation({
   const allowUnlock = Boolean(
     unlockClosedMonths && (!sessionUser || canUnlockClosedMonths_(sessionUser))
   );
+  const spreadChoice = String(closedMonthSpreadMode || "").trim().toLowerCase();
+
+  // Explicit "even_all" choice: clear persisted schedule rows and spread evenly across all months
+  if (spreadChoice === "even_all") {
+    await replacePersistedScheduleRows_(supabase, clientId, clientName, prevJob.id, [], status, nextJob, {
+      recognitionMode: "straight_line",
+      directCostPhasingMode: "follow_revenue",
+    });
+    const patch = {
+      uneven_split: "",
+      ...(status.jobsModeColsReady
+        ? {
+            recognition_mode: "straight_line",
+            direct_cost_phasing_mode: "follow_revenue",
+          }
+        : {}),
+    };
+    const { error: uErr } = await supabase
+      .from("pulse_jobs")
+      .update(patch)
+      .eq("client_id", clientId)
+      .eq("id", prevJob.id);
+    if (uErr && !isMissingJobRecognitionSchedulesSchemaError(uErr)) {
+      console.warn("[jobRecognitionScheduleService] even_all job update warning:", uErr.message);
+    }
+    return { didPinClosedMonths: false, didResetEvenAll: true };
+  }
 
   // If caller explicitly changed the legacy `[Split]` string directly, mirror into schedules
   const prevSplit = String(prevJob.uneven_split || "").trim();
   const nextSplit = String(nextJob.uneven_split || "").trim();
   const splitExplicitlyChanged = prevSplit !== nextSplit && /^\[split\]/i.test(nextSplit);
 
-  if (splitExplicitlyChanged) {
+  if (splitExplicitlyChanged && spreadChoice !== "lock_closed") {
     const parsedRows = parseLegacySplitStrToScheduleRows({
       splitStr: nextSplit,
       startDateRaw: nextJob.start_date,
@@ -653,7 +707,16 @@ export async function reconcileJobRecognitionScheduleOnJobMutation({
     }
   }
 
-  // Automatic closed-month pinning when dates or totals change on Confirmed Projects
+  // Only pin closed months when explicitly chosen ("lock_closed") OR when the job already carries closed_pin rows
+  const hasExistingClosedPins = existingRows.some(
+    (r) =>
+      String(r?.revenue_mode ?? r?.revenueMode ?? "") === "closed_pin" ||
+      String(r?.direct_cost_mode ?? r?.directCostMode ?? "") === "closed_pin"
+  );
+  if (spreadChoice !== "lock_closed" && !hasExistingClosedPins) {
+    return null;
+  }
+
   const recon = reconcileScheduleForJobMutation({
     prevJob,
     nextJob,
@@ -661,6 +724,7 @@ export async function reconcileJobRecognitionScheduleOnJobMutation({
     reconciledThroughYm,
     spreadMethod,
     unlockClosedMonths: allowUnlock,
+    evenOpenMonths: spreadChoice === "lock_closed",
     lockedBy: sessionUser?.email || "system_closed_month_lock",
   });
   if (!recon || !recon.didPinClosedMonths) return null;
@@ -687,4 +751,592 @@ export async function reconcileJobRecognitionScheduleOnJobMutation({
     console.warn("[jobRecognitionScheduleService] closed-pin job update warning:", jobErr.message);
   }
   return recon;
+}
+
+/**
+ * Inspects an interactive Portal/PMA job save for closed-month date impact.
+ * Returns `null` when no closed month would change under the default even spread.
+ *
+ * @param {{
+ *   supabase: any,
+ *   clientId: string,
+ *   prevJob: any,
+ *   nextJobDraft: any,
+ *   tenantKeyInfo?: any,
+ * }} params
+ */
+export async function inspectPortalJobClosedMonthDateChange({
+  supabase,
+  clientId,
+  prevJob,
+  nextJobDraft,
+  tenantKeyInfo = null,
+}) {
+  if (!supabase || !clientId || !prevJob?.id || !nextJobDraft) return null;
+  if (parseVariableRetainerTag(prevJob.uneven_split) || parseVariableRetainerTag(nextJobDraft.uneven_split)) {
+    return null;
+  }
+
+  const status = await checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
+    schemaReady: false,
+    schedulesTableReady: false,
+    jobsModeColsReady: false,
+  }));
+  const [reconciledThroughYm, existingRows, tki] = await Promise.all([
+    resolveClientReconciledThroughYm(supabase, clientId),
+    readPersistedScheduleRows_(supabase, clientId, prevJob.id, status, prevJob).catch(() => []),
+    tenantKeyInfo ? Promise.resolve(tenantKeyInfo) : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
+  ]);
+  if (!reconciledThroughYm) return null;
+
+  const spreadMethod = String(tki?.revenue_spread_method || "EvenByMonth");
+  const pendingMeta = prevJob?.extra_fields?._pendingClosedMonthDateAlert;
+  const baselineSnapshot =
+    Array.isArray(pendingMeta?.closedPinsSnapshot) && pendingMeta.closedPinsSnapshot.length > 0
+      ? pendingMeta.closedPinsSnapshot
+      : null;
+
+  return evaluateClosedMonthDateChangeImpact({
+    prevJob: baselineSnapshot
+      ? {
+          ...prevJob,
+          start_date: pendingMeta.prevStartDate || prevJob.start_date,
+          end_date: pendingMeta.prevEndDate || prevJob.end_date,
+          revenue: pendingMeta.prevRevenue !== undefined ? pendingMeta.prevRevenue : prevJob.revenue,
+          direct_costs: pendingMeta.prevDirectCosts !== undefined ? pendingMeta.prevDirectCosts : prevJob.direct_costs,
+        }
+      : prevJob,
+    nextJob: nextJobDraft,
+    existingScheduleRows: baselineSnapshot ? [] : existingRows,
+    reconciledThroughYm,
+    spreadMethod,
+    baselineClosedPinsSnapshot: baselineSnapshot,
+  });
+}
+
+/**
+ * Applies the user's explicit closed-month spread choice (`"even_all"` or
+ * `"lock_closed"`) to a saved Confirmed Project, clears any pending automation
+ * alert metadata, and resolves any open `closed_month_date_change` alert.
+ *
+ * @param {{
+ *   supabase: any,
+ *   clientId: string,
+ *   clientName?: string,
+ *   savedJob: any,
+ *   mode: string,
+ *   impact?: any,
+ *   sessionUser?: any,
+ * }} params
+ */
+export async function applyClosedMonthSpreadChoiceToSavedJob({
+  supabase,
+  clientId,
+  clientName = "",
+  savedJob,
+  mode,
+  impact = null,
+  sessionUser = null,
+}) {
+  if (!supabase || !clientId || !savedJob?.id) return null;
+  const cleanMode = String(mode || "").trim().toLowerCase();
+  if (cleanMode !== "even_all" && cleanMode !== "lock_closed") return null;
+
+  const status = await checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
+    schemaReady: false,
+    schedulesTableReady: false,
+    jobsModeColsReady: false,
+  }));
+
+  const nextExtra =
+    savedJob.extra_fields && typeof savedJob.extra_fields === "object"
+      ? { ...savedJob.extra_fields }
+      : {};
+  delete nextExtra._pendingClosedMonthDateAlert;
+
+  let recognitionMode = "straight_line";
+  let directCostPhasingMode = "follow_revenue";
+  let compiledSplitTagString = "";
+
+  if (cleanMode === "lock_closed" && impact?.lockClosed?.canLockClosed) {
+    recognitionMode = "custom_schedule";
+    directCostPhasingMode = "custom_schedule";
+    compiledSplitTagString = String(impact.lockClosed.compiledSplitTagString || "");
+    await replacePersistedScheduleRows_(
+      supabase,
+      clientId,
+      clientName,
+      savedJob.id,
+      impact.lockClosed.scheduleRows || [],
+      status,
+      savedJob,
+      { recognitionMode, directCostPhasingMode }
+    );
+  } else {
+    await replacePersistedScheduleRows_(
+      supabase,
+      clientId,
+      clientName,
+      savedJob.id,
+      [],
+      status,
+      savedJob,
+      { recognitionMode, directCostPhasingMode }
+    );
+  }
+
+  const jobPatch = {
+    uneven_split: compiledSplitTagString,
+    extra_fields: nextExtra,
+    ...(status.jobsModeColsReady
+      ? {
+          recognition_mode: recognitionMode,
+          direct_cost_phasing_mode: directCostPhasingMode,
+        }
+      : {}),
+  };
+  const { error: updErr } = await supabase
+    .from("pulse_jobs")
+    .update(jobPatch)
+    .eq("client_id", clientId)
+    .eq("id", savedJob.id);
+  if (updErr) {
+    throw new Error(`Failed updating job recognition choice: ${updErr.message}`);
+  }
+
+  const { autoResolveProactivePulseAlertsForJob } = await import("./relationalAlertsService.js");
+  await autoResolveProactivePulseAlertsForJob({
+    sb: supabase,
+    clientId,
+    alertType: "closed_month_date_change",
+    jobId: savedJob.id,
+    actionTaken:
+      cleanMode === "lock_closed"
+        ? "Locked closed months and spread remainder"
+        : "Kept even spread across all months",
+    sessionUser,
+  }).catch(() => {});
+
+  return {
+    recognitionMode,
+    directCostPhasingMode,
+    compiledSplitTagString,
+  };
+}
+
+/**
+ * Handles Confirmed Project mutations made by Automation (`relationalAutomatorRepo.commit()`).
+ * When dates change across closed months:
+ *   1. Immediately applies even spread across all months in the background.
+ *   2. Persists the original pre-change closed-month snapshot on `extra_fields._pendingClosedMonthDateAlert`
+ *      (preserving an earlier snapshot if an unactioned alert already exists).
+ *   3. Immediately upserts an actionable `closed_month_date_change` alert in `pulse_alerts`.
+ *
+ * @param {{
+ *   supabase: any,
+ *   clientId: string,
+ *   clientName?: string,
+ *   prevJob: any,
+ *   nextJob: any,
+ *   tenantKeyInfo?: any,
+ * }} params
+ */
+export async function handleAutomationClosedMonthDateMutation({
+  supabase,
+  clientId,
+  clientName = "",
+  prevJob,
+  nextJob,
+  tenantKeyInfo = null,
+}) {
+  if (!supabase || !clientId || !prevJob?.id || !nextJob) return null;
+  if (
+    String(prevJob.tab_type || "").toLowerCase() !== "confirmed" ||
+    String(nextJob.tab_type || "").toLowerCase() !== "confirmed" ||
+    String(nextJob.job_type ?? prevJob.job_type ?? "").toLowerCase() !== "project"
+  ) {
+    return null;
+  }
+  if (parseVariableRetainerTag(nextJob.uneven_split) || parseVariableRetainerTag(prevJob.uneven_split)) {
+    return null;
+  }
+
+  const prevStart = parseJobDateToYmdParts(prevJob.start_date)?.ymd || "";
+  const prevEnd = parseJobDateToYmdParts(prevJob.end_date)?.ymd || "";
+  const nextStart = parseJobDateToYmdParts(nextJob.start_date)?.ymd || "";
+  const nextEnd = parseJobDateToYmdParts(nextJob.end_date)?.ymd || "";
+  const datesChanged = Boolean(prevStart && prevEnd && nextStart && nextEnd && (prevStart !== nextStart || prevEnd !== nextEnd));
+
+  if (!datesChanged) {
+    return reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId,
+      clientName,
+      prevJob,
+      nextJob,
+      tenantKeyInfo,
+      unlockClosedMonths: false,
+      sessionUser: { email: "crm_automator", isAdmin: false, role: "Standard" },
+    });
+  }
+
+  const status = await checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
+    schemaReady: false,
+    schedulesTableReady: false,
+    jobsModeColsReady: false,
+  }));
+  const [reconciledThroughYm, existingRows, tki] = await Promise.all([
+    resolveClientReconciledThroughYm(supabase, clientId),
+    readPersistedScheduleRows_(supabase, clientId, prevJob.id, status, prevJob).catch(() => []),
+    tenantKeyInfo ? Promise.resolve(tenantKeyInfo) : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
+  ]);
+  const spreadMethod = String(tki?.revenue_spread_method || "EvenByMonth");
+
+  const existingPending = prevJob?.extra_fields?._pendingClosedMonthDateAlert;
+  const hasExistingSnapshot = Boolean(
+    existingPending &&
+      typeof existingPending === "object" &&
+      Array.isArray(existingPending.closedPinsSnapshot) &&
+      existingPending.closedPinsSnapshot.length > 0
+  );
+
+  const impact = evaluateClosedMonthDateChangeImpact({
+    prevJob: hasExistingSnapshot
+      ? {
+          ...prevJob,
+          start_date: existingPending.prevStartDate || prevJob.start_date,
+          end_date: existingPending.prevEndDate || prevJob.end_date,
+          revenue: existingPending.prevRevenue !== undefined ? existingPending.prevRevenue : prevJob.revenue,
+          direct_costs: existingPending.prevDirectCosts !== undefined ? existingPending.prevDirectCosts : prevJob.direct_costs,
+        }
+      : prevJob,
+    nextJob,
+    existingScheduleRows: hasExistingSnapshot ? [] : existingRows,
+    reconciledThroughYm: hasExistingSnapshot
+      ? String(existingPending.reconciledThroughYm || reconciledThroughYm || "")
+      : reconciledThroughYm,
+    spreadMethod,
+    baselineClosedPinsSnapshot: hasExistingSnapshot ? existingPending.closedPinsSnapshot : null,
+  });
+
+  if (!impact) {
+    return reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId,
+      clientName,
+      prevJob,
+      nextJob,
+      tenantKeyInfo: tki,
+      unlockClosedMonths: false,
+      sessionUser: { email: "crm_automator", isAdmin: false, role: "Standard" },
+    });
+  }
+
+  // 1. Apply even spread across all months in the background immediately
+  await replacePersistedScheduleRows_(
+    supabase,
+    clientId,
+    clientName,
+    nextJob.id,
+    [],
+    status,
+    nextJob,
+    { recognitionMode: "straight_line", directCostPhasingMode: "follow_revenue" }
+  );
+
+  // 2. Persist pending closed-month snapshot (preserving original baseline across repeated tweaks)
+  const pendingMeta = {
+    detectedAt: new Date().toISOString(),
+    source: "automation",
+    reconciledThroughYm: hasExistingSnapshot
+      ? String(existingPending.reconciledThroughYm || impact.reconciledThroughYm)
+      : impact.reconciledThroughYm,
+    prevStartDate: hasExistingSnapshot
+      ? String(existingPending.prevStartDate || impact.prevStartDate)
+      : impact.prevStartDate,
+    prevEndDate: hasExistingSnapshot
+      ? String(existingPending.prevEndDate || impact.prevEndDate)
+      : impact.prevEndDate,
+    appliedStartDate: impact.nextStartDate,
+    appliedEndDate: impact.nextEndDate,
+    prevRevenue: hasExistingSnapshot
+      ? Number(existingPending.prevRevenue ?? prevJob.revenue ?? 0)
+      : ROUND2(Number(prevJob.revenue) || 0),
+    prevDirectCosts: hasExistingSnapshot
+      ? Number(existingPending.prevDirectCosts ?? prevJob.direct_costs ?? 0)
+      : ROUND2(Number(prevJob.direct_costs) || 0),
+    closedPinsSnapshot: hasExistingSnapshot
+      ? existingPending.closedPinsSnapshot
+      : impact.closedPinsSnapshot,
+  };
+
+  const nextExtra = {
+    ...(nextJob.extra_fields && typeof nextJob.extra_fields === "object" ? nextJob.extra_fields : {}),
+    _pendingClosedMonthDateAlert: pendingMeta,
+  };
+  const jobPatch = {
+    uneven_split: "",
+    extra_fields: nextExtra,
+    ...(status.jobsModeColsReady
+      ? {
+          recognition_mode: "straight_line",
+          direct_cost_phasing_mode: "follow_revenue",
+        }
+      : {}),
+  };
+  const { error: jobErr } = await supabase
+    .from("pulse_jobs")
+    .update(jobPatch)
+    .eq("client_id", clientId)
+    .eq("id", nextJob.id);
+  if (jobErr) {
+    console.warn("[jobRecognitionScheduleService] automation even-spread update warning:", jobErr.message);
+  }
+
+  // Keep in-memory commit object consistent for downstream bridge/recalc projection
+  nextJob.uneven_split = "";
+  nextJob.extra_fields = nextExtra;
+  if (status.jobsModeColsReady) {
+    nextJob.recognition_mode = "straight_line";
+    nextJob.direct_cost_phasing_mode = "follow_revenue";
+  }
+
+  // 3. Immediately upsert actionable `closed_month_date_change` alert in `pulse_alerts`
+  const [{ buildClosedMonthDateChangeAlertItem }, { upsertImmediateProactivePulseAlert }] = await Promise.all([
+    import("./proactiveAdvisoryAndActionChecks.js"),
+    import("./relationalAlertsService.js"),
+  ]);
+  const alertItem = buildClosedMonthDateChangeAlertItem({
+    clientId,
+    clientName,
+    jobRow: nextJob,
+    pendingMeta,
+    impact,
+  });
+  if (alertItem) {
+    await upsertImmediateProactivePulseAlert({
+      sb: supabase,
+      clientId,
+      clientName,
+      alert: alertItem,
+    }).catch((err) => {
+      console.warn("[jobRecognitionScheduleService] immediate alert upsert warning:", err?.message || err);
+    });
+  }
+
+  return {
+    didApplyBackgroundEvenSpread: true,
+    didRaiseAlert: Boolean(alertItem),
+    impact,
+    pendingMeta,
+  };
+}
+
+/**
+ * Resolves a `closed_month_date_change` alert via `/api/triage`.
+ * Accepts `mode: "even_all" | "lock_closed"` and enforces full tenant & mutation security.
+ *
+ * @param {any} req
+ * @param {any} res
+ * @param {any} sheets
+ */
+export async function handleResolveClosedMonthDateChange(req, res, sheets) {
+  const sessionUser = req.sessionUser || null;
+  const isSysAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+  const body = req.body || {};
+  const {
+    clientId: reqClientId = "",
+    clientName = "",
+    jobId: reqJobId = "",
+    projectCode = "",
+    mode = "",
+    alertType = "closed_month_date_change",
+    alertKey = "",
+    rowIndex = null,
+    sessionId = "",
+  } = body;
+
+  try {
+    if (!sessionUser) {
+      return res.status(401).json({ success: false, error: "Authentication required." });
+    }
+    if (sessionUser.isReadOnly) {
+      return res.status(403).json({ success: false, error: "Read-only session cannot modify project recognition." });
+    }
+    const cleanMode = String(mode || "").trim().toLowerCase();
+    if (cleanMode !== "even_all" && cleanMode !== "lock_closed") {
+      return res.status(400).json({ success: false, error: "Please choose a valid spread mode." });
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return res.status(500).json({ success: false, error: "Database is not configured." });
+    }
+
+    const sbCtx = await resolveSupabaseSheetContext({
+      clientId: String(reqClientId || "").trim(),
+      clientName: String(clientName || "").trim(),
+    });
+    if (!sbCtx?.clientId) {
+      return res.status(404).json({ success: false, error: "Workspace not found." });
+    }
+
+    const { verifyUserAuthorizedForSheet } = await import("./userPermissions.js");
+    const isAuth = req.isSystemAuthorized
+      ? true
+      : await verifyUserAuthorizedForSheet(sessionUser, sbCtx.clientSheetId || "", sbCtx.clientName || clientName, {
+          requireWrite: true,
+        });
+    if (!isAuth) {
+      return res.status(403).json({ success: false, error: "Not authorized to update this workspace." });
+    }
+
+    const status = await checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
+      schemaReady: false,
+      schedulesTableReady: false,
+      jobsModeColsReady: false,
+    }));
+
+    let jobRow = null;
+    if (reqJobId) {
+      jobRow = await readJobRow_(supabase, sbCtx.clientId, String(reqJobId).trim(), status);
+    }
+    if (!jobRow && projectCode) {
+      const code = String(projectCode).trim();
+      const { data: matchRows, error: mErr } = await supabase
+        .from("pulse_jobs")
+        .select(
+          status.jobsModeColsReady
+            ? "id, client_id, client_name, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, field_notes, extra_fields, recognition_mode, direct_cost_phasing_mode"
+            : "id, client_id, client_name, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, field_notes, extra_fields"
+        )
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .ilike("project_code", code)
+        .limit(2);
+      if (mErr) throw new Error(mErr.message);
+      if (Array.isArray(matchRows) && matchRows.length > 0) jobRow = matchRows[0];
+    }
+    if (!jobRow?.id) {
+      return res.status(404).json({ success: false, error: "Project not found." });
+    }
+
+    const pendingMeta = jobRow?.extra_fields?._pendingClosedMonthDateAlert || null;
+    let impact = null;
+    if (cleanMode === "lock_closed") {
+      if (!pendingMeta || !Array.isArray(pendingMeta.closedPinsSnapshot) || pendingMeta.closedPinsSnapshot.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "No pre-change closed-month snapshot is available for this project.",
+        });
+      }
+      const [reconciledThroughYm, tki] = await Promise.all([
+        resolveClientReconciledThroughYm(supabase, sbCtx.clientId),
+        loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+      ]);
+      const spreadMethod = String(tki?.revenue_spread_method || "EvenByMonth");
+      impact = evaluateClosedMonthDateChangeImpact({
+        prevJob: {
+          ...jobRow,
+          start_date: pendingMeta.prevStartDate || jobRow.start_date,
+          end_date: pendingMeta.prevEndDate || jobRow.end_date,
+          revenue: pendingMeta.prevRevenue !== undefined ? pendingMeta.prevRevenue : jobRow.revenue,
+          direct_costs: pendingMeta.prevDirectCosts !== undefined ? pendingMeta.prevDirectCosts : jobRow.direct_costs,
+          uneven_split: "",
+        },
+        nextJob: jobRow,
+        existingScheduleRows: [],
+        reconciledThroughYm: String(pendingMeta.reconciledThroughYm || reconciledThroughYm || ""),
+        spreadMethod,
+        baselineClosedPinsSnapshot: pendingMeta.closedPinsSnapshot,
+        lockedBy: String(sessionUser.email || "user"),
+      });
+      if (!impact?.lockClosed?.canLockClosed) {
+        return res.status(400).json({
+          success: false,
+          error:
+            impact?.lockClosed?.disabledReason ||
+            "Cannot lock closed months because no open months remain in the new date range.",
+        });
+      }
+    }
+
+    await applyClosedMonthSpreadChoiceToSavedJob({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      savedJob: jobRow,
+      mode: cleanMode,
+      impact,
+      sessionUser,
+    });
+
+    const resolutionText =
+      cleanMode === "lock_closed"
+        ? `Locked closed months and spread remainder across open months for ${jobRow.customer_name || ""} — ${jobRow.job_name || ""}`
+        : `Kept even spread across all months (including closed) for ${jobRow.customer_name || ""} — ${jobRow.job_name || ""}`;
+
+    const acId = process.env.AUTOMATION_COMMANDER_SHEET_ID || "";
+    const { resolveSingleProactiveAlertInMemoryAndCache } = await import("./alertState.js");
+    if (alertKey) {
+      await resolveSingleProactiveAlertInMemoryAndCache({
+        sheets,
+        acId,
+        clientName: sbCtx.clientName,
+        alertType: alertType || "closed_month_date_change",
+        alertKey,
+        rowIndex,
+        resolution: resolutionText,
+        sessionId,
+        sessionUser,
+        isSystemAuthorized: Boolean(req.isSystemAuthorized),
+      }).catch(() => {});
+    }
+
+    await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
+    await recalculateClientPureRelational({
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      persist: true,
+    });
+    await invalidatePmaClientCache(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId || null, [
+      "jobs",
+      "views",
+      "commissions",
+    ]).catch(() => {});
+
+    if (String(sbCtx.sheetBridgeMode || "").toLowerCase() !== "off") {
+      scheduleOutboundSheetBridgeSync(sbCtx.clientName, ["Confirmed"]);
+    }
+
+    const { logPmaActivity } = await import("./pmaLogger.js");
+    await logPmaActivity(sheets, {
+      automationCommanderSheetId: acId,
+      clientName: sbCtx.clientName,
+      category: "Jobs",
+      action:
+        cleanMode === "lock_closed"
+          ? "Closed months locked after date change"
+          : "Even spread confirmed after date change",
+      summary: `${resolutionText} (${sbCtx.clientName}) by ${sessionUser.email || "user"}`,
+      details: { jobId: jobRow.id, mode: cleanMode, userEmail: sessionUser.email || "" },
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      resolved: true,
+      mode: cleanMode,
+      message:
+        cleanMode === "lock_closed"
+          ? "Closed months locked and remainder spread evenly across remaining open months."
+          : "Even spread across all months confirmed.",
+    });
+  } catch (err) {
+    console.error(`resolve_closed_month_date_change error for "${clientName || reqClientId}":`, err);
+    const errMsg = err?.message || "Failed to apply closed-month spread option.";
+    return res.status(500).json({
+      success: false,
+      error: isSysAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg),
+    });
+  }
 }

@@ -3623,6 +3623,7 @@ export {
 
 export {
   checkAccountingCrossCheckDrift_,
+  checkClosedMonthDateChanges_,
   checkExternalSheetSyncErrors_,
   checkFixedDepreciationActuals_,
   checkPayableCommissionsOnClientPayment_,

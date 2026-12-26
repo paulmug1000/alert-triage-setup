@@ -691,6 +691,7 @@ export function reconcileScheduleForJobMutation({
   reconciledThroughYm = "",
   spreadMethod = "EvenByMonth",
   unlockClosedMonths = false,
+  evenOpenMonths = false,
   lockedBy = "system_closed_month_lock",
 }) {
   const closedCutoff = YM_RE.test(String(reconciledThroughYm || "").trim())
@@ -819,21 +820,36 @@ export function reconcileScheduleForJobMutation({
       });
       didPinAny = true;
     } else if (nextMonths.some((m) => m.periodYm === ym)) {
-      nextRows.push({
-        periodYm: ym,
-        revenueMode: prevRow && prevRow.revenueMode !== "closed_pin" ? prevRow.revenueMode : "auto",
-        revenueAmount: prevRow && prevRow.revenueMode !== "closed_pin" ? prevRow.revenueAmount : 0,
-        milestonePct: prevRow && prevRow.revenueMode === "milestone_pct" ? prevRow.milestonePct : 0,
-        milestoneLabel: prevRow?.milestoneLabel || "",
-        directCostMode:
-          prevRow && prevRow.directCostMode !== "closed_pin"
-            ? prevRow.directCostMode
-            : nextJob.direct_cost_phasing_mode || prevJob.direct_cost_phasing_mode || "follow_revenue",
-        directCostAmount: prevRow && prevRow.directCostMode !== "closed_pin" ? prevRow.directCostAmount : 0,
-        lockedAt: null,
-        lockedBy: "",
-        notes: prevRow?.notes || "",
-      });
+      if (evenOpenMonths) {
+        nextRows.push({
+          periodYm: ym,
+          revenueMode: "auto",
+          revenueAmount: 0,
+          milestonePct: 0,
+          milestoneLabel: "",
+          directCostMode: "follow_revenue",
+          directCostAmount: 0,
+          lockedAt: null,
+          lockedBy: "",
+          notes: "",
+        });
+      } else {
+        nextRows.push({
+          periodYm: ym,
+          revenueMode: prevRow && prevRow.revenueMode !== "closed_pin" ? prevRow.revenueMode : "auto",
+          revenueAmount: prevRow && prevRow.revenueMode !== "closed_pin" ? prevRow.revenueAmount : 0,
+          milestonePct: prevRow && prevRow.revenueMode === "milestone_pct" ? prevRow.milestonePct : 0,
+          milestoneLabel: prevRow?.milestoneLabel || "",
+          directCostMode:
+            prevRow && prevRow.directCostMode !== "closed_pin"
+              ? prevRow.directCostMode
+              : nextJob.direct_cost_phasing_mode || prevJob.direct_cost_phasing_mode || "follow_revenue",
+          directCostAmount: prevRow && prevRow.directCostMode !== "closed_pin" ? prevRow.directCostAmount : 0,
+          lockedAt: null,
+          lockedBy: "",
+          notes: prevRow?.notes || "",
+        });
+      }
     }
   }
 
@@ -902,5 +918,316 @@ export function reconcileScheduleForJobMutation({
     compiledSplitTagString: compiled.compiledSplitTagString,
     didPinClosedMonths: true,
     compiled,
+  };
+}
+
+/**
+ * Evaluates whether changing start/end dates on an existing Confirmed Project
+ * alters any closed/reconciled month (`<= reconciledThroughYm`) under the default
+ * straight-line even spread across all months (`even_all`), and computes both
+ * `evenAll` and `lockClosed` (`closed_pin` + even open-month spread) previews.
+ *
+ * Returns `null` when no closed months are affected or the job is not eligible.
+ *
+ * @param {{
+ *   prevJob: any,
+ *   nextJob: any,
+ *   existingScheduleRows?: any[],
+ *   reconciledThroughYm?: string,
+ *   spreadMethod?: string,
+ *   baselineClosedPinsSnapshot?: Array<{ periodYm: string, revenueAmount: number, directCostAmount: number }> | null,
+ *   lockedBy?: string,
+ * }} params
+ */
+export function evaluateClosedMonthDateChangeImpact({
+  prevJob,
+  nextJob,
+  existingScheduleRows = [],
+  reconciledThroughYm = "",
+  spreadMethod = "EvenByMonth",
+  baselineClosedPinsSnapshot = null,
+  lockedBy = "closed_month_lock",
+}) {
+  const closedCutoff = YM_RE.test(String(reconciledThroughYm || "").trim())
+    ? String(reconciledThroughYm).trim()
+    : "";
+  if (!closedCutoff || !prevJob || !nextJob) return null;
+
+  const prevTab = String(prevJob.tab_type ?? "confirmed").trim().toLowerCase();
+  const nextTab = String(nextJob.tab_type ?? prevTab).trim().toLowerCase();
+  const jobType = String(nextJob.job_type ?? prevJob.job_type ?? "").trim().toLowerCase();
+  if (prevTab !== "confirmed" || nextTab !== "confirmed" || jobType !== "project") return null;
+  if (parseVariableRetainerTag(nextJob.uneven_split) || parseVariableRetainerTag(prevJob.uneven_split)) {
+    return null;
+  }
+
+  const prevStart = parseJobDateToYmdParts(prevJob.start_date)?.ymd || "";
+  const prevEnd = parseJobDateToYmdParts(prevJob.end_date)?.ymd || "";
+  const nextStart = parseJobDateToYmdParts(nextJob.start_date)?.ymd || "";
+  const nextEnd = parseJobDateToYmdParts(nextJob.end_date)?.ymd || "";
+  if (!prevStart || !prevEnd || !nextStart || !nextEnd) return null;
+  if (prevStart === nextStart && prevEnd === nextEnd) return null;
+
+  const prevRev = ROUND2(toNum(prevJob.revenue, 0));
+  const nextRev = ROUND2(toNum(nextJob.revenue, 0));
+  const prevDc = ROUND2(toNum(prevJob.direct_costs, 0));
+  const nextDc = ROUND2(toNum(nextJob.direct_costs, 0));
+
+  const prevMonths = buildJobDeliveryMonthsList(prevJob.start_date, prevJob.end_date, {
+    noEndDate: Boolean(prevJob.no_end_date),
+  });
+  const nextMonths = buildJobDeliveryMonthsList(nextJob.start_date, nextJob.end_date, {
+    noEndDate: Boolean(nextJob.no_end_date),
+  });
+
+  const normalizedSnapshot = Array.isArray(baselineClosedPinsSnapshot)
+    ? baselineClosedPinsSnapshot
+        .map((s) => ({
+          periodYm: String(s?.periodYm ?? s?.period_ym ?? "").trim(),
+          revenueAmount: ROUND2(toNum(s?.revenueAmount ?? s?.revenue_amount, 0)),
+          directCostAmount: ROUND2(toNum(s?.directCostAmount ?? s?.direct_cost_amount, 0)),
+        }))
+        .filter((s) => YM_RE.test(s.periodYm) && s.periodYm <= closedCutoff)
+    : [];
+
+  const hasExistingSchedule = Array.isArray(existingScheduleRows) && existingScheduleRows.length > 0;
+  const hasClosedOverlap =
+    prevMonths.some((m) => m.periodYm <= closedCutoff) ||
+    nextMonths.some((m) => m.periodYm <= closedCutoff) ||
+    (hasExistingSchedule && existingScheduleRows.some((r) => String(r?.periodYm ?? r?.period_ym ?? "").trim() <= closedCutoff)) ||
+    normalizedSnapshot.length > 0;
+  if (!hasClosedOverlap) return null;
+
+  const prevClosedByYm = new Map();
+  const closedYmSet = new Set();
+  for (const m of prevMonths) {
+    if (m.periodYm <= closedCutoff) closedYmSet.add(m.periodYm);
+  }
+  for (const m of nextMonths) {
+    if (m.periodYm <= closedCutoff) closedYmSet.add(m.periodYm);
+  }
+
+  if (normalizedSnapshot.length > 0) {
+    for (const s of normalizedSnapshot) {
+      closedYmSet.add(s.periodYm);
+      prevClosedByYm.set(s.periodYm, {
+        revenueAmount: s.revenueAmount,
+        directCostAmount: s.directCostAmount,
+      });
+    }
+    for (const ym of closedYmSet) {
+      if (!prevClosedByYm.has(ym)) {
+        prevClosedByYm.set(ym, { revenueAmount: 0, directCostAmount: 0 });
+      }
+    }
+  } else {
+    const prevScheduleInput = hasExistingSchedule
+      ? existingScheduleRows
+      : /^\[split\]/i.test(String(prevJob.uneven_split || "").trim())
+        ? parseLegacySplitStrToScheduleRows({
+            splitStr: prevJob.uneven_split,
+            startDateRaw: prevJob.start_date,
+            endDateRaw: prevJob.end_date,
+            totalRevenue: prevRev,
+            totalDirectCosts: prevDc,
+          })
+        : [];
+    for (const r of prevScheduleInput) {
+      const ym = String(r?.periodYm ?? r?.period_ym ?? "").trim();
+      if (YM_RE.test(ym) && ym <= closedCutoff) closedYmSet.add(ym);
+    }
+    const prevCompiled = compileJobRecognitionSchedule({
+      months: prevMonths,
+      scheduleRows: prevScheduleInput,
+      totalRevenue: prevRev,
+      totalDirectCosts: prevDc,
+      recognitionMode: prevScheduleInput.length > 0 ? prevJob.recognition_mode || "custom_schedule" : "straight_line",
+      directCostPhasingMode: prevJob.direct_cost_phasing_mode || "follow_revenue",
+      reconciledThroughYm: closedCutoff,
+      spreadMethod,
+    });
+    for (const ym of [...closedYmSet].sort()) {
+      prevClosedByYm.set(ym, {
+        revenueAmount: ROUND2(prevCompiled.revenueByYmObj[ym] ?? 0),
+        directCostAmount: ROUND2(prevCompiled.directCostByYmObj[ym] ?? 0),
+      });
+    }
+  }
+
+  const evenAllCompiled = compileJobRecognitionSchedule({
+    months: nextMonths,
+    scheduleRows: [],
+    totalRevenue: nextRev,
+    totalDirectCosts: nextDc,
+    recognitionMode: "straight_line",
+    directCostPhasingMode: "follow_revenue",
+    reconciledThroughYm: closedCutoff,
+    spreadMethod,
+  });
+
+  const sortedClosedYms = [...closedYmSet].sort();
+  const affectedClosedMonths = [];
+  const closedPinsSnapshot = [];
+
+  for (const ym of sortedClosedYms) {
+    const base = prevClosedByYm.get(ym) || { revenueAmount: 0, directCostAmount: 0 };
+    const evenRev = ROUND2(evenAllCompiled.revenueByYmObj[ym] ?? 0);
+    const evenDc = ROUND2(evenAllCompiled.directCostByYmObj[ym] ?? 0);
+    const inNextMonths = nextMonths.some((m) => m.periodYm === ym);
+    if (Math.abs(base.revenueAmount) > 0.005 || Math.abs(base.directCostAmount) > 0.005 || inNextMonths) {
+      closedPinsSnapshot.push({
+        periodYm: ym,
+        revenueAmount: ROUND2(base.revenueAmount),
+        directCostAmount: ROUND2(base.directCostAmount),
+      });
+    }
+    if (
+      Math.abs(base.revenueAmount - evenRev) > 0.005 ||
+      Math.abs(base.directCostAmount - evenDc) > 0.005
+    ) {
+      affectedClosedMonths.push({
+        periodYm: ym,
+        label: ymToMmmYyLabel(ym),
+        prevRevenue: ROUND2(base.revenueAmount),
+        evenRevenue: evenRev,
+        prevDirectCosts: ROUND2(base.directCostAmount),
+        evenDirectCosts: evenDc,
+      });
+    }
+  }
+
+  if (affectedClosedMonths.length === 0) return null;
+
+  const openMonths = nextMonths.filter((m) => m.periodYm > closedCutoff);
+  const nowIso = new Date().toISOString();
+  const lockRows = [];
+
+  for (const pin of closedPinsSnapshot) {
+    lockRows.push({
+      periodYm: pin.periodYm,
+      revenueMode: "closed_pin",
+      revenueAmount: ROUND4(pin.revenueAmount),
+      milestonePct: 0,
+      milestoneLabel: "",
+      directCostMode: "closed_pin",
+      directCostAmount: ROUND4(pin.directCostAmount),
+      lockedAt: nowIso,
+      lockedBy,
+      notes: "Closed month locked",
+    });
+  }
+  for (const m of openMonths) {
+    lockRows.push({
+      periodYm: m.periodYm,
+      revenueMode: "auto",
+      revenueAmount: 0,
+      milestonePct: 0,
+      milestoneLabel: "",
+      directCostMode: "follow_revenue",
+      directCostAmount: 0,
+      lockedAt: null,
+      lockedBy: "",
+      notes: "",
+    });
+  }
+
+  let finalLockCompiled = compileJobRecognitionSchedule({
+    months: nextMonths,
+    scheduleRows: lockRows,
+    totalRevenue: nextRev,
+    totalDirectCosts: nextDc,
+    recognitionMode: "custom_schedule",
+    directCostPhasingMode: "custom_schedule",
+    reconciledThroughYm: closedCutoff,
+    spreadMethod,
+  });
+
+  const closedPinnedRevenueSum = ROUND2(
+    closedPinsSnapshot.reduce((s, p) => s + (Number(p.revenueAmount) || 0), 0)
+  );
+  const closedPinnedDirectCostSum = ROUND2(
+    closedPinsSnapshot.reduce((s, p) => s + (Number(p.directCostAmount) || 0), 0)
+  );
+
+  if (!finalLockCompiled.isValid && openMonths.length > 0) {
+    const openRows = lockRows.filter((r) => r.revenueMode !== "closed_pin");
+    if (nextRev < closedPinnedRevenueSum - 0.01) {
+      const catchUpRev = ROUND2(nextRev - closedPinnedRevenueSum);
+      openRows[0].revenueMode = "locked_amount";
+      openRows[0].revenueAmount = catchUpRev;
+      for (let i = 1; i < openRows.length; i++) {
+        openRows[i].revenueMode = "locked_amount";
+        openRows[i].revenueAmount = 0;
+      }
+    }
+    if (nextDc < closedPinnedDirectCostSum - 0.01) {
+      const catchUpDc = ROUND2(nextDc - closedPinnedDirectCostSum);
+      openRows[0].directCostMode = "locked_amount";
+      openRows[0].directCostAmount = catchUpDc;
+      for (let i = 1; i < openRows.length; i++) {
+        openRows[i].directCostMode = "locked_amount";
+        openRows[i].directCostAmount = 0;
+      }
+    }
+    finalLockCompiled = compileJobRecognitionSchedule({
+      months: nextMonths,
+      scheduleRows: lockRows,
+      totalRevenue: nextRev,
+      totalDirectCosts: nextDc,
+      recognitionMode: "custom_schedule",
+      directCostPhasingMode: "custom_schedule",
+      reconciledThroughYm: closedCutoff,
+      spreadMethod,
+    });
+  }
+
+  const openRemainingRevenue = ROUND2(nextRev - closedPinnedRevenueSum);
+  const openRemainingDirectCosts = ROUND2(nextDc - closedPinnedDirectCostSum);
+  const canLockClosed = Boolean(openMonths.length > 0 && finalLockCompiled.isValid);
+  const disabledReason = !openMonths.length
+    ? "All months in the new date range are already closed, so there are no open months remaining to spread the difference across."
+    : !finalLockCompiled.isValid
+      ? (finalLockCompiled.validationError || "Unable to lock closed months for this date range.")
+      : "";
+
+  const totalMonthsCount = nextMonths.length;
+  const openMonthsCount = openMonths.length;
+  const evenMonthlyRevenue = totalMonthsCount > 0 ? ROUND2(nextRev / totalMonthsCount) : 0;
+  const evenMonthlyDirectCosts = totalMonthsCount > 0 ? ROUND2(nextDc / totalMonthsCount) : 0;
+  const openMonthlyRevenue = openMonthsCount > 0 ? ROUND2(openRemainingRevenue / openMonthsCount) : 0;
+  const openMonthlyDirectCosts = openMonthsCount > 0 ? ROUND2(openRemainingDirectCosts / openMonthsCount) : 0;
+
+  return {
+    reconciledThroughYm: closedCutoff,
+    reconciledThroughLabel: ymToMmmYyLabel(closedCutoff),
+    prevStartDate: prevStart,
+    prevEndDate: prevEnd,
+    nextStartDate: nextStart,
+    nextEndDate: nextEnd,
+    totalRevenue: nextRev,
+    totalDirectCosts: nextDc,
+    totalMonthsCount,
+    openMonthsCount,
+    affectedClosedMonths,
+    closedPinsSnapshot,
+    evenAll: {
+      totalMonthsCount,
+      monthlyRevenue: evenMonthlyRevenue,
+      monthlyDirectCosts: evenMonthlyDirectCosts,
+      spreadMethod,
+    },
+    lockClosed: {
+      canLockClosed,
+      disabledReason,
+      closedPinnedRevenueSum,
+      closedPinnedDirectCostSum,
+      openRemainingRevenue,
+      openRemainingDirectCosts,
+      openMonthsCount,
+      openMonthlyRevenue,
+      openMonthlyDirectCosts,
+      scheduleRows: canLockClosed ? lockRows : [],
+      compiledSplitTagString: canLockClosed ? finalLockCompiled.compiledSplitTagString : "",
+    },
   };
 }

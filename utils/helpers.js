@@ -1521,6 +1521,7 @@ export const PROACTIVE_TYPE_LABELS = {
   unmapped_pl_category: "Unmapped P&L category",
   ye_journal_review: "Year-end journal review",
   fixed_depreciation_actuals_detected: "Actual depreciation vs fixed monthly setting",
+  closed_month_date_change: "Closed-month project date change",
   part_paid_balance: "Part-paid balance",
   salary_forecast_in_actual_month: "Payroll forecast in actual month",
   external_sheet_sync_error: "External Google Sheet sync error",
@@ -3492,6 +3493,12 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         : "Retainer contract shrunk - excess billing period could not be removed automatically";
     case "retainer_schedule_anomaly":
       return alert.heading || m.heading || "Retainer billing schedule anomaly";
+    case "closed_month_date_change": {
+      const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
+      return jobLabel
+        ? `Project dates changed across closed months — ${jobLabel}`
+        : "Project dates changed across closed months";
+    }
     case "sheet_bridge_retainer_edit":
       return "Direct sheet edit on retainer invoice";
     case "duplicate_confirmed_job":

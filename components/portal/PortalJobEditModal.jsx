@@ -19,6 +19,7 @@ import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, ExternalSheetModalTo
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
 import RetainerLifecycleSection from "./jobs/RetainerLifecycleSection";
+import ClosedMonthDateChangeModal from "./jobs/ClosedMonthDateChangeModal";
 
 export default function PortalJobEditModal({ ctx }) {
   const {
@@ -64,6 +65,10 @@ export default function PortalJobEditModal({ ctx }) {
     formatSummaryNum,
     formulaOverridePrompt,
     formulaOverrideSaving,
+    closedMonthChoicePrompt,
+    closedMonthChoiceSaving,
+    setClosedMonthChoicePrompt,
+    setClosedMonthChoiceSaving,
     getDealAgreements,
     getDealCommissionSummary,
     getEntitySummary,
@@ -3637,6 +3642,31 @@ export default function PortalJobEditModal({ ctx }) {
             await handleSaveJob(null, { confirmFormulaOverride: true });
           } finally {
             setFormulaOverrideSaving(false);
+          }
+        }}
+      />
+      <ClosedMonthDateChangeModal
+        prompt={closedMonthChoicePrompt}
+        isSaving={closedMonthChoiceSaving}
+        currencySymbol={currencySymbol || "£"}
+        onSelectMode={(nextMode) =>
+          setClosedMonthChoicePrompt((prev) =>
+            prev ? { ...prev, selectedMode: nextMode } : prev
+          )
+        }
+        onCancel={() => {
+          if (!closedMonthChoiceSaving) setClosedMonthChoicePrompt(null);
+        }}
+        onConfirm={async (selectedMode) => {
+          if (closedMonthChoiceSaving) return;
+          setClosedMonthChoiceSaving(true);
+          try {
+            setClosedMonthChoicePrompt(null);
+            await handleSaveJob(null, {
+              closedMonthSpreadMode: selectedMode === "lock_closed" ? "lock_closed" : "even_all",
+            });
+          } finally {
+            setClosedMonthChoiceSaving(false);
           }
         }}
       />

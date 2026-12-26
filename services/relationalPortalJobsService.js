@@ -889,6 +889,7 @@ export async function savePortalJobDirect({
   crmOverride = false,
   crmOverrideNote = "",
   confirmFormulaOverride = false,
+  closedMonthSpreadMode = "",
   userEmail = "",
   userRole = "",
   skipRecordStageOverride = false,
@@ -1326,6 +1327,70 @@ export async function savePortalJobDirect({
     });
     workingJob.contractorCosts = String(lockedContractor);
     workingJob.directCosts = String(Math.round((lockedContractor + extCostsNum) * 100) / 100);
+  }
+
+  // Interactive closed-month date-change choice check for existing Confirmed Projects
+  const requestedClosedMonthMode = String(closedMonthSpreadMode || job.closedMonthSpreadMode || "").trim().toLowerCase();
+  let pendingClosedMonthChoice = null;
+  let closedMonthChoiceResult = null;
+  if (
+    !isNewJobFlag &&
+    !isSheetChange &&
+    sourceJob?.id &&
+    isTargetConfirmed &&
+    !isRetainer &&
+    String(sourceJob.job_type || workingJob.projectRetainer || "").trim().toLowerCase() === "project" &&
+    !existingAeTag &&
+    !incomingAeTag
+  ) {
+    const { inspectPortalJobClosedMonthDateChange } = await import("./jobRecognitionScheduleService.js");
+    const nextDraft = {
+      ...sourceJob,
+      tab_type: "confirmed",
+      job_type: "Project",
+      start_date: workingJob.startDate !== undefined ? workingJob.startDate : sourceJob.start_date,
+      end_date: workingJob.noEndDate ? NO_END_DATE_SHEET_VALUE : (workingJob.endDate !== undefined ? workingJob.endDate : sourceJob.end_date),
+      revenue: workingJob.revenue !== undefined ? parseMoneyVal_(workingJob.revenue) : sourceJob.revenue,
+      direct_costs: workingJob.directCosts !== undefined ? parseMoneyVal_(workingJob.directCosts) : sourceJob.direct_costs,
+      uneven_split: workingJob.splitStr !== undefined ? workingJob.splitStr : sourceJob.uneven_split,
+    };
+    const closedMonthImpact = await inspectPortalJobClosedMonthDateChange({
+      supabase,
+      clientId: sbCtx.clientId,
+      prevJob: sourceJob,
+      nextJobDraft: nextDraft,
+      tenantKeyInfo: tkiDirect,
+    });
+    if (closedMonthImpact) {
+      if (requestedClosedMonthMode !== "even_all" && requestedClosedMonthMode !== "lock_closed") {
+        return {
+          handled: true,
+          statusCode: 409,
+          success: false,
+          requiresClosedMonthChoice: true,
+          closedMonthImpact,
+          error: "This date change affects closed months. Choose how revenue and direct costs should be spread.",
+        };
+      }
+      if (requestedClosedMonthMode === "lock_closed" && !closedMonthImpact.lockClosed?.canLockClosed) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error:
+            closedMonthImpact.lockClosed?.disabledReason ||
+            "Cannot lock closed months because no open months remain in the new date range.",
+        };
+      }
+      pendingClosedMonthChoice = { mode: requestedClosedMonthMode, impact: closedMonthImpact };
+      if (requestedClosedMonthMode === "even_all") {
+        workingJob.splitStr = "";
+        workingJob.unevenSplit = "";
+      } else {
+        workingJob.splitStr = closedMonthImpact.lockClosed.compiledSplitTagString;
+        workingJob.unevenSplit = closedMonthImpact.lockClosed.compiledSplitTagString;
+      }
+    }
   }
 
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
@@ -2299,6 +2364,9 @@ export async function savePortalJobDirect({
   } else {
     delete preservedExtraForSave._matchContractorToBills;
   }
+  if (pendingClosedMonthChoice) {
+    delete preservedExtraForSave._pendingClosedMonthDateAlert;
+  }
 
   const persistRes = await persistSingleIsolatedJobGridDirect_({
     supabase,
@@ -2314,6 +2382,33 @@ export async function savePortalJobDirect({
     addedMetaOverride,
     carryOverInvs: isSheetChange ? sourceInvs : [],
   });
+
+  if (pendingClosedMonthChoice) {
+    const { applyClosedMonthSpreadChoiceToSavedJob } = await import("./jobRecognitionScheduleService.js");
+    closedMonthChoiceResult = await applyClosedMonthSpreadChoiceToSavedJob({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      savedJob: persistRes.savedJob,
+      mode: pendingClosedMonthChoice.mode,
+      impact: pendingClosedMonthChoice.impact,
+      sessionUser: { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) },
+    });
+  } else if (!isNewJobFlag && !isSheetChange && sourceJob?.id && isTargetConfirmed && !isRetainer) {
+    const { reconcileJobRecognitionScheduleOnJobMutation } = await import("./jobRecognitionScheduleService.js");
+    await reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      prevJob: sourceJob,
+      nextJob: persistRes.savedJob,
+      tenantKeyInfo: tkiDirect,
+      closedMonthSpreadMode: requestedClosedMonthMode,
+      sessionUser: { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) },
+    }).catch((err) => {
+      console.warn("[relationalPortalJobsService] schedule reconcile warning:", err?.message || err);
+    });
+  }
 
   const savedJobId = persistRes.savedJob.id;
   if (isSheetChange && sourceJob?.id) {
@@ -2713,6 +2808,12 @@ export async function savePortalJobDirect({
     addedAt: addedMetaOverride?.at || persistRes.savedJob?.extra_fields?._addedMeta?.at || null,
     addedSource: addedMetaOverride?.source || persistRes.savedJob?.extra_fields?._addedMeta?.source || "",
     dateConfirmed: persistRes.savedJob?.date_confirmed || "",
+    ...(closedMonthChoiceResult
+      ? {
+          recognitionMode: closedMonthChoiceResult.recognitionMode,
+          compiledSplitTagString: closedMonthChoiceResult.compiledSplitTagString,
+        }
+      : {}),
     didInvalidateCache: true,
   };
 }

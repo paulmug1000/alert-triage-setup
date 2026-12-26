@@ -36,6 +36,7 @@ import {
   handleAgentProgress, handleGetAgentRunProgress, handleGetActiveAgentRun,
   handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection, handleResolveCrmOverride
 } from "../../services/systemConfig";
+import { handleResolveClosedMonthDateChange } from "../../services/jobRecognitionScheduleService";
 import {
   getAllClients,
   handleGetAllClients, handleGetAssignedExpenses, handleMarkExpenseAssigned,
@@ -356,6 +357,7 @@ export default async function handler(req, res) {
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
       resolve_crm_override: ["jobs", "views"],
+      resolve_closed_month_date_change: ["jobs", "views", "commissions"],
       map_unmapped_crm_value: ["jobs", "views", "settings"],
       eom_push_outgoings: ["outgoings", "expenses", "cash", "views"],
       eom_save_cash_balance: ["cash"],
@@ -2703,6 +2705,8 @@ export default async function handler(req, res) {
       return await handleResolveCrmDataCorrection(req, res, sheets);
     } else if (action === "resolve_crm_override") {
       return await handleResolveCrmOverride(req, res, sheets);
+    } else if (action === "resolve_closed_month_date_change") {
+      return await handleResolveClosedMonthDateChange(req, res, sheets);
     } else if (action === "update_part_paid_date") {
       const {
         clientName, clientSheetId, masterSheetId, itemType,

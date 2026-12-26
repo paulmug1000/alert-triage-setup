@@ -58,7 +58,7 @@ import {
   loadClientJobRecognitionSchedulesBundle,
 } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
-import { reconcileJobRecognitionScheduleOnJobMutation } from "../jobRecognitionScheduleService.js";
+import { handleAutomationClosedMonthDateMutation } from "../jobRecognitionScheduleService.js";
 import { normalizePaymentTranches } from "../../utils/paymentTranchesEngine.js";
 import {
   computeJobVectors,
@@ -1929,22 +1929,20 @@ export async function loadPureAutomatorRepo(
       // Parent upserts before child upserts
       await chunkedUpsert("pulse_retainer_series", seriesUpserts);
       await chunkedUpsert("pulse_jobs", jobUpserts);
-      if (jobRecSchedSchemaStatus?.schedulesTableReady && jobUpserts.length > 0) {
+      if (jobUpserts.length > 0) {
         for (const nextJ of jobUpserts) {
           const prevJ = baselineJobRawById.get(nextJ.id);
           if (!prevJ || String(nextJ.tab_type || "").toLowerCase() !== "confirmed") continue;
           if (String(nextJ.job_type || "").toLowerCase() !== "project") continue;
-          await reconcileJobRecognitionScheduleOnJobMutation({
+          await handleAutomationClosedMonthDateMutation({
             supabase,
             clientId,
             clientName,
             prevJob: prevJ,
             nextJob: nextJ,
             tenantKeyInfo,
-            unlockClosedMonths: false,
-            sessionUser: { email: "crm_automator_closed_month_lock", isAdmin: false, role: "Standard" },
           }).catch((err) => {
-            console.warn("[relationalAutomatorRepo] closed-month recognition lock warning:", err?.message || err);
+            console.warn("[relationalAutomatorRepo] closed-month date change handler warning:", err?.message || err);
           });
         }
       }

@@ -3,7 +3,7 @@
 import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
 import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, appendAlertMemoryRow, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
-import { checkRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
+import { checkRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { redisClient } from "./redisClient.js";
 import { logFlagSweepRun, logBuildOptionsRun } from "./systemLogs.js";
@@ -1028,7 +1028,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkSubZeroCashDips_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
                 checkTaxPotShortfalls_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
                 checkPendingYeJournals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkFixedDepreciationActuals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName })
+                checkFixedDepreciationActuals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
+                checkClosedMonthDateChanges_({ clientId: sbCtx?.clientId || null, clientName: client.clientName })
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -1067,7 +1068,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               "salary_forecast_in_actual_month", "external_sheet_sync_error", "accounting_cross_check_drift",
               "unallocated_credit_note", "unlinked_commission_payee", "commission_payable_on_payment",
               "stale_cash_recon_carryover", "unconfigured_initial_tax_placeholder", "sub_zero_cash_dip", "tax_pot_shortfall",
-              "ye_journal_review", "fixed_depreciation_actuals_detected"
+              "ye_journal_review", "fixed_depreciation_actuals_detected", "closed_month_date_change"
             ];
 
             const groupedProactive = {};

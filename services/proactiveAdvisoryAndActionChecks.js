@@ -19,6 +19,8 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { updateJobFieldsDirect, removePlaceholderInvoicesFromJobDirect } from "./relationalWorkspaceJobsCoreService.js";
 import { checkDirectCostsMismatch_, checkDuplicateConfirmedJobs_, checkJobStructureErrors_, checkPipelineConfirmedOverlap_, checkRetainerScheduleAnomalies_, checkRevenueMismatch_, checkSheetBridgeRetainerEdits_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkUnreceivedExpenses_, deduplicateProactiveJobAlerts_, formatAccountingToolName_, parseConfirmedDate_, parseMoney_ } from "./proactiveChecks.js";
 import { checkStaleUnreconGapExpenses_ } from "./proactiveOutgoingsAndPartPaidChecks.js";
+import { evaluateClosedMonthDateChangeImpact } from "../utils/jobRecognitionScheduleEngine.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 /**
  * Proactive check: raises alerts whenever an external Google Sheet cell link
@@ -3598,6 +3600,180 @@ export async function checkFixedDepreciationActuals_({
     ];
   } catch (err) {
     console.warn(`Error in checkFixedDepreciationActuals_ for ${clientName}:`, err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Builds the canonical `closed_month_date_change` proactive alert object from a
+ * Confirmed Project row, persisted `_pendingClosedMonthDateAlert` metadata, and
+ * the computed `evaluateClosedMonthDateChangeImpact` result.
+ */
+export function buildClosedMonthDateChangeAlertItem({
+  clientId = null,
+  clientName = "",
+  jobRow = null,
+  pendingMeta = null,
+  impact = null,
+} = {}) {
+  if (!jobRow?.id || !pendingMeta || !impact) return null;
+  const endClientName = String(jobRow.customer_name || "").trim();
+  const jobName = String(jobRow.job_name || "").trim();
+  const projectCode = String(jobRow.project_code || "").trim();
+  const jobLabel = [endClientName, jobName].filter(Boolean).join(" — ") || "Confirmed project";
+  const fmtGbp = (v) =>
+    `£${Math.abs(Number(v) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const heading = `Project dates changed across closed months — ${jobLabel}`;
+  const detail = `Automation updated project dates for ${jobLabel}${projectCode ? ` [${projectCode}]` : ""} from ${impact.prevStartDate} – ${impact.prevEndDate} to ${impact.nextStartDate} – ${impact.nextEndDate}, affecting reconciled months up to ${impact.reconciledThroughLabel}. Revenue (${fmtGbp(impact.totalRevenue)}) is currently spread evenly across all ${impact.totalMonthsCount} months based on the new dates until you confirm whether to keep the even spread or lock closed months.`;
+  const alertKey = `closed_month_date_change|${clientName}|${jobRow.id}`;
+
+  return {
+    alertType: "closed_month_date_change",
+    alertKey,
+    legacyAlertKey: alertKey,
+    clientId,
+    clientName,
+    jobUuid: jobRow.id,
+    endClientName,
+    jobName,
+    projectCode,
+    heading,
+    title: heading,
+    detail,
+    timestamp: String(pendingMeta.detectedAt || new Date().toISOString()),
+    metadata: {
+      clientId,
+      clientName,
+      jobId: jobRow.id,
+      jobUuid: jobRow.id,
+      endClientName,
+      jobName,
+      projectCode,
+      reconciledThroughYm: impact.reconciledThroughYm,
+      reconciledThroughLabel: impact.reconciledThroughLabel,
+      prevStartDate: impact.prevStartDate,
+      prevEndDate: impact.prevEndDate,
+      appliedStartDate: impact.nextStartDate,
+      appliedEndDate: impact.nextEndDate,
+      totalRevenue: impact.totalRevenue,
+      totalDirectCosts: impact.totalDirectCosts,
+      totalMonthsCount: impact.totalMonthsCount,
+      openMonthsCount: impact.openMonthsCount,
+      affectedClosedMonths: impact.affectedClosedMonths,
+      evenAllPreview: impact.evenAll,
+      lockClosedPreview: {
+        canLockClosed: impact.lockClosed.canLockClosed,
+        disabledReason: impact.lockClosed.disabledReason,
+        closedPinnedRevenueSum: impact.lockClosed.closedPinnedRevenueSum,
+        closedPinnedDirectCostSum: impact.lockClosed.closedPinnedDirectCostSum,
+        openRemainingRevenue: impact.lockClosed.openRemainingRevenue,
+        openRemainingDirectCosts: impact.lockClosed.openRemainingDirectCosts,
+        openMonthsCount: impact.lockClosed.openMonthsCount,
+        openMonthlyRevenue: impact.lockClosed.openMonthlyRevenue,
+        openMonthlyDirectCosts: impact.lockClosed.openMonthlyDirectCosts,
+      },
+      canLockClosed: impact.lockClosed.canLockClosed,
+      lockClosedDisabledReason: impact.lockClosed.disabledReason,
+    },
+  };
+}
+
+/**
+ * Proactive check: emits actionable `closed_month_date_change` alerts for any
+ * Confirmed Project whose dates were changed across closed months by Automation
+ * (`extra_fields._pendingClosedMonthDateAlert`), keeping the alert active until
+ * the user explicitly chooses even spread or locks closed months.
+ */
+export async function checkClosedMonthDateChanges_({
+  clientId = null,
+  clientName = "",
+  relBundle = null,
+  tenantKeyInfo = null,
+} = {}) {
+  try {
+    let cid = clientId;
+    const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    if (!cid && clientName && supabase) {
+      const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+      cid = ctx?.clientId || null;
+    }
+    if (!cid) return [];
+
+    let candidateJobs = [];
+    if (Array.isArray(relBundle?.jobsRows)) {
+      candidateJobs = relBundle.jobsRows.filter(
+        (j) =>
+          String(j?.tab_type || "").toLowerCase() === "confirmed" &&
+          j?.extra_fields?._pendingClosedMonthDateAlert
+      );
+    } else if (supabase) {
+      const { data: rows, error } = await fetchAllPagedRows(() =>
+        supabase
+          .from("pulse_jobs")
+          .select("id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, extra_fields")
+          .eq("client_id", cid)
+          .eq("tab_type", "confirmed")
+          .order("id", { ascending: true })
+      );
+      if (error) {
+        console.warn(`[checkClosedMonthDateChanges_] query warning for ${clientName}:`, error.message);
+        return [];
+      }
+      candidateJobs = (rows || []).filter((j) => j?.extra_fields?._pendingClosedMonthDateAlert);
+    }
+
+    if (candidateJobs.length === 0) return [];
+
+    const { resolveClientReconciledThroughYm } = await import("./jobRecognitionScheduleService.js");
+    const [reconciledThroughYm, tki] = await Promise.all([
+      supabase ? resolveClientReconciledThroughYm(supabase, cid).catch(() => "") : Promise.resolve(""),
+      tenantKeyInfo
+        ? Promise.resolve(tenantKeyInfo)
+        : relBundle?.tenantKeyInfo
+          ? Promise.resolve(relBundle.tenantKeyInfo)
+          : supabase
+            ? loadTenantKeyInfo(cid, { supabase }).catch(() => null)
+            : Promise.resolve(null),
+    ]);
+    const spreadMethod = String(tki?.revenue_spread_method || "EvenByMonth");
+
+    const alerts = [];
+    for (const jobRow of candidateJobs) {
+      const pendingMeta = jobRow?.extra_fields?._pendingClosedMonthDateAlert;
+      if (!pendingMeta || typeof pendingMeta !== "object") continue;
+      const effectiveCutoff = String(pendingMeta.reconciledThroughYm || reconciledThroughYm || "").trim();
+      const prevJobSynthetic = {
+        ...jobRow,
+        start_date: pendingMeta.prevStartDate || jobRow.start_date,
+        end_date: pendingMeta.prevEndDate || jobRow.end_date,
+        revenue: pendingMeta.prevRevenue !== undefined ? pendingMeta.prevRevenue : jobRow.revenue,
+        direct_costs: pendingMeta.prevDirectCosts !== undefined ? pendingMeta.prevDirectCosts : jobRow.direct_costs,
+        uneven_split: "",
+      };
+      const impact = evaluateClosedMonthDateChangeImpact({
+        prevJob: prevJobSynthetic,
+        nextJob: jobRow,
+        existingScheduleRows: [],
+        reconciledThroughYm: effectiveCutoff,
+        spreadMethod,
+        baselineClosedPinsSnapshot: Array.isArray(pendingMeta.closedPinsSnapshot)
+          ? pendingMeta.closedPinsSnapshot
+          : null,
+      });
+      if (!impact) continue;
+      const item = buildClosedMonthDateChangeAlertItem({
+        clientId: cid,
+        clientName,
+        jobRow,
+        pendingMeta,
+        impact,
+      });
+      if (item) alerts.push(item);
+    }
+    return alerts;
+  } catch (err) {
+    console.warn(`Error in checkClosedMonthDateChanges_ for ${clientName}:`, err?.message || err);
     return [];
   }
 }

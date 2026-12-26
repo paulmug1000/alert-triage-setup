@@ -829,7 +829,7 @@ test("Cat15.3: Cash Edit C1-C4, Bank Breakdown fail-closed, Portal Cash & Cash O
   // GET /api/portal/cash under __failNext
   const { req: pCashReq, res: pCashRes } = createMockReqRes({
     method: "GET",
-    query: { clientName: f.clientName, clientSheetId: f.clientSheetId, bypassCache: "true" },
+    query: { clientName: f.clientName, clientSheetId: wrapSheetId(f.clientSheetId), bypassCache: "true" },
     sessionUser: { ...SENIOR_USER, _liveVerifiedAt: Date.now() },
   });
   await portalCashApiHandler(pCashReq, pCashRes);

@@ -1032,7 +1032,7 @@ export async function analyzeExpenseDiscrepancyBranch({
         const parentRow = emJob.parentRow || row;
         const expTxnId = alert.summary?.transactionId || alert.summary?.appId || "";
         const tier1ExpJobUuid =
-          emJob.jobUuid ||
+          /** @type {any} */ (emJob).jobUuid ||
           (relLoader?.getJobUuidForRow ? await relLoader.getJobUuidForRow("Confirmed", parentRow).catch(() => null) : null);
         console.log(`  ✅ Expense Tier 1 - placeholder match (within £5): ${emJob.parentJob} Row ${row} ExpSlot${emSlot.slotNum}`);
         const tier1ExpOption = {
@@ -1080,7 +1080,7 @@ export async function analyzeExpenseDiscrepancyBranch({
           ],
         };
         await attachSemanticActionsToOptions_([tier1ExpOption], { defaultTabName: "Confirmed", relLoader }).catch(() => {});
-        tier1ExpOption.jobRowsData = await fetchJobRowsForDisplay(
+        /** @type {any} */ (tier1ExpOption).jobRowsData = await fetchJobRowsForDisplay(
           sheets, alert.clientId, "Confirmed", parentRow,
           { type: "expense", rowNum: row, slotNum: emSlot.slotNum },
           sharedData,

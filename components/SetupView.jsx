@@ -1441,6 +1441,7 @@ export default function SetupView({
           initialTab={activeSheetEditor}
           onClose={() => setActiveSheetEditor(null)}
           isAdmin={user?.isAdmin || user?.role === "Admin"}
+          isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
         />
       )}
 

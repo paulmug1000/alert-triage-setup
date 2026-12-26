@@ -20,6 +20,7 @@ const {
 } = await import("../../services/relationalRetainersService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
 const { getCanonicalAcSheetId } = await import("../../services/userPermissions.js");
+const { wrapSheetId } = await import("../../services/sheetTokenService.js");
 const {
   handleConvertJobToVariableRetainer,
 } = await import("../../services/retainers.js");
@@ -650,7 +651,7 @@ test("Pure-relational conversion API routes (/api/triage & /api/portal/save-job)
     sessionUser: readOnlyUser,
     body: {
       action: "convert_job_to_variable_retainer",
-      clientSheetId,
+      clientSheetId: wrapSheetId(clientSheetId),
       clientName,
       tabName: "Confirmed",
       rowNumber: 3,
@@ -666,7 +667,7 @@ test("Pure-relational conversion API routes (/api/triage & /api/portal/save-job)
     sessionUser: portalUser,
     body: {
       action: "convert_job_to_variable_retainer",
-      clientSheetId,
+      clientSheetId: wrapSheetId(clientSheetId),
       clientName,
       tabName: "Confirmed",
       rowNumber: 6,

@@ -240,10 +240,12 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_employees", domain: "client" },
   { table: "pulse_employee_bonuses", domain: "client", optionalTable: true },
   { table: "pulse_outgoing_items", domain: "client" },
+  { table: "pulse_contractor_commitments", domain: "client", optionalTable: true },
   { table: "pulse_job_commissions", domain: "client", optionalTable: true },
   { table: "pulse_job_commission_instalments", domain: "client", optionalTable: true },
   { table: "pulse_commission_payee_aliases", domain: "client", optionalTable: true },
   { table: "pulse_contractor_entries", domain: "client" },
+  { table: "pulse_direct_cost_allocations", domain: "client", optionalTable: true },
   { table: "pulse_sheet_bridge_layout_map", domain: "client", optionalTable: true },
   { table: "pulse_sheet_bridge_baselines", domain: "client", optionalTable: true },
   // Master tables with nullable FKs into pulse_jobs / pulse_employees (must insert AFTER parents & delete BEFORE parents)

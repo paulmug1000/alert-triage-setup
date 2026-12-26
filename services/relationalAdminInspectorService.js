@@ -444,6 +444,22 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     searchCols: ["item_key", "display_ref", "party_name", "ignore_reason", "ignored_by"],
   }),
   // Bank reconciliation
+  pulse_direct_cost_allocations: Object.freeze({
+    group: "Jobs & billing",
+    scope: "client_id",
+    label: "Direct cost allocations",
+    cols: "id, client_id, accounting_direct_cost_id, external_app_id, target_domain, job_expense_id, contractor_entry_id, outgoing_item_id, period_ym, net_amount, vat_amount, gross_amount, description, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["external_app_id", "target_domain", "period_ym", "description"],
+  }),
+  pulse_contractor_commitments: Object.freeze({
+    group: "Operating inputs",
+    scope: "client_id",
+    label: "Contractor commitments",
+    cols: "id, client_id, outgoing_item_id, supplier_match_name, title, commitment_type, day_rate, days_per_month, monthly_amount, start_ym, end_ym, is_active, updated_at",
+    orderBy: [{ col: "is_active", ascending: false }, { col: "start_ym", ascending: false }],
+    searchCols: ["supplier_match_name", "title", "commitment_type"],
+  }),
   bank_recon_periods: Object.freeze({
     group: "Bank reconciliation",
     scope: "client_id",

@@ -394,7 +394,6 @@ export default function EditableSheetEditor({
         conflicts={formulaOverridePrompt?.conflicts || []}
         message={formulaOverridePrompt?.message || ""}
         isAdmin={Boolean(isAdmin)}
-        isSysAdmin={Boolean(isSysAdmin)}
         onCancel={() => {
           const cancelFn = formulaOverridePrompt?.onCancelAction;
           setFormulaOverridePrompt(null);

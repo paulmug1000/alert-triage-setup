@@ -295,19 +295,23 @@ test("Cat210.6 (M-2/M-3/M-4/M-5/M-14/L-2/L-3/L-4): Scenario VAT-exempt DC, vatLa
     cash: { headers: baseMonths, rows: [{ label: "Opening balance", values: Array(12).fill("10000") }, { label: "Net cash movement", values: Array(12).fill("0") }, { label: "Closing balance", values: Array(12).fill("10000") }] },
   };
   const cfg = {
-    confirmedJobIds: [1],
-    disabledJobIds: [],
-    adjsByYear: { 0: { nbChecked: Array(12).fill(true), rev: Array(12).fill(0), delStaff: Array(12).fill(0), delExp: Array(12).fill(0), nonDelStaff: Array(12).fill(0), nonDelExp: Array(12).fill(0) } },
+    confirmedJobs: new Set([1]),
+    disabledJobs: new Set(),
+    adjs: { nbChecked: Array(12).fill(true), rev: Array(12).fill(0), delStaff: Array(12).fill(0), delExp: Array(12).fill(0), nonDelStaff: Array(12).fill(0), nonDelExp: Array(12).fill(0) },
     outgoingsMeta: { mode: "Revenue", directCostsMode: "Pass-through" },
     jobs: kd.jobs.pipeline,
+    yearIndex: 1,
   };
   const mutYr = mutateFYDataForScenarios(yr, cfg);
   const runway = computeScenarioCashRunway({
     years: [yr],
-    mutatedYears: [mutYr],
+    mutatedYearsByIdx: { 0: mutYr },
+    effectiveAdjsByYear: { 0: cfg.adjs },
     keyData: kd,
-    adjsByYear: cfg.adjsByYear,
     revCashLagMonths: 0,
+    confirmedJobs: cfg.confirmedJobs,
+    disabledJobs: cfg.disabledJobs,
+    jobs: kd.jobs.pipeline,
   });
   assert.equal(runway.months[0].expCashOutDelta, 5000, "VAT-exempt pipeline DC must NOT include VAT in cash outflow");
   assert.equal(runway.months[4].vatCashDelta, 0, "VAT-exempt pipeline revenue & DC must settle 0 VAT at qEnd + default vatLagMonths=2 (Aug)");

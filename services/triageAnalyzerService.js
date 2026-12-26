@@ -2359,7 +2359,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
 
       if (matchedJob) {
         const matchedJobUuid =
-          chosenMatchedMeta?.jobUuid ||
+          /** @type {any} */ (chosenMatchedMeta)?.jobUuid ||
           (await relLoader.getJobUuidForRow("Confirmed", matchedParentRowNum || matchedRowNum).catch(() => null));
         const parseAmt = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
         const jobClient = String(matchedJob[0] || matchedParentJob?.[0] || "").trim();  // A
@@ -3758,7 +3758,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       tier1PreAnalysis.clientFound &&
       slotMatches.length === 1 &&
       slotMatches[0].dateMatch &&
-      !slotMatches[0].isJobTotalMatch &&
+      !/** @type {any} */ (slotMatches[0]).isJobTotalMatch &&
       !tier1PreAnalysis.isForeignCurrency
     );
 
@@ -3847,7 +3847,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       };
 
       await attachSemanticActionsToOptions_([tier1Option], { defaultTabName: "Confirmed", relLoader });
-      tier1Option.jobRowsData = await fetchJobRowsForDisplay(
+      /** @type {any} */ (tier1Option).jobRowsData = await fetchJobRowsForDisplay(
         sheets, alert.clientId, "Confirmed", parentRow,
         { type: "invoice", rowNum, slotNum },
         sharedData,

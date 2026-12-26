@@ -619,6 +619,7 @@ export function computeScenarioCashRunway({
 
             deltaExpExStaff = dCosNonStaff + dOverheadsNonStaff;
           }
+          deltaExpVatBase = deltaExpExStaff;
         }
 
         baseOp = rawBaseOp - baseNb - (!includePipeline ? basePipe : 0);

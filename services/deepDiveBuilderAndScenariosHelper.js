@@ -3085,11 +3085,11 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
         }
 
-        scenarioMeta.mCos[m] = Math.round(M * 100) / 100;
-        scenarioMeta.mCosDel[m] = Math.round(M * 100) / 100;
+        scenarioMeta.mCos[m] = Math.round(M);
+        scenarioMeta.mCosDel[m] = Math.round(M);
         scenarioMeta.mCosNonDel[m] = 0;
-        scenarioMeta.psDel[m] = Math.round(B_del * 100) / 100;
-        scenarioMeta.psNonDel[m] = Math.round(B_nonDel * 100) / 100;
+        scenarioMeta.psDel[m] = Math.round(B_del);
+        scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
         scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp * 100) / 100;
@@ -3200,11 +3200,11 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
         const mDel = M * del111;
         const mNonDel = M * (1 - del111);
-        scenarioMeta.mCos[m] = Math.round(M * 100) / 100;
-        scenarioMeta.mCosDel[m] = Math.round(mDel * 100) / 100;
-        scenarioMeta.mCosNonDel[m] = Math.round(mNonDel * 100) / 100;
-        scenarioMeta.psDel[m] = Math.round(B_del * 100) / 100;
-        scenarioMeta.psNonDel[m] = Math.round(B_nonDel * 100) / 100;
+        scenarioMeta.mCos[m] = Math.round(M);
+        scenarioMeta.mCosDel[m] = Math.round(mDel);
+        scenarioMeta.mCosNonDel[m] = Math.round(mNonDel);
+        scenarioMeta.psDel[m] = Math.round(B_del);
+        scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
         scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp * 100) / 100;

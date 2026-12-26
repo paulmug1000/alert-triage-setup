@@ -165,3 +165,63 @@ export interface TaxSchedulePayload {
   vatBills?: TaxScheduleBillItem[];
   corpTaxBills?: TaxScheduleBillItem[];
 }
+
+export interface ApPaymentRunConfig {
+  mode?: "terms" | "weekly_weekday" | "monthly_days" | string;
+  weekday?: number;
+  monthDays?: number[];
+}
+
+export interface DirectCostSlotPlacement {
+  job?: JobPlacementJobRef;
+  slotRow?: Record<string, any>;
+  slot?: {
+    id?: string;
+    amount?: number | string | null;
+    accounting_line_ids?: string[] | null;
+    lineIds?: string[] | null;
+  };
+  outgoingItemId?: string | null;
+  contractorEntryId?: string | null;
+  allocationId?: string | null;
+  targetDomain?: "job_expense" | "contractor_entry" | "outgoing_overhead" | string;
+  rowOffset?: number;
+  slotNum?: number;
+  amount?: number | string | null;
+  allocatedNetAmount?: number | string | null;
+  accounting_line_ids?: string[] | null;
+  lineIds?: string[] | null;
+}
+
+export interface DirectCostAllocationLegInput {
+  targetDomain: "job_expense" | "contractor_entry" | "outgoing_overhead";
+  jobUuid?: string | null;
+  retainerPeriodId?: string | null;
+  outgoingItemUuid?: string | null;
+  periodYm?: string;
+  netAmount: number;
+  vatApplicable?: string;
+  description?: string;
+  notes?: string;
+  accountingLineIds?: string[];
+  updateJobBudget?: boolean;
+  addToOverheadForecast?: boolean;
+}
+
+export interface ContractorCommitmentInput {
+  id?: string | null;
+  outgoingItemId: string;
+  supplierMatchName?: string;
+  title?: string;
+  commitmentType: "fixed_monthly" | "day_rate";
+  dayRate?: number;
+  daysPerMonth?: number;
+  monthlyAmount?: number;
+  vatApplicable?: string;
+  invoiceTiming?: string;
+  paymentLagDays?: number;
+  startYm: string;
+  endYm?: string | null;
+  isActive?: boolean;
+  notes?: string;
+}

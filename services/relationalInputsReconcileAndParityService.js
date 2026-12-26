@@ -19,6 +19,8 @@ import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleS
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { loadClientEmployeeTermsBundle } from "./employeeTermsAndDividendsSchemaStatus.js";
+import { collapseInboundEmployeesFromSalariesSheetBridge } from "./sheetBridge/employeeTermsBridgeCodec.js";
 import { MONTHLY_48_COLS, PROTOTYPE_KEYS, UUID_REGEX, YEAR_MONTH_BANDS, YM_SCOPED_JSON_FIELDS_, _inFlightInputReconcileByClient, _pendingInputReconcileByClient, checkPhase3RelationalSchemaStatus, compareGridsStrict_, extractBudgetRollups_, extractOutgoingsRollups_, extractSalariesRollups_, fetchAllRowsForClient_, fetchPaginatedInputTable_, hasRecordChanged_, normalizeTextKey_, parseBankBreakdownsToRelational, parseBudgetTabToItems, parseCashTabToAdjustments, parseNbToFindTabToRecord, parseOutgNotesTabToContractorEntries, parseOutgoingsTabToItems, parseSalariesTabToEmployees, preserveOutOfWindowSemMap_, preserveOutOfWindowYmKeys_, projectBudgetItemsToGrid, projectCashAdjustmentsToGrid, projectContractorEntriesToOutgNotesGrid, projectEmployeesToSalariesGrid, projectNbToFindRecordToGrid, projectOutgoingItemsToGrid, stableJson_, syncNormalizedOutgoingsPeriodActualsFromGrid_, syncPulseNotesInputIdsForClient_ } from "./relationalInputsService.js";
 
 if (typeof window !== "undefined") {
@@ -252,13 +254,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         ? preloadedBundle.employees
         : await fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId);
     /** @type {any[]} */
-    const desired = parseSalariesTabToEmployees({
+    const parsedDesired = parseSalariesTabToEmployees({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       valuesGrid: g.values_grid,
       formulasGrid: g.formulas_grid,
       notesGrid: g.notes_grid,
     });
+    const desired = collapseInboundEmployeesFromSalariesSheetBridge(parsedDesired, existing);
     salRollups = extractSalariesRollups_(
       g.values_grid,
       g.notes_grid,
@@ -2078,6 +2081,7 @@ export async function preloadClientRelationalInputsBundle(
     outgoingPeriodTransactions,
     directCostOverheadAllocations,
     paymentTranchesBundle,
+    employeeTermsBundle,
   ] =
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
@@ -2121,6 +2125,12 @@ export async function preloadClientRelationalInputsBundle(
             byContractorEntryId: new Map(),
           }))
         : Promise.resolve({ tranches: [], byContractorEntryId: new Map() }),
+      includeSalaries || includeBudget
+        ? loadClientEmployeeTermsBundle(supabase, ctx.clientId).catch(() => ({
+            terms: [],
+            termsByEmployeeId: new Map(),
+          }))
+        : Promise.resolve({ terms: [], termsByEmployeeId: new Map() }),
     ]);
 
   const outgNameByIdForAlloc = new Map();
@@ -2151,6 +2161,7 @@ export async function preloadClientRelationalInputsBundle(
     ctx,
     clientId: ctx.clientId,
     employees,
+    employeeTerms: employeeTermsBundle?.terms || [],
     employeeAdjustments,
     outgoingItems,
     contractorEntries,

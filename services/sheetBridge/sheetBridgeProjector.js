@@ -413,16 +413,33 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "Salaries" && inputsBundle) {
-      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries", {
-        ymLookupsOverride: inputsYmLookups,
-        strictYmWindow,
+      const { expandEmployeesForSalariesSheetBridge } = await import("./employeeTermsBridgeCodec.js");
+      const bridgeEmployees = expandEmployeesForSalariesSheetBridge({
+        employees: inputsBundle.employees || [],
+        employeeTerms: inputsBundle.employeeTerms || [],
+        tenantKeyInfo,
+        fyCalendar: dualCalendars?.fyCalendar || null,
+        windowOffsetMonths: bridgeOffsetYears * 12,
+        salaryIncreaseRules: Array.isArray(inputsBundle?.rollups?._salariesRollups?.salaryIncreaseRules)
+          ? inputsBundle.rollups._salariesRollups.salaryIncreaseRules
+          : [],
+        employeeAdjustments: inputsBundle.employeeAdjustments || [],
+        salLookup: inputsYmLookups?.Salaries || null,
       });
+      const recon = reconstructRelationalTabFromBundle(
+        { ...inputsBundle, employees: bridgeEmployees },
+        "Salaries",
+        {
+          ymLookupsOverride: inputsYmLookups,
+          strictYmWindow,
+        }
+      );
       const baseVals = clone2D_(recon?.valuesGrid || []);
       if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Salaries");
       /** @type {Record<string, any>} */
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectEmployeesToSalariesGrid({
-        employees: inputsBundle.employees || [],
+        employees: bridgeEmployees,
         baseValuesGrid: baseVals,
         baseFormulasGrid: baseVals,
         baseNotesGrid: baseNotes,

@@ -1315,6 +1315,10 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/proactiveEntitySecondaryChecks.js",
   "services/weeklyCashflowEngine.js",
   "services/employeeBonusesService.js",
+  "services/employeeTermsAndDividendsSchemaStatus.js",
+  "services/employeeTermsService.js",
+  "services/directorDividendsService.js",
+  "pages/api/pma/employee-terms-and-dividends.js",
   "services/yeJournalTreatmentsService.js",
 ];
 

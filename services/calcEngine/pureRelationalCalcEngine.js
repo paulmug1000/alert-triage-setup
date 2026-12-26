@@ -28,6 +28,7 @@ import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSche
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
+import { loadClientEmployeeTermsBundle } from "../employeeTermsAndDividendsSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
@@ -421,7 +422,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 8;
+export const DAG_VECTORS_VERSION = 9;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, product_line, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date, metadata";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1691,9 +1692,14 @@ export async function loadPureRelationalInputs(
             : Promise.resolve({ schedules: [] }),
         ]);
 
-        const retainerRateTiersBundle = needJobs
-          ? await loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries }).catch(() => ({ tiers: [] }))
-          : { tiers: [] };
+        const [retainerRateTiersBundle, employeeTermsBundle] = await Promise.all([
+          needJobs
+            ? loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries })
+            : Promise.resolve({ tiers: [] }),
+          needEmployees
+            ? loadClientEmployeeTermsBundle(supabase, clientId, { employees })
+            : Promise.resolve({ terms: [] }),
+        ]);
         const resolvedName = clientRow?.client_name || tenantKeyInfo?.client_name || "";
         const reconGrids = needCash
           ? await loadReconGridsForAdjustments_(supabase, cashAdjustments, { clientId, clientName: resolvedName })
@@ -1710,6 +1716,7 @@ export async function loadPureRelationalInputs(
           retainerPeriods,
           retainerSeries,
           retainerRateTiers: retainerRateTiersBundle?.tiers || [],
+          employeeTerms: employeeTermsBundle?.terms || [],
           employees,
           employeeAdjustments,
           outgoingItems,
@@ -1790,7 +1797,7 @@ export async function loadPureRelationalInputs(
     nonOpSectionsReady: false,
   }));
   const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
-  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle] = await Promise.all([
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle, employeeTermsBundle] = await Promise.all([
     stage3Status.periodActualsReady
       ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
       : Promise.resolve([]),
@@ -1803,6 +1810,7 @@ export async function loadPureRelationalInputs(
     loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] })),
     loadClientJobRecognitionSchedulesBundle(supabase, clientId, { jobs }).catch(() => ({ schedules: [] })),
     loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries }).catch(() => ({ tiers: [] })),
+    loadClientEmployeeTermsBundle(supabase, clientId, { employees }).catch(() => ({ terms: [] })),
   ]);
 
   const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
@@ -1852,6 +1860,7 @@ export async function loadPureRelationalInputs(
     retainerPeriods,
     retainerSeries,
     retainerRateTiers: retainerRateTiersBundle?.tiers || [],
+    employeeTerms: employeeTermsBundle?.terms || [],
     employees,
     employeeAdjustments,
     outgoingItems,
@@ -1892,6 +1901,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     retainerSeries = [],
     retainerRateTiers = [],
     employees = [],
+    employeeTerms = [],
     employeeAdjustments = [],
     outgoingItems = [],
     contractorEntries = [],
@@ -2125,6 +2135,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   if (closure.runSalaries || !salariesResult) {
     salariesResult = computeSalariesRollups({
       employees,
+      employeeTerms,
       tenantKeyInfo,
       fyCalendar,
       summaryOverrides: salariesSummaryOverrides,

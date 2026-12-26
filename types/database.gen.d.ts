@@ -776,6 +776,40 @@ export interface PulseDirectCostAllocationsRow {
   vat_applicable: string;
 }
 
+export interface PulseDirectorDividendItemsRow {
+  amount: number;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  delivery_pct: number;
+  id: string;
+  notes: string;
+  period_ym: string;
+  schedule_id: string;
+  status: string;
+  updated_at: string;
+}
+
+export interface PulseDirectorDividendSchedulesRow {
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  created_by: string;
+  default_amount: number;
+  delivery_pct: number;
+  director_name: string;
+  employee_id: string | null;
+  end_ym: string;
+  frequency: string;
+  id: string;
+  is_active: boolean;
+  metadata: any;
+  notes: string;
+  sort_order: number;
+  start_ym: string;
+  updated_at: string;
+}
+
 export interface PulseDiscrepanciesRow {
   accounting_id: string | null;
   action_payload: any;
@@ -845,6 +879,28 @@ export interface PulseEmployeeBonusesRow {
   updated_at: string;
 }
 
+export interface PulseEmployeeTermsRow {
+  change_type: string;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  created_by: string;
+  delivery_pct: number;
+  director_appointed_date: string;
+  effective_from_date: string;
+  effective_to_date: string;
+  employee_id: string;
+  fte: number;
+  fte_salary: number;
+  id: string;
+  ni_calculation_method: string;
+  note: string;
+  pension_pct: string;
+  role_title: string;
+  student_loan_plan: string;
+  updated_at: string;
+}
+
 export interface PulseEmployeesRow {
   cell_notes: any;
   client_id: string;
@@ -852,6 +908,7 @@ export interface PulseEmployeesRow {
   created_at: string;
   custom_formulas: any;
   delivery_pct: number;
+  director_appointed_date: string;
   employee_name: string;
   end_date: string;
   field_formulas: any;
@@ -866,6 +923,7 @@ export interface PulseEmployeesRow {
   monthly_ym_effective: any;
   monthly_ym_forecasts: any;
   monthly_ym_overrides: any;
+  ni_calculation_method: string;
   pension_pct: string;
   raw_scalars: any;
   role_title: string;
@@ -1898,9 +1956,12 @@ export interface DatabaseTables {
   "pulse_crm_overrides": PulseCrmOverridesRow;
   "pulse_cross_check_signoffs": PulseCrossCheckSignoffsRow;
   "pulse_direct_cost_allocations": PulseDirectCostAllocationsRow;
+  "pulse_director_dividend_items": PulseDirectorDividendItemsRow;
+  "pulse_director_dividend_schedules": PulseDirectorDividendSchedulesRow;
   "pulse_discrepancies": PulseDiscrepanciesRow;
   "pulse_employee_adjustments": PulseEmployeeAdjustmentsRow;
   "pulse_employee_bonuses": PulseEmployeeBonusesRow;
+  "pulse_employee_terms": PulseEmployeeTermsRow;
   "pulse_employees": PulseEmployeesRow;
   "pulse_execution_logs": PulseExecutionLogsRow;
   "pulse_external_crm_rows": PulseExternalCrmRowsRow;

@@ -383,3 +383,71 @@ export interface CompiledRetainerTimeline {
   totalScheduledRevenue: number;
   totalScheduledDirectCosts: number;
 }
+
+export type EmployeeNiCalculationMethod = "standard" | "director_annual" | "director_alternative" | "ni_exempt";
+export type EmployeeTermChangeType =
+  | "initial"
+  | "pay_review"
+  | "promotion"
+  | "fte_change"
+  | "role_transfer"
+  | "pension_or_tax_change";
+
+export interface PulseEmployeeTerm {
+  id?: string;
+  client_id?: string;
+  client_name?: string;
+  employee_id?: string;
+  effective_from_date: string;
+  effective_to_date?: string;
+  role_title?: string;
+  fte_salary: number | string;
+  fte: number | string;
+  delivery_pct: number | string;
+  pension_pct?: string;
+  student_loan_plan?: string;
+  ni_calculation_method?: EmployeeNiCalculationMethod | string;
+  director_appointed_date?: string;
+  change_type?: EmployeeTermChangeType | string;
+  note?: string;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type DirectorDividendFrequency = "monthly" | "quarterly" | "annual" | "custom";
+export type DirectorDividendStatus = "planned" | "declared" | "paid";
+
+export interface PulseDirectorDividendSchedule {
+  id?: string;
+  client_id?: string;
+  client_name?: string;
+  director_name: string;
+  employee_id?: string | null;
+  delivery_pct: number | string;
+  frequency?: DirectorDividendFrequency | string;
+  default_amount?: number | string;
+  start_ym?: string;
+  end_ym?: string;
+  is_active?: boolean;
+  sort_order?: number;
+  notes?: string;
+  metadata?: Record<string, any>;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PulseDirectorDividendItem {
+  id?: string;
+  client_id?: string;
+  client_name?: string;
+  schedule_id: string;
+  period_ym: string;
+  amount: number | string;
+  delivery_pct?: number | string;
+  status?: DirectorDividendStatus | string;
+  notes?: string;
+  created_at?: string;
+  updated_at?: string;
+}

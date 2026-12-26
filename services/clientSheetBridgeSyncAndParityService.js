@@ -1270,6 +1270,16 @@ export async function checkAndSyncClientSheetBridge(
           );
           outboundValueRanges.push(...salaryFormulaRanges);
         }
+        const { buildOutboundMultiRowDividendFormulaRanges } = await import("./sheetBridge/employeeTermsBridgeCodec.js");
+        const multiDivRanges = buildOutboundMultiRowDividendFormulaRanges({
+          outgoingsValues: outgMr?.supaRec?.values_grid || [],
+          outgoingsFormulas: sheetBundle.resultByTab.Outgoings.formulas || [],
+          performanceFormulas: sheetBundle.resultByTab.Performance?.formulas || [],
+          cashFormulas: sheetBundle.resultByTab.Cash?.formulas || [],
+        });
+        if (multiDivRanges.length > 0) {
+          outboundValueRanges.push(...multiDivRanges);
+        }
       }
 
       let finalDriveVersion = driveMeta.version;

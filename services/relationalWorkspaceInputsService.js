@@ -1023,6 +1023,15 @@ export async function saveEmployeeDataDirect({
     (notesChanged && !String(employeeData.notes?.name ?? "")) || bonusNotesCleared
   );
 
+  if (savedEmpRow?.id) {
+    try {
+      const { syncActiveEmployeeTermFromRosterEdit_ } = await import("./employeeTermsService.js");
+      await syncActiveEmployeeTermFromRosterEdit_({ supabase, sbCtx, employeeRow: savedEmpRow });
+    } catch (termErr) {
+      console.warn("Employee save -> active term sync warning:", termErr?.message);
+    }
+  }
+
   if (!skipCommit) {
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
       deferComparisonRecompute: true,
@@ -2696,6 +2705,15 @@ export async function saveDividendsDataDirect({
 
   if (formulaConflicts.length > 0 && confirmFormulaOverride) {
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", overridesToRecord);
+  }
+
+  if (rowNum === 118 && savedUuid) {
+    try {
+      const { syncSingleDirectorScheduleFromOutgoingsRow118_ } = await import("./directorDividendsService.js");
+      await syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase, sbCtx, outgoingRow118: payload });
+    } catch (divErr) {
+      console.warn("Dividend row 118 -> single schedule sync warning:", divErr?.message);
+    }
   }
 
   const projRes = skipCommit

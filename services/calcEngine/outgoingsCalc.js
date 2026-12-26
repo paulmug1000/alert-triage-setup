@@ -61,6 +61,12 @@ import {
 import { stepEmploymentAllowanceMonth } from "../../utils/payrollCalcCore.js";
 import { computeEmployeeAdjustmentForMonth } from "../../utils/salaryAdjustmentCore.js";
 import {
+  normalizeEmployeeTerms,
+  resolveEmployeeMonthlyTermComputation,
+  computeDirectorCumulativeNicForMonth,
+  normalizeNiMethod,
+} from "../../utils/employeeTermsEngine.js";
+import {
   ISO_YM_RE,
   PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS,
   normalizeTargetsConfig,
@@ -618,6 +624,30 @@ export function computeBudgetModel({
     }
   }
 
+  const budEmpTermsByKey = new Map();
+  const budDirNicStateByKey = new Map();
+  for (const sItem of salaryItems) {
+    const rawT = sItem?.raw_scalars?._employeeTerms;
+    const rawNi = sItem?.raw_scalars?._niCalculationMethod;
+    if ((Array.isArray(rawT) && rawT.length > 0) || (rawNi && rawNi !== "standard")) {
+      const k = String(sItem?.id || sItem?.sheet_row_num || sItem?.name || "");
+      const empLike = {
+        id: sItem?.id || null,
+        fte_salary: resolveBudgetSalaryFields(sItem).fteSalary,
+        fte: resolveBudgetSalaryFields(sItem).fte,
+        delivery_pct: toNumOrZero(sItem?.delivery_pct),
+        start_date: sItem?.start_date,
+        end_date: sItem?.end_date,
+        role_title: sItem?.name || "",
+        pension_pct: resolveBudgetSalaryFields(sItem).hasPension ? "Yes" : "No",
+        student_loan_plan: "No",
+        ni_calculation_method: normalizeNiMethod(rawNi || "standard"),
+        director_appointed_date: sItem?.raw_scalars?._directorAppointedDate || "",
+      };
+      budEmpTermsByKey.set(k, { empLike, terms: normalizeEmployeeTerms(empLike, Array.isArray(rawT) ? rawT : []) });
+    }
+  }
+
   for (const sItem of salaryItems) {
     const rn = Number(sItem?.sheet_row_num);
     const eqSal = toNumOrZero(sItem?.equiv_salary);
@@ -798,7 +828,9 @@ export function computeBudgetModel({
     for (let sIdx = 0; sIdx < salaryItems.length; sIdx++) {
       const sItem = salaryItems[sIdx];
       if (!itemMatchesFy_(sItem, curFyStartYm)) continue;
-      const delPct = toNumOrZero(sItem.delivery_pct);
+      let delPct = toNumOrZero(sItem.delivery_pct);
+      const budTermKey = String(sItem?.id || sItem?.sheet_row_num || sItem?.name || "");
+      const budTermInfo = budEmpTermsByKey.get(budTermKey) || null;
       const bm = m - (Number(windowOffsetMonths) || 0);
       const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
       const colStr = colIdx >= 0 ? String(colIdx) : "";
@@ -899,24 +931,66 @@ export function computeBudgetModel({
             });
           }
           const baseMonthly = (eff.effectiveSalary * fte) / 12;
-          const proratedGross = adjRes?.hasAdjustment
+          let proratedGross = adjRes?.hasAdjustment
             ? adjRes.salary
             : prorateMonthlySalary(baseMonthly, sStart, sEnd, mStart, mEnd, mDays);
+          let effectiveHasPension = hasPension;
+          let activeTermComp = null;
+          if (budTermInfo) {
+            activeTermComp = resolveEmployeeMonthlyTermComputation({
+              emp: budTermInfo.empLike,
+              normalizedTerms: budTermInfo.terms,
+              empStartSerial: sStart,
+              empEndSerial: sEnd,
+              monthMeta: mMetaForAdj,
+              salaryIncreaseRules: fyRules,
+              sheetRowNum: Number(sItem?.sheet_row_num) || null,
+            });
+            if (!activeTermComp.isStandardSingleTerm && activeTermComp.active) {
+              delPct = activeTermComp.deliveryPct;
+              effectiveHasPension = activeTermComp.hasPension;
+              if (!adjRes?.hasAdjustment) {
+                proratedGross = activeTermComp.totalGross;
+              }
+            }
+          }
           const combinedGross = proratedGross + empBonusGross;
-          const baseErPenBase = adjRes?.hasAdjustment ? adjRes.erPensionBaseSalary : null;
+          const baseErPenBase = adjRes?.hasAdjustment
+            ? adjRes.erPensionBaseSalary
+            : (activeTermComp && !activeTermComp.isStandardSingleTerm ? activeTermComp.erPensionBaseSalary : null);
           const combinedErPenBase =
             baseErPenBase !== null && baseErPenBase !== undefined
               ? Number(baseErPenBase) + empBonusGross
               : null;
           const comp = computeEmployerPayrollComponents(
             combinedGross,
-            { hasPension, erPensionBaseSalary: combinedErPenBase },
+            { hasPension: effectiveHasPension, erPensionBaseSalary: combinedErPenBase },
             mTaxTbl
           );
+          let erNicFinal = comp.erNic;
+          if (activeTermComp && !activeTermComp.isStandardSingleTerm && activeTermComp.niCalculationMethod !== "standard") {
+            const nicRes = computeDirectorCumulativeNicForMonth({
+              niCalculationMethod: activeTermComp.niCalculationMethod,
+              directorAppointedDate: activeTermComp.directorAppointedDate,
+              monthGross: combinedGross,
+              monthMeta: {
+                ym,
+                month1: mMonth1,
+                ukTaxYearCode: mUkTaxCode,
+                startSerial: mStart,
+                endSerial: mEnd,
+              },
+              taxTable: mTaxTbl,
+              empEndSerial: sEnd,
+              state: budDirNicStateByKey.get(budTermKey) || null,
+            });
+            erNicFinal = nicRes.er_nic;
+            budDirNicStateByKey.set(budTermKey, nicRes.nextState);
+          }
           const itemStatRecov = adjRes?.hasAdjustment ? Number(adjRes.statutoryRecoveryAmount) || 0 : 0;
-          salVal = comp.totalCost - itemStatRecov;
+          salVal = combinedGross + erNicFinal + comp.erPension - itemStatRecov;
           hasSalVal = true;
-          monthTotalErNic += comp.erNic;
+          monthTotalErNic += erNicFinal;
           if (itemStatRecov > 0) {
             monthStatRecov += itemStatRecov;
             monthDelStatRecov += itemStatRecov * delPct;

@@ -240,6 +240,9 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_job_expenses", domain: "client" },
   { table: "pulse_job_period_recognitions", domain: "client", optionalTable: true },
   { table: "pulse_employees", domain: "client" },
+  { table: "pulse_employee_terms", domain: "client", optionalTable: true },
+  { table: "pulse_director_dividend_schedules", domain: "client", optionalTable: true },
+  { table: "pulse_director_dividend_items", domain: "client", optionalTable: true },
   { table: "pulse_employee_bonuses", domain: "client", optionalTable: true },
   { table: "pulse_outgoing_items", domain: "client" },
   { table: "pulse_contractor_commitments", domain: "client", optionalTable: true },
@@ -1464,6 +1467,7 @@ export async function restoreClientSnapshot({
       pulse_job_invoices: new Set(),
       pulse_job_expenses: new Set(),
       pulse_employees: new Set(),
+      pulse_director_dividend_schedules: new Set(),
       pulse_outgoing_items: new Set(),
       pulse_contractor_entries: new Set(),
       accounting_invoices: new Set(),
@@ -1502,9 +1506,18 @@ export async function restoreClientSnapshot({
         if (table === "pulse_retainer_periods" && clean.rate_tier_id && !restoredParentIds.pulse_retainer_rate_tiers.has(clean.rate_tier_id)) {
           clean.rate_tier_id = null;
         }
+        if (table === "pulse_employee_terms" && (!clean.employee_id || !restoredParentIds.pulse_employees.has(clean.employee_id))) {
+          return null;
+        }
+        if (table === "pulse_director_dividend_schedules" && clean.employee_id && !restoredParentIds.pulse_employees.has(clean.employee_id)) {
+          clean.employee_id = null;
+        }
+        if (table === "pulse_director_dividend_items" && (!clean.schedule_id || !restoredParentIds.pulse_director_dividend_schedules.has(clean.schedule_id))) {
+          return null;
+        }
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);
         return clean;
-      });
+      }).filter(Boolean);
       const masterKeyFns = buildMasterRowSourceKeyFns(table);
       if (masterKeyFns) {
         if (schema8ef?.masterReady) {

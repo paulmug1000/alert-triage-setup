@@ -1262,6 +1262,35 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         .filter(Boolean),
     };
 
+    let employeeTermsByEmployeeId = {};
+    let directorDividendsMeta = null;
+    if (sbCtx?.clientId) {
+      try {
+        const sbAdmin = getSupabaseAdmin();
+        const [{ loadClientEmployeeTermsBundle, loadClientDirectorDividendsBundle }] = await Promise.all([
+          import("./employeeTermsAndDividendsSchemaStatus.js"),
+        ]);
+        const [termsBundle, divsBundle] = await Promise.all([
+          loadClientEmployeeTermsBundle(sbAdmin, sbCtx.clientId, { employees: relBundleEmployees }),
+          loadClientDirectorDividendsBundle(sbAdmin, sbCtx.clientId, { outgoingItems: [] }),
+        ]);
+        for (const [eid, tList] of termsBundle.termsByEmployeeId.entries()) {
+          employeeTermsByEmployeeId[eid] = tList;
+        }
+        const itemsBySched = {};
+        for (const [sid, iList] of divsBundle.itemsByScheduleId.entries()) {
+          itemsBySched[sid] = iList;
+        }
+        directorDividendsMeta = {
+          dividendsTablesReady: divsBundle.dividendsTablesReady,
+          schedules: divsBundle.schedules,
+          itemsByScheduleId: itemsBySched,
+        };
+      } catch {
+        // Pre-0077 safe fallback
+      }
+    }
+
     const result = {
       success: true,
       clientName,
@@ -1269,6 +1298,8 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       clientSheetId,
       defaultMonthIndex,
       employees,
+      employeeTermsByEmployeeId,
+      directorDividends: directorDividendsMeta,
       months,
       dividends: dividendsSection,
       salaryIncreaseRules: liveSalaryIncreaseRules,

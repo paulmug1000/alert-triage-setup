@@ -25,6 +25,8 @@ import { useClientCommissions } from "../../hooks/useClientCommissions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { SalaryIncreasesModal } from "../budget/BudgetSalaryModals";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
+import EmployeeCareerTermsModal from "../salaries/EmployeeCareerTermsModal";
+import DirectorDividendsPanel from "../salaries/DirectorDividendsPanel";
 import OneOffBonusesModal from "../salaries/OneOffBonusesModal";
 import SalariesMonthlyMatrix from "../salaries/SalariesMonthlyMatrix";
 import SalariesPayrollBreakdownTable from "../salaries/SalariesPayrollBreakdownTable";
@@ -526,6 +528,7 @@ export default function PortalSalariesView({
   const [deleteEmployeeError, setDeleteEmployeeError] = useState("");
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
   const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
+  const [termsModalEmp, setTermsModalEmp] = useState(null);
 
   // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
@@ -3689,6 +3692,28 @@ export default function PortalSalariesView({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  setTermsModalEmp(emp);
+                                }}
+                                title={`Career, pay terms, and National Insurance for ${emp.cells?.[0] || "employee"}`}
+                                aria-label={`Career and pay terms for ${emp.cells?.[0] || "employee"}`}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  color: "#0047AB",
+                                  cursor: "pointer",
+                                  padding: "3px 5px",
+                                  borderRadius: "4px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  lineHeight: 1,
+                                }}
+                              >
+                                Terms
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   setTempAdjustmentsOpen({
                                     initialTab: activeTempAdjEmpIds.has(String(emp.employeeUuid)) ? "list" : "form",
                                     initialEmployeeId: emp.employeeUuid,
@@ -3825,6 +3850,19 @@ export default function PortalSalariesView({
               </button>
             </div>
           ) : (
+            <DirectorDividendsPanel
+              clientId={clientId}
+              clientName={clientName}
+              surface={canManagePayroll ? "pma" : "portal"}
+              dividendsMeta={effectiveMatrixData?.directorDividends || null}
+              employees={tempAdjustmentEmployees}
+              fyLabels={fyLabels}
+              selectedYear={selectedYear}
+              onSelectYear={setSelectedYear}
+              currencySymbol={currencySymbol}
+              isReadOnly={isReadOnly}
+              onRefresh={onRefresh}
+            >
             <PortalOutgoingsView
               key={`${clientId || "client"}_embedded_dividends`}
               category="dividends"
@@ -3857,6 +3895,7 @@ export default function PortalSalariesView({
               showKpis={showKpis}
               showQuickSumBar={false}
             />
+            </DirectorDividendsPanel>
           )}
         </div>
       )}
@@ -4188,6 +4227,24 @@ export default function PortalSalariesView({
           mode="live"
           surface={canManagePayroll ? "pma" : "portal"}
           budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
+        />
+      )}
+
+      {/* Career & Pay Terms / Director NI Modal */}
+      {Boolean(termsModalEmp) && !isSeniorRestricted && (
+        <EmployeeCareerTermsModal
+          isOpen={Boolean(termsModalEmp)}
+          onClose={() => setTermsModalEmp(null)}
+          clientId={clientId}
+          clientName={clientName}
+          surface={canManagePayroll ? "pma" : "portal"}
+          employee={termsModalEmp}
+          initialTerms={
+            effectiveMatrixData?.employeeTermsByEmployeeId?.[termsModalEmp?.employeeUuid] || []
+          }
+          currencySymbol={currencySymbol}
+          isReadOnly={isReadOnly}
+          onSaved={refreshAllSalaryData}
         />
       )}
 

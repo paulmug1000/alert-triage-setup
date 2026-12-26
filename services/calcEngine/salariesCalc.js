@@ -26,6 +26,13 @@ import {
   resolveEaAnnualCapForTaxYear,
 } from "../../utils/payrollCalcCore.js";
 import { computeEmployeeAdjustmentForMonth } from "../../utils/salaryAdjustmentCore.js";
+import {
+  normalizeEmployeeTerms,
+  resolveEmployeeMonthlyTermComputation,
+  computeDirectorCumulativeNicForMonth,
+  preseedDirectorTaxYearState,
+  normalizeNiMethod,
+} from "../../utils/employeeTermsEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/salariesCalc.js is server-only and must not be imported in client code.");
@@ -331,6 +338,7 @@ function resolveEaAnnualCapForTaxYear_(ukTaxYearCode, configuredAmount, eaEligib
  */
 export function computeSalariesRollups({
   employees = [],
+  employeeTerms = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   fyCalendar = undefined,
   summaryOverrides = null,
@@ -410,20 +418,52 @@ export function computeSalariesRollups({
     }
   }
 
-  const empContexts = sortedEmps.map((emp) => ({
-    emp,
-    id: emp.id || null,
-    sheetRowNum: Number(emp.sheet_row_num) || 0,
-    employeeName: String(emp.employee_name || "").trim(),
-    isSystemCommissionRow: Boolean(emp?.metadata?._isSystemCommissionRow ?? emp?.raw_scalars?._isSystemCommissionRow),
-    fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
-    fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),
-    deliveryPct: resolveEmployeeScalar_(emp, "delivery_pct", emp.delivery_pct, 0),
-    startSerial: parseDateToExcelSerial(emp.start_date),
-    endSerial: parseDateToExcelSerial(emp.end_date),
-    hasStudentLoan: isYes_(emp.student_loan_plan),
-    hasPension: !isNo_(emp.pension_pct),
-  }));
+  const termsByEmpId = new Map();
+  for (const t of employeeTerms || []) {
+    if (!t || !t.employee_id) continue;
+    const k = String(t.employee_id);
+    if (!termsByEmpId.has(k)) termsByEmpId.set(k, []);
+    termsByEmpId.get(k).push(t);
+  }
+
+  const empContexts = sortedEmps.map((emp) => {
+    const rawTerms = emp.id ? termsByEmpId.get(String(emp.id)) || [] : [];
+    const normalizedTerms = normalizeEmployeeTerms(emp, rawTerms);
+    const startSerial = parseDateToExcelSerial(emp.start_date);
+    const endSerial = parseDateToExcelSerial(emp.end_date);
+    const initialDirState =
+      months.length > 0 && months[0]?.ym
+        ? preseedDirectorTaxYearState({
+            emp,
+            normalizedTerms,
+            empStartSerial: startSerial,
+            empEndSerial: endSerial,
+            firstMonthYm: months[0].ym,
+            resolveTaxTableFn: (code) => resolveTaxTable_(taxTables, code),
+            salaryIncreaseRules,
+            sheetRowNum: Number(emp.sheet_row_num) || 0,
+          })
+        : null;
+    return {
+      emp,
+      id: emp.id || null,
+      sheetRowNum: Number(emp.sheet_row_num) || 0,
+      employeeName: String(emp.employee_name || "").trim(),
+      isSystemCommissionRow: Boolean(emp?.metadata?._isSystemCommissionRow ?? emp?.raw_scalars?._isSystemCommissionRow),
+      fteSalary: resolveEmployeeScalar_(emp, "fte_salary", emp.fte_salary, 0),
+      fte: resolveEmployeeScalar_(emp, "fte", emp.fte, 0),
+      deliveryPct: resolveEmployeeScalar_(emp, "delivery_pct", emp.delivery_pct, 0),
+      startSerial,
+      endSerial,
+      hasStudentLoan: isYes_(emp.student_loan_plan),
+      hasPension: !isNo_(emp.pension_pct),
+      niCalculationMethod: normalizeNiMethod(
+        emp?.ni_calculation_method ?? emp?.raw_scalars?._niCalculationMethod ?? "standard"
+      ),
+      normalizedTerms,
+      directorNicState: initialDirState,
+    };
+  });
 
   const employeeBreakdowns = empContexts.map((ctx) => ({
     id: ctx.id,
@@ -457,13 +497,109 @@ export function computeSalariesRollups({
         (ctx.id && adjustmentsByEmpId.get(String(ctx.id))) ||
         (ctx.sheetRowNum > 0 && adjustmentsByRow.get(ctx.sheetRowNum)) ||
         [];
-      const fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl, salaryIncreaseRules, {
-        employeeAdjustments: empAdjList,
-        taxTables,
-        smallEmployersReliefEligible,
-        defaultMaternityPolicy,
+      const termComp = resolveEmployeeMonthlyTermComputation({
+        emp: ctx.emp,
+        normalizedTerms: ctx.normalizedTerms,
+        empStartSerial: ctx.startSerial,
+        empEndSerial: ctx.endSerial,
+        monthMeta: mInfo,
+        salaryIncreaseRules,
+        sheetRowNum: ctx.sheetRowNum,
+        isSystemCommissionRow: ctx.isSystemCommissionRow,
       });
+      const prevDirState = ctx.directorNicState;
+      const useDirectorCumNic = !termComp.isStandardSingleTerm && termComp.niCalculationMethod !== "standard";
+      let fc;
+      let monthDeliveryPct = ctx.deliveryPct;
+      if (termComp.isStandardSingleTerm) {
+        fc = computeEmployeeForecastForMonth_(ctx, mInfo, tbl, salaryIncreaseRules, {
+          employeeAdjustments: empAdjList,
+          taxTables,
+          smallEmployersReliefEligible,
+          defaultMaternityPolicy,
+        });
+      } else if (!termComp.active) {
+        fc = {
+          active: false,
+          hasSalaryIncrease: false,
+          hasTemporaryAdjustment: false,
+          phaseSummary: "",
+          activeAdjustmentIds: [],
+          activeAdjustmentTypes: [],
+          statutoryRecoverableGross: 0,
+          statutoryRecoveryAmount: 0,
+          effectiveFteSalary: termComp.effectiveFteSalary,
+          appliedIncreaseRules: [],
+          salary: 0,
+          ee_nic: 0,
+          er_nic: 0,
+          student_loan: 0,
+          ee_pension: 0,
+          er_pension: 0,
+          paye: 0,
+        };
+        monthDeliveryPct = termComp.deliveryPct;
+      } else {
+        monthDeliveryPct = termComp.deliveryPct;
+        let salary = termComp.totalGross;
+        let erPensionBaseSalary = termComp.erPensionBaseSalary;
+        let adjResult = null;
+        if (!ctx.isSystemCommissionRow && Array.isArray(empAdjList) && empAdjList.length > 0) {
+          adjResult = computeEmployeeAdjustmentForMonth({
+            baseFteSalary: termComp.effectiveFteSalary,
+            effectiveFteSalary: termComp.effectiveFteSalary,
+            fte: termComp.effectiveFte,
+            empStartSerial: ctx.startSerial,
+            empEndSerial: ctx.endSerial,
+            monthMeta: mInfo,
+            adjustments: empAdjList,
+            payrollTaxTables: taxTables || tbl,
+            smallEmployersReliefEligible,
+            defaultMaternityPolicy,
+          });
+          if (adjResult?.hasAdjustment) {
+            salary = adjResult.salary;
+            erPensionBaseSalary = adjResult.erPensionBaseSalary;
+          }
+        }
+        const taxes = computePayrollTaxesForMonthlySalary(
+          salary,
+          { hasStudentLoan: termComp.hasStudentLoan, hasPension: termComp.hasPension, erPensionBaseSalary },
+          tbl
+        );
+        let eeNicFc = taxes.ee_nic;
+        let erNicFc = taxes.er_nic;
+        if (useDirectorCumNic) {
+          const fcNicRes = computeDirectorCumulativeNicForMonth({
+            niCalculationMethod: termComp.niCalculationMethod,
+            directorAppointedDate: termComp.directorAppointedDate,
+            monthGross: salary,
+            monthMeta: mInfo,
+            taxTable: tbl,
+            empEndSerial: ctx.endSerial,
+            state: prevDirState,
+          });
+          eeNicFc = fcNicRes.ee_nic;
+          erNicFc = fcNicRes.er_nic;
+        }
+        fc = {
+          active: true,
+          hasSalaryIncrease: termComp.hasIncrease,
+          hasTemporaryAdjustment: Boolean(adjResult?.hasAdjustment),
+          phaseSummary: adjResult?.phaseSummary || "",
+          activeAdjustmentIds: (adjResult?.activeAdjustments || []).map((a) => a.id).filter(Boolean),
+          activeAdjustmentTypes: (adjResult?.activeAdjustments || []).map((a) => a.adjustment_type).filter(Boolean),
+          statutoryRecoverableGross: adjResult?.statutoryRecoverableGross || 0,
+          statutoryRecoveryAmount: adjResult?.statutoryRecoveryAmount || 0,
+          effectiveFteSalary: termComp.effectiveFteSalary,
+          appliedIncreaseRules: termComp.appliedIncreaseRules || [],
+          ...taxes,
+          ee_nic: eeNicFc,
+          er_nic: erNicFc,
+        };
+      }
       const eff = {};
+      let effNicRes = null;
 
       for (const f of SAL_FIELDS) {
         const bm = m - (Number(windowOffsetMonths) || 0);
@@ -471,14 +607,44 @@ export function computeSalariesRollups({
         const colIdx = monthlySalColIdx >= 0 ? monthlySalColIdx + f.colOffset : -1;
         const resolvedSalVal = f.key === "salary" ? fc.salary : (eff.salary ?? fc.salary);
         const ov = resolveEmployeeOverrideValue_(ctx.emp, ctx, mInfo.ym, colIdx, f.key, monthlySalColIdx, resolvedSalVal);
-        const val = ov !== null ? ov : fc[f.key];
+        let fallbackVal = fc[f.key];
+        if (useDirectorCumNic && effNicRes) {
+          if (f.key === "ee_nic") fallbackVal = effNicRes.ee_nic;
+          else if (f.key === "er_nic") fallbackVal = effNicRes.er_nic;
+        }
+        const val = ov !== null ? ov : fallbackVal;
         eff[f.key] = val;
+        if (f.key === "salary" && useDirectorCumNic) {
+          effNicRes = computeDirectorCumulativeNicForMonth({
+            niCalculationMethod: termComp.niCalculationMethod,
+            directorAppointedDate: termComp.directorAppointedDate,
+            monthGross: Math.max(0, Number(eff.salary) || 0),
+            monthMeta: mInfo,
+            taxTable: tbl,
+            empEndSerial: ctx.endSerial,
+            state: prevDirState,
+          });
+        }
         totals[f.key] += val;
-        deliveryTotals[f.key] += val * ctx.deliveryPct;
+        deliveryTotals[f.key] += val * monthDeliveryPct;
         if (ov !== null) {
           actualTotals[f.key] += ov;
-          actualDeliveryTotals[f.key] += ov * ctx.deliveryPct;
+          actualDeliveryTotals[f.key] += ov * monthDeliveryPct;
         }
+      }
+
+      if (useDirectorCumNic && effNicRes) {
+        const taxYearCode = String(mInfo.ukTaxYearCode || "").replace(/[^0-9]/g, "");
+        const baseState =
+          prevDirState && prevDirState.taxYearCode === taxYearCode
+            ? prevDirState
+            : { taxYearCode, ytdGross: 0, ytdEeNic: 0, ytdErNic: 0 };
+        ctx.directorNicState = {
+          taxYearCode,
+          ytdGross: effNicRes.nextState.ytdGross,
+          ytdEeNic: baseState.ytdEeNic + (Number(eff.ee_nic) || 0),
+          ytdErNic: baseState.ytdErNic + (Number(eff.er_nic) || 0),
+        };
       }
 
       const hasManualBaseSalaryOverride =
@@ -490,17 +656,20 @@ export function computeSalariesRollups({
           (Number(eff.er_nic) || 0) +
           (Number(eff.er_pension) || 0);
         empCommGrossStaffCost += empGross;
-        empCommDeliveryGrossStaffCost += empGross * ctx.deliveryPct;
+        empCommDeliveryGrossStaffCost += empGross * monthDeliveryPct;
       }
       if (fc.statutoryRecoveryAmount > 0 && !hasManualBaseSalaryOverride) {
         statutoryRecoveryModelled += fc.statutoryRecoveryAmount;
-        deliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * ctx.deliveryPct;
-        nonDeliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * (1 - ctx.deliveryPct);
+        deliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * monthDeliveryPct;
+        nonDeliveryStatutoryRecoveryModelled += fc.statutoryRecoveryAmount * (1 - monthDeliveryPct);
       }
 
       employeeBreakdowns[eIdx].months.push({
         monthIndex: m,
         ym: mInfo.ym,
+        effectiveDeliveryPct: monthDeliveryPct,
+        effectiveRoleTitle: termComp.roleTitle || ctx.emp?.role_title || "",
+        niCalculationMethod: termComp.niCalculationMethod || "standard",
         forecast: fc,
         effective: eff,
       });

@@ -26,6 +26,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
+import { loadClientEmployeeTermsBundle } from "./employeeTermsAndDividendsSchemaStatus.js";
 import { isMissingEmployeeBonusesSchemaError } from "./employeeBonusesSchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import {
@@ -470,12 +471,12 @@ export async function syncBudgetFySalariesFromLive({
   const validFyMonthYms = monthYms.filter((y) => ISO_YM_RE.test(y));
   const fyMonthSet = new Set(validFyMonthYms);
 
-  const [tki, empRes, divOutRes, bonusesRes, liveAdjRes, existingBudAdjRes, paritySchema, adjSchema] =
+  const [tki, empRes, divOutRes, bonusesRes, liveAdjRes, existingBudAdjRes, paritySchema, adjSchema, empTermsBundle] =
     await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { supabase: adminSb }).catch(() => null),
       adminSb
         .from("pulse_employees")
-        .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, pension_pct, start_date, end_date, delivery_pct, raw_scalars")
+        .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, pension_pct, start_date, end_date, delivery_pct, raw_scalars, metadata")
         .eq("client_id", sbCtx.clientId)
         .order("sheet_row_num", { ascending: true })
         .range(0, 999),
@@ -524,6 +525,9 @@ export async function syncBudgetFySalariesFromLive({
       ),
       checkBudgetSalaryParitySchemaStatus(adminSb),
       checkEmployeeAdjustmentsSchemaStatus(adminSb),
+      loadClientEmployeeTermsBundle(adminSb, sbCtx.clientId).catch(() => ({
+        termsByEmployeeId: new Map(),
+      })),
     ]);
 
   if (empRes.error) throw new Error(`Failed loading live employees: ${empRes.error.message}`);
@@ -612,6 +616,37 @@ export async function syncBudgetFySalariesFromLive({
     rawScalars._fteSalary = fteSalary;
     rawScalars._fte = fte;
     rawScalars._pensionOptIn = pensionOptIn;
+    const empTermRows = liveEmp.id ? empTermsBundle?.termsByEmployeeId?.get(String(liveEmp.id)) || [] : [];
+    const fallbackEmpTerms = Array.isArray(liveEmp?.metadata?._employeeTerms) ? liveEmp.metadata._employeeTerms : [];
+    const resolvedTermsList = empTermRows.length > 0 ? empTermRows : fallbackEmpTerms;
+    if (resolvedTermsList.length > 0) {
+      rawScalars._employeeTerms = resolvedTermsList.map((t) => ({
+        effective_from_date: t.effective_from_date,
+        effective_to_date: t.effective_to_date || "",
+        fte_salary: t.fte_salary,
+        fte: t.fte,
+        delivery_pct: t.delivery_pct,
+        pension_pct: t.pension_pct,
+        ni_calculation_method: t.ni_calculation_method || "standard",
+        director_appointed_date: t.director_appointed_date || "",
+      }));
+    } else {
+      delete rawScalars._employeeTerms;
+    }
+    const niMethod =
+      liveEmp.raw_scalars?._niCalculationMethod ||
+      (resolvedTermsList.length > 0 ? resolvedTermsList[resolvedTermsList.length - 1]?.ni_calculation_method : "standard") ||
+      "standard";
+    if (niMethod && niMethod !== "standard") {
+      rawScalars._niCalculationMethod = niMethod;
+      const appDate =
+        liveEmp.raw_scalars?._directorAppointedDate ||
+        (resolvedTermsList.length > 0 ? resolvedTermsList[resolvedTermsList.length - 1]?.director_appointed_date : "");
+      if (appDate) rawScalars._directorAppointedDate = appDate;
+    } else {
+      delete rawScalars._niCalculationMethod;
+      delete rawScalars._directorAppointedDate;
+    }
 
     const r0 = rowNum !== null ? rowNum - 1 : 57;
     applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, cleanName);

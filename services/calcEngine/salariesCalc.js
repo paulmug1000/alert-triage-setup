@@ -16,6 +16,7 @@
  * ============================================================================
  */
 
+import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseDateToExcelSerial } from "./jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../../utils/budgetCalcHelper.js";
@@ -349,6 +350,7 @@ export function computeSalariesRollups({
   employeeAdjustments = [],
   statutoryRecoveryActualsByYm = null,
 } = {}) {
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
     if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
     const keys = [`${mIdx}:${fieldKey}`, `${ym}:${fieldKey}`];
@@ -792,11 +794,10 @@ export function computeSalariesRollups({
     const hmrcPayable = hmrcPayableBeforeRecovery - statutoryRecoveryClaimed; // R71
 
     // Cash outflows (`R73..R77`)
-    // Verbatim Salaries!R73 across all live tenants:
-    //   M0: L355 - M355 - Q355 - R355 (`salary - ee_nic - er_pension - paye`)
-    //   M1+: S355 - T355 - V355 - W355 - Y355 (`salary - ee_nic - student_loan - ee_pension - paye`)
+    //   v9.1: salary - ee_nic - student_loan - ee_pension - paye for ALL months (incl. M0)
+    //   v9.0 verbatim legacy M0: L355 - M355 - Q355 - R355 (`salary - ee_nic - er_pension - paye`)
     const netPayCash =
-      m === 0
+      !v91 && m === 0
         ? totals.salary - totals.ee_nic - totals.er_pension - totals.paye
         : totals.salary - totals.ee_nic - totals.student_loan - totals.ee_pension - totals.paye;
 

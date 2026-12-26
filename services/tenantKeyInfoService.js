@@ -2110,6 +2110,14 @@ export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { 
   setGridCell1_(grid, 8, "Q", tki.crm_tool || "None");
   setGridCell1_(grid, 9, "Q", tki.crm_drives || "NA");
   if (tki.time_tool) setGridCell1_(grid, 14, "Q", tki.time_tool);
+  const assocCount = Math.max(
+    0,
+    Math.min(50, Math.floor(Number(tki?.key_info_extra?.corpTaxConfig?.associatedCompaniesCount) || 0))
+  );
+  if (assocCount > 0) {
+    setGridCell1_(grid, 10, "C", "Associated companies");
+    setGridCell1_(grid, 10, "D", assocCount);
+  }
   return grid;
 }
 

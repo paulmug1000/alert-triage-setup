@@ -41,6 +41,7 @@ import {
 } from "../../utils/employeeTermsEngine.js";
 import { computePayrollTaxesForMonthlySalaryCore } from "../../utils/payrollCalcCore.js";
 import { computeSalariesRollups } from "../calcEngine/salariesCalc.js";
+import { isWave9FormulaV2Active } from "../calcEngine/wave9FormulaVersion.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 
 if (typeof window !== "undefined") {
@@ -544,7 +545,7 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
  * has zero populated monthly dividend cells — ensuring 0 changes on single-row
  * clients.
  *
- * @param {{ outgoingsValues?: any[][], outgoingsFormulas?: any[][], performanceFormulas?: any[][], cashFormulas?: any[][] }} params
+ * @param {{ outgoingsValues?: any[][], outgoingsFormulas?: any[][], performanceFormulas?: any[][], cashFormulas?: any[][], tenantKeyInfo?: any }} params
  * @returns {Array<{ range: string, values: any[][] }>}
  */
 export function buildOutboundMultiRowDividendFormulaRanges({
@@ -552,6 +553,7 @@ export function buildOutboundMultiRowDividendFormulaRanges({
   outgoingsFormulas = [],
   performanceFormulas = [],
   cashFormulas = [],
+  tenantKeyInfo = null,
 } = {}) {
   const r119Vals = Array.isArray(outgoingsValues?.[118]) ? outgoingsValues[118] : [];
   let hasRow119Data = false;
@@ -606,7 +608,12 @@ export function buildOutboundMultiRowDividendFormulaRanges({
       const f121 = `=if(KeyInfo!$B$16="No","",${nonDelDiv})`;
       const f122 = `=if(KeyInfo!$B$16="No",${col}6+${col}9+${col}113+${sumDiv}+${col}234,${col}6+${col}9+${col}113+${col}120+${col}235)`;
       const f123 = `=if(KeyInfo!$B$16="No","",${col}7+${col}114+${nonDelDiv}+${col}236)`;
-      const f111 = `=if($A$112=0,"",if(${col}112="ZERO",0,if(((Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-Dashboard!${col}$14-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})<0,0,(Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-Dashboard!${col}$14-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})))`;
+      const useV91Row111 =
+        (tenantKeyInfo && isWave9FormulaV2Active(tenantKeyInfo)) ||
+        String(curR111[cIdx] || "").includes('$B$16="No"');
+      const f111 = useV91Row111
+        ? `=if(or($A$112=0,KeyInfo!$B$16="No"),"",if(${col}112="ZERO",0,if(((Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-N(Dashboard!${col}$14)-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})<0,0,(Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-N(Dashboard!${col}$14)-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})))`
+        : `=if($A$112=0,"",if(${col}112="ZERO",0,if(((Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-Dashboard!${col}$14-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})<0,0,(Dashboard!${col}$9*$A$112)-Dashboard!${col}$13-Dashboard!${col}$14-${col}$6-${col}$9-${col}$235-sumproduct(${col}$12:${col}$110,$E$12:$E$110)-${delDiv})))`;
       const f233 = `=Dashboard!${col}9-Dashboard!${col}13-N(Dashboard!${col}14)-Dashboard!${col}24-${col}6-${col}7-${col}9-${col}113-${col}114-${sumDiv}`;
       const f237 = `=if(KeyInfo!$F$12="None","",((Dashboard!${col}4-if(KeyInfo!$B$15="Income",Dashboard!${col}13,Performance!${col}13+if(KeyInfo!$D$8="Contractors",Dashboard!${col}$13,N(Dashboard!${col}$14)))-Dashboard!${col}24-${col}6-${col}7-(sumproduct(${col}12:${col}110,$E$12:$E$110))-(sumproduct(${col}12:${col}110,1-$E$12:$E$110))-${sumDiv}-if(((Dashboard!${col}$4*$A$112)-if(KeyInfo!$B$15="Income",Dashboard!${col}13,Performance!${col}13+if(KeyInfo!$D$8="Contractors",Dashboard!${col}$13,N(Dashboard!${col}$14)))-${col}$6-sumproduct(${col}12:${col}110,$E$12:$E$110)-${delDiv})<0,0,(Dashboard!${col}$4*$A$112)-if(KeyInfo!$B$15="Income",Dashboard!${col}13,Performance!${col}13+if(KeyInfo!$D$8="Contractors",Dashboard!${col}$13,N(Dashboard!${col}$14)))-${col}$6-sumproduct(${col}12:${col}110,$E$12:$E$110)-${delDiv}))*KeyInfo!$F$11)`;
 

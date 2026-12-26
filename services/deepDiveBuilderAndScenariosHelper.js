@@ -3080,8 +3080,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           } else {
             M = 0;
             B = p * pBaseNoGP;
-            B_del = B;
-            B_nonDel = 0;
+            B_del = B * d;
+            B_nonDel = B * (1 - d);
           }
         }
 

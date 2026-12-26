@@ -1,5 +1,6 @@
 // Extracted verbatim from components/BudgetView.jsx (computedModel useMemo body).
 
+import { isWave9FormulaV2Active } from "../../services/calcEngine/wave9FormulaVersion";
 import { DEFAULT_SALARY_PARITY_MIN_FY_START_YM, buildMonthMetaFromSerial, buildMonthMetaFromYm, computeBudgetCommissionMonth, computeEmployerMonthlyCost, computeEmployerPayrollComponents, computeSalaryRowMonthValue, decomposeEmployerCostOverride, extractPayrollTaxTable, filterSalaryIncreaseRulesForFy, getBudgetFyMetaCols, isBudgetSalaryParityFy, isSystemBudgetCommissionExpenseItem, normalizeAssumedDirectCostsByFy, normalizeBudgetCommissionsByFy, normalizeBudgetLocksByFy, normalizeBudgetPlannedBonuses, parseBudgetDateToSerial, resolveAssumedDirectCostPctForMonth, resolveBudgetSalaryFields, resolvePayrollTaxTableForMonth, resolvePlannedBonusesForEmployeeMonth, solveMakingUpCosMonth } from "../../utils/budgetCalcHelper";
 import { ISO_YM_RE } from "../../utils/clientTargetsHelper";
 import { computeFyBelowOperatingProfit, normalizeBudgetNonOperatingByFy, redactBelowOperatingProfitForRestrictedUser } from "../../utils/corpTaxCalcHelper";
@@ -726,6 +727,7 @@ export function computeBudgetViewModel({
       profitShareTotalArr[m] = solved.r258;
 
       if (useGpNo) {
+        const v91Budget = isWave9FormulaV2Active(budgetData);
         staffDel[m] = 0;
         staffNonDel[m] =
           salaryDel[m] +
@@ -735,7 +737,8 @@ export function computeBudgetViewModel({
           solved.r144 +
           solved.r145 +
           solved.r259 +
-          solved.r260;
+          solved.r260 +
+          (v91Budget && isRevMode && isContrDC ? (rawDirCosts[m] || 0) : 0);
         expDelEffective[m] = 0;
         expNonDelEffective[m] = r41;
       } else {
@@ -841,6 +844,7 @@ export function computeBudgetViewModel({
 
     const breakdown = {
       useGpMethod,
+      wave9FormulaV2: isWave9FormulaV2Active(budgetData),
       isIncomeMode: !isRevMode,
       directCostsMode,
       salaries: breakdownSalaries,

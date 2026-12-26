@@ -595,6 +595,8 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     budgetItemMetaByRow,
     budgetItemMetaByFyAndRow,
     clientTargets,
+    templateVersion: String(tki?.key_info_extra?.templateVersion || ""),
+    wave9FormulasMigrated: tki?.key_info_extra?.wave9FormulasMigrated,
   };
 }
 

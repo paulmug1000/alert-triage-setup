@@ -31,6 +31,7 @@ import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaSta
 import { loadClientEmployeeTermsBundle } from "../employeeTermsAndDividendsSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
+import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
 import { buildCanonicalStatementSkeletonRows } from "./canonicalStatementSkeletons.js";
 import { computeBudgetModel, computeNbToFind, computeOutgoingsRollups, colIdxForMonth36, evalSafeArithmeticFormula_, toNumOrZero, zerosN, blanksN } from "./outgoingsCalc.js";
@@ -1219,8 +1220,11 @@ function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], cal
   return { m0HasR6Formula, extraStaticOverrides, clearedCells };
 }
 
-function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths = 0, statementInputs = null, fyCalendar = null } = {}) {
-  // Capture manual starting-quarter VAT payments (`m < 4`, ignoring any residual legacy 50,000 placeholder)
+function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths = 0, statementInputs = null, fyCalendar = null, v91 = false } = {}) {
+  // Capture manual starting-quarter VAT payments (`m < 4`, ignoring any residual legacy 50,000 placeholder).
+  // Under v9.1 + vatQIdx === 1, m = 3 is auto-computed from -(netArr[0] + netArr[1]) unless explicitly overridden in siVat.
+  const autoM3 = Boolean(v91 && vatQIdx === 1);
+  const maxFy0Scan = autoM3 ? 3 : 4;
   const overrides = {};
   const byR = new Map(vatRows.map((r) => [Number(r.row_index), r]));
   const siVat = statementInputs?.vatInitialOverridesByYm;
@@ -1235,7 +1239,7 @@ function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths
         : windowOffsetMonths === 0
           ? rowRec?.fy1_months || []
           : [];
-    for (let m = 0; m < Math.min(4, fy0Arr.length); m++) {
+    for (let m = 0; m < Math.min(maxFy0Scan, fy0Arr.length); m++) {
       const raw = fy0Arr[m];
       if (raw === "" || raw === null || raw === undefined) continue;
       const val = toNumOrZero(raw);
@@ -1246,7 +1250,7 @@ function extractVatInitialOverrides_(vatRows = [], vatQIdx, { windowOffsetMonths
     }
     if (siVat && typeof siVat === "object" && fyCalendar?.months) {
       for (let m = 0; m < Math.min(4, fyCalendar.months.length); m++) {
-        const coveredByLoaded = Boolean(rowRec && fy0Arr.length > m);
+        const coveredByLoaded = m < maxFy0Scan && Boolean(rowRec && fy0Arr.length > m);
         if (coveredByLoaded) continue;
         const ym = fyCalendar.months[m]?.ym || "";
         const ovKey = `${rNum}:${ym}`;
@@ -2290,10 +2294,11 @@ export function runPureRelationalCalculation(inputs, options = {}) {
         })
       : null);
   const vatQIdx = computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const vatOverrides =
     options.vatOverrides ||
     (!closure.runVat && statementInputs?.vatOverrides ? statementInputs.vatOverrides : null) ||
-    extractVatInitialOverrides_(existingVatRows, vatQIdx, { windowOffsetMonths, statementInputs, fyCalendar });
+    extractVatInitialOverrides_(existingVatRows, vatQIdx, { windowOffsetMonths, statementInputs, fyCalendar, v91 });
 
   let outgoingsResult = null;
   if (!closure.runOutgoings && dv?.outgoingsResult) {

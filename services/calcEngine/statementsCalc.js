@@ -15,6 +15,7 @@
  * ============================================================================
  */
 
+import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
@@ -94,6 +95,7 @@ export function computePerformance({
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
 
   const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, /** @type {any} */ ("Forecast"));
   const manual = perfMeta.manualRows || {};
@@ -236,8 +238,27 @@ export function computePerformance({
     const T58 = sumRange36(rows.R58, s, e);
     const T60 = sumRange36(rows.R60, s, e);
     const T63 = sumRange36(rows.R63, s, e);
-    // Verbatim T66 UK marginal corporate tax relief
-    const T66 = T57 >= 250000 ? T57 * 0.25 : T57 <= 50000 ? T57 * 0.19 : T57 * 0.25 - ((250000 - T57) * 3) / 200;
+    const assocCount = Math.max(
+      0,
+      Math.min(50, Math.floor(Number(tenantKeyInfo?.key_info_extra?.corpTaxConfig?.associatedCompaniesCount) || 0))
+    );
+    const ctDiv = 1 + assocCount;
+    const ctLower = 50000 / ctDiv;
+    const ctUpper = 250000 / ctDiv;
+    // UK marginal corporate tax relief (v9.1: associated-company limits & loss floor at 0; v9.0: verbatim legacy)
+    const T66 = v91
+      ? T57 <= 0
+        ? 0
+        : T57 >= ctUpper
+          ? T57 * 0.25
+          : T57 <= ctLower
+            ? T57 * 0.19
+            : T57 * 0.25 - ((ctUpper - T57) * 3) / 200
+      : T57 >= 250000
+        ? T57 * 0.25
+        : T57 <= 50000
+          ? T57 * 0.19
+          : T57 * 0.25 - ((250000 - T57) * 3) / 200;
     const T67 = T58 - T66;
 
     const T74 = sumRange36(rows.R74, s, e);
@@ -282,6 +303,7 @@ function computeScenarioBlock_({
   row170ForPsRef = null, // Scenarios 2 & 3 reference Scenario 1's R170 for profit share! (Verbatim blueprint lines 280 & 295)
 }) {
   const s = meta || {};
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const fyCount = Math.max(1, Math.floor(totalMonths / 12));
   const pipelOn = new Array(fyCount).fill(true).map((_, fy) => {
     const raw = String(s.pipelToggleByFy?.[fy] ?? "Pipel on").trim().toLowerCase();
@@ -365,7 +387,7 @@ function computeScenarioBlock_({
       const psBase = scenarioIdx === 1 || !row170ForPsRef ? toNumOrZero(rPrePs) : toNumOrZero(row170ForPsRef[m]);
       rPsTot = profitShareNone ? 0 : psBase * profitSharePct;
       rPsDel = salTot === 0 ? "" : rPsTot * (out6 / salTot);
-      const rawMu = rRev * a112 - g13 - g14 - dSalDel - out6 - toNumOrZero(rPsDel) - cDel - out120;
+      const rawMu = v91 && useGpNo ? 0 : rRev * a112 - g13 - g14 - dSalDel - out6 - toNumOrZero(rPsDel) - cDel - out120;
       const nextMu = rawMu < 0 ? 0 : rawMu;
       if (Math.abs(nextMu - rMuCos) < 1e-10) {
         rMuCos = nextMu;
@@ -387,7 +409,13 @@ function computeScenarioBlock_({
     const rCos = g13 + g14 + dSalDel + out6 + cDel + out120 + toNumOrZero(rPsDel) + rMuCos;
     const rGp = useGpNo ? "" : rRev - rCos;
     const rGpm = useGpNo ? "" : calcSignedMargin(rGp, rRev, true);
-    const rOp = useGpNo ? rRev - g26 - dOh - dSalDel : toNumOrZero(rGp) - g26 - dOh - dSalNon;
+    const baseMuCos = toNumOrZero(outgoingsResult?.R111?.[m]);
+    const basePsTot = toNumOrZero(outgoingsResult?.R234?.[m]);
+    const rOp = useGpNo
+      ? v91
+        ? rRev - g26 - dOh - dSalDel - dSalNon - (rMuCos - baseMuCos) - (rPsTot - basePsTot)
+        : rRev - g26 - dOh - dSalDel
+      : toNumOrZero(rGp) - g26 - dOh - dSalNon;
     const rOpm = calcSignedMargin(rOp, rRev, true);
 
     adjCos[m] = rCos;
@@ -858,6 +886,8 @@ export function computeGpByPl({
   const totalMonths = outgoingsResult?.R6?.length || calcsRollups.length || 36;
   const fyCount = Math.max(1, Math.floor(totalMonths / 12));
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const isContrDC = !isIncome && String(tenantKeyInfo?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const del118 = outgoingsResult?.del118 ?? 0.5;
   const r49Values = outgoingsResult?.rowValuesBySheetNum?.get(49) || zerosN(totalMonths);
 
@@ -920,7 +950,9 @@ export function computeGpByPl({
     const v30 = salAlloc[3][m] + divAlloc[3][m] + contrAlloc[3][m];
     const v31 = v26 - (v27 + v28 + v29 + v30);
 
-    const v33 = isIncome ? toNumOrZero(dRows.R13?.[m]) : toNumOrZero(dRows.R14?.[m]);
+    const v33 = (v91 ? isIncome || isContrDC : isIncome)
+      ? toNumOrZero(dRows.R13?.[m])
+      : toNumOrZero(dRows.R14?.[m]);
     const v38 = v33 - (expAlloc[0][m] + expAlloc[1][m] + expAlloc[2][m] + expAlloc[3][m]);
 
     rows.R5[m] = v5; rows.R10[m] = v10;
@@ -1187,6 +1219,7 @@ export function computeVat({
   const totalMonths = fyCalendar?.months?.length || outgoingsResult?.R8?.length || 36;
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
   const vatQIdx = computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
 
   const contrList = outgoingsResult?.contr12_111ForCash || [];
   const expList = outgoingsResult?.exp125_226ForCash || [];
@@ -1297,6 +1330,8 @@ export function computeVat({
         rows[`R${rNum}`][m] = toNumOrZero(vatOverrides[ovKey]);
       } else if (!isPayMonth) {
         rows[`R${rNum}`][m] = 0;
+      } else if (v91 && m === 3) {
+        rows[`R${rNum}`][m] = -(netArr[0] + netArr[1]);
       } else if (m < 4) {
         rows[`R${rNum}`][m] = 0;
       } else {
@@ -1346,7 +1381,15 @@ export function isCanonicalCashBlueprintFormula(formulaStr, rowNum = 0, options 
     const isZeroOverrideOnM8 =
       options && !options.isTransfers && options.monthIdx === 8 && /,0\)$/.test(u);
     if (isZeroOverrideOnM8) return false;
-    return /,-1000000\)$/.test(u) || /,0\)$/.test(u) || /,-?PERFORMANCE!\$?[A-Z]+\$?63\)$/.test(u);
+    return (
+      /,-1000000\)$/.test(u) ||
+      /,0\)$/.test(u) ||
+      /,-?PERFORMANCE!\$?[A-Z]+\$?(?:63|58)\)$/.test(u) ||
+      /,MIN\(0,-?PERFORMANCE!\$?[A-Z]+\$?(?:63|58)\)\)$/.test(u)
+    );
+  }
+  if (rowNum === 23 && u.includes("KEYINFO!$F$6=") && u.includes('"VAT"')) {
+    return true;
   }
   return (
     u.includes("CALCS!") ||
@@ -1391,6 +1434,8 @@ export function computeCash({
   const isTransfers = taxMethod.toLowerCase() === "transfers";
   const isAccrualVat = vatScheme.toLowerCase() === "accrual";
   const isNotesMeta = contractorsMethod.toLowerCase().includes("notes");
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
+  const floorNegTax = (tax) => (v91 ? (tax > 0 ? -tax : 0) : -tax);
   const vatQIdx = vatResult?.vatQuarterIndex ?? computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
 
   // Index pulse_cash_adjustments by (rowNum, monthIdx), strictly scoping valid YYYY-MM keys
@@ -1689,11 +1734,11 @@ export function computeCash({
 
     let def19 = 0;
     if (m > 0) {
-      if (isTransfers) def19 = -toNumOrZero(pRows.R63?.[m - 1]);
+      if (isTransfers) def19 = floorNegTax(toNumOrZero(pRows.R63?.[m - 1]));
       else if (m === 8) def19 = 0;
       else if (m >= 20 && (m - 8) % 12 === 0) {
         const prevFyIdx = (m - 8) / 12 - 1;
-        def19 = -toNumOrZero(pFy[prevFyIdx]?.R63);
+        def19 = floorNegTax(toNumOrZero(pFy[prevFyIdx]?.R63));
       }
     }
 
@@ -1725,8 +1770,11 @@ export function computeCash({
     rowArrays.get(19)[m] = r19;
     const r21 = resolveOverride(21, m, def21);
     rowArrays.get(21)[m] = r21;
+    const suppressVatMarker = v91
+      ? isTransfers || taxMethod.toLowerCase() === "accrual"
+      : taxMethod.toLowerCase() === "accrual";
     const r23 =
-      cashStaticMeta?.clearedCells?.has(`23:${m}`) || taxMethod.toLowerCase() === "accrual"
+      cashStaticMeta?.clearedCells?.has(`23:${m}`) || suppressVatMarker
         ? ""
         : vatQIdx === (m % 3) + 1
           ? "VAT"
@@ -1837,11 +1885,11 @@ export function computeCash({
 
     let def61 = 0;
     if (m > 0) {
-      if (isTransfers) def61 = -toNumOrZero(pRows.R58?.[m - 1]);
+      if (isTransfers) def61 = floorNegTax(toNumOrZero(pRows.R58?.[m - 1]));
       else if (m === 8) def61 = 0;
       else if (m >= 20 && (m - 8) % 12 === 0) {
         const prevFyIdx = (m - 8) / 12 - 1;
-        def61 = -toNumOrZero(pFy[prevFyIdx]?.R63); // Verbatim blueprint -$T$63, -$AI$63, ...
+        def61 = floorNegTax(toNumOrZero(pFy[prevFyIdx]?.R63)); // v9.1 floors negative tax at 0; v9.0 verbatim -$T$63, -$AI$63, ...
       }
     }
 

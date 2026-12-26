@@ -20,6 +20,7 @@
  * ============================================================================
  */
 
+import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseAccountingFloat } from "../../utils/helpers.js";
@@ -410,6 +411,7 @@ export function computeBudgetModel({
   budgetLocksByFy = null,
 } = {}) {
   const normAssumedDcByFy = normalizeAssumedDirectCostsByFy(assumedDirectCostsByFy);
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const normCommByFy = normalizeBudgetCommissionsByFy(commissionsAssumptionsByFy);
   const normPlannedBonuses = normalizeBudgetPlannedBonuses(plannedBonuses);
   const normNonOpByFy = normalizeBudgetNonOperatingByFy(nonOperatingByFy);
@@ -1287,7 +1289,7 @@ export function computeBudgetModel({
     const r37 = useGpNo ? "" : r26 === 0 ? "" : /** @type {number} */ (r35) / r26;
 
     const r40 = useGpNo
-      ? r113 + r114 + r121 + toNumOrZero(r122Val) + r144 + toNumOrZero(r145Val) + r259 + r260
+      ? r113 + r114 + r121 + toNumOrZero(r122Val) + r144 + toNumOrZero(r145Val) + r259 + r260 + (v91 ? dcPlusContrForR29 : 0)
       : r114 + toNumOrZero(r122Val) + toNumOrZero(r145Val) + r260;
     const r43 = r40 + r41;
     const r45 = useGpNo ? "" : r26 === 0 ? "" : r43 / r26;
@@ -1874,6 +1876,7 @@ export function computeOutgoingsRollups({
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
+  const v91 = isWave9FormulaV2Active(tenantKeyInfo);
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
   const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
   const profitShareAccrual = String(tenantKeyInfo.profit_share_accrual || "None").trim();
@@ -2272,7 +2275,7 @@ export function computeOutgoingsRollups({
     const r112Cell = row112Item ? resolveMonthlyLineCell_(row112Item, m, ym, { windowOffsetMonths }).raw : "";
     const isZeroFlag = String(r112Cell || "").trim().toUpperCase() === "ZERO";
     R112HardZero[m] = isZeroFlag;
-    const makingUpActive = a112 !== 0 && !isZeroFlag;
+    const makingUpActive = (!v91 || !useGpNo) && a112 !== 0 && !isZeroFlag;
 
     // Fixed-point solve circular dependency R111 <-> R233..R236
     let r111Val = 0;

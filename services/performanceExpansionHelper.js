@@ -2420,7 +2420,11 @@ export function buildBudgetExpansionNodes({
       .filter((x) => hasNonZero(x.monthlyValues))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
 
-    if (isDel && useGpMethod && Array.isArray(breakdown.directCosts)) {
+    if (
+      ((isDel && useGpMethod) ||
+        (!isDel && !useGpMethod && !breakdown.isIncomeMode && breakdown.directCostsMode === "Contractors" && breakdown.wave9FormulaV2 !== false)) &&
+      Array.isArray(breakdown.directCosts)
+    ) {
       breakdown.directCosts.forEach((dc, idx) => {
         const mv = slice12(dc?.months).map((v) => round2(v));
         if (hasNonZero(mv)) {

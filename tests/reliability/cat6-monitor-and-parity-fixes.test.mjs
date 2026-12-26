@@ -257,13 +257,17 @@ test("1. projectCashAdjustmentsToGrid with preferComputedFormulaValues preserves
   assert.equal(legacyProjected.valuesGrid[20][2], -4045.056);
 });
 
-test("2. computeCash Row 23 and Row 65 emit verbatim 'VAT' markers regardless of Standard/Transfers or Cash/Accrual VAT", () => {
+test("2. computeCash Row 23 and Row 65 emit 'VAT' markers per Wave 9 v9.1 (Transfers suppressed) and preserve legacy v9.0 parity", () => {
   for (const combo of [
+    // v9.1 (default for unversioned / v9.1 tenants): Transfers suppresses 'VAT' marker (Wave 9 item 9.7 / B03-07)
     { tax_payment_method: "Standard", vat_payment_scheme: "Accrual", expectVat: true },
-    { tax_payment_method: "Transfers", vat_payment_scheme: "Accrual", expectVat: true },
+    { tax_payment_method: "Transfers", vat_payment_scheme: "Accrual", expectVat: false },
     { tax_payment_method: "Standard", vat_payment_scheme: "Cash", expectVat: true },
-    { tax_payment_method: "Transfers", vat_payment_scheme: "Cash", expectVat: true },
+    { tax_payment_method: "Transfers", vat_payment_scheme: "Cash", expectVat: false },
     { tax_payment_method: "Accrual", vat_payment_scheme: "Accrual", expectVat: false },
+    // Explicit legacy v9.0 parity preserved for unmigrated tenants
+    { tax_payment_method: "Transfers", vat_payment_scheme: "Accrual", key_info_extra: { templateVersion: "v9.0" }, expectVat: true },
+    { tax_payment_method: "Transfers", vat_payment_scheme: "Cash", key_info_extra: { templateVersion: "v9.0" }, expectVat: true },
   ]) {
     const tki = makeTki(combo);
     const fyCalendar = computeFyCalendar(tki.fy_start_date);
@@ -289,8 +293,8 @@ test("2. computeCash Row 23 and Row 65 emit verbatim 'VAT' markers regardless of
     assert.equal(cash.rows.R23[0], "");
   }
 
-  // Cleared Row 23 cell is honored cleanly
-  const tkiCleared = makeTki({ tax_payment_method: "Transfers", vat_payment_scheme: "Cash" });
+  // Cleared Row 23 cell is honored cleanly under Standard (where VAT marker would otherwise appear)
+  const tkiCleared = makeTki({ tax_payment_method: "Standard", vat_payment_scheme: "Cash" });
   const fyCal = computeFyCalendar(tkiCleared.fy_start_date);
   const calcs = makeCalcs(fyCal, 10000);
   const sal = computeSalariesRollups({ employees: [], tenantKeyInfo: tkiCleared, fyCalendar: fyCal });

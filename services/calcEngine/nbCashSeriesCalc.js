@@ -33,6 +33,7 @@
  * ============================================================================
  */
 
+import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
 import { toNumOrZero } from "./outgoingsCalc.js";
 import { computeVatQuarterIndex } from "./statementsCalc.js";
 
@@ -265,10 +266,11 @@ export function computeNbToFindCashflowSeries({
     for (let m = 0; m < totalMonths; m++) {
       netVatByMonth[m] = outputVatDelta[m] - inputVatDelta[m];
     }
+    const v91 = isWave9FormulaV2Active(tenantKeyInfo);
     for (let m = 0; m < totalMonths; m++) {
       const slotQ = (m % 3) + 1;
-      if (slotQ === vatQIdx && m >= 4) {
-        const qNetVat = netVatByMonth[m - 4] + netVatByMonth[m - 3] + netVatByMonth[m - 2];
+      if (slotQ === vatQIdx && m >= (v91 ? 3 : 4)) {
+        const qNetVat = (m >= 4 ? netVatByMonth[m - 4] : 0) + netVatByMonth[m - 3] + netVatByMonth[m - 2];
         if (Math.abs(qNetVat) > 0.005) {
           nb_vat_delta[m] -= qNetVat;
         }

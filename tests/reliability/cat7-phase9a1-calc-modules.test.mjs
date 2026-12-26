@@ -316,12 +316,12 @@ test("Salaries engine replicates proration, PA taper, EA carry-forward, M0 vs M1
     summaryOverrides: { "0:hmrcCash": 500 },
   });
 
-  // M0 (Jan 2025): month1=1 != 4 -> EA available = 0; R74 override = 500; M0 R73 excludes student_loan & ee_pension, subtracts er_pension
+  // M0 (Jan 2025): month1=1 != 4 -> EA available = 0; R74 override = 500; v9.1 M0 R73 deducts student_loan & ee_pension (matches M1+)
   assert.equal(monthlyRollups[0].eaAvailable, 0);
   assert.equal(monthlyRollups[0].eaClaimed, 0);
   assert.equal(monthlyRollups[0].hmrcCash, 500);
   const m0 = monthlyRollups[0];
-  assert.ok(Math.abs(m0.netPayCash - (m0.totals.salary - m0.totals.ee_nic - m0.totals.er_pension - m0.totals.paye)) < 1e-9);
+  assert.ok(Math.abs(m0.netPayCash - (m0.totals.salary - m0.totals.ee_nic - m0.totals.student_loan - m0.totals.ee_pension - m0.totals.paye)) < 1e-9);
 
   // Verify PA taper activated cleanly on Alice (10,000/mo > 8333.33)
   const expectedTaperTax = (10000 - taxTbl.payeTaperStart) * taxTbl.payeTaperRate * taxTbl.payeHigherRate;

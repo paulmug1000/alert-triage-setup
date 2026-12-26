@@ -128,7 +128,7 @@ async function main() {
     },
     { resolveSupabaseSheetContext },
     { repackClientBridgeLayoutMap },
-    { scheduleOutboundSheetBridgeSync },
+    { pushSupabaseClientToSheet, verifyBridgedClientsParity },
   ] = await Promise.all([
     import("../services/supabaseClient.js"),
     import("../services/retainerLifecycleSchemaStatus.js"),
@@ -416,14 +416,41 @@ async function main() {
       Object.assign(simJobsById.get(canonical.id), canonicalPatch);
       for (const mId of mergedIds) simJobsById.delete(mId);
       const simSer = simSeriesById.get(seriesId);
+      let newSeriesRow = null;
       if (simSer) {
         simSer.series_type = "fixed";
         simSer.metadata = { ...(simSer.metadata || {}), source: "phase4_consolidated_variable_retainer" };
+      } else {
+        newSeriesRow = {
+          id: seriesId,
+          client_id: cl.id,
+          client_name: cl.client_name || "",
+          tab_type: "confirmed",
+          series_type: "fixed",
+          series_key: `vr::${normKey(canonical.customer_name)}::${normKey(seriesName)}`,
+          customer_name: String(canonical.customer_name || "").trim(),
+          series_name: seriesName,
+          project_code: String(canonical.project_code || "").trim(),
+          lead_source: String(canonical.lead_source || "").trim(),
+          product_line: String(canonical.product_line || "").trim(),
+          vat_applicable: String(canonical.vat_applicable || "Yes").trim() || "Yes",
+          base_revenue: baseRev,
+          base_direct_costs: baseDc,
+          billing_interval_months: 1,
+          invoice_send_day: Math.max(1, Math.min(31, Number(vrMeta?.sendDay ?? 28) || 28)),
+          start_date: String(sorted[0].start_date || "").trim(),
+          end_date: noEnd ? "31-Dec-2050" : String(lastJob.end_date || "").trim(),
+          no_end_date: noEnd,
+          metadata: { source: "phase4_consolidated_variable_retainer" },
+        };
+        simSeriesById.set(seriesId, newSeriesRow);
       }
 
       varConsolidationPlans.push({
         cKey,
         seriesId,
+        needsSeriesInsert: !ser,
+        newSeriesRow,
         seriesName,
         customerName: canonical.customer_name,
         canonicalJobId: canonical.id,
@@ -534,6 +561,14 @@ async function main() {
           if (jErr) throw new Error(`Link fixed job series failed (${u.jobId}): ${jErr.message}`);
         }
       }
+      for (const plan of varConsolidationPlans) {
+        if (plan.needsSeriesInsert && plan.newSeriesRow) {
+          const { error: nsErr } = await supabase
+            .from("pulse_retainer_series")
+            .upsert(plan.newSeriesRow, { onConflict: "id" });
+          if (nsErr) throw new Error(`Insert consolidated var series failed (${plan.seriesName}): ${nsErr.message}`);
+        }
+      }
       for (let i = 0; i < tierPayloadsToInsert.length; i += 200) {
         const { error: tErr } = await supabase
           .from("pulse_retainer_rate_tiers")
@@ -549,11 +584,12 @@ async function main() {
         if (pErr) throw new Error(`Link period tier failed (${u.id}): ${pErr.message}`);
       }
       for (const plan of varConsolidationPlans) {
-        await supabase
+        const { error: vsErr } = await supabase
           .from("pulse_retainer_series")
           .update({ series_type: "fixed", metadata: { source: "phase4_consolidated_variable_retainer" } })
           .eq("client_id", cl.id)
           .eq("id", plan.seriesId);
+        if (vsErr) throw new Error(`Update consolidated var series failed (${plan.seriesName}): ${vsErr.message}`);
         const { error: cjErr } = await supabase
           .from("pulse_jobs")
           .update(plan.canonicalPatch)
@@ -621,8 +657,15 @@ async function main() {
       }
       await markClientRelationalInputsDirty(cl.id).catch(() => {});
       await recalculateClientPureRelational({ clientId: cl.id, clientName: cl.client_name, persist: true });
-      if (varConsolidationPlans.length > 0 && cl.metadata?.sheet_bridge_mode === "live") {
-        scheduleOutboundSheetBridgeSync(cl.client_name, ["Confirmed"]);
+      if (varConsolidationPlans.length > 0 && String(cl.metadata?.sheet_bridge_mode || "").toLowerCase() === "live") {
+        await pushSupabaseClientToSheet(cl.client_name, {
+          tabNames: ["Confirmed"],
+          waitForLockMs: 30000,
+        });
+        const parity = await verifyBridgedClientsParity({ clientName: cl.client_name });
+        console.log(
+          `    -> Pushed Confirmed tab to live Google Sheet for ${cl.client_name} (matched=${parity.matchedClientsCount}/${parity.clientsChecked}, mismatches=${parity.mismatchClientsCount}, errors=${parity.errorClientsCount}).`
+        );
       }
       console.log(`    -> APPLIED for ${cl.client_name}.`);
     }

@@ -391,6 +391,10 @@ export async function projectRelationalTabsForBridge(
         invDisplayFormatRule,
         expandPaymentTranchesForBridge: true,
         paymentTranches: jobsBundle.paymentTranches || [],
+        seriesById: jobsBundle.seriesById || jobsBundle.relLookup?.seriesById || null,
+        expandUnifiedRetainersForBridge: true,
+        retainerRateTiersBySeriesId: jobsBundle.retainerRateTiersBySeriesId || null,
+        tenantKeyInfo,
       });
       const finalVals = projected.valuesGrid;
       const finalForms = !valuesOnly ? projected.formulasGrid : [];

@@ -15,7 +15,7 @@
 import fs from "fs";
 import path from "path";
 import { waitUntil } from "@vercel/functions";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { fetchAllPagedRows, getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { projectRelationalTabForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
@@ -36,6 +36,11 @@ import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDate
 import { diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
 import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import {
+  collapseInboundUnifiedRetainersFromSheetBridge,
+  expandUnifiedRetainersForSheetBridge,
+  parseUnifiedRetainerBridgeTag,
+} from "./sheetBridge/unifiedRetainerBridgeCodec.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import { formatInvoiceRefForDisplay, isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
 
@@ -1673,6 +1678,9 @@ export function projectPhase8ModelToTabGrid({
   invDisplayFormatRule = "",
   expandPaymentTranchesForBridge = false,
   paymentTranches = [],
+  expandUnifiedRetainersForBridge = false,
+  retainerRateTiersBySeriesId = null,
+  tenantKeyInfo = null,
 } = {}) {
   let effectiveInvoicesByJobId = invoicesByJobId;
   let effectiveExpensesByJobId = expensesByJobId;
@@ -1776,14 +1784,40 @@ export function projectPhase8ModelToTabGrid({
       }
     }
   }
+  let effectiveJobs = jobs;
+  let effectivePeriodsByJobId = retainerPeriodsByJobId;
+  let effectiveOccupiedRangesToClear = occupiedRowRangesToClear;
   const layoutByEntity =
     bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
 
+  if (expandUnifiedRetainersForBridge) {
+    const expanded = expandUnifiedRetainersForSheetBridge({
+      jobs: effectiveJobs,
+      invoicesByJobId: effectiveInvoicesByJobId,
+      expensesByJobId: effectiveExpensesByJobId,
+      retainerPeriodsByJobId: effectivePeriodsByJobId,
+      seriesById,
+      retainerRateTiersBySeriesId,
+      bridgeLayoutByEntityKey: layoutByEntity,
+      tenantKeyInfo,
+    });
+    effectiveJobs = expanded.jobs;
+    effectiveInvoicesByJobId = expanded.invoicesByJobId;
+    effectiveExpensesByJobId = expanded.expensesByJobId;
+    effectivePeriodsByJobId = expanded.retainerPeriodsByJobId;
+    if (expanded.extraRangesToClear.length > 0) {
+      effectiveOccupiedRangesToClear = [
+        ...(Array.isArray(occupiedRowRangesToClear) ? occupiedRowRangesToClear : []),
+        ...expanded.extraRangesToClear,
+      ];
+    }
+  }
+
   const placedJobs = buildPhase8PlacedJobsList_({
-    jobs,
+    jobs: effectiveJobs,
     invoicesByJobId: effectiveInvoicesByJobId,
     expensesByJobId: effectiveExpensesByJobId,
-    retainerPeriodsByJobId,
+    retainerPeriodsByJobId: effectivePeriodsByJobId,
     seriesById,
     bridgeLayoutByEntityKey: layoutByEntity,
     tabName,
@@ -2009,7 +2043,7 @@ export function projectPhase8ModelToTabGrid({
     baseValuesGrid,
     baseFormulasGrid,
     baseNotesGrid,
-    occupiedRowRangesToClear,
+    occupiedRowRangesToClear: effectiveOccupiedRangesToClear,
     invDisplayFormatRule,
   });
 }
@@ -2861,6 +2895,32 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
               pj.expenses = collapsedExps;
             }
           }
+        }
+      }
+
+      const unifiedTagJobIds = [
+        ...new Set(
+          (mod.jobs || [])
+            .map((pj) => parseUnifiedRetainerBridgeTag(pj?.uneven_split)?.jobId)
+            .filter(Boolean)
+        ),
+      ];
+      if (unifiedTagJobIds.length > 0) {
+        const { data: existingPeriodsForTab, error: epErr } = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_retainer_periods")
+            .select("id, job_id, period_ym, revenue, direct_costs, vat_applicable, period_status, is_manual_override, billing_group_key, metadata")
+            .eq("client_id", ctx.clientId)
+            .in("job_id", unifiedTagJobIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
+        if (!epErr) {
+          mod.jobs = collapseInboundUnifiedRetainersFromSheetBridge({
+            parsedJobs: mod.jobs,
+            existingJobs: existingJobsByTab[mod.tabType] || [],
+            existingPeriods: existingPeriodsForTab || [],
+          });
         }
       }
 

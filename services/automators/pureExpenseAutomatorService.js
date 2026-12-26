@@ -1904,17 +1904,20 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
               const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
               const vatYes = /^yes|true|1|y$/i.test(String(item.vat_applicable ?? "Yes"));
-              const currentMonthStartYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+              const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+              const targetDueYmd = normalizePaymentDateYmd(duePayStr);
               const rawExistingTr = repo.getTranchesForParent("ap_contractor_entry", primaryCe.id) || [];
               const existingOpenTr = rawExistingTr.filter(
                 (t) => t && t.status !== "paid" && t.tranche_kind !== "actual_settled"
               );
+              const prevOpenDateYmd = String(existingOpenTr[0]?.expected_or_paid_date || "").trim();
               const keepExistingTr =
                 existingOpenTr.length === 1 &&
                 existingOpenTr[0].tranche_kind === "remaining_balance" &&
                 !String(existingOpenTr[0].override_payment_date || "").trim() &&
-                String(existingOpenTr[0].expected_or_paid_date || "").trim() &&
-                String(existingOpenTr[0].expected_or_paid_date).trim() < currentMonthStartYmd
+                prevOpenDateYmd &&
+                prevOpenDateYmd < todayYmd &&
+                targetDueYmd > prevOpenDateYmd
                   ? rawExistingTr.filter((t) => t !== existingOpenTr[0])
                   : rawExistingTr;
               const compiled = compileAccountingPaymentsToTranches({

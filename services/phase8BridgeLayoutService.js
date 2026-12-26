@@ -1150,6 +1150,7 @@ export function extractFixedRetainerPeriodsForJob({
 
   const existingPeriodByIdx = new Map();
   const existingPeriodByYm = new Map();
+  const existingPeriodBySourceOff = new Map();
   for (const ep of Array.isArray(existingPeriods) ? existingPeriods : []) {
     if (!ep) continue;
     if (ep.period_index !== null && ep.period_index !== undefined && Number.isInteger(Number(ep.period_index))) {
@@ -1158,6 +1159,10 @@ export function extractFixedRetainerPeriodsForJob({
     const epYm = String(ep.period_ym || "").trim();
     if (/^\d{4}-\d{2}$/.test(epYm) && !existingPeriodByYm.has(epYm)) {
       existingPeriodByYm.set(epYm, ep);
+    }
+    const srcOff = Number(ep?.metadata?.sourceRowOffset);
+    if (Number.isInteger(srcOff) && srcOff >= 1 && !existingPeriodBySourceOff.has(srcOff)) {
+      existingPeriodBySourceOff.set(srcOff, ep);
     }
   }
 
@@ -1256,15 +1261,39 @@ export function extractFixedRetainerPeriodsForJob({
         Object.prototype.hasOwnProperty.call(childCols, "32")
     );
     const prevPeriod = periods.length > 0 ? periods[periods.length - 1] : null;
-    const prevOff = prevPeriod?.metadata?.sourceRowOffset;
-    const prevBucketFull = Boolean(
-      prevOff && ((invByOffset.get(prevOff)?.length || 0) >= 3 || (expByOffset.get(prevOff)?.length || 0) >= 3)
+    const immediatePrevOff = off - 1;
+    const prevStartOff = Number(prevPeriod?.metadata?.sourceRowOffset) || 0;
+    const immediatePrevBucketFull = Boolean(
+      prevPeriod &&
+        immediatePrevOff >= prevStartOff &&
+        ((invByOffset.get(immediatePrevOff)?.length || 0) >= 3 ||
+          (expByOffset.get(immediatePrevOff)?.length || 0) >= 3)
     );
+    const hasItemsOnOffset = rowInvs.length > 0 || rowExps.length > 0;
     const allLinkedToEarlier =
-      (rowInvs.length > 0 || rowExps.length > 0) &&
+      hasItemsOnOffset &&
       [...rowInvs, ...rowExps].some((it) => it.retainer_period_id && seenLinkedPeriodIds.has(it.retainer_period_id)) &&
       [...rowInvs, ...rowExps].every((it) => !it.retainer_period_id || seenLinkedPeriodIds.has(it.retainer_period_id));
-    if (!hasOwnPeriodMeta && prevPeriod && (prevBucketFull || allLinkedToEarlier)) {
+    const hasDistinctNewPeriodId =
+      seenLinkedPeriodIds.size > 0 &&
+      [...rowInvs, ...rowExps].some((it) => it.retainer_period_id && !seenLinkedPeriodIds.has(it.retainer_period_id));
+    const rowPrimaryInvYm = parseDateYearMonth_(rowInvs[0]?.send_date) || "";
+    const claimedByOtherPeriod =
+      existingPeriodBySourceOff.has(off) &&
+      Number(existingPeriodBySourceOff.get(off)?.period_index) !== Number(prevPeriod?.period_index) &&
+      !allLinkedToEarlier;
+    const startsDifferentInvoiceYm = Boolean(
+      rowPrimaryInvYm && prevPeriod?.period_ym && rowPrimaryInvYm !== prevPeriod.period_ym && !allLinkedToEarlier
+    );
+    if (
+      !hasOwnPeriodMeta &&
+      prevPeriod &&
+      hasItemsOnOffset &&
+      !hasDistinctNewPeriodId &&
+      !claimedByOtherPeriod &&
+      !startsDifferentInvoiceYm &&
+      (allLinkedToEarlier || immediatePrevBucketFull)
+    ) {
       offsetPeriodIndexMap.set(off, prevPeriod.period_index);
       continue;
     }

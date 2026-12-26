@@ -8,6 +8,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildEvaluatedPureJobUpdatePayloads_, syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { extractFixedRetainerPeriodsForJob, repackClientBridgeLayoutMap } from "./phase8BridgeLayoutService.js";
+import { checkRetainerLifecycleSchemaStatus } from "./retainerLifecycleSchemaStatus.js";
 import { getLiveClientTabGrid_, isDirectRelationalWriteEnabled, resolveDirectWriteContext_, resolveJobAndSlotDirect_ } from "./relationalWorkspaceService.js";
 import { isJobCostingStyle, isNoEndDateSentinel, parseVariableRetainerTag, parseSheetDate, toSheetDateFormat, resolveDirectCostPlaceholderVat } from "../utils/helpers.js";
 
@@ -434,8 +435,8 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
     job,
     invoices = null,
     expenses = null,
-    billingIntervalMonths = 1,
-    invoiceSendDay = 28,
+    billingIntervalMonths = null,
+    invoiceSendDay = null,
   }
 ) {
   if (!job?.id) return { seriesId: null, periods: [] };
@@ -491,8 +492,8 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
     vat_applicable: String(job.vat_applicable || "Yes").trim() || "Yes",
     base_revenue: effRev,
     base_direct_costs: effDc,
-    billing_interval_months: Math.max(1, parseInt(String(billingIntervalMonths), 10) || 1),
-    invoice_send_day: Math.max(1, Math.min(31, parseInt(String(invoiceSendDay), 10) || 28)),
+    billing_interval_months: Math.max(1, parseInt(String(billingIntervalMonths ?? 1), 10) || 1),
+    invoice_send_day: Math.max(1, Math.min(31, parseInt(String(invoiceSendDay ?? 28), 10) || 28)),
     start_date: effStart,
     end_date: effEnd,
     no_end_date: Boolean(job.no_end_date || isNoEndDateSentinel(effEnd)),
@@ -502,12 +503,27 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
   if (seriesId) {
     const { data: existingSeries, error: exSerErr } = await supabase
       .from("pulse_retainer_series")
-      .select("id, series_type")
+      .select("id, series_type, billing_interval_months, invoice_send_day, metadata")
       .eq("id", seriesId)
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
     if (exSerErr) throw new Error(`Failed loading fixed retainer series: ${exSerErr.message}`);
     if (existingSeries?.id) {
+      const preservedInterval =
+        billingIntervalMonths === null || billingIntervalMonths === undefined
+          ? Math.max(1, Number(existingSeries.billing_interval_months) || 1)
+          : seriesPayload.billing_interval_months;
+      const preservedSendDay =
+        invoiceSendDay === null || invoiceSendDay === undefined
+          ? Math.max(1, Math.min(31, Number(existingSeries.invoice_send_day) || 28))
+          : seriesPayload.invoice_send_day;
+      const mergedMeta = {
+        ...(existingSeries.metadata && typeof existingSeries.metadata === "object" ? existingSeries.metadata : {}),
+        ...seriesPayload.metadata,
+      };
+      seriesPayload.billing_interval_months = preservedInterval;
+      seriesPayload.invoice_send_day = preservedSendDay;
+      seriesPayload.metadata = mergedMeta;
       const { error: updSerErr } = await supabase
         .from("pulse_retainer_series")
         .update(seriesPayload)
@@ -530,12 +546,17 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
   }
 
   // Mirror child row labels into pulse_jobs.extra_fields so both legacy & Phase 8 readers match
-  const { data: existingPeriodRows } = await supabase
+  const lcStatus = await checkRetainerLifecycleSchemaStatus({ supabase });
+  const periodSelectCols = lcStatus.periodColsReady
+    ? "id, period_index, period_ym, start_date, end_date, customer_name, job_name, project_code, revenue, direct_costs, vat_applicable, job_type, product_line, rate_tier_id, period_status, is_manual_override, billing_group_key, metadata"
+    : "id, period_index, period_ym, start_date, end_date, customer_name, job_name, project_code, revenue, direct_costs, vat_applicable, job_type, product_line, metadata";
+  const { data: existingPeriodRows, error: exPerErr } = await supabase
     .from("pulse_retainer_periods")
-    .select("id, period_index, customer_name, job_name, project_code, revenue, direct_costs, vat_applicable, job_type, product_line, metadata")
+    .select(periodSelectCols)
     .eq("client_id", sbCtx.clientId)
     .eq("job_id", job.id)
     .order("period_index", { ascending: true });
+  if (exPerErr) throw new Error(`Failed loading existing retainer periods: ${exPerErr.message}`);
   const maxOffset = Math.max(
     Number(job.sheet_child_row_count) || 0,
     ...invList.map((i) => Number(i.row_offset) || 0),

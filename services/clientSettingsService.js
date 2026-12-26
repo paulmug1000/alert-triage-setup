@@ -44,6 +44,8 @@ import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClie
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
 import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
+import { normalizeApPaymentRunConfig } from "../utils/expensePaymentDateEngine.js";
+import { checkApPhase1SchemaStatus, extractApPaymentRunConfig } from "./apTimingAndAllocationsSchemaStatus.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
 import { formatCellForDisplay, formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveEffectiveCrmRuleList } from "../utils/crmSyncPermissions.js";
@@ -970,6 +972,7 @@ function buildSettingsObjectFromRelational_({
         monthTolerance: String(auto.expenses?.monthTolerance || "0").trim(),
         stalePushDays: fmtPushDaysSetting_(auto.expenses?.stalePushDays),
         defaultDirectCostVat: fmtDefaultDirectCostVat_(auto.expenses?.defaultDirectCostVat),
+        apPaymentRunConfig: extractApPaymentRunConfig(effectiveTki),
         discrepancies: {
           missingCost: String(auto.expenses?.discrepancies?.missingCost || "Include").trim(),
           duplicateAppId: String(auto.expenses?.discrepancies?.duplicateAppId || "Ignore").trim(),
@@ -1727,6 +1730,7 @@ export async function getClientSettings({
         monthTolerance: String(dcaExp[11]?.[9] || "0").trim(),      // J111
         stalePushDays: fmtPushDaysSetting_(legacyAuto.expenses?.stalePushDays),
         defaultDirectCostVat: fmtDefaultDirectCostVat_(legacyAuto.expenses?.defaultDirectCostVat),
+        apPaymentRunConfig: normalizeApPaymentRunConfig(legacyAuto.expenses?.apPaymentRunConfig),
         discrepancies: {
           missingCost: String(dcaExp[11]?.[1] || "Include").trim(),     // B111
           duplicateAppId: String(dcaExp[12]?.[1] || "Ignore").trim(),   // B112
@@ -2663,6 +2667,7 @@ async function saveClientSettingsRelational_({
         ...(exp.monthTolerance !== undefined ? { monthTolerance: sTrim(exp.monthTolerance) } : {}),
         ...(exp.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(exp.stalePushDays) } : {}),
         ...(exp.defaultDirectCostVat !== undefined ? { defaultDirectCostVat: fmtDefaultDirectCostVat_(exp.defaultDirectCostVat) } : {}),
+        ...(exp.apPaymentRunConfig !== undefined ? { apPaymentRunConfig: normalizeApPaymentRunConfig(exp.apPaymentRunConfig) } : {}),
         ...(exp.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -2786,6 +2791,14 @@ async function saveClientSettingsRelational_({
     const timingSchema = await checkInvoiceTimingSchemaStatus({ supabase: sb });
     tenantKeyInfoExpectedModeColReady = Boolean(timingSchema?.tenantKeyInfoModeReady);
   }
+  const prevApPaymentRunConfig = extractApPaymentRunConfig(tki);
+  const hasApRunConfigUpdate = settings.automation?.expenses?.apPaymentRunConfig !== undefined;
+  const nextApPaymentRunConfig = hasApRunConfigUpdate
+    ? normalizeApPaymentRunConfig(settings.automation.expenses.apPaymentRunConfig)
+    : prevApPaymentRunConfig;
+  const tenantKeyInfoApRunColReady = hasApRunConfigUpdate
+    ? Boolean((await checkApPhase1SchemaStatus({ supabase: sb }))?.tenantKeyInfoRunConfigReady)
+    : false;
   const hasDepreciationTreatmentUpdate = settings.accounting?.depreciationTreatment !== undefined;
   const nextTki = {
     ...tki,
@@ -2849,6 +2862,9 @@ async function saveClientSettingsRelational_({
     ...(hasExpectedPaymentModeUpdate && tenantKeyInfoExpectedModeColReady
       ? { expected_payment_date_mode: nextExpectedPaymentDateMode }
       : {}),
+    ...(hasApRunConfigUpdate && tenantKeyInfoApRunColReady
+      ? { ap_payment_run_config: nextApPaymentRunConfig }
+      : {}),
     key_info_extra: {
       ...existingExtra,
       fyStartSerial: derived.fyStartSerial,
@@ -2866,6 +2882,7 @@ async function saveClientSettingsRelational_({
             useHistoricalCustomerDaysOnPlaceholders: nextExpectedPaymentDateMode === "predicted",
           }
         : {}),
+      ...(hasApRunConfigUpdate ? { apPaymentRunConfig: nextApPaymentRunConfig } : {}),
       ...(hasTaxReserveUpdate ? { trackedTaxReserveAccounts: nextTaxReserveAccounts } : {}),
       ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
     },
@@ -2882,6 +2899,14 @@ async function saveClientSettingsRelational_({
       });
     } catch (err) {
       console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", err?.message || err);
+    }
+  }
+  if (hasApRunConfigUpdate && JSON.stringify(prevApPaymentRunConfig) !== JSON.stringify(nextApPaymentRunConfig) && sbCtx?.clientId) {
+    try {
+      const { reconcileClientUnpaidExpensesEffectiveDates } = await import("./expensePaymentDateService.js");
+      await reconcileClientUnpaidExpensesEffectiveDates({ clientId: sbCtx.clientId, clientName: resolvedName, supabase: sb });
+    } catch (err) {
+      console.warn("⚠️ Failed reconciling unpaid expense payment dates after schedule change:", err?.message || err);
     }
   }
   if (fyStartChanged) {
@@ -3921,11 +3946,13 @@ export async function saveClientSettings({
   const postMasterOps = [];
 
   const hasExpectedPaymentModeUpdate = settings.automation?.invoices?.expectedPaymentDateMode !== undefined;
+  const hasApRunConfigUpdate = settings.automation?.expenses?.apPaymentRunConfig !== undefined;
   const hasStalePushUpdates =
     settings.automation?.postMonthEndAlertDays !== undefined ||
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     hasExpectedPaymentModeUpdate ||
+    hasApRunConfigUpdate ||
     settings.automation?.expenses?.stalePushDays !== undefined ||
     settings.automation?.expenses?.defaultDirectCostVat !== undefined;
   const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
@@ -3990,7 +4017,8 @@ export async function saveClientSettings({
             }
             if (
               settings.automation?.expenses?.stalePushDays !== undefined ||
-              settings.automation?.expenses?.defaultDirectCostVat !== undefined
+              settings.automation?.expenses?.defaultDirectCostVat !== undefined ||
+              hasApRunConfigUpdate
             ) {
               nextAuto.expenses = {
                 ...(existingAuto.expenses || {}),
@@ -4000,16 +4028,25 @@ export async function saveClientSettings({
                 ...(settings.automation?.expenses?.defaultDirectCostVat !== undefined
                   ? { defaultDirectCostVat: fmtDefaultDirectCostVat_(settings.automation.expenses.defaultDirectCostVat) }
                   : {}),
+                ...(hasApRunConfigUpdate
+                  ? { apPaymentRunConfig: normalizeApPaymentRunConfig(settings.automation.expenses.apPaymentRunConfig) }
+                  : {}),
               };
             }
             tkiPatch.automation_config = nextAuto;
           }
-          if (hasCommissionMappingUpdate || hasTaxReserveUpdate || hasExpectedPaymentModeUpdate) {
+          if (hasCommissionMappingUpdate || hasTaxReserveUpdate || hasExpectedPaymentModeUpdate || hasApRunConfigUpdate) {
             const existingExtra =
               existingTki?.key_info_extra && typeof existingTki.key_info_extra === "object"
                 ? existingTki.key_info_extra
                 : {};
             const nextExtra = { ...existingExtra };
+            if (hasApRunConfigUpdate) {
+              nextExtra.apPaymentRunConfig = normalizeApPaymentRunConfig(settings.automation.expenses.apPaymentRunConfig);
+              if ((await checkApPhase1SchemaStatus({ supabase: sb })).tenantKeyInfoRunConfigReady) {
+                tkiPatch.ap_payment_run_config = nextExtra.apPaymentRunConfig;
+              }
+            }
             if (hasExpectedPaymentModeUpdate) {
               const nextExpMode =
                 String(settings.automation.invoices.expectedPaymentDateMode).trim().toLowerCase() === "terms"
@@ -4089,6 +4126,16 @@ export async function saveClientSettings({
                   supabase: sb,
                 }).catch((err) => {
                   console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", err?.message || err);
+                });
+              }
+            }
+            if (hasApRunConfigUpdate && existingTki?.client_id) {
+              const prevApCfg = extractApPaymentRunConfig(existingTki);
+              const nextApCfg = normalizeApPaymentRunConfig(settings.automation.expenses.apPaymentRunConfig);
+              if (JSON.stringify(prevApCfg) !== JSON.stringify(nextApCfg)) {
+                const { reconcileClientUnpaidExpensesEffectiveDates } = await import("./expensePaymentDateService.js");
+                await reconcileClientUnpaidExpensesEffectiveDates({ clientId: existingTki.client_id, clientName, supabase: sb }).catch((err) => {
+                  console.warn("⚠️ Failed reconciling unpaid expense payment dates after schedule change:", err?.message || err);
                 });
               }
             }

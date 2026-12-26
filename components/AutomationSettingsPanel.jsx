@@ -43,6 +43,7 @@ const ALWAYS_VISIBLE_AUTOMATION_IDS = new Set([
   "setting-automation-exp-presets",
   "setting-automation-exp-defaultDirectCostDetails",
   "setting-automation-exp-defaultDirectCostVat",
+  "setting-automation-exp-apPaymentRunConfig",
   "setting-automation-crm-presets",
 ]);
 
@@ -280,13 +281,13 @@ export default function AutomationSettingsPanel({
     </div>
   );
 
-  const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "" } = {}) => (
+  const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "", placeholder = undefined } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
       </label>
-      <input type="text" value={value} onChange={(e) => onChange(e.target.value)} style={inputStyle} />
+      <input type="text" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} style={inputStyle} />
       {renderCellRef(cell)}
     </div>
   );
@@ -768,6 +769,66 @@ export default function AutomationSettingsPanel({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "14px", marginBottom: "10px" }}>
           {renderSelectField("Default direct cost receiving", automation?.expenses?.defaultDirectCostDetails || DEFAULT_INVOICING_DETAILS_OPTIONS[2], DEFAULT_INVOICING_DETAILS_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostDetails", v), { cell: "DataChgAlert!B105", noteKey: "automation.exp.defaultDirectCostDetails", settingId: "setting-automation-exp-defaultDirectCostDetails" })}
           {renderSelectField("Default direct cost VAT", automation?.expenses?.defaultDirectCostVat || DEFAULT_DIRECT_COST_VAT, DEFAULT_DIRECT_COST_VAT_OPTIONS, (v) => updateSectionField("expenses", "defaultDirectCostVat", v), { noteKey: "automation.exp.defaultDirectCostVat", settingId: "setting-automation-exp-defaultDirectCostVat" })}
+          {(() => {
+            const apCfg = automation?.expenses?.apPaymentRunConfig && typeof automation.expenses.apPaymentRunConfig === "object"
+              ? automation.expenses.apPaymentRunConfig
+              : { mode: "terms", weekday: 5, monthDays: [31] };
+            const apMode = ["weekly_weekday", "monthly_days"].includes(apCfg.mode) ? apCfg.mode : "terms";
+            const apWeekday = String(apCfg.weekday || 5);
+            const apDaysText = Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays.join(", ") : "31";
+            const patchApCfg = (patch) =>
+              updateSectionField("expenses", "apPaymentRunConfig", {
+                mode: apMode,
+                weekday: Number(apWeekday) || 5,
+                monthDays: Array.isArray(apCfg.monthDays) && apCfg.monthDays.length > 0 ? apCfg.monthDays : [31],
+                ...patch,
+              });
+            return (
+              <>
+                {renderSelectField(
+                  "Supplier payment schedule",
+                  apMode,
+                  [
+                    { value: "terms", label: "Bill payment terms" },
+                    { value: "weekly_weekday", label: "Weekly payment run" },
+                    { value: "monthly_days", label: "Monthly payment run" },
+                  ],
+                  (v) => patchApCfg({ mode: v }),
+                  { settingId: "setting-automation-exp-apPaymentRunConfig" }
+                )}
+                {apMode === "weekly_weekday" &&
+                  renderSelectField(
+                    "Payment run weekday",
+                    apWeekday,
+                    [
+                      { value: "1", label: "Monday" },
+                      { value: "2", label: "Tuesday" },
+                      { value: "3", label: "Wednesday" },
+                      { value: "4", label: "Thursday" },
+                      { value: "5", label: "Friday" },
+                      { value: "6", label: "Saturday" },
+                      { value: "7", label: "Sunday" },
+                    ],
+                    (v) => patchApCfg({ weekday: Number(v) || 5 })
+                  )}
+                {apMode === "monthly_days" &&
+                  renderTextField(
+                    "Payment run days of month",
+                    apDaysText,
+                    (v) => {
+                      const parsed = [...new Set(
+                        String(v || "")
+                          .split(/[\s,;]+/)
+                          .map((s) => parseInt(s, 10))
+                          .filter((n) => Number.isFinite(n) && n >= 1 && n <= 31)
+                      )].sort((a, b) => a - b);
+                      patchApCfg({ monthDays: parsed.length > 0 ? parsed.slice(0, 6) : [31] });
+                    },
+                    { placeholder: "15, 31" }
+                  )}
+              </>
+            );
+          })()}
         </div>
 
         {renderDrawerToggle({

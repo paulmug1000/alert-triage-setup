@@ -211,6 +211,7 @@ export async function materializeContractorCommitmentEntries({
   fyCalendar = null,
   reconciledThroughYm = "",
   commitmentsOverride = null,
+  dryRun = false,
 }) {
   if (!supabase || !clientId || !outgoingItemId) {
     return { placeholdersCreated: 0, placeholdersUpdated: 0, placeholdersRemoved: 0, touchedMonths: [] };
@@ -326,12 +327,14 @@ export async function materializeContractorCommitmentEntries({
     }
   }
   if (removeIds.length > 0) {
-    const { error: delErr } = await supabase
-      .from("pulse_contractor_entries")
-      .delete()
-      .eq("client_id", clientId)
-      .in("id", removeIds);
-    if (delErr) throw new Error(`Failed removing stale commitment placeholders: ${delErr.message}`);
+    if (!dryRun) {
+      const { error: delErr } = await supabase
+        .from("pulse_contractor_entries")
+        .delete()
+        .eq("client_id", clientId)
+        .in("id", removeIds);
+      if (delErr) throw new Error(`Failed removing stale commitment placeholders: ${delErr.message}`);
+    }
     placeholdersRemoved = removeIds.length;
   }
 
@@ -342,52 +345,56 @@ export async function materializeContractorCommitmentEntries({
       if (Math.abs(parseNum(ex.amount, 0) - desired.amount) <= 0.01 && ex.description === desired.description && ex.payment_date === desired.paymentDate) {
         continue;
       }
-      const { error: updErr } = await supabase
-        .from("pulse_contractor_entries")
-        .update({
-          amount: desired.amount,
-          received_date: desired.receivedDate,
-          payment_date: desired.paymentDate,
-          description: desired.description,
-          raw_block: desired.rawBlock,
-          ...(status.contractorEntriesCommitmentReady ? { commitment_id: desired.commitmentId } : {}),
-        })
-        .eq("client_id", clientId)
-        .eq("id", ex.id);
-      if (updErr) throw new Error(`Failed updating commitment placeholder: ${updErr.message}`);
+      if (!dryRun) {
+        const { error: updErr } = await supabase
+          .from("pulse_contractor_entries")
+          .update({
+            amount: desired.amount,
+            received_date: desired.receivedDate,
+            payment_date: desired.paymentDate,
+            description: desired.description,
+            raw_block: desired.rawBlock,
+            ...(status.contractorEntriesCommitmentReady ? { commitment_id: desired.commitmentId } : {}),
+          })
+          .eq("client_id", clientId)
+          .eq("id", ex.id);
+        if (updErr) throw new Error(`Failed updating commitment placeholder: ${updErr.message}`);
+      }
       placeholdersUpdated++;
       touchedMonths.add(desired.periodYm);
     } else {
       const monthEntries = allEntries.filter((e) => e.period_ym === desired.periodYm);
       const nextOrder = monthEntries.reduce((m, e) => Math.max(m, Number(e.block_order) || 0), -1) + 1;
-      const { error: insErr } = await supabase
-        .from("pulse_contractor_entries")
-        .insert({
-          client_id: clientId,
-          client_name: clientName,
-          outgoing_item_id: outgoingItemId,
-          entry_type: "placeholder",
-          period_ym: desired.periodYm,
-          sheet_row_num: outgItem.sheet_row_num ?? null,
-          block_order: nextOrder,
-          external_app_id: appId,
-          amount: desired.amount,
-          status: "Placeholder",
-          received_date: desired.receivedDate,
-          payment_date: desired.paymentDate,
-          description: desired.description,
-          is_placeholder: true,
-          raw_block: desired.rawBlock,
-          ...(status.contractorEntriesCommitmentReady ? { commitment_id: desired.commitmentId } : {}),
-        });
-      if (insErr) throw new Error(`Failed inserting commitment placeholder: ${insErr.message}`);
+      if (!dryRun) {
+        const { error: insErr } = await supabase
+          .from("pulse_contractor_entries")
+          .insert({
+            client_id: clientId,
+            client_name: clientName,
+            outgoing_item_id: outgoingItemId,
+            entry_type: "placeholder",
+            period_ym: desired.periodYm,
+            sheet_row_num: outgItem.sheet_row_num ?? null,
+            block_order: nextOrder,
+            external_app_id: appId,
+            amount: desired.amount,
+            status: "Placeholder",
+            received_date: desired.receivedDate,
+            payment_date: desired.paymentDate,
+            description: desired.description,
+            is_placeholder: true,
+            raw_block: desired.rawBlock,
+            ...(status.contractorEntriesCommitmentReady ? { commitment_id: desired.commitmentId } : {}),
+          });
+        if (insErr) throw new Error(`Failed inserting commitment placeholder: ${insErr.message}`);
+      }
       placeholdersCreated++;
       touchedMonths.add(desired.periodYm);
     }
   }
 
   // Recompute monthly_ym_amounts for touched open months
-  if (touchedMonths.size > 0) {
+  if (!dryRun && touchedMonths.size > 0) {
     const nextYmMap =
       outgItem.monthly_ym_amounts && typeof outgItem.monthly_ym_amounts === "object"
         ? { ...outgItem.monthly_ym_amounts }
@@ -419,6 +426,81 @@ export async function materializeContractorCommitmentEntries({
     placeholdersUpdated,
     placeholdersRemoved,
     touchedMonths: [...touchedMonths].sort(),
+  };
+}
+
+/**
+ * Re-materializes open-month `PLACE-COMMIT-*` forecast entries for all active
+ * contractor commitments belonging to a client. Fast no-op when none exist.
+ *
+ * @param {{ clientId: string, clientName?: string, supabase?: any, dryRun?: boolean }} params
+ */
+export async function reconcileClientContractorCommitments({
+  clientId,
+  clientName = "",
+  supabase = null,
+  dryRun = false,
+}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb || !clientId) {
+    return {
+      placeholdersCreated: 0,
+      placeholdersUpdated: 0,
+      placeholdersRemoved: 0,
+      touchedOutgoingItems: 0,
+      logs: [],
+    };
+  }
+  const { commitments } = await listContractorCommitments({ clientId, supabase: sb });
+  const activeByOutgoingId = new Map();
+  for (const c of commitments || []) {
+    if (!c || c.isActive === false || !c.outgoingItemId) continue;
+    if (!activeByOutgoingId.has(c.outgoingItemId)) activeByOutgoingId.set(c.outgoingItemId, []);
+    activeByOutgoingId.get(c.outgoingItemId).push(c);
+  }
+  if (activeByOutgoingId.size === 0) {
+    return {
+      placeholdersCreated: 0,
+      placeholdersUpdated: 0,
+      placeholdersRemoved: 0,
+      touchedOutgoingItems: 0,
+      logs: [],
+    };
+  }
+
+  let placeholdersCreated = 0;
+  let placeholdersUpdated = 0;
+  let placeholdersRemoved = 0;
+  let touchedOutgoingItems = 0;
+  for (const [outgoingItemId, list] of activeByOutgoingId.entries()) {
+    const res = await materializeContractorCommitmentEntries({
+      supabase: sb,
+      clientId,
+      clientName,
+      outgoingItemId,
+      commitmentsOverride: list,
+      dryRun,
+    });
+    placeholdersCreated += res.placeholdersCreated || 0;
+    placeholdersUpdated += res.placeholdersUpdated || 0;
+    placeholdersRemoved += res.placeholdersRemoved || 0;
+    if ((res.placeholdersCreated || 0) + (res.placeholdersUpdated || 0) + (res.placeholdersRemoved || 0) > 0) {
+      touchedOutgoingItems++;
+    }
+  }
+  const totalChanges = placeholdersCreated + placeholdersUpdated + placeholdersRemoved;
+  const logs =
+    totalChanges > 0
+      ? [
+          `[Contractor commitments] Reconciled ${touchedOutgoingItems} contractor(s): +${placeholdersCreated} created, ${placeholdersUpdated} updated, -${placeholdersRemoved} removed${dryRun ? " (dry run)" : ""}.`,
+        ]
+      : [];
+  return {
+    placeholdersCreated,
+    placeholdersUpdated,
+    placeholdersRemoved,
+    touchedOutgoingItems,
+    logs,
   };
 }
 

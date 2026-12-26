@@ -803,6 +803,7 @@ export async function buildPortalDirectCostsPayload({
   const contractorCategories = Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [];
   const passThroughCategories = Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [];
 
+  const apPaymentRunConfig = extractApPaymentRunConfig(tki);
   const assembled = assembleUnifiedPortalDirectCosts({
     confirmedJobs,
     pipelineJobs,
@@ -818,7 +819,7 @@ export async function buildPortalDirectCostsPayload({
     todayYmd,
     pulseStartYmd,
     ignoredDirectCosts,
-    apPaymentRunConfig: extractApPaymentRunConfig(tki),
+    apPaymentRunConfig,
   });
 
   const jobsById = Object.create(null);
@@ -833,6 +834,7 @@ export async function buildPortalDirectCostsPayload({
     _cachedAt: new Date().toISOString(),
     mode,
     directCostsMode,
+    apPaymentRunConfig,
     accountingTool,
     hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
     crmTool: String(tki?.crm_tool || "None").trim() || "None",

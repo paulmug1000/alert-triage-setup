@@ -19,6 +19,7 @@ import {
   computeCommitmentMonthlyAmount,
   buildCommitmentPlaceholderAppId,
   materializeContractorCommitmentEntries,
+  reconcileClientContractorCommitments,
 } from "../../services/contractorCommitmentsService.js";
 import { evaluateRelationalDirDomain } from "../../services/relationalComparisonEngine.js";
 import { isPlaceholderExpenseId_ } from "../../services/nativeExpenseAutomatorService.js";
@@ -376,4 +377,56 @@ test("Cat200.5: compileWeeklyCashflowModel honours AP payment-date override and 
   assert.ok(snappedEvt);
   assert.equal(snappedEvt.dateYmd, "2026-12-11");
   assert.equal(snappedEvt.paymentDateSource, "scheduled_run");
+});
+
+test("Cat200.6: reconcileClientContractorCommitments supports dryRun, multi-contractor sync & empty no-op", async () => {
+  const clientId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const outg1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const outg2 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const emptyClientId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: clientId, client_name: "Demo Co", normalized_key: "demo_co", status: "Active" },
+        { id: emptyClientId, client_name: "Empty Co", normalized_key: "empty_co", status: "Active" },
+      ],
+      pulse_outgoing_items: [
+        { id: outg1, client_id: clientId, client_name: "Demo Co", section: "contractor", name: "Alice", sheet_row_num: 13, vat_applicable: "Yes", invoice_timing: "Curr", payment_timing: "Next", monthly_ym_amounts: {}, metadata: {} },
+        { id: outg2, client_id: clientId, client_name: "Demo Co", section: "contractor", name: "Bob", sheet_row_num: 14, vat_applicable: "No", invoice_timing: "Curr", payment_timing: "Next", monthly_ym_amounts: {}, metadata: {} },
+      ],
+      pulse_contractor_commitments: [
+        { id: "11111111-aaaa-4111-8111-111111111111", client_id: clientId, client_name: "Demo Co", outgoing_item_id: outg1, supplier_match_name: "Alice", title: "Alice retainer", commitment_type: "fixed_monthly", monthly_amount: 1500, vat_applicable: "Yes", invoice_timing: "Curr", payment_lag_days: 30, start_ym: "2027-01", end_ym: "2027-02", is_active: true, notes: "" },
+        { id: "22222222-bbbb-4222-8222-222222222222", client_id: clientId, client_name: "Demo Co", outgoing_item_id: outg2, supplier_match_name: "Bob", title: "Bob days", commitment_type: "day_rate", day_rate: 500, days_per_month: 2, monthly_amount: 1000, vat_applicable: "No", invoice_timing: "Curr", payment_lag_days: 15, start_ym: "2027-01", end_ym: "2027-01", is_active: true, notes: "" },
+      ],
+      pulse_contractor_entries: [],
+      pulse_nb_to_find: [],
+    },
+    { strictSchema: true }
+  );
+
+  // Fast no-op when a client has zero active commitments
+  const emptyRes = await reconcileClientContractorCommitments({ clientId: emptyClientId, clientName: "Empty Co", supabase: sb });
+  assert.equal(emptyRes.placeholdersCreated, 0);
+  assert.equal(emptyRes.touchedOutgoingItems, 0);
+
+  // dryRun reports exact changes without mutating pulse_contractor_entries
+  const dryRes = await reconcileClientContractorCommitments({ clientId, clientName: "Demo Co", supabase: sb, dryRun: true });
+  assert.equal(dryRes.placeholdersCreated, 3);
+  assert.equal(dryRes.touchedOutgoingItems, 2);
+  const { data: afterDry } = await sb.from("pulse_contractor_entries").select("id").eq("client_id", clientId);
+  assert.equal((afterDry || []).length, 0);
+
+  // Real apply writes all 3 placeholders across both contractors
+  const liveRes = await reconcileClientContractorCommitments({ clientId, clientName: "Demo Co", supabase: sb, dryRun: false });
+  assert.equal(liveRes.placeholdersCreated, 3);
+  assert.equal(liveRes.touchedOutgoingItems, 2);
+  const { data: afterLive } = await sb.from("pulse_contractor_entries").select("outgoing_item_id, period_ym, amount").eq("client_id", clientId);
+  assert.equal((afterLive || []).length, 3);
+
+  // Second run is idempotent (0 changes)
+  const secondRes = await reconcileClientContractorCommitments({ clientId, clientName: "Demo Co", supabase: sb, dryRun: false });
+  assert.equal(secondRes.placeholdersCreated, 0);
+  assert.equal(secondRes.placeholdersUpdated, 0);
+  assert.equal(secondRes.placeholdersRemoved, 0);
 });

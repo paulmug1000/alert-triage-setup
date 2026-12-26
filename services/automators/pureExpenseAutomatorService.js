@@ -53,6 +53,7 @@ import { syncExpenseTransactionBreakdownDirect } from "../nativeOutgoingsSyncSer
 import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
+import { reconcileClientContractorCommitments } from "../contractorCommitmentsService.js";
 import {
   markClientRelationalInputsDirty,
   recalculateClientPureRelational,
@@ -3153,7 +3154,24 @@ async function reconcileCommissionsAfterExpenseRun_(ctx, { absorbedMatches = [],
       absorbedMatches,
       dryRun,
     });
-    if (!dryRun && (commRes.dirtyDomains?.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0)) {
+    const commitRes = await reconcileClientContractorCommitments({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName || "",
+      dryRun,
+    }).catch((e) => {
+      console.warn(`[Pure 3C] Non-fatal contractor commitments warning (${ctx?.clientName || ""}):`, e?.message || e);
+      return { placeholdersCreated: 0, placeholdersUpdated: 0, placeholdersRemoved: 0, logs: [] };
+    });
+    const commitDeltaCount =
+      (commitRes.placeholdersCreated || 0) +
+      (commitRes.placeholdersUpdated || 0) +
+      (commitRes.placeholdersRemoved || 0);
+    const mergedLogs = [...(commRes.logs || []), ...(commitRes.logs || [])];
+    const mergedDirtyDomains = [...new Set([
+      ...(commRes.dirtyDomains || []),
+      ...(commitDeltaCount > 0 ? ["outgoings", "cash"] : []),
+    ])];
+    if (!dryRun && (mergedDirtyDomains.length > 0 || (commRes.matchedCount || 0) > 0 || (commRes.paidUpgradeCount || 0) > 0 || commitDeltaCount > 0)) {
       await markClientRelationalInputsDirty(ctx.clientId).catch(() => {});
       await recalculateClientPureRelational({
         clientId: ctx.clientId,
@@ -3165,17 +3183,22 @@ async function reconcileCommissionsAfterExpenseRun_(ctx, { absorbedMatches = [],
       const effectiveBridgeOff =
         String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
         Boolean(ctx?._suppressBridgeOutbound);
-      if (!effectiveBridgeOff && commRes.dirtyDomains?.length > 0) {
+      if (!effectiveBridgeOff && mergedDirtyDomains.length > 0) {
         const bridgeTabs = [];
-        if (commRes.dirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
-        if (commRes.dirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
-        if (commRes.dirtyDomains.includes("cash")) bridgeTabs.push("Cash");
+        if (mergedDirtyDomains.includes("salaries")) bridgeTabs.push("Salaries");
+        if (mergedDirtyDomains.includes("outgoings")) bridgeTabs.push("Outgoings", "OutgNotes");
+        if (mergedDirtyDomains.includes("cash")) bridgeTabs.push("Cash");
         if (bridgeTabs.length > 0) {
           scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs);
         }
       }
     }
-    return commRes;
+    return {
+      ...commRes,
+      matchedCount: (commRes.matchedCount || 0) + commitDeltaCount,
+      logs: mergedLogs,
+      dirtyDomains: mergedDirtyDomains,
+    };
   } catch (err) {
     console.warn(`[Pure 3C] Non-fatal commission bill reconciliation warning (${ctx?.clientName || ""}):`, err?.message || err);
     return { matchedCount: 0, paidUpgradeCount: 0, logs: [], dirtyDomains: [] };

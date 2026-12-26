@@ -316,7 +316,8 @@ export async function updateExpensePaymentTiming({
 
   const defaultDaysToPay = 30;
   const stalePushDays = parseStalePushDays(
-    tki?.automation_config?.invoices?.stalePushDays,
+    tki?.automation_config?.expenses?.stalePushDays ??
+      tki?.automation_config?.invoices?.stalePushDays,
     DEFAULT_STALE_PUSH_DAYS
   );
   let activeRunConfig = extractApPaymentRunConfig(tki);
@@ -765,6 +766,61 @@ async function reconcileClientUnpaidExpensesTiming({
   }
 
   return { updatedCount };
+}
+
+/**
+ * Reconciles open unpaid job expenses and contractor entries against the
+ * tenant's current `ap_payment_run_config` without clobbering active manual
+ * payment-date overrides. Triggers pure-relational recalculation and
+ * outbound Sheet Bridge sync only when at least one row changes.
+ *
+ * @param {{ clientId: string, clientName?: string, supabase?: any }} params
+ */
+export async function reconcileClientUnpaidExpensesEffectiveDates({
+  clientId,
+  clientName = "",
+  supabase = null,
+}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb || !clientId) {
+    return { updatedCount: 0, apPaymentRunConfig: normalizeApPaymentRunConfig(null) };
+  }
+  const [status, tki] = await Promise.all([
+    checkApPhase1SchemaStatus({ supabase: sb }),
+    loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null),
+  ]);
+  const apPaymentRunConfig = extractApPaymentRunConfig(tki);
+  const stalePushDays = parseStalePushDays(
+    tki?.automation_config?.expenses?.stalePushDays ??
+      tki?.automation_config?.invoices?.stalePushDays,
+    DEFAULT_STALE_PUSH_DAYS
+  );
+  const todayYmd = getTodayLocalIsoDate();
+  const recon = await reconcileClientUnpaidExpensesTiming({
+    supabase: sb,
+    clientId,
+    apPaymentRunConfig,
+    stalePushDays,
+    defaultDaysToPay: 30,
+    todayYmd,
+    status,
+    tki,
+  });
+  if (recon.updatedCount > 0) {
+    const sbCtx = await resolveSupabaseSheetContext({
+      spreadsheetId: clientId,
+      clientName,
+    }).catch(() => null);
+    if (sbCtx?.clientId) {
+      await finalizeApTimingMutation_(sbCtx, clientName, {
+        syncTabs: ["Confirmed", "Outgoings", "OutgNotes"],
+      });
+    }
+  }
+  return {
+    updatedCount: recon.updatedCount,
+    apPaymentRunConfig,
+  };
 }
 
 async function finalizeApTimingMutation_(sbCtx, clientName, { syncTabs = [] } = {}) {

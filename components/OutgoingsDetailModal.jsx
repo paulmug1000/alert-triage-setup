@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
+import DirectCostPaymentTimingSection from "./portal/directCosts/DirectCostPaymentTimingSection";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -2381,6 +2382,32 @@ export default function OutgoingsDetailModal({
                         )}
                       </div>
                     </div>
+
+                    {!isCommissionBlock && !isPaidBlock && isRealBill && effectiveAppId && (
+                      <DirectCostPaymentTimingSection
+                        clientId={resolvedClientInfo?.clientId || ""}
+                        clientName={resolvedClientInfo?.clientName || ""}
+                        contractorEntryId={selectedBlock?.entryId || selectedBlock?.id || null}
+                        externalAppId={effectiveAppId}
+                        status={selectedBlock?.status || target.status || ""}
+                        termsDueDate={selectedBlock?.termsDueDate || ""}
+                        effectivePaymentDate={payDateVal || selectedBlock?.payDate || ""}
+                        overridePaymentDate={selectedBlock?.overridePaymentDate || ""}
+                        overrideNote={selectedBlock?.overrideNote || ""}
+                        overrideStatus={selectedBlock?.overrideStatus || ""}
+                        paymentDateSource={selectedBlock?.paymentDateSource || ""}
+                        isReadOnly={!canEditActiveMonth}
+                        onMutated={async (json) => {
+                          if (json?.timing?.effectivePaymentDateYmd) {
+                            setPayDateVal(
+                              toSheetDateFormat(json.timing.effectivePaymentDateYmd) ||
+                                json.timing.effectivePaymentDateYmd
+                            );
+                          }
+                          if (typeof onSaved === "function") await onSaved();
+                        }}
+                      />
+                    )}
 
                     {effectiveAppId && (
                       <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>

@@ -5,6 +5,7 @@ import DeferredSearchInput from "../DeferredSearchInput";
 import { PortalTableSkeleton } from "../Skeleton";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PortalDirectCostDetailModal from "./PortalDirectCostDetailModal";
+import ApPaymentRunSchedulePill from "./directCosts/ApPaymentRunSchedulePill";
 import UnassignedItemsModal, { UnassignedAssignButton } from "../inbox/UnassignedItemsModal";
 import OptionAJobAssignModal from "../inbox/OptionAJobAssignModal";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -1545,6 +1546,13 @@ export default function PortalDirectCostsView({
                 Avg {filteredSummary.avgDaysToPay} days to pay
               </span>
             )}
+            <ApPaymentRunSchedulePill
+              clientId={clientId || ""}
+              clientName={clientName || ""}
+              apPaymentRunConfig={data?.apPaymentRunConfig}
+              canEdit={canAssignDirectCosts}
+              onMutated={onRefresh}
+            />
           </div>
         </div>
 

@@ -26,6 +26,7 @@ import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
+import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
@@ -419,7 +420,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 6;
+export const DAG_VECTORS_VERSION = 7;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1653,6 +1654,7 @@ export async function loadPureRelationalInputs(
           vatPeriodActuals,
           outgoingPeriodTransactions,
           paymentTranchesBundle,
+          jobRecSchedulesBundle,
         ] = await Promise.all([
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_jobs", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId) : Promise.resolve([]),
@@ -1683,6 +1685,9 @@ export async function loadPureRelationalInputs(
           needJobs || needOutgoings
             ? loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] }))
             : Promise.resolve({ tranches: [] }),
+          needJobs
+            ? loadClientJobRecognitionSchedulesBundle(supabase, clientId, { jobs: [] }).catch(() => ({ schedules: [] }))
+            : Promise.resolve({ schedules: [] }),
         ]);
 
         const resolvedName = clientRow?.client_name || tenantKeyInfo?.client_name || "";
@@ -1715,6 +1720,7 @@ export async function loadPureRelationalInputs(
           vatPeriodActuals,
           outgoingPeriodTransactions,
           paymentTranches: paymentTranchesBundle?.tranches || [],
+          jobRecognitionSchedules: jobRecSchedulesBundle?.schedules || [],
           stage3SchemaStatus: stage3Status,
           _stage5SchemaStatus: stage5Status,
           _dagState: dagStateRow,
@@ -1779,7 +1785,7 @@ export async function loadPureRelationalInputs(
     nonOpSectionsReady: false,
   }));
   const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
-  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle] = await Promise.all([
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle] = await Promise.all([
     stage3Status.periodActualsReady
       ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
       : Promise.resolve([]),
@@ -1790,6 +1796,7 @@ export async function loadPureRelationalInputs(
       ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
       : Promise.resolve([]),
     loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] })),
+    loadClientJobRecognitionSchedulesBundle(supabase, clientId, { jobs }).catch(() => ({ schedules: [] })),
   ]);
 
   const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
@@ -1853,6 +1860,7 @@ export async function loadPureRelationalInputs(
     vatPeriodActuals,
     outgoingPeriodTransactions,
     paymentTranches: paymentTranchesBundle?.tranches || [],
+    jobRecognitionSchedules: jobRecSchedulesBundle?.schedules || [],
     stage3SchemaStatus: stage3Status,
     _stage5SchemaStatus: stage5Status,
     _dagState: dagStateRow,
@@ -1889,6 +1897,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     vatPeriodActuals = [],
     outgoingPeriodTransactions = [],
     paymentTranches = [],
+    jobRecognitionSchedules = [],
   } = inputs || {};
 
   const {
@@ -1952,7 +1961,15 @@ export function runPureRelationalCalculation(inputs, options = {}) {
                 : v.splitMap && typeof v.splitMap === "object"
                   ? new Map(Object.entries(v.splitMap))
                   : new Map();
-          return { ...v, splitMap: hydratedMap };
+          const hydratedDcMap =
+            v.directCostSplitMap instanceof Map
+              ? v.directCostSplitMap
+              : v.directCostSplitMapObj && typeof v.directCostSplitMapObj === "object"
+                ? new Map(Object.entries(v.directCostSplitMapObj))
+                : v.directCostSplitMap && typeof v.directCostSplitMap === "object"
+                  ? new Map(Object.entries(v.directCostSplitMap))
+                  : new Map();
+          return { ...v, splitMap: hydratedMap, directCostSplitMap: hydratedDcMap };
         })
       : null;
 
@@ -1968,6 +1985,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       tabType: "confirmed",
       useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
       paymentTranches,
+      jobRecognitionSchedules,
     });
   }
 
@@ -1984,6 +2002,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       asOfDate: refDateIso,
       allowPipelineOverflow: effectiveAllowPipelineOverflow,
       paymentTranches,
+      jobRecognitionSchedules,
     });
   }
 
@@ -2737,8 +2756,17 @@ export function serializeDomainVectorsForDag_({ inputs, result }) {
             : v.splitMap && typeof v.splitMap === "object"
               ? v.splitMap
               : {};
-      const clone = { ...v, splitMapObj };
+      const directCostSplitMapObj =
+        v.directCostSplitMap instanceof Map
+          ? Object.fromEntries(v.directCostSplitMap.entries())
+          : v.directCostSplitMapObj && typeof v.directCostSplitMapObj === "object"
+            ? v.directCostSplitMapObj
+            : v.directCostSplitMap && typeof v.directCostSplitMap === "object"
+              ? v.directCostSplitMap
+              : {};
+      const clone = { ...v, splitMapObj, directCostSplitMapObj };
       delete clone.splitMap;
+      delete clone.directCostSplitMap;
       return clone;
     });
 

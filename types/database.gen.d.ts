@@ -1144,6 +1144,25 @@ export interface PulseJobPeriodRecognitionsRow {
   updated_at: string;
 }
 
+export interface PulseJobRecognitionSchedulesRow {
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  direct_cost_amount: number;
+  direct_cost_mode: string;
+  id: string;
+  job_id: string;
+  locked_at: string | null;
+  locked_by: string;
+  milestone_label: string;
+  milestone_pct: number;
+  notes: string;
+  period_ym: string;
+  revenue_amount: number;
+  revenue_mode: string;
+  updated_at: string;
+}
+
 export interface PulseJobsRow {
   cell_notes: any;
   client_id: string;
@@ -1153,6 +1172,7 @@ export interface PulseJobsRow {
   custom_formulas: any;
   customer_name: string;
   date_confirmed: string;
+  direct_cost_phasing_mode: string;
   direct_costs: number;
   end_date: string;
   extra_fields: any;
@@ -1180,6 +1200,7 @@ export interface PulseJobsRow {
   project_code: string;
   raw_scalars: any;
   recharged_expenses: number;
+  recognition_mode: string;
   retainer_period_ym: string;
   retainer_series_id: string | null;
   revenue: number;
@@ -1867,6 +1888,7 @@ export interface DatabaseTables {
   "pulse_job_invoices": PulseJobInvoicesRow;
   "pulse_job_monthly_rollups": PulseJobMonthlyRollupsRow;
   "pulse_job_period_recognitions": PulseJobPeriodRecognitionsRow;
+  "pulse_job_recognition_schedules": PulseJobRecognitionSchedulesRow;
   "pulse_jobs": PulseJobsRow;
   "pulse_metric_series": PulseMetricSeriesRow;
   "pulse_nb_to_find": PulseNbToFindRow;

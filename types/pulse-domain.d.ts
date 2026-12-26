@@ -258,3 +258,60 @@ export interface PaymentTrancheSummary {
   openCount: number;
   nextOpenDateYmd: string;
 }
+
+export type JobRecognitionMode = "straight_line" | "custom_schedule" | "milestone_pct";
+export type JobDirectCostPhasingMode = "follow_revenue" | "auto_even" | "custom_schedule";
+export type JobPeriodRevenueMode = "auto" | "locked_amount" | "milestone_pct" | "paused" | "closed_pin";
+export type JobPeriodDirectCostMode = "follow_revenue" | "auto_even" | "locked_amount" | "paused" | "closed_pin";
+
+export interface JobRecognitionScheduleRow {
+  id?: string | null;
+  periodYm: string;
+  revenueMode?: JobPeriodRevenueMode;
+  revenueAmount?: number;
+  milestonePct?: number;
+  milestoneLabel?: string;
+  directCostMode?: JobPeriodDirectCostMode;
+  directCostAmount?: number;
+  lockedAt?: string | null;
+  lockedBy?: string;
+  notes?: string;
+}
+
+export interface CompiledJobRecognitionMonth {
+  periodYm: string;
+  mmmYyLabel: string;
+  mmmYyKey: string;
+  daysInMonth: number;
+  overlapDays: number;
+  revenueMode: JobPeriodRevenueMode;
+  revenueAmount: number;
+  milestonePct: number;
+  milestoneLabel: string;
+  directCostMode: JobPeriodDirectCostMode;
+  directCostAmount: number;
+  isClosedMonth: boolean;
+  lockedAt: string | null;
+  lockedBy: string;
+  notes: string;
+}
+
+export interface CompiledJobRecognitionSchedule {
+  months: CompiledJobRecognitionMonth[];
+  revenueByMmmYyMap: Map<string, number>;
+  directCostByMmmYyMap: Map<string, number>;
+  revenueByYmObj: Record<string, number>;
+  directCostByYmObj: Record<string, number>;
+  hasCustomRevenueSplit: boolean;
+  hasCustomDirectCostSplit: boolean;
+  hasClosedPins: boolean;
+  closedPinnedRevenueSum: number;
+  closedPinnedDirectCostSum: number;
+  openRemainingRevenue: number;
+  openRemainingDirectCosts: number;
+  totalAllocatedRevenue: number;
+  totalAllocatedDirectCosts: number;
+  isValid: boolean;
+  validationError: string;
+  compiledSplitTagString: string;
+}

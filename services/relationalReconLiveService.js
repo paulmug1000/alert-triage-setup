@@ -630,6 +630,7 @@ export function hydrateLiveReconPeriodGrid({
       retainerPeriods,
       tenantKeyInfo: tki,
       paymentTranches: Array.isArray(jobsBundle?.paymentTranches) ? jobsBundle.paymentTranches : [],
+      jobRecognitionSchedules: Array.isArray(jobsBundle?.jobRecognitionSchedules) ? jobsBundle.jobRecognitionSchedules : [],
     });
 
     const invById = new Map();

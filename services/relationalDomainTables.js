@@ -35,6 +35,7 @@ export const BRIDGE_RELATIONAL_SYNC_TABLES = Object.freeze([
   "pulse_contractor_entries",
   "pulse_direct_cost_allocations",
   "pulse_payment_tranches",
+  "pulse_job_recognition_schedules",
   "pulse_job_commissions",
   "pulse_job_commission_instalments",
   "pulse_budget_items",
@@ -61,6 +62,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
   inv: Object.freeze([
     "tenant_key_info",
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_job_invoices",
     "pulse_payment_tranches",
     "pulse_job_period_recognitions",
@@ -73,6 +75,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
   dir: Object.freeze([
     "tenant_key_info",
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_job_expenses",
     "pulse_job_period_recognitions",
     "pulse_retainer_periods",
@@ -101,6 +104,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
   crm: Object.freeze([
     "tenant_key_info",
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_job_period_recognitions",
     "pulse_retainer_periods",
     "pulse_retainer_series",
@@ -185,12 +189,14 @@ export function mapClientTabsToMasterCompDomains(tabs = []) {
 export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
   jobs: Object.freeze([
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_retainer_periods",
     "pulse_retainer_series",
     "tenant_key_info",
   ]),
   invoices: Object.freeze([
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_job_invoices",
     "pulse_payment_tranches",
     "pulse_retainer_periods",
@@ -200,6 +206,7 @@ export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
   ]),
   expenses: Object.freeze([
     "pulse_jobs",
+    "pulse_job_recognition_schedules",
     "pulse_job_expenses",
     "pulse_outgoing_items",
     "pulse_ye_journal_treatments",

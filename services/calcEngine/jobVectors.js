@@ -17,6 +17,10 @@
 
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { resolveEffectiveTrancheDateYmd } from "../../utils/paymentTranchesEngine.js";
+import {
+  buildJobDeliveryMonthsList,
+  compileJobRecognitionSchedule,
+} from "../../utils/jobRecognitionScheduleEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
@@ -605,8 +609,15 @@ export function computeJobVectors({
   allowPipelineOverflow = true,
   useLegacyRetainerSlot1Only = false,
   paymentTranches = [],
+  jobRecognitionSchedules = [],
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
+  const schedulesByJobId = new Map();
+  for (const s of Array.isArray(jobRecognitionSchedules) ? jobRecognitionSchedules : []) {
+    if (!s || !s.job_id) continue;
+    if (!schedulesByJobId.has(s.job_id)) schedulesByJobId.set(s.job_id, []);
+    schedulesByJobId.get(s.job_id).push(s);
+  }
   const tranchesByInvId = new Map();
   const tranchesByExpId = new Map();
   for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
@@ -698,10 +709,41 @@ export function computeJobVectors({
     const dateConfSerial = parseDateToExcelSerial(job.date_confirmed);
     const plCode = normalizePlCode_(job.product_line);
     const leadSource = String(job.lead_source || "").trim();
-    const hasSplit = Boolean(jobType) && /^\[split\]/i.test(String(job.uneven_split || "").trim());
-    const splitMap = hasSplit ? parseSplitTagMap(job.uneven_split) : new Map();
+    let hasSplit = Boolean(jobType) && /^\[split\]/i.test(String(job.uneven_split || "").trim());
+    let splitMap = hasSplit ? parseSplitTagMap(job.uneven_split) : new Map();
+    let directCostSplitMap = new Map();
+    let hasCustomDirectCostSplit = false;
+    let hasClosedPinSchedule = false;
 
-    const { eqSerial, erSerial, esMonths } = computeParentJobDatesAndMonths_({
+    const jobScheduleRows =
+      !isRetainer && job.id
+        ? schedulesByJobId.get(job.id) ||
+          (Array.isArray(job?.field_notes?._recognitionSchedule?.rows) &&
+          job.field_notes._recognitionSchedule.rows.length > 0
+            ? job.field_notes._recognitionSchedule.rows
+            : null)
+        : null;
+    let compiledSchedule = null;
+    if (jobScheduleRows && jobScheduleRows.length > 0 && jobType !== "") {
+      compiledSchedule = compileJobRecognitionSchedule({
+        months: buildJobDeliveryMonthsList(job.start_date, job.end_date, {
+          noEndDate: Boolean(job.no_end_date),
+        }),
+        scheduleRows: jobScheduleRows,
+        totalRevenue: revenue,
+        totalDirectCosts: directCosts,
+        recognitionMode: job.recognition_mode || job?.field_notes?._recognitionSchedule?.recognitionMode || "custom_schedule",
+        directCostPhasingMode: job.direct_cost_phasing_mode || job?.field_notes?._recognitionSchedule?.directCostPhasingMode || "follow_revenue",
+        spreadMethod: String(tenantKeyInfo?.revenue_spread_method || "EvenByMonth"),
+      });
+      hasSplit = compiledSchedule.hasCustomRevenueSplit || compiledSchedule.hasCustomDirectCostSplit;
+      splitMap = compiledSchedule.revenueByMmmYyMap;
+      directCostSplitMap = compiledSchedule.directCostByMmmYyMap;
+      hasCustomDirectCostSplit = compiledSchedule.hasCustomDirectCostSplit;
+      hasClosedPinSchedule = compiledSchedule.hasClosedPins;
+    }
+
+    let { eqSerial, erSerial, esMonths } = computeParentJobDatesAndMonths_({
       jobType,
       alSerial,
       amSerial,
@@ -711,6 +753,17 @@ export function computeJobVectors({
       isPipeline,
       todaySerial,
     });
+
+    // Ensure pinned closed-month schedule entries remain inside [eqSerial, erSerial]
+    if (compiledSchedule && hasClosedPinSchedule && compiledSchedule.months.length > 0) {
+      const firstYm = compiledSchedule.months[0].periodYm;
+      const lastYm = compiledSchedule.months[compiledSchedule.months.length - 1].periodYm;
+      const firstSer = parseDateToExcelSerial(`${firstYm}-01`);
+      const lastStartSer = parseDateToExcelSerial(`${lastYm}-01`);
+      const lastEndSer = lastStartSer !== null ? eomonthSerial(lastStartSer, 0) : null;
+      if (firstSer !== null && (eqSerial === null || firstSer < eqSerial)) eqSerial = firstSer;
+      if (lastEndSer !== null && (erSerial === null || lastEndSer > erSerial)) erSerial = lastEndSer;
+    }
 
     const etRevPm = esMonths > 0 ? (isProject ? revenue / esMonths : revenue) : isProject ? 0 : revenue;
     const euIncPm = esMonths > 0 ? (isProject ? income / esMonths : income) : isProject ? 0 : income;
@@ -1073,6 +1126,9 @@ export function computeJobVectors({
       izOrigBaseInc,
       hasSplit,
       splitMap,
+      directCostSplitMap,
+      hasCustomDirectCostSplit,
+      hasClosedPinSchedule,
       totalDays,
       totalFlatMonths,
       dayStartSerial,
@@ -1358,12 +1414,15 @@ function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unev
         retCost += r.directCosts;
       }
     } else if (r.jobType !== "") {
-      if (unevenSplitEnabled && r.hasSplit) {
+      if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
-        if (splitVal !== null && Number.isFinite(splitVal) && r.revenue !== 0) {
-          const dCost = r.directCosts * (splitVal / r.revenue);
-          splitRevSum += splitVal;
-          splitIncSum += splitVal - dCost;
+        if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
+          const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
+          const dCost = r.hasCustomDirectCostSplit
+            ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+            : (r.revenue !== 0 ? r.directCosts * (effRev / r.revenue) : 0);
+          splitRevSum += effRev;
+          splitIncSum += effRev - dCost;
           splitCostSum += dCost;
         }
       } else if (spreadMethodKey === "evenbyday" || spreadMethodKey === "evenbydayflatmonths") {
@@ -1415,19 +1474,20 @@ function computePipelineSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSpli
       retInc += (r.revenue - r.directCosts) * w;
       retCost += r.directCosts * w;
     } else {
-      if (unevenSplitEnabled && r.hasSplit) {
+      if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
-        if (splitVal !== null && Number.isFinite(splitVal)) {
+        if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
+          const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
           if (weighted) {
-            if (r.revenue !== 0) {
-              const dCost = r.directCosts * (splitVal / r.revenue);
-              splitRevSum += splitVal * w;
-              splitIncSum += (splitVal - dCost) * w;
-              splitCostSum += dCost * w;
-            }
+            const dCost = r.hasCustomDirectCostSplit
+              ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+              : (r.revenue !== 0 ? r.directCosts * (effRev / r.revenue) : 0);
+            splitRevSum += effRev * w;
+            splitIncSum += (effRev - dCost) * w;
+            splitCostSum += dCost * w;
           } else {
             // Unweighted AL checks split_rev_val only (verbatim to Calcs!AL2)
-            splitRevSum += splitVal;
+            splitRevSum += effRev;
           }
         }
       } else if (spreadMethodKey === "evenbyday" || spreadMethodKey === "evenbydayflatmonths") {
@@ -1817,13 +1877,16 @@ export function computeJobPeriodRecognitions({
             acc.recognised_net_income += r.revenue - r.directCosts;
           }
         } else if (r.jobType !== "") {
-          if (unevenSplitEnabled && r.hasSplit) {
+          if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
             const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
-            if (splitVal !== null && Number.isFinite(splitVal) && r.revenue !== 0) {
-              const dCost = r.directCosts * (splitVal / r.revenue);
-              acc.recognised_revenue += splitVal;
+            if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
+              const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
+              const dCost = r.hasCustomDirectCostSplit
+                ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+                : (r.revenue !== 0 ? r.directCosts * (effRev / r.revenue) : 0);
+              acc.recognised_revenue += effRev;
               acc.recognised_direct_cost += dCost;
-              acc.recognised_net_income += splitVal - dCost;
+              acc.recognised_net_income += effRev - dCost;
             }
           } else if (spreadMethodKey === "evenbyday" || spreadMethodKey === "evenbydayflatmonths") {
             const frac = computeProjectMonthFraction_(r, mStart, mEnd, daysInM, spreadMethodKey);
@@ -1894,16 +1957,17 @@ export function computeJobPeriodRecognitions({
           acc.recognised_net_income += (r.revenue - r.directCosts) * w;
           acc.recognised_direct_cost += r.directCosts * w;
           acc.unweighted_revenue += r.revenue;
-        } else if (unevenSplitEnabled && r.hasSplit) {
+        } else if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
           const splitVal = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : null;
-          if (splitVal !== null && Number.isFinite(splitVal)) {
-            if (r.revenue !== 0) {
-              const dCost = r.directCosts * (splitVal / r.revenue);
-              acc.recognised_revenue += splitVal * w;
-              acc.recognised_net_income += (splitVal - dCost) * w;
-              acc.recognised_direct_cost += dCost * w;
-            }
-            acc.unweighted_revenue += splitVal;
+          if ((splitVal !== null && Number.isFinite(splitVal)) || r.hasCustomDirectCostSplit) {
+            const effRev = splitVal !== null && Number.isFinite(splitVal) ? splitVal : 0;
+            const dCost = r.hasCustomDirectCostSplit
+              ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+              : (r.revenue !== 0 ? r.directCosts * (effRev / r.revenue) : 0);
+            acc.recognised_revenue += effRev * w;
+            acc.recognised_net_income += (effRev - dCost) * w;
+            acc.recognised_direct_cost += dCost * w;
+            acc.unweighted_revenue += effRev;
           }
         } else if (spreadMethodKey === "evenbyday" || spreadMethodKey === "evenbydayflatmonths") {
           const frac = computeProjectMonthFraction_(r, mStart, mEnd, daysInM, spreadMethodKey);
@@ -2323,9 +2387,11 @@ export function computeMonthlyClientBreakdown({
         cost = r.directCosts;
         inc = r.income;
       } else if (r.jobType !== "") {
-        if (unevenSplitEnabled && r.hasSplit) {
+        if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
           const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
-          const dc = r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0;
+          const dc = r.hasCustomDirectCostSplit
+            ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+            : (r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0);
           rev = sv;
           cost = dc;
           inc = sv - dc;
@@ -2365,9 +2431,11 @@ export function computeMonthlyClientBreakdown({
         rev = r.revenue * r.likelihoodPct;
         inc = r.income * r.likelihoodPct;
         cost = r.directCosts * r.likelihoodPct;
-      } else if (unevenSplitEnabled && r.hasSplit) {
+      } else if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
-        const dc = r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0;
+        const dc = r.hasCustomDirectCostSplit
+          ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)
+          : (r.revenue !== 0 ? r.directCosts * (sv / r.revenue) : 0);
         rev = sv * r.likelihoodPct;
         cost = dc * r.likelihoodPct;
         inc = (sv - dc) * r.likelihoodPct;

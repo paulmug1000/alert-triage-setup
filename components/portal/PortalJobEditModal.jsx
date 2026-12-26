@@ -17,6 +17,7 @@ import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
 import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, ExternalSheetModalToggle, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
+import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
 
 export default function PortalJobEditModal({ ctx }) {
   const {
@@ -2284,6 +2285,34 @@ export default function PortalJobEditModal({ ctx }) {
                           Uneven revenue split?
                         </label>
                       </div>
+
+                      {editingJob?.jobUuid && (
+                        <JobPhasingScheduleSection
+                          clientId={clientId || ""}
+                          clientName={clientName || ""}
+                          jobUuid={editingJob.jobUuid}
+                          startDate={editingJob.startDate || ""}
+                          endDate={editingJob.endDate || ""}
+                          revenue={editingJob.revenue ?? 0}
+                          directCosts={editingJob.directCosts ?? editingJob.externalCosts ?? 0}
+                          originalStartDate={editingJob.originalStartDate || editingJob.startDate || ""}
+                          originalEndDate={editingJob.originalEndDate || editingJob.endDate || ""}
+                          originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
+                          originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
+                          currencySymbol={currencySymbol || "£"}
+                          canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
+                          isReadOnly={Boolean(isReadOnly || isSplitLocked)}
+                          onScheduleSaved={(json) => {
+                            if (json?.compiled?.hasCustomRevenueSplit) {
+                              setEnableSplit(true);
+                            } else if (json?.recognitionMode === "straight_line") {
+                              setEnableSplit(false);
+                              setLockedMonths({});
+                              lockedMonthsRef.current = {};
+                            }
+                          }}
+                        />
+                      )}
 
                       {enableSplit && isSplitError && (
                         <div

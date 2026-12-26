@@ -53,6 +53,11 @@ import {
   isMissingPaymentTranchesSchemaError,
   loadClientPaymentTranchesBundle,
 } from "../paymentTranchesSchemaStatus.js";
+import {
+  checkJobRecognitionSchedulesSchemaStatus,
+  loadClientJobRecognitionSchedulesBundle,
+} from "../jobRecognitionSchedulesSchemaStatus.js";
+import { reconcileJobRecognitionScheduleOnJobMutation } from "../jobRecognitionScheduleService.js";
 import { normalizePaymentTranches } from "../../utils/paymentTranchesEngine.js";
 import {
   computeJobVectors,
@@ -776,7 +781,7 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
-  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, paymentTranchesSchemaStatus] = await Promise.all([
+  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, paymentTranchesSchemaStatus, jobRecSchedSchemaStatus] = await Promise.all([
     checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
       jobInvoicesTimingReady: false,
       accountingInvoicesTimingReady: false,
@@ -790,7 +795,20 @@ export async function loadPureAutomatorRepo(
       acctInvoicesPaymentsReady: false,
       acctDirectCostsPaymentsReady: false,
     })),
+    checkJobRecognitionSchedulesSchemaStatus({ supabase }).catch(() => ({
+      schemaReady: false,
+      schedulesTableReady: false,
+      jobsModeColsReady: false,
+    })),
   ]);
+  const jobRecSchedulesBundle = jobRecSchedSchemaStatus?.schedulesTableReady
+    ? await loadClientJobRecognitionSchedulesBundle(supabase, clientId, {
+        schemaStatus: jobRecSchedSchemaStatus,
+        jobs: [...confirmedJobs, ...pipelineJobs],
+      }).catch(() => ({ schedules: [], byJobId: new Map() }))
+    : { schedules: [], byJobId: new Map() };
+  const baselineJobRawById = new Map();
+  for (const [id, j] of jobsById) baselineJobRawById.set(id, cloneObj_(j));
   const paymentTranchesReady = Boolean(paymentTranchesSchemaStatus?.tranchesTableReady);
   const paymentTranchesBundle = paymentTranchesReady
     ? await loadClientPaymentTranchesBundle(supabase, clientId, {
@@ -1280,6 +1298,7 @@ export async function loadPureAutomatorRepo(
         tabType: isPipe ? "pipeline" : "confirmed",
         asOfDate,
         paymentTranches: repo.getAllPaymentTranches(),
+        jobRecognitionSchedules: jobRecSchedulesBundle?.schedules || [],
       });
       const byJobId = new Map();
       for (const v of vecs || []) {
@@ -1858,6 +1877,25 @@ export async function loadPureAutomatorRepo(
       // Parent upserts before child upserts
       await chunkedUpsert("pulse_retainer_series", seriesUpserts);
       await chunkedUpsert("pulse_jobs", jobUpserts);
+      if (jobRecSchedSchemaStatus?.schedulesTableReady && jobUpserts.length > 0) {
+        for (const nextJ of jobUpserts) {
+          const prevJ = baselineJobRawById.get(nextJ.id);
+          if (!prevJ || String(nextJ.tab_type || "").toLowerCase() !== "confirmed") continue;
+          if (String(nextJ.job_type || "").toLowerCase() !== "project") continue;
+          await reconcileJobRecognitionScheduleOnJobMutation({
+            supabase,
+            clientId,
+            clientName,
+            prevJob: prevJ,
+            nextJob: nextJ,
+            tenantKeyInfo,
+            unlockClosedMonths: false,
+            sessionUser: { email: "crm_automator_closed_month_lock", isAdmin: false, role: "Standard" },
+          }).catch((err) => {
+            console.warn("[relationalAutomatorRepo] closed-month recognition lock warning:", err?.message || err);
+          });
+        }
+      }
       await chunkedUpsert("pulse_retainer_periods", periodUpserts);
       await chunkedUpsert("pulse_job_invoices", invUpserts);
       await chunkedUpsert("pulse_job_expenses", expUpserts);

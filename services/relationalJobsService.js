@@ -36,6 +36,7 @@ import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDate
 import { diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
 import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import { formatInvoiceRefForDisplay, isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -3007,6 +3008,44 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       .upsert(updateJobPayloads.slice(i, i + 200), { onConflict: "id" });
     if (upErr) throw new Error(`Failed updating pulse_jobs: ${upErr.message}`);
   }
+  const inboundNormalizedTabs = new Set();
+  if (fromInboundSheetBridge && updateJobPayloads.length > 0) {
+    const existingByIdMap = new Map(existingJobs.map((ej) => [ej.id, ej]));
+    for (const nextJ of updateJobPayloads) {
+      const prevJ = existingByIdMap.get(nextJ.id);
+      if (!prevJ || String(nextJ.job_type || "").toLowerCase() !== "project") continue;
+      if (
+        String(prevJ.uneven_split || "").trim() === String(nextJ.uneven_split || "").trim() &&
+        String(prevJ.start_date || "") === String(nextJ.start_date || "") &&
+        String(prevJ.end_date || "") === String(nextJ.end_date || "") &&
+        Number(prevJ.revenue || 0) === Number(nextJ.revenue || 0) &&
+        Number(prevJ.direct_costs || 0) === Number(nextJ.direct_costs || 0)
+      ) {
+        continue;
+      }
+      const recon = await reconcileJobRecognitionScheduleOnJobMutation({
+        supabase,
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        prevJob: prevJ,
+        nextJob: nextJ,
+        unlockClosedMonths: false,
+        sessionUser: { email: "google_sheet_bridge", isAdmin: false, role: "Standard" },
+      }).catch((err) => {
+        console.warn("[relationalJobsService] inbound recognition schedule sync warning:", err?.message || err);
+        return null;
+      });
+      if (
+        recon?.didPinClosedMonths &&
+        String(recon.compiledSplitTagString || "").trim() !== String(nextJ.uneven_split || "").trim()
+      ) {
+        if (jobRecordById.has(nextJ.id)) {
+          jobRecordById.get(nextJ.id).uneven_split = recon.compiledSplitTagString;
+        }
+        inboundNormalizedTabs.add(nextJ.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+      }
+    }
+  }
 
   const insertedJobsList = [];
   for (let i = 0; i < insertJobPayloads.length; i += 200) {
@@ -3178,7 +3217,6 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   const expTabAndParentRowById = new Map();
   let totalInvsDesired = 0;
   let totalExpsDesired = 0;
-  const inboundNormalizedTabs = new Set();
 
   for (const { tabName, sourceJob } of plannedJobsMeta) {
     const jobId = jobIdByTabAndRow.get(`${sourceJob.tab_type}:${sourceJob.sheet_row_num}`);

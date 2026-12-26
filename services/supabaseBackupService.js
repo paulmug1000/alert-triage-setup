@@ -233,6 +233,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   // Client domain (parent entities before child & cross-domain FK tables)
   { table: "pulse_retainer_series", domain: "client" },
   { table: "pulse_jobs", domain: "client" },
+  { table: "pulse_job_recognition_schedules", domain: "client", optionalTable: true },
   { table: "pulse_retainer_periods", domain: "client", optionalTable: true },
   { table: "pulse_job_invoices", domain: "client" },
   { table: "pulse_job_expenses", domain: "client" },

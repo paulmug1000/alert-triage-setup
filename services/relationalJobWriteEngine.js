@@ -23,6 +23,7 @@ import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
   checkInvoiceLineAllocationsSchemaStatus,
@@ -1296,6 +1297,26 @@ export async function persistPureJobStateDiffDirect_({
     await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
       hasMutatedChildGrid,
     });
+    const recRecon = await reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      prevJob: existingJob,
+      nextJob: { ...savedJobRow, ...jobPayload },
+      unlockClosedMonths: Boolean(nextJob?._unlockClosedMonths),
+      sessionUser: nextJob?._sessionUser || null,
+    }).catch((err) => {
+      console.warn("[relationalJobWriteEngine] recognition schedule reconcile warning:", err?.message || err);
+      return null;
+    });
+    if (recRecon?.didPinClosedMonths) {
+      savedJobRow = {
+        ...savedJobRow,
+        uneven_split: recRecon.compiledSplitTagString,
+        recognition_mode: recRecon.recognitionMode,
+        direct_cost_phasing_mode: recRecon.directCostPhasingMode,
+      };
+    }
   }
 
   const targetJobId = savedJobRow.id;
@@ -2693,6 +2714,26 @@ export async function persistIsolatedJobPureEntityAdapter_({
     await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
       hasMutatedChildGrid: true,
     });
+    const recRecon = await reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      prevJob: existingJob,
+      nextJob: { ...savedJobRow, ...jobPayload },
+      unlockClosedMonths: Boolean(evalRes?.job?._unlockClosedMonths),
+      sessionUser: evalRes?.job?._sessionUser || null,
+    }).catch((err) => {
+      console.warn("[relationalJobWriteEngine] mixed-row recognition schedule reconcile warning:", err?.message || err);
+      return null;
+    });
+    if (recRecon?.didPinClosedMonths) {
+      savedJobRow = {
+        ...savedJobRow,
+        uneven_split: recRecon.compiledSplitTagString,
+        recognition_mode: recRecon.recognitionMode,
+        direct_cost_phasing_mode: recRecon.directCostPhasingMode,
+      };
+    }
   } else {
     const { data, error } = await supabase.from("pulse_jobs").insert(jobPayload).select("*").single();
     if (error) throw new Error(`Failed inserting ${tabName} job at row ${realParentRowNum}: ${error.message}`);

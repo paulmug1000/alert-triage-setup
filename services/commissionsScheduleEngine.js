@@ -538,8 +538,12 @@ export function computeAgreementJobDurationPnlSpread({
   if (totalMonths <= 0 || totalMonths > 240) return fallbackScheduledSpread();
 
   const unevenSplitEnabled = String(tenantKeyInfo?.uneven_split || "Yes").trim().toLowerCase() === "yes";
+  const hasExplicitScheduleMode =
+    job?.recognition_mode === "custom_schedule" || job?.recognition_mode === "milestone_pct";
   const splitMap =
-    unevenSplitEnabled && job.uneven_split ? parseSplitTagMap(job.uneven_split) : new Map();
+    (unevenSplitEnabled || hasExplicitScheduleMode) && job.uneven_split
+      ? parseSplitTagMap(job.uneven_split)
+      : new Map();
   const hasSplit = splitMap.size > 0;
   const spreadMethodKey = String(tenantKeyInfo?.revenue_spread_method || "EvenByMonth")
     .trim()

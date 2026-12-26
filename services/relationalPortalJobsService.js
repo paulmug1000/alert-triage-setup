@@ -911,9 +911,11 @@ export async function savePortalJobDirect({
   job = normalizeJobMoneyFieldsForSave(job, effThousandsSep);
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
 
-  // Validate [SPLIT] against KeyInfo!D16 (via tenant_key_info when pure_entity)
+  // Validate [SPLIT] against KeyInfo!D16 (via tenant_key_info when pure_entity),
+  // permitting closed-month protection auto-splits even when D16 is "No".
   const incomingSplitStr = String(job.splitStr ?? job.unevenSplit ?? "").trim();
-  if (incomingSplitStr.toLowerCase().startsWith("[split]")) {
+  const isClosedPinAllowed = Boolean(job?.isClosedPinAutoSplit);
+  if (incomingSplitStr.toLowerCase().startsWith("[split]") && !isClosedPinAllowed) {
     const splitRaw = isStage2Pure ? tkiDirect?.uneven_split : keyInfoGrid?.[15]?.[3];
     const splitAllowed = String(splitRaw ?? "").trim().toLowerCase() === "yes";
     if (!splitAllowed) {

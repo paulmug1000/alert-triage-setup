@@ -28,6 +28,8 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
@@ -434,7 +436,7 @@ export async function syncOutgoingItemNotesAndTotalsForMonths({
   const uniqueMonths = [...new Set(touchedMonths.map((ym) => String(ym || "").trim()).filter((ym) => YM_RE.test(ym)))];
   if (uniqueMonths.length === 0) return;
 
-  const [{ data: outgItem, error: outgErr }, { data: entries, error: entErr }, ymLookups] = await Promise.all([
+  const [{ data: outgItem, error: outgErr }, { data: entries, error: entErr }, ymLookups, tranchesBundle] = await Promise.all([
     supabase
       .from("pulse_outgoing_items")
       .select("id, sheet_row_num, monthly_amounts, monthly_ym_amounts, fy_totals, field_notes, cell_notes")
@@ -444,7 +446,7 @@ export async function syncOutgoingItemNotesAndTotalsForMonths({
     fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_contractor_entries")
-        .select("id, period_ym, block_order, amount, entry_type, raw_block")
+        .select("id, period_ym, block_order, amount, entry_type, external_app_id, received_date, description, raw_block")
         .eq("client_id", clientId)
         .eq("outgoing_item_id", outgoingItemId)
         .in("period_ym", uniqueMonths)
@@ -453,7 +455,9 @@ export async function syncOutgoingItemNotesAndTotalsForMonths({
         .range(from, to)
     ),
     loadClientYmLookups_(supabase, clientId).catch(() => null),
+    loadClientPaymentTranchesBundle(supabase, clientId).catch(() => ({ byContractorEntryId: new Map() })),
   ]);
+  const tranchesByCeId = tranchesBundle?.byContractorEntryId instanceof Map ? tranchesBundle.byContractorEntryId : new Map();
   if (outgErr || !outgItem) return;
   if (entErr) throw new Error(`Failed reading contractor entries for note sync: ${entErr.message}`);
 
@@ -482,7 +486,25 @@ export async function syncOutgoingItemNotesAndTotalsForMonths({
   for (const ym of uniqueMonths) {
     const mEntries = rowsByYm.get(ym) || [];
     const combinedNoteBlocks = mEntries
-      .map((e) => String(e.raw_block || "").trim())
+      .map((e) => {
+        const ceTr = e?.id ? tranchesByCeId.get(e.id) : null;
+        if (Array.isArray(ceTr) && ceTr.length >= 2) {
+          const raw = String(e.raw_block || "").trim();
+          const appId = String(e.external_app_id || "").trim() || (raw.match(/\{App ID:\s*([^}]*)\}/i)?.[1] || "").trim();
+          const recStr = (raw.match(/\{Rec date:\s*([^}]*)\}/i)?.[1] || "").trim() || String(e.received_date || "").replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1");
+          const desc = (raw.match(/\{Description:\s*([^}]*)\}/i)?.[1] || "").trim() || String(e.description || "").trim();
+          return [...ceTr]
+            .sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+            .map((tr) => {
+              const st = isSettledTranche(tr) ? "Part-paid (paid)" : "Part-paid (balance)";
+              const payYmd = resolveEffectiveTrancheDateYmd(tr);
+              const payStr = payYmd ? payYmd.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1") : "";
+              return `{App ID: ${appId}}{Amt: ${(Number(tr.amount_net) || 0).toFixed(2)}}{Status: ${st}}{Rec date: ${recStr}}{Pay date: ${payStr}}{Description: ${desc}}`;
+            })
+            .join("\n\n");
+        }
+        return String(e.raw_block || "").trim();
+      })
       .filter(Boolean)
       .join("");
     const colIdx = ymToCol instanceof Map ? ymToCol.get(ym) : undefined;

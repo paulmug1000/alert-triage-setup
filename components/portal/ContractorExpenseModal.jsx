@@ -19,6 +19,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../utils/pulseNotesKeys";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimingSection";
+import PaymentTranchesSection from "./PaymentTranchesSection";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -867,6 +868,24 @@ export default function ContractorExpenseModal({
                     onSaveSuccess(updatedBlocks);
                   }
                 }
+                if (typeof onTimingMutated === "function") await onTimingMutated(json);
+              }}
+            />
+          )}
+
+          {!isNew && !isPlaceholder && !isCommissionManaged && Boolean((item?.entryId || item?.id) || (currentAppId && String(currentAppId).trim())) && (
+            <PaymentTranchesSection
+              domain="ap_contractor_entry"
+              clientId={clientId || ""}
+              clientName={clientName || ""}
+              contractorEntryId={item?.entryId || item?.id || null}
+              externalAppId={String(currentAppId || "").trim()}
+              totalNetAmount={Number(amount || item?.amount || 0)}
+              vatApplicable={Boolean(item?.vatApplicable !== false)}
+              defaultFirstDateYmd={payDate || item?.payDate || ""}
+              initialTranches={item?.paymentTranches || null}
+              isReadOnly={isReadOnlyBlocked}
+              onMutated={async (json) => {
                 if (typeof onTimingMutated === "function") await onTimingMutated(json);
               }}
             />

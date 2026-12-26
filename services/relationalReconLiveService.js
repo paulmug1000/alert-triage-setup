@@ -629,6 +629,7 @@ export function hydrateLiveReconPeriodGrid({
       expenses,
       retainerPeriods,
       tenantKeyInfo: tki,
+      paymentTranches: Array.isArray(jobsBundle?.paymentTranches) ? jobsBundle.paymentTranches : [],
     });
 
     const invById = new Map();
@@ -777,6 +778,7 @@ export function hydrateLiveReconPeriodGrid({
       outgoingItems: inputsBundle.outgoingItems || [],
       tenantKeyInfo: tenantKeyInfo || {},
       fyCalendar,
+      paymentTranches: Array.isArray(inputsBundle.paymentTranches) ? inputsBundle.paymentTranches : [],
     });
 
     const sortedMonthContractors = scheduleEntries

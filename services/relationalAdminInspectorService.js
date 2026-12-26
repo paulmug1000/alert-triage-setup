@@ -452,6 +452,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "updated_at", ascending: false }],
     searchCols: ["external_app_id", "target_domain", "period_ym", "description"],
   }),
+  pulse_payment_tranches: Object.freeze({
+    group: "Jobs & billing",
+    scope: "client_id",
+    label: "Payment tranches",
+    cols: "id, client_id, domain, job_invoice_id, job_expense_id, contractor_entry_id, tranche_index, tranche_kind, amount_net, amount_vat, amount_gross, expected_or_paid_date, override_payment_date, status, notes, updated_at",
+    orderBy: [{ col: "updated_at", ascending: false }],
+    searchCols: ["domain", "tranche_kind", "status", "expected_or_paid_date", "notes"],
+  }),
   pulse_contractor_commitments: Object.freeze({
     group: "Operating inputs",
     scope: "client_id",

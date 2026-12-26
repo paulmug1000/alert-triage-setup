@@ -51,6 +51,7 @@ export interface AccountingDirectCostsRow {
   override_set_by: string;
   override_status: string;
   paid_date: string | null;
+  payments: any;
   raw_row: any;
   reference: string | null;
   sheet_row_num: number | null;
@@ -92,6 +93,7 @@ export interface AccountingInvoicesRow {
   override_set_at: string | null;
   override_set_by: string;
   override_status: string;
+  payments: any;
   raw_row: any;
   recharged_amount: number;
   record_kind: string;
@@ -1337,6 +1339,32 @@ export interface PulseOutgoingPeriodTransactionsRow {
   vat_amount: number;
 }
 
+export interface PulsePaymentTranchesRow {
+  accounting_direct_cost_id: string | null;
+  accounting_invoice_id: string | null;
+  amount_gross: number;
+  amount_net: number;
+  amount_vat: number;
+  client_id: string;
+  client_name: string;
+  contractor_entry_id: string | null;
+  created_at: string;
+  created_by: string;
+  domain: string;
+  expected_or_paid_date: string;
+  external_payment_id: string;
+  id: string;
+  job_expense_id: string | null;
+  job_invoice_id: string | null;
+  notes: string;
+  of_which_recharged: number;
+  override_payment_date: string;
+  status: string;
+  tranche_index: number;
+  tranche_kind: string;
+  updated_at: string;
+}
+
 export interface PulsePipelineSnapshotItemsRow {
   client_id: string;
   client_name: string;
@@ -1846,6 +1874,7 @@ export interface DatabaseTables {
   "pulse_notes": PulseNotesRow;
   "pulse_outgoing_items": PulseOutgoingItemsRow;
   "pulse_outgoing_period_transactions": PulseOutgoingPeriodTransactionsRow;
+  "pulse_payment_tranches": PulsePaymentTranchesRow;
   "pulse_pipeline_snapshot_items": PulsePipelineSnapshotItemsRow;
   "pulse_pipeline_snapshots": PulsePipelineSnapshotsRow;
   "pulse_pl_adjustments": PulsePlAdjustmentsRow;

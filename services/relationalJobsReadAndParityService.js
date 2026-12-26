@@ -5,6 +5,7 @@ import { resolveSupabaseSheetContext, invalidateSheetContextCache, isVirtualSupa
 import { projectRelationalTabForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
@@ -938,6 +939,13 @@ export async function preloadClientRelationalJobsBundle(
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
+  const paymentTranchesBundle = await loadClientPaymentTranchesBundle(supabase, ctx.clientId, { tki: tenantKeyInfo }).catch(() => ({
+    tranches: [],
+    byInvoiceId: new Map(),
+    byJobExpenseId: new Map(),
+    byContractorEntryId: new Map(),
+  }));
+
   const { retainerPeriodsByJobId, retainerPeriodsByJobOffset } = buildRetainerPeriodsByJobOffsetMap_(
     retainerPeriods,
     invoicesByJobId,
@@ -956,6 +964,9 @@ export async function preloadClientRelationalJobsBundle(
     invoicesByJobId,
     expensesByJobId,
     retainerPeriodsByJobId,
+    paymentTranches: (paymentTranchesBundle?.tranches || []).filter((t) => t?.domain === "ar_invoice" || t?.domain === "ap_job_expense"),
+    paymentTranchesByInvoiceId: paymentTranchesBundle?.byInvoiceId || new Map(),
+    paymentTranchesByExpenseId: paymentTranchesBundle?.byJobExpenseId || new Map(),
     bridgeLayoutByTab,
     relLookup: {
       clientId: ctx.clientId,

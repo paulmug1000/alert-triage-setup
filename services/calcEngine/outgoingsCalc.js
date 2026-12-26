@@ -1782,6 +1782,7 @@ export function computeNbToFind({
 export function computeOutgoingsRollups({
   outgoingItems = [],
   contractorEntries = [],
+  paymentTranches = [],
   salariesResult = null,
   calcsRollups = [],
   nbToFindResult = null,
@@ -2051,6 +2052,7 @@ export function computeOutgoingsRollups({
     tenantKeyInfo,
     fyCalendar,
     windowOffsetMonths,
+    paymentTranches,
   });
 
   for (let m = 0; m < totalMonths; m++) {

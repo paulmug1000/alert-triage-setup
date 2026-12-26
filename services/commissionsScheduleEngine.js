@@ -29,6 +29,8 @@ if (typeof window !== "undefined") {
 }
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
+
 const ISO_YM_RE = /^\d{4}-\d{2}$/;
 const ISO_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -995,6 +997,7 @@ function buildStandaloneTriggerSlices({
   agreement,
   job,
   invoices = [],
+  paymentTranches = [],
   accountingInvoicesById = new Map(),
   feeRevenue,
   targetAmount,
@@ -1165,6 +1168,41 @@ function buildStandaloneTriggerSlices({
           description: `${jobLabel} (${invRefTag})`,
         });
       } else {
+        const invTranchesSrc = inv?.id
+          ? (Array.isArray(paymentTranches) ? paymentTranches : []).filter(
+              (t) => t && t.domain === "ar_invoice" && t.job_invoice_id === inv.id
+            )
+          : [];
+        const fallbackTr = Array.isArray(inv?.field_notes?._paymentTranches) && inv.field_notes._paymentTranches.length > 0
+          ? inv.field_notes._paymentTranches
+          : [];
+        const effectiveTr = invTranchesSrc.length > 0 ? invTranchesSrc : fallbackTr;
+        if (effectiveTr.length > 0) {
+          const sortedTr = [...effectiveTr].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+          const trWeights = sortedTr.map((t) => Math.max(0, toNum(t.amount_net, 0) - toNum(t.of_which_recharged, 0)));
+          const trSum = trWeights.reduce((acc, w) => acc + w, 0);
+          const trSliceAmts = trSum > 0.005
+            ? allocatePenniesProportionally(sliceAmt, trWeights)
+            : allocatePenniesProportionally(sliceAmt, sortedTr.map(() => 1));
+          for (let ti = 0; ti < sortedTr.length; ti++) {
+            const tr = sortedTr[ti];
+            const trAmt = trSliceAmts[ti] || 0;
+            if (trAmt <= 0) continue;
+            const settled = isSettledTranche(tr);
+            const trDate = resolveEffectiveTrancheDateYmd(tr) || expectedPayYmd;
+            const trLabel = sortedTr.length === 2 && tr.tranche_kind === "scheduled_balance"
+              ? "balance"
+              : `instalment ${ti + 1}/${sortedTr.length}`;
+            slices.push({
+              triggerDateYmd: trDate,
+              unweightedAmount: trAmt,
+              status: settled ? "payable" : "scheduled",
+              jobInvoiceId: inv?.id || null,
+              description: `${jobLabel} (${invRefTag} ${trLabel})`,
+            });
+          }
+          continue;
+        }
         const payMeta = getInvoicePaymentBreakdown(inv, accInv, feeEntries[i].invFee, expectedPayYmd);
         if (payMeta.mode === "paid") {
           slices.push({
@@ -1239,6 +1277,7 @@ function buildStandaloneTriggerSlices({
  * @param {any[]} [params.retainerPeriods]
  * @param {any[]} [params.seriesJobs]
  * @param {any[]} [params.invoices]
+ * @param {any[]} [params.paymentTranches]
  * @param {Map<string, any[]> | null} [params.invoicesByJobId]
  * @param {Map<string, any>} [params.accountingInvoicesById]
  * @param {any[]} [params.existingInstalments]
@@ -1254,6 +1293,7 @@ export function generateCommissionInstalments({
   retainerPeriods = [],
   seriesJobs = [],
   invoices = [],
+  paymentTranches = [],
   invoicesByJobId = null,
   accountingInvoicesById = new Map(),
   existingInstalments = [],
@@ -1470,6 +1510,7 @@ export function generateCommissionInstalments({
         agreement: { ...effectiveAgreement, payment_trigger: perPeriodTrigger },
         job: periodJobProxy,
         invoices: per.invoices,
+        paymentTranches,
         accountingInvoicesById,
         feeRevenue: per.feeRevenue,
         targetAmount: per.amount,
@@ -1507,6 +1548,7 @@ export function generateCommissionInstalments({
         agreement: effectiveAgreement,
         job,
         invoices,
+        paymentTranches,
         accountingInvoicesById,
         feeRevenue: feeCtx.feeRevenue,
         targetAmount: totalCommission,

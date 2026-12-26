@@ -24,6 +24,7 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import { compileAccountingPaymentsToTranches } from "../../utils/paymentTranchesEngine.js";
 import {
   loadClientCustomerPaymentStats,
   lookupCustomerPaymentStat,
@@ -2170,6 +2171,7 @@ function buildAccountingInvoicePaymentSummary_(repo) {
     if (statusUpper === "VOIDED" || statusUpper === "DELETED") continue;
     const paymentsRaw = hasCell(idxPayments) ? row[idxPayments] : rec.payments || [];
     let payments = parsePaymentArrayLocal_(paymentsRaw).map((p) => ({
+      paymentId: String(p?.PaymentID || p?.paymentId || p?.Id || p?.id || "").trim(),
       date: parsePaymentDate_(p.Date || p.date || p.PaymentDate),
       amount: toHome(p.Amount || p.amount),
     })).filter((p) => p.amount > 0.005);
@@ -2178,7 +2180,7 @@ function buildAccountingInvoicePaymentSummary_(repo) {
     const dueDate = parsePaymentDate_(hasCell(idxDueDate) ? row[idxDueDate] : rec.due_date);
     const hasPartPaidAmounts = amtDue > 0.01 && amtPaid > 0.01 && status.toUpperCase() !== "PAID";
     if (payments.length === 0 && hasPartPaidAmounts) {
-      payments = [{ date: paidDate || null, amount: amtPaid }];
+      payments = [{ paymentId: "", date: paidDate || null, amount: amtPaid }];
     }
 
     const isPartPaid = payments.length > 0 && hasPartPaidAmounts;
@@ -2417,7 +2419,123 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           });
         }
 
-        // Check if existing jobLocs already match targetChunks
+        // When Migration 0074 (`pulse_payment_tranches`) is live, consolidate onto ONE
+        // canonical parent invoice row and persist each payment/balance as a tranche.
+        if (repo.paymentTranchesReady) {
+          const curSorted = jobLocs
+            .map((l) => l.inv)
+            .sort((a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
+          const primaryInv = curSorted[0];
+          const existingBalInv = jobLocs.find((l) => String(l.inv.status || "").toLowerCase().includes("balance"))?.inv || primaryInv;
+          const prevBalMeta = extractJobInvoiceTimingMeta(existingBalInv);
+          const sendYmdStr = normalizePaymentDateYmd(sendDate);
+          const nowYmdStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+          const resolvedBal = resolveInvoicePaymentDates({
+            status: "Part-paid",
+            isCreditNote: false,
+            sendDateYmd: sendYmdStr,
+            termsDueDateYmd: prevBalMeta.termsDueDate,
+            termsDays: prevBalMeta.termsDaysToPay,
+            acctDueDateYmd: summary.dueDate ? normalizePaymentDateYmd(summary.dueDate) : "",
+            defaultDaysToPay: fallbackBaseDays,
+            expectedPaymentDateMode: resolveExpectedPaymentDateMode(repo?.tenantKeyInfo || repo?.keyInfoExtra || {}),
+            customerStat: repo?.customerPaymentStats ? lookupCustomerPaymentStat(repo.customerPaymentStats, targetJob.customer_name) : null,
+            overridePaymentDateYmd: prevBalMeta.overridePaymentDate,
+            overrideNote: prevBalMeta.overrideNote,
+            overrideStatus: prevBalMeta.overrideStatus,
+            todayYmd: nowYmdStr,
+            stalePushDays: DEFAULT_STALE_PUSH_DAYS,
+            rollPastDueToFuture: true,
+            existingDaysToPay: existingBalInv?.days_to_pay ?? null,
+          });
+          const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
+          const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
+          const jobVatYes = /^yes|true|1|y$/i.test(String(targetJob?.vat_applicable ?? ""));
+          const invVatYes =
+            primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
+              ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
+              : jobVatYes;
+          const existingTranches = repo.getTranchesForParent("ar_invoice", primaryInv.id);
+          const scaledPays = sortedPaysAll.map((p) => ({
+            externalPaymentId: p.paymentId || "",
+            date: p.date ? normalizePaymentDateYmd(p.date) : "",
+            amount: round2_(p.amount * effectiveShare),
+          }));
+          const compiled = compileAccountingPaymentsToTranches({
+            parentNetAmount: round2_(effectiveTargetNetTotal),
+            parentGrossAmount: round2_(gross * effectiveShare),
+            parentRecharged: origRech,
+            vatRate: effVatRate,
+            vatApplicable: invVatYes,
+            payments: scaledPays,
+            amountPaidGross: round2_(summary.amtPaid * effectiveShare),
+            amountDueGross: round2_(summary.amtDue * effectiveShare),
+            fallbackPaidDateYmd: summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : "",
+            remainingDueDateYmd: resolvedBal.effectivePaymentDateYmd || "",
+            existingOpenTranches: existingTranches,
+            todayYmd: nowYmdStr,
+          });
+          const dbTranches = compiled.tranches.map((t, idx) => ({
+            domain: "ar_invoice",
+            job_invoice_id: primaryInv.id,
+            accounting_invoice_id: primaryInv.accounting_invoice_id || null,
+            external_payment_id: t.externalPaymentId || "",
+            tranche_index: idx,
+            tranche_kind: t.trancheKind,
+            amount_net: t.amountNet,
+            amount_vat: t.amountVat,
+            amount_gross: t.amountGross,
+            of_which_recharged: t.ofWhichRecharged,
+            expected_or_paid_date: t.expectedOrPaidDate || "",
+            override_payment_date: t.overridePaymentDate || "",
+            status: t.status,
+            notes: t.notes || "",
+          }));
+
+          const targetFullNet = round2_(effectiveTargetNetTotal);
+          const balDays = resolvedBal.effectiveDaysToPay ?? fallbackBaseDays;
+          let parentDirty = false;
+          if (Math.abs(parseMoneyLocal_(primaryInv.amount) - targetFullNet) > 0.02) {
+            primaryInv.amount = targetFullNet;
+            clearInvoiceAmountFormulas_(primaryInv);
+            parentDirty = true;
+          }
+          if (origRech > 0 && Math.abs(parseMoneyLocal_(primaryInv.of_which_recharged) - origRech) > 0.02) {
+            primaryInv.of_which_recharged = origRech;
+            parentDirty = true;
+          }
+          if (String(primaryInv.status || "") !== "Part-paid") {
+            primaryInv.status = "Part-paid";
+            parentDirty = true;
+          }
+          if (parseInt(primaryInv.days_to_pay, 10) !== balDays) {
+            primaryInv.days_to_pay = balDays;
+            clearInvoiceDaysToPayFormulas_(primaryInv);
+            parentDirty = true;
+          }
+          const removedSibs = curSorted.slice(1);
+          for (const sib of removedSibs) {
+            repo.removeInvoice(targetJob.id, sib.id);
+            parentDirty = true;
+          }
+          const prevTrSig = JSON.stringify(existingTranches.map((t) => [t.amount_net, t.expected_or_paid_date, t.override_payment_date, t.status]));
+          const nextTrSig = JSON.stringify(dbTranches.map((t) => [t.amount_net, t.expected_or_paid_date, t.override_payment_date, t.status]));
+          if (parentDirty || prevTrSig !== nextTrSig) {
+            if (parentDirty) {
+              repo.syncInvoiceRawCells(primaryInv);
+              repo.upsertInvoice(primaryInv);
+            }
+            repo.setTranchesForParent("ar_invoice", primaryInv.id, dbTranches, {
+              accountingInvoiceId: primaryInv.accounting_invoice_id || null,
+            });
+            repo.markJobTabDirty("Confirmed");
+            updateCount++;
+            logs.push(`[Confirmed] Consolidated Part-Paid Invoice ${summary.formattedRef} on ${targetJob.customer_name} | ${targetJob.job_name} into ${dbTranches.length} tranche(s).`);
+          }
+          continue;
+        }
+
+        // Check if existing jobLocs already match targetChunks (pre-0074 legacy 2-slot fallback)
         const curSorted = jobLocs
           .map((l) => l.inv)
           .sort((a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
@@ -2527,6 +2645,165 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         }
       }
     } else if (summary.isPaid) {
+      if (repo.paymentTranchesReady) {
+        const locsByJob = new Map();
+        for (const l of locs) {
+          if (!locsByJob.has(l.job.id)) locsByJob.set(l.job.id, []);
+          locsByJob.get(l.job.id).push(l);
+        }
+        let updatedAnyModern = false;
+        for (const [, jobLocs] of locsByJob.entries()) {
+          const sortedLocs = [...jobLocs].sort(
+            (a, b) =>
+              (Number(a.inv.row_offset) || 0) - (Number(b.inv.row_offset) || 0) ||
+              (Number(a.inv.slot_index) || 0) - (Number(b.inv.slot_index) || 0)
+          );
+          const primaryInv = sortedLocs[0].inv;
+          const existingTr = repo.getTranchesForParent("ar_invoice", primaryInv.id);
+          const hasLegacyPartPaid =
+            sortedLocs.some((l) => String(l.inv.status || "").toLowerCase().includes("part-paid")) ||
+            existingTr.length > 0;
+          if (!hasLegacyPartPaid) continue;
+
+          const totalAmt =
+            sortedLocs.length > 1
+              ? round2_(sortedLocs.reduce((s, l) => s + parseMoneyLocal_(l.inv.amount), 0))
+              : parseMoneyLocal_(primaryInv.amount);
+          const totalRech =
+            sortedLocs.length > 1
+              ? round2_(sortedLocs.reduce((s, l) => s + parseMoneyLocal_(l.inv.of_which_recharged), 0))
+              : parseMoneyLocal_(primaryInv.of_which_recharged);
+          if (sortedLocs.length > 1) {
+            primaryInv.amount = totalAmt;
+            if (totalRech > 0) primaryInv.of_which_recharged = totalRech;
+            clearInvoiceAmountFormulas_(primaryInv);
+            for (const sib of sortedLocs.slice(1)) {
+              repo.removeInvoice(sib.job.id, sib.inv.id);
+            }
+          }
+          primaryInv.status = "Paid";
+          const sendD = parseDateAny_(primaryInv.send_date);
+          if (summary.paidDate && sendD) {
+            const finalDays = Math.max(0, Number(calculateDaysBetween_(sendD, summary.paidDate)) || 0);
+            primaryInv.days_to_pay = finalDays;
+            clearInvoiceDaysToPayFormulas_(primaryInv);
+          }
+          repo.syncInvoiceRawCells(primaryInv);
+          repo.upsertInvoice(primaryInv);
+
+          // Retain >= 2 settled payment tranches so multi-month cashflow history stays exact;
+          // clear redundant single-tranche rows when paid in a single lump sum.
+          if (summary.payments.length >= 2) {
+            const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
+            const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
+            const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
+            const invVatYes =
+              primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
+                ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
+                : jobVatYes;
+            const compiledPaid = compileAccountingPaymentsToTranches({
+              parentNetAmount: totalAmt,
+              parentGrossAmount: summary.grossTotal,
+              parentRecharged: totalRech,
+              vatRate: effVatRate,
+              vatApplicable: invVatYes,
+              payments: summary.payments.map((p) => ({
+                externalPaymentId: p.paymentId || "",
+                date: p.date ? normalizePaymentDateYmd(p.date) : "",
+                amount: p.amount,
+              })),
+              amountPaidGross: summary.grossTotal,
+              amountDueGross: 0,
+              fallbackPaidDateYmd: summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : "",
+            });
+            repo.setTranchesForParent(
+              "ar_invoice",
+              primaryInv.id,
+              compiledPaid.tranches.map((t, idx) => ({
+                domain: "ar_invoice",
+                job_invoice_id: primaryInv.id,
+                accounting_invoice_id: primaryInv.accounting_invoice_id || null,
+                external_payment_id: t.externalPaymentId || "",
+                tranche_index: idx,
+                tranche_kind: "actual_settled",
+                amount_net: t.amountNet,
+                amount_vat: t.amountVat,
+                amount_gross: t.amountGross,
+                of_which_recharged: t.ofWhichRecharged,
+                expected_or_paid_date: t.expectedOrPaidDate || "",
+                override_payment_date: "",
+                status: "paid",
+                notes: t.notes || "",
+              }))
+            );
+          } else if (existingTr.length >= 2) {
+            const fallbackPayYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : null;
+            repo.setTranchesForParent(
+              "ar_invoice",
+              primaryInv.id,
+              existingTr.map((t, idx) => ({
+                ...t,
+                tranche_index: idx,
+                tranche_kind: "actual_settled",
+                status: "paid",
+                expected_or_paid_date: String(t.status || "").toLowerCase() === "paid" ? (t.expected_or_paid_date || fallbackPayYmd || "") : (fallbackPayYmd || ""),
+                override_payment_date: "",
+              }))
+            );
+          } else if (sortedLocs.length >= 2) {
+            const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
+            const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
+            const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
+            const invVatYes =
+              primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
+                ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
+                : jobVatYes;
+            const fallbackPayYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : null;
+            repo.setTranchesForParent(
+              "ar_invoice",
+              primaryInv.id,
+              sortedLocs.map((loc, idx) => {
+                const isBal = String(loc.inv.status || "").toLowerCase().includes("balance");
+                const mSend = parseDateAny_(loc.inv.send_date || primaryInv.send_date);
+                const mDtp = Number.isFinite(Number(loc.inv.days_to_pay)) ? Math.max(0, Number(loc.inv.days_to_pay)) : 0;
+                const legDate = isBal && fallbackPayYmd
+                  ? fallbackPayYmd
+                  : mSend
+                    ? normalizePaymentDateYmd(new Date(mSend.getTime() + mDtp * 86400000))
+                    : fallbackPayYmd;
+                const net = round2_(parseMoneyLocal_(loc.inv.amount));
+                const vat = invVatYes ? round2_(net * effVatRate) : 0;
+                return {
+                  domain: "ar_invoice",
+                  job_invoice_id: primaryInv.id,
+                  accounting_invoice_id: primaryInv.accounting_invoice_id || null,
+                  external_payment_id: "",
+                  tranche_index: idx,
+                  tranche_kind: "actual_settled",
+                  amount_net: net,
+                  amount_vat: vat,
+                  amount_gross: round2_(net + vat),
+                  of_which_recharged: round2_(parseMoneyLocal_(loc.inv.of_which_recharged)),
+                  expected_or_paid_date: legDate || "",
+                  override_payment_date: "",
+                  status: "paid",
+                  notes: isBal ? "Final balance paid" : `Part payment ${idx + 1}`,
+                };
+              })
+            );
+          } else if (existingTr.length > 0) {
+            repo.setTranchesForParent("ar_invoice", primaryInv.id, []);
+          }
+          repo.markJobTabDirty("Confirmed");
+          updatedAnyModern = true;
+        }
+        if (updatedAnyModern) {
+          updateCount++;
+          logs.push(`[Confirmed] Resolved fully-paid Invoice ${summary.formattedRef} to Paid.`);
+        }
+        continue;
+      }
+
       const balanceLocs = locs.filter((l) => String(l.inv.status || "").toLowerCase().includes("balance"));
       const anyPartPaid = locs.some((l) => String(l.inv.status || "").toLowerCase().includes("part-paid"));
       if (balanceLocs.length === 0 && !anyPartPaid) continue;

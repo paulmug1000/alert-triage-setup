@@ -27,6 +27,7 @@ import {
   getLastClientEditTimestamp,
 } from "./masterEngineService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import {
   loadTenantKeyInfo,
   patchMasterGridsFromTenantKeyInfo,
@@ -570,6 +571,10 @@ export async function evaluateNativeMasterComparisonsInMemory(
     const fyCalendar =
       dualCal?.bridgeFyCalendar ||
       (effectiveTki?.fy_start_date ? computeFyCalendar(effectiveTki.fy_start_date) : null);
+    const paymentTranchesBundle =
+      useEntity7a && !entityInputsOverride && ctx.clientId
+        ? await loadClientPaymentTranchesBundle(getSupabaseAdmin(), ctx.clientId, { tki: effectiveTki }).catch(() => ({ tranches: [] }))
+        : null;
     resolvedEntityInputs = {
       preferEntityInputs: true,
       confirmedJobs: jobsBundle?.jobsByTab?.Confirmed || [],
@@ -581,6 +586,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
       bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || {},
       outgoingItems: inputsBundle?.outgoingItems || [],
       contractorEntries: inputsBundle?.contractorEntries || [],
+      paymentTranches: paymentTranchesBundle?.tranches || jobsBundle?.paymentTranches || [],
       directCostOverheadAllocations: inputsBundle?.directCostOverheadAllocations || [],
       outgoingsRollups: inputsBundle?.rollups?._outgoingsRollups || null,
       tenantKeyInfo: effectiveTki || {},

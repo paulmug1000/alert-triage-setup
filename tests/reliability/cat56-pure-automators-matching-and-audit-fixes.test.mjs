@@ -716,9 +716,17 @@ test("I2. VAT-bearing Create new job uses Total Excl VAT (base[3]) not Gross (ba
   });
   assert.equal(ppRes.count, 1, "Part-paid detects partial payment from AmountPaid/AmountDue without Payments column");
   const ppSlots = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === createdJob.id);
-  assert.equal(ppSlots.length, 2);
-  const statuses = ppSlots.map((s) => s.status).sort();
-  assert.deepEqual(statuses, ["Part-paid (balance)", "Part-paid (received)"]);
+  assert.equal(ppSlots.length, 1);
+  assert.equal(ppSlots[0].status, "Part-paid");
+  assert.equal(ppSlots[0].amount, 1000);
+  const ppTranches = harness.supabase
+    .__getRows("pulse_payment_tranches")
+    .filter((t) => t.domain === "ar_invoice" && t.job_invoice_id === ppSlots[0].id);
+  assert.equal(ppTranches.length, 2);
+  const statuses = ppTranches.map((t) => t.status).sort();
+  assert.deepEqual(statuses, ["paid", "scheduled"]);
+  const trSum = Math.round(ppTranches.reduce((s, t) => s + Number(t.amount_net || 0), 0) * 100) / 100;
+  assert.equal(trSum, 1000);
 
   // Stale roll with pushDays = 0 must return 0 and not roll; overdue with defaultDays = 0 must not loop infinitely
   const staleRes = await runPureRollForwardUnsentStaleInvoicesDirect(ctx, {

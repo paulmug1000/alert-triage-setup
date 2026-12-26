@@ -383,7 +383,9 @@ test("Cat150.6: d-Mmm-yy formatting, two-tier scenario selectors, 3-line graph, 
   assert.ok(weeklySrc.includes("WeeklyKpiStrip"), "exports reusable WeeklyKpiStrip for top-of-page KPI placement");
 
   const cashApiSrc = readRel("pages/api/portal/cash.js");
-  assert.ok(cashApiSrc.includes("frac >= 0.75 - 1e-6"), "includes pipeline at 75% and above");
+  const weeklyEngineSrc = readRel("services/weeklyCashflowEngine.js");
+  assert.ok(cashApiSrc.includes("computeHighConfidencePipelineByYm"), "cash API delegates 75%+ pipeline rollup to shared canonical helper");
+  assert.ok(weeklyEngineSrc.includes("frac >= 0.75 - 1e-6"), "includes pipeline at 75% and above");
 });
 
 test("Cat150.7: Action row ordering, 300px table/chart height alignment, and orange-above-green SVG layering", () => {

@@ -7,7 +7,11 @@ import {
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
-import { buildClientWeeklyCashflow } from "../../../services/weeklyCashflowEngine.js";
+import {
+  buildClientWeeklyCashflow,
+  getTodayLondonYmd,
+  WEEKLY_CASHFLOW_SCHEMA_V,
+} from "../../../services/weeklyCashflowEngine.js";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -84,7 +88,13 @@ export default async function handler(req, res) {
       minBypassAgeMs: isSysAdmin ? 0 : 15000,
       l1TtlSecs: 60,
       redisTtlSecs: 86400,
-      isValidPayload: (p) => Boolean(p && typeof p === "object" && p._schemaV === 3),
+      isValidPayload: (p) =>
+        Boolean(
+          p &&
+            typeof p === "object" &&
+            p._schemaV === WEEKLY_CASHFLOW_SCHEMA_V &&
+            p.todayYmd === getTodayLondonYmd()
+        ),
       fetchFreshFn: async () =>
         buildClientWeeklyCashflow(supabase, {
           clientId: auth.clientId,

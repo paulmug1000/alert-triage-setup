@@ -18,6 +18,8 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { getExternalSheetLinksMapForClient } from "./externalSheetLinksService.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { loadClientCustomerPaymentStats } from "./customerPaymentStatsService.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { isSettledTranche } from "../utils/paymentTranchesEngine.js";
 import {
   extractAccountingInvoiceOverrideMeta,
   extractJobInvoiceTimingMeta,
@@ -105,13 +107,14 @@ export async function buildPortalInvoicesPayload({
   let tki = null;
   let ignoredInvoices = [];
   let customerPaymentStats = {};
+  let tranchesBundleRes = { byInvoiceId: new Map() };
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
   );
 
   if (sbCtx?.clientId) {
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes, payStatsRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, ignoredInvRes, payStatsRes, trRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -125,11 +128,18 @@ export async function buildPortalInvoicesPayload({
           return sb ? loadClientCustomerPaymentStats(sb, { clientId: sbCtx.clientId }) : {};
         })
         .catch(() => ({})),
+      import("./supabaseClient.js")
+        .then(({ getSupabaseAdmin }) => {
+          const sb = getSupabaseAdmin();
+          return sb ? loadClientPaymentTranchesBundle(sb, sbCtx.clientId) : { byInvoiceId: new Map() };
+        })
+        .catch(() => ({ byInvoiceId: new Map() })),
     ]);
 
     tki = tkiRes;
     ignoredInvoices = Array.isArray(ignoredInvRes) ? ignoredInvRes : [];
     customerPaymentStats = payStatsRes || {};
+    tranchesBundleRes = trRes || { byInvoiceId: new Map() };
     invFormatRule = String(tki?.automation_config?.invoiceNumberFormatting || "").trim();
 
     if (relBundleRes) {
@@ -284,7 +294,22 @@ export async function buildPortalInvoicesPayload({
     defaultDaysToPay,
     stalePushDays,
   });
-  const hasPrePulseInvoices = invoices.some((inv) => Boolean(inv?.isPrePulse));
+  const tranchesByInvId = tranchesBundleRes?.byInvoiceId instanceof Map ? tranchesBundleRes.byInvoiceId : new Map();
+  const enrichedInvoices = invoices.map((inv) => {
+    const trList = inv?.primaryInvoiceUuid ? tranchesByInvId.get(inv.primaryInvoiceUuid) : null;
+    if (!Array.isArray(trList) || trList.length === 0) return inv;
+    const paidNet = Math.round(trList.filter(isSettledTranche).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const balNet = Math.round(trList.filter((t) => !isSettledTranche(t)).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    return {
+      ...inv,
+      paymentTranches: trList,
+      trancheCount: trList.length,
+      openTrancheCount: trList.filter((t) => !isSettledTranche(t)).length,
+      paidNetAmount: paidNet,
+      balanceNetAmount: balNet,
+    };
+  });
+  const hasPrePulseInvoices = enrichedInvoices.some((inv) => Boolean(inv?.isPrePulse));
 
   // Provide raw jobs keyed by job.id so the Invoices detail modal can execute
   // save-job / assign-job-items mutations directly without waiting on /api/portal/key-data
@@ -313,7 +338,7 @@ export async function buildPortalInvoicesPayload({
     fyStartYmd: fyBounds.fyStartYmd,
     fyEndYmd: fyBounds.fyEndYmd,
     todayYmd,
-    invoices,
+    invoices: enrichedInvoices,
     ignoredItems: ignoredInvoices,
     jobsById,
   };

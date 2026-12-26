@@ -9,6 +9,7 @@ import PlaceholderPill, { generatePlaceholderInvoiceRef, isAutoPlaceholder } fro
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import PaymentTranchesSection from "./PaymentTranchesSection";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
@@ -1744,6 +1745,22 @@ export default function PortalInvoiceDetailModal({
           )}
 
           {/* Focused Expected Payment Date Editor (3-option progressive disclosure) */}
+          {!invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.invoiceNumber) && (
+            <PaymentTranchesSection
+              domain="ar_invoice"
+              clientId={clientId}
+              clientName={clientName}
+              jobInvoiceId={invoice.primaryInvoiceUuid || null}
+              invoiceRef={invoice.invoiceNumber || ""}
+              totalNetAmount={Number(invoice.netAmount ?? invoice.amount ?? 0)}
+              vatApplicable={Boolean(invoice.vatApplicable !== false)}
+              currencySymbol={currencySymbol}
+              defaultFirstDateYmd={invoice.expectedPaymentDate || invoice.dueDate || ""}
+              initialTranches={invoice.paymentTranches || null}
+              isReadOnly={isReadOnly}
+              onMutated={onMutated}
+            />
+          )}
           {isEditingDaysToPay && (() => {
             const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
             const hasPredOption = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);

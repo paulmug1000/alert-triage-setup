@@ -726,11 +726,19 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
   const overdueManual = await runPureRollForwardOverdueInvoicesDirect(ctx, { dryRun: true, nowDate: fixedNow });
   assert.equal(overdueManual.count, 1);
 
-  // Part-paid splits INV-PART-1 cleanly
+  // Part-paid splits INV-PART-1 onto a canonical parent + 2 payment tranches (0074)
   const partRes = await runPureUpdatePartPaidInvoicesDirect(ctx, { dryRun: false, nowDate: fixedNow });
   assert.equal(partRes.count, 1);
   const parts = harness.supabase.__getRows("pulse_job_invoices").filter((i) => String(i.invoice_ref || "").includes("INV-PART-1"));
-  assert.equal(parts.length, 2);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].status, "Part-paid");
+  const partTranches = harness.supabase
+    .__getRows("pulse_payment_tranches")
+    .filter((t) => t.domain === "ar_invoice" && t.job_invoice_id === parts[0].id);
+  assert.equal(partTranches.length, 2);
+  assert.deepEqual(partTranches.map((t) => t.status).sort(), ["paid", "scheduled"]);
+  const partTrancheSum = Math.round(partTranches.reduce((s, t) => s + Number(t.amount_net || 0), 0) * 100) / 100;
+  assert.equal(partTrancheSum, Math.round(Number(parts[0].amount || 0) * 100) / 100);
 
   // Push missing INV-NEW-99 creates a Confirmed job via sequence auto-tick + push
   const pushRes = await runPureInvoiceSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });

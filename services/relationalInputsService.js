@@ -1510,16 +1510,50 @@ export function parseOutgNotesTabToContractorEntries({
   return entries;
 }
 
+import { resolveEffectiveTrancheDateYmd, isSettledTranche } from "../utils/paymentTranchesEngine.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+
+function formatShortUkDateForNote_(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || "").trim());
+  if (!m) return "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function expandContractorEntryRawBlockWithTranches_(entry, tranches = []) {
+  const raw = String(entry?.raw_block || "").trim();
+  if (!Array.isArray(tranches) || tranches.length < 2) return raw;
+  const appId = String(entry?.external_app_id || "").trim() || (raw.match(/\{App ID:\s*([^}]*)\}/i)?.[1] || "").trim();
+  const recStr = (raw.match(/\{Rec date:\s*([^}]*)\}/i)?.[1] || "").trim() || formatShortUkDateForNote_(entry?.received_date);
+  const desc = (raw.match(/\{Description:\s*([^}]*)\}/i)?.[1] || "").trim() || String(entry?.description || "").trim();
+  const sorted = [...tranches].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+  return sorted
+    .map((tr) => {
+      const amt = (Number(tr.amount_net) || 0).toFixed(2);
+      const st = isSettledTranche(tr) ? "Part-paid (paid)" : "Part-paid (balance)";
+      const payYmd = resolveEffectiveTrancheDateYmd(tr);
+      const payStr = formatShortUkDateForNote_(payYmd) || payYmd || "";
+      return `{App ID: ${appId}}{Amt: ${amt}}{Status: ${st}}{Rec date: ${recStr}}{Pay date: ${payStr}}{Description: ${desc}}`;
+    })
+    .join("\n\n");
+}
+
 export function projectContractorEntriesToOutgNotesGrid({
   entries = [],
   outgoingItems = [],
   outgoingRowById = null,
+  paymentTranches = [],
   baseValuesGrid = [],
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
   strictYmWindow = false,
 }) {
+  const tranchesByCeId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (!t || t.domain !== "ap_contractor_entry" || !t.contractor_entry_id) continue;
+    if (!tranchesByCeId.has(t.contractor_entry_id)) tranchesByCeId.set(t.contractor_entry_id, []);
+    tranchesByCeId.get(t.contractor_entry_id).push(t);
+  }
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
     Array.isArray(r) ? [...r] : []
@@ -1604,7 +1638,15 @@ export function projectContractorEntriesToOutgNotesGrid({
     if (r0 < 12 || r0 > 110 || !MONTHLY_48_COL_SET.has(c0)) continue;
 
     const formulaMeta = String(first.custom_formula || "");
-    let combined = list.map((b) => String(b.raw_block ?? "")).join("");
+    let combined = list
+      .map((b) => {
+        const ceTr = b?.id ? tranchesByCeId.get(b.id) : null;
+        if (ceTr && ceTr.length >= 2) {
+          return expandContractorEntryRawBlockWithTranches_(b, ceTr);
+        }
+        return String(b.raw_block ?? "");
+      })
+      .join("");
     if (formulaMeta === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
       combined = Number(combined);
     }

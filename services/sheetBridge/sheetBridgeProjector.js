@@ -389,6 +389,8 @@ export async function projectRelationalTabsForBridge(
         baseFormulasGrid: effBaseVals,
         baseNotesGrid: {},
         invDisplayFormatRule,
+        expandPaymentTranchesForBridge: true,
+        paymentTranches: jobsBundle.paymentTranches || [],
       });
       const finalVals = projected.valuesGrid;
       const finalForms = !valuesOnly ? projected.formulasGrid : [];
@@ -549,6 +551,7 @@ export async function projectRelationalTabsForBridge(
       const projected = projectContractorEntriesToOutgNotesGrid({
         entries: inputsBundle.contractorEntries || [],
         outgoingItems: inputsBundle.outgoingItems || [],
+        paymentTranches: inputsBundle.paymentTranches || [],
         baseValuesGrid: outgNotesBaseVals,
         baseFormulasGrid: outgNotesBaseVals,
         baseNotesGrid: {},

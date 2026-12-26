@@ -13,6 +13,7 @@ import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimingSection";
+import PaymentTranchesSection from "./PaymentTranchesSection";
 import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
@@ -1685,6 +1686,23 @@ export default function PortalDirectCostDetailModal({
             isReadOnly={isReadOnly}
             onMutated={onMutated}
           />
+
+          {!item.isPlaceholder && (item.primaryExpenseUuid || item.appId) && (
+            <PaymentTranchesSection
+              domain="ap_job_expense"
+              clientId={clientId}
+              clientName={clientName}
+              jobExpenseId={item.primaryExpenseUuid || null}
+              externalAppId={item.appId || ""}
+              totalNetAmount={item.netAmount ?? 0}
+              vatApplicable={Boolean(item.vatApplicable)}
+              vatRate={Number.isFinite(Number(item.vatRate)) ? Number(item.vatRate) : 0.2}
+              defaultFirstDateYmd={item.paymentDate || item.dueDate || ""}
+              initialTranches={item.paymentTranches || null}
+              isReadOnly={isReadOnly}
+              onMutated={onMutated}
+            />
+          )}
 
           {canAssignCosts && !item.isPlaceholder && (item.accountingDirectCostId || item.hasAccountingMatch) && (
             <BillLineSplitterPanel

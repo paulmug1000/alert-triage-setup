@@ -225,3 +225,36 @@ export interface ContractorCommitmentInput {
   isActive?: boolean;
   notes?: string;
 }
+
+export type PaymentTrancheDomain = "ar_invoice" | "ap_job_expense" | "ap_contractor_entry";
+export type PaymentTrancheKind = "actual_settled" | "scheduled_instalment" | "remaining_balance";
+export type PaymentTrancheStatus = "paid" | "scheduled" | "overdue";
+
+export interface PaymentTrancheInput {
+  id?: string | null;
+  trancheIndex?: number;
+  trancheKind?: PaymentTrancheKind;
+  amountNet: number;
+  amountVat?: number;
+  amountGross?: number;
+  ofWhichRecharged?: number;
+  expectedOrPaidDate: string;
+  overridePaymentDate?: string;
+  status?: PaymentTrancheStatus;
+  externalPaymentId?: string;
+  notes?: string;
+}
+
+export interface PaymentTrancheSummary {
+  tranches: Array<Record<string, any>>;
+  paidNetAmount: number;
+  balanceNetAmount: number;
+  paidGrossAmount: number;
+  balanceGrossAmount: number;
+  sumNetAmount: number;
+  sumDiffNet: number;
+  sumMatchesParent: boolean;
+  settledCount: number;
+  openCount: number;
+  nextOpenDateYmd: string;
+}

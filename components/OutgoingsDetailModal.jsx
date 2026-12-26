@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
 import DirectCostPaymentTimingSection from "./portal/directCosts/DirectCostPaymentTimingSection";
+import PaymentTranchesSection from "./portal/PaymentTranchesSection";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -2404,6 +2405,23 @@ export default function OutgoingsDetailModal({
                                 json.timing.effectivePaymentDateYmd
                             );
                           }
+                          if (typeof onSaved === "function") await onSaved();
+                        }}
+                      />
+                    )}
+
+                    {!isCommissionBlock && isRealBill && effectiveAppId && (
+                      <PaymentTranchesSection
+                        domain="ap_contractor_entry"
+                        clientId={resolvedClientInfo?.clientId || ""}
+                        clientName={resolvedClientInfo?.clientName || ""}
+                        contractorEntryId={selectedBlock?.entryId || selectedBlock?.id || null}
+                        externalAppId={effectiveAppId}
+                        totalNetAmount={Number(selectedBlock?.amount ?? target?.amount ?? 0)}
+                        defaultFirstDateYmd={payDateVal || selectedBlock?.payDate || ""}
+                        initialTranches={selectedBlock?.paymentTranches || null}
+                        isReadOnly={!canEditActiveMonth}
+                        onMutated={async () => {
                           if (typeof onSaved === "function") await onSaved();
                         }}
                       />

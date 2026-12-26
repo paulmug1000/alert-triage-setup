@@ -64,6 +64,7 @@ export const NATIVE_INVOICE_DEFAULT_HEADERS = [
   "RechargedAmount",
   "LineBreakdown",
   "CreditNoteMeta",
+  "Payments",
 ];
 
 export const INVOICE_LOG_HEADERS_MAP = [
@@ -521,8 +522,8 @@ function getInvoiceFieldChanges_(oldRow, newRow, headersMap = INVOICE_LOG_HEADER
   const changes = [];
   const maxCols = Math.max(oldRow.length, newRow.length);
   for (let c = 1; c < maxCols; c++) {
-    // Skip LineBreakdown (idx 18) and CreditNoteMeta (idx 19) JSON metadata columns from AutoLog noise
-    if (c === 18 || c === 19) continue;
+    // Skip LineBreakdown (idx 18), CreditNoteMeta (idx 19), and Payments (idx 20) JSON metadata columns from AutoLog noise
+    if (c === 18 || c === 19 || c === 20) continue;
     const oldVal = oldRow[c];
     const newVal = newRow[c];
 
@@ -805,6 +806,18 @@ async function fetchXeroInvoicesRows_({
             lineSummary.rechargedAmount,
             lineSummary.lineBreakdownJson,
             "",
+            JSON.stringify(
+              Array.isArray(inv.Payments)
+                ? inv.Payments
+                    .filter((p) => p && String(p.Status || "").toUpperCase() !== "DELETED")
+                    .map((p) => ({
+                      paymentId: String(p.PaymentID || "").trim(),
+                      date: normalizeDateToYmd_(p.DateString || p.Date || ""),
+                      amount: Math.round((Number(p.Amount) || 0) * 100) / 100,
+                    }))
+                    .filter((p) => Math.abs(p.amount) > 0.005)
+                : []
+            ),
           ]);
         });
       }
@@ -841,6 +854,18 @@ async function fetchXeroInvoicesRows_({
         lineSummary.rechargedAmount,
         lineSummary.lineBreakdownJson,
         "",
+        JSON.stringify(
+          Array.isArray(invoice.Payments)
+            ? invoice.Payments
+                .filter((p) => p && String(p.Status || "").toUpperCase() !== "DELETED")
+                .map((p) => ({
+                  paymentId: String(p.PaymentID || "").trim(),
+                  date: normalizeDateToYmd_(p.DateString || p.Date || ""),
+                  amount: Math.round((Number(p.Amount) || 0) * 100) / 100,
+                }))
+                .filter((p) => Math.abs(p.amount) > 0.005)
+            : []
+        ),
       ]);
     }
   }
@@ -1427,6 +1452,18 @@ async function fetchQuickBooksInvoicesRows_({
             lineSummary.rechargedAmount,
             lineSummary.lineBreakdownJson,
             "",
+            JSON.stringify(
+              Array.isArray(inv.LinkedTxn)
+                ? inv.LinkedTxn
+                    .filter((txn) => txn?.TxnType === "Payment")
+                    .map((txn) => ({
+                      paymentId: String(txn.TxnId || "").trim(),
+                      date: normalizeDateToYmd_(paymentDateMap.get(txn.TxnId) || ""),
+                      amount: Math.round((Number(txn.Amount) || 0) * 100) / 100,
+                    }))
+                    .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
+                : []
+            ),
           ]);
         });
       }
@@ -1459,6 +1496,18 @@ async function fetchQuickBooksInvoicesRows_({
         wholeSummary.rechargedAmount,
         wholeSummary.lineBreakdownJson,
         "",
+        JSON.stringify(
+          Array.isArray(inv.LinkedTxn)
+            ? inv.LinkedTxn
+                .filter((txn) => txn?.TxnType === "Payment")
+                .map((txn) => ({
+                  paymentId: String(txn.TxnId || "").trim(),
+                  date: normalizeDateToYmd_(paymentDateMap.get(txn.TxnId) || ""),
+                  amount: Math.round((Number(txn.Amount) || 0) * 100) / 100,
+                }))
+                .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
+            : []
+        ),
       ]);
     }
   }
@@ -1783,13 +1832,16 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
 
   const headerSelfHealFn = (hdrRow) => {
     const out = [...hdrRow];
-    while (out.length < 20) out.push("");
+    while (out.length < 21) out.push("");
     if (!String(out[17] || "").trim() || !String(out[18] || "").trim()) {
       out[17] = "RechargedAmount";
       out[18] = "LineBreakdown";
     }
     if (!String(out[19] || "").trim()) {
       out[19] = "CreditNoteMeta";
+    }
+    if (!String(out[20] || "").trim()) {
+      out[20] = "Payments";
     }
     return out;
   };
@@ -2083,6 +2135,17 @@ export function buildXeroBillDetails_({
     taxType: String(line.TaxType || "").trim(),
     tracking: mapTracking(line.Tracking),
     hasAttachments: typeof parent.HasAttachments === "boolean" ? parent.HasAttachments : null,
+    payments: Array.isArray(parent.Payments)
+      ? parent.Payments
+          .filter((p) => p && String(p.Status || "").toUpperCase() !== "DELETED")
+          .map((p) => ({
+            paymentId: String(p.PaymentID || "").trim(),
+            date: normalizeDateToYmd_(p.DateString || p.Date || ""),
+            amount: round2(Number(p.Amount) || 0),
+            currencyRate: Number(p.CurrencyRate || currencyRate || 1) || 1,
+          }))
+          .filter((p) => Math.abs(p.amount) > 0.005)
+      : [],
     parentTotals,
     billLines,
     billLinesTruncated: rawLines.length > 40,
@@ -2099,6 +2162,7 @@ export function buildQBBillDetails_({
   totalLineNet = null,
   totalTax = null,
   creditRatio = 1,
+  paymentDatesMap = null,
 }) {
   if (!item || !line) return {};
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -2316,6 +2380,20 @@ export function buildQBBillDetails_({
     unitPrice: curMeta.unitPrice,
     taxType: curMeta.taxType,
     hasAttachments: null,
+    payments: Array.isArray(item.LinkedTxn)
+      ? item.LinkedTxn
+          .filter((txn) => txn?.TxnType && String(txn.TxnType).startsWith("BillPayment"))
+          .map((txn) => ({
+            paymentId: String(txn.TxnId || "").trim(),
+            date:
+              paymentDatesMap instanceof Map
+                ? normalizeDateToYmd_(paymentDatesMap.get(txn.TxnId) || "")
+                : "",
+            amount: round2(Number(txn.Amount) || 0),
+            currencyRate,
+          }))
+          .filter((p) => Boolean(p.paymentId || p.date || Math.abs(p.amount) > 0.005))
+      : [],
     parentTotals: {
       subTotal: round2(computedLineNet * effectiveCreditRatio),
       taxTotal: round2(computedTotalTax * effectiveCreditRatio),
@@ -3300,6 +3378,7 @@ async function fetchQBCostTransactions_({
               taxCodeRateMap,
               totalLineNet,
               totalTax,
+              paymentDatesMap,
               creditRatio,
             }),
           });

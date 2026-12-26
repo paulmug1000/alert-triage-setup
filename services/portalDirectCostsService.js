@@ -34,6 +34,8 @@ import {
 } from "../utils/contractorCategoriesHelpers.js";
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
 import { extractApPaymentRunConfig } from "./apTimingAndAllocationsSchemaStatus.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { isSettledTranche } from "../utils/paymentTranchesEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -575,6 +577,7 @@ export async function buildPortalDirectCostsPayload({
   let monthlyContractors = [];
   let availableContractorMonths = [];
   let ignoredDirectCosts = [];
+  let tranchesBundleRes = { byJobExpenseId: new Map(), byContractorEntryId: new Map() };
 
   const canUseRelationalJobs = Boolean(
     sbCtx?.clientId && sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational"
@@ -582,7 +585,7 @@ export async function buildPortalDirectCostsPayload({
 
   if (sbCtx?.clientId) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
-    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes] = await Promise.all([
+    const [tkiRes, relBundleRes, extLinksRes, masterBundleRes, inputsBundleRes, reconRes, ignoredDcRes, trRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId, { includeConnectorState: false }).catch(() => null),
       canUseRelationalJobs
         ? preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true }).catch(() => null)
@@ -599,7 +602,11 @@ export async function buildPortalDirectCostsPayload({
             .catch(() => [])
         : Promise.resolve([]),
       loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "direct_cost" }).catch(() => []),
+      supabase
+        ? loadClientPaymentTranchesBundle(supabase, sbCtx.clientId).catch(() => ({ byJobExpenseId: new Map(), byContractorEntryId: new Map() }))
+        : Promise.resolve({ byJobExpenseId: new Map(), byContractorEntryId: new Map() }),
     ]);
+    tranchesBundleRes = trRes || { byJobExpenseId: new Map(), byContractorEntryId: new Map() };
 
     tki = tkiRes;
     ignoredDirectCosts = Array.isArray(ignoredDcRes) ? ignoredDcRes : [];
@@ -829,6 +836,39 @@ export async function buildPortalDirectCostsPayload({
     }
   }
 
+  const trByExpId = tranchesBundleRes?.byJobExpenseId instanceof Map ? tranchesBundleRes.byJobExpenseId : new Map();
+  const trByCeId = tranchesBundleRes?.byContractorEntryId instanceof Map ? tranchesBundleRes.byContractorEntryId : new Map();
+  const attachTrSummary = (row, trList) => {
+    if (!Array.isArray(trList) || trList.length === 0) return row;
+    const paidNet = Math.round(trList.filter(isSettledTranche).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    const balNet = Math.round(trList.filter((t) => !isSettledTranche(t)).reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
+    return {
+      ...row,
+      paymentTranches: trList,
+      trancheCount: trList.length,
+      openTrancheCount: trList.filter((t) => !isSettledTranche(t)).length,
+      paidNetAmount: paidNet,
+      balanceNetAmount: balNet,
+    };
+  };
+  const enrichedItems = (assembled.items || []).map((item) =>
+    item?.primaryExpenseUuid ? attachTrSummary(item, trByExpId.get(item.primaryExpenseUuid)) : item
+  );
+  const enrichedContractors = (monthlyContractors || []).map((c) => {
+    const blocksByYm = c?.blocksByYm;
+    if (!blocksByYm || typeof blocksByYm !== "object" || trByCeId.size === 0) return c;
+    const nextBlocksByYm = {};
+    for (const [ym, blks] of Object.entries(blocksByYm)) {
+      nextBlocksByYm[ym] = Array.isArray(blks)
+        ? blks.map((b) => {
+            const trKey = b?.entryId || b?.id || "";
+            return trKey && trByCeId.has(trKey) ? attachTrSummary(b, trByCeId.get(trKey)) : b;
+          })
+        : blks;
+    }
+    return { ...c, blocksByYm: nextBlocksByYm };
+  });
+
   return {
     _schemaV: 2,
     _cachedAt: new Date().toISOString(),
@@ -848,13 +888,13 @@ export async function buildPortalDirectCostsPayload({
     fyStartYmd: fyBounds.fyStartYmd,
     fyEndYmd: fyBounds.fyEndYmd,
     todayYmd,
-    items: assembled.items,
+    items: enrichedItems,
     unassignedContractorItems: assembled.unassignedContractorItems || [],
     ignoredItems: ignoredDirectCosts,
     jobEntriesCount: assembled.jobEntriesCount,
     unassignedCount: assembled.unassignedCount,
     jobsById,
-    monthlyContractors,
+    monthlyContractors: enrichedContractors,
     availableContractorMonths,
   };
 }

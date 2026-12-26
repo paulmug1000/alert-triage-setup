@@ -19,10 +19,19 @@ import { loadTenantKeyInfo, computeFyCalendar, computeRollingHorizonFyCount } fr
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
 import {
+  computeCashBasisSeries,
   formatPulseDateDmy,
   resolveOperatingCashAccounts,
   summarizeBankAccountsByRole,
 } from "../utils/cashflowHorizonAndBasisHelper.js";
+import {
+  computeJobVectors,
+  eomonthSerial,
+  monthStartSerial,
+  parseDateToExcelSerial,
+} from "./calcEngine/jobVectors.js";
+import { isClientMetricSeriesDirty } from "./calcEngine/pureRelationalCalcEngine.js";
+import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import {
   extractOutgoingCashSchedule,
   normalizeOutgoingPaymentDayOfMonth,
@@ -42,6 +51,8 @@ import {
   getFallbackContractorEntryOverridesMap,
   isMissingApPhase1SchemaError,
 } from "./apTimingAndAllocationsSchemaStatus.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
+import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import {
   resolveExpensePaymentDates,
 } from "../utils/expensePaymentDateEngine.js";
@@ -67,6 +78,8 @@ if (typeof window !== "undefined") {
 
 const MS_PER_DAY = 86_400_000;
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export const WEEKLY_CASHFLOW_SCHEMA_V = 4;
 
 export const DEFAULT_PAYMENT_DAY_PROFILE = Object.freeze({
   netPayDay: 28,
@@ -198,7 +211,7 @@ function formatDayShort(ymd) {
   return `${Number(m[3])}-${SHORT_MONTHS[Number(m[2]) - 1]}-${String(m[1]).slice(-2)}`;
 }
 
-function getTodayLondonYmd() {
+export function getTodayLondonYmd() {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/London",
     year: "numeric",
@@ -512,7 +525,14 @@ export function extractUpcomingUnpaidInvoices({
   fallbackAcctOverrides = null,
   jobs = [],
   invoices = [],
+  paymentTranches = [],
 } = {}) {
+  const tranchesByInvId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (!t || t.domain !== "ar_invoice" || !t.job_invoice_id) continue;
+    if (!tranchesByInvId.has(t.job_invoice_id)) tranchesByInvId.set(t.job_invoice_id, []);
+    tranchesByInvId.get(t.job_invoice_id).push(t);
+  }
   const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))
     ? String(todayYmd)
     : getTodayLondonYmd();
@@ -610,6 +630,59 @@ export function extractUpcomingUnpaidInvoices({
       const vatAmt = vatMult > 1 ? round2(unweightedGross - netAmt) : 0;
       const overrideNoteStr = String(resolvedTiming?.overrideNote || "").trim();
       const statusStr = String(inv.status || "").trim();
+      const invTranchesSrc = mOffset === 0
+        ? (tranchesByInvId.get(inv.id) || (Array.isArray(inv?.field_notes?._paymentTranches) && inv.field_notes._paymentTranches.length > 0 ? inv.field_notes._paymentTranches : null))
+        : null;
+      if (invTranchesSrc && invTranchesSrc.length > 0) {
+        const sortedTr = [...invTranchesSrc].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+        for (let ti = 0; ti < sortedTr.length; ti++) {
+          const tr = sortedTr[ti];
+          if (isSettledTranche(tr)) continue;
+          const tPayYmd = resolveEffectiveTrancheDateYmd(tr) || expectedDateYmd;
+          const tPayMs = parseYmdUtcMs(tPayYmd);
+          if (!Number.isFinite(tPayMs) || tPayMs < startMs || tPayMs > endMs) continue;
+          const tNet = round2(Number(tr.amount_net) || 0);
+          if (Math.abs(tNet) <= 0.01) continue;
+          const tVat = vatMult > 1 ? round2(Number.isFinite(Number(tr.amount_vat)) && Math.abs(Number(tr.amount_vat)) > 0 ? Number(tr.amount_vat) : tNet * vatRate) : 0;
+          const tGross = round2(tNet + tVat);
+          const trLabel = tr.tranche_kind === "scheduled_balance" && sortedTr.length === 2
+            ? "Remaining balance"
+            : `Instalment ${ti + 1} of ${sortedTr.length}`;
+          const baseRef = String(inv.invoice_ref || "Planned invoice");
+          out.push({
+            id: `inv_${inv.id}_tr${tr.tranche_index ?? ti}`,
+            customerName: String(j.customer_name || "Customer"),
+            jobName: String(j.job_name || ""),
+            invoiceRef: `${baseRef} · ${trLabel}`,
+            sendDateYmd: occSendYmd,
+            expectedDateYmd: tPayYmd,
+            periodYm: tPayYmd.slice(0, 7),
+            assumedDaysToPay: dtp,
+            termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : dtp,
+            termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
+            predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
+            paymentDateSource: tr.override_payment_date ? "override" : (resolvedTiming ? resolvedTiming.paymentDateSource : "terms"),
+            hasActiveOverride: Boolean(tr.override_payment_date || resolvedTiming?.hasActiveOverride),
+            hasLapsedOverride: Boolean(resolvedTiming?.hasLapsedOverride),
+            unweightedGrossAmount: tGross,
+            weightedGrossAmount: round2(tGross * frac),
+            highProbGrossAmount: isHighProb ? tGross : 0,
+            confirmedGrossAmount: isPipe ? 0 : tGross,
+            isPipeline: isPipe,
+            isHighProb,
+            rawLikelihoodPct: Math.round(frac * 100),
+            isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
+            ...(jobTarget ? { jobTarget } : {}),
+            netAmount: tNet,
+            vatAmount: tVat,
+            vatApplicable: vatMult > 1,
+            trancheIndex: tr.tranche_index ?? ti,
+            ...(statusStr ? { status: statusStr } : {}),
+            ...(overrideNoteStr ? { overrideNote: overrideNoteStr } : {}),
+          });
+        }
+        continue;
+      }
       out.push({
         id: mOffset === 0 ? `inv_${inv.id}` : `inv_${inv.id}_m${mOffset}`,
         customerName: String(j.customer_name || "Customer"),
@@ -647,6 +720,1742 @@ export function extractUpcomingUnpaidInvoices({
 }
 
 /**
+ * Computes canonical high-confidence (`>= 75%` likelihood) pipeline cashflow
+ * monthly deltas using `computeJobVectors` verbatim (matching Monthly Cashflow).
+ * Returned object is null-prototype keyed by `YYYY-MM`.
+ * @param {object} [params]
+ * @param {any[]} [params.jobs]
+ * @param {any[]} [params.invoices]
+ * @param {any[]} [params.jobExpenses]
+ * @param {any[]} [params.retainerPeriods]
+ * @param {any[]} [params.retainerSeries]
+ * @param {any[]} [params.paymentTranches]
+ * @param {any} [params.tenantKeyInfo]
+ * @param {number} [params.vatRate]
+ * @param {any} [params.fyCalendar]
+ * @param {string | null} [params.asOfDate]
+ */
+export function computeHighConfidencePipelineByYm({
+  jobs = [],
+  invoices = [],
+  jobExpenses = [],
+  retainerPeriods = [],
+  retainerSeries = [],
+  paymentTranches = [],
+  tenantKeyInfo = null,
+  vatRate = 0.2,
+  fyCalendar = null,
+  asOfDate = null,
+} = {}) {
+  /** @type {Record<string, { cashIn: number, directCostsOut: number, netDelta: number }>} */
+  const out = Object.create(null);
+  const hpJobs = [];
+  for (const j of jobs || []) {
+    if (!j || String(j.tab_type || "").trim().toLowerCase() !== "pipeline") continue;
+    if (String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") continue;
+    const rawLik = Number(j.likelihood_pct);
+    if (!Number.isFinite(rawLik)) continue;
+    const frac = rawLik > 1 ? rawLik / 100 : rawLik;
+    if (frac >= 0.75 - 1e-6) {
+      hpJobs.push({ ...j, likelihood_pct: 1 });
+    }
+  }
+  if (hpJobs.length === 0) return out;
+
+  const effectiveTki =
+    tenantKeyInfo && typeof tenantKeyInfo === "object"
+      ? {
+          ...tenantKeyInfo,
+          vat_rate: Number.isFinite(Number(tenantKeyInfo.vat_rate))
+            ? Number(tenantKeyInfo.vat_rate)
+            : vatRate,
+        }
+      : { vat_rate: vatRate };
+
+  const hpVectors = computeJobVectors({
+    jobs: hpJobs,
+    invoices,
+    expenses: jobExpenses,
+    retainerPeriods,
+    retainerSeries,
+    tenantKeyInfo: effectiveTki,
+    tabType: "pipeline",
+    asOfDate: asOfDate || getTodayLondonYmd(),
+    allowPipelineOverflow: true,
+    paymentTranches,
+  });
+
+  const addToYm = (ym, cashInDelta, dcOutDelta) => {
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return;
+    if (!out[ym]) out[ym] = { cashIn: 0, directCostsOut: 0, netDelta: 0 };
+    if (cashInDelta !== 0) {
+      out[ym].cashIn = round2(out[ym].cashIn + cashInDelta);
+    }
+    if (dcOutDelta !== 0) {
+      out[ym].directCostsOut = round2(out[ym].directCostsOut + dcOutDelta);
+    }
+    out[ym].netDelta = round2(out[ym].cashIn + out[ym].directCostsOut);
+  };
+
+  const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  if (calMonths.length > 0) {
+    for (const mInfo of calMonths) {
+      const mStart = Number(mInfo?.startSerial);
+      const mEnd = Number(mInfo?.endSerial);
+      const ym = String(mInfo?.ym || "").trim();
+      if (!Number.isFinite(mStart) || !Number.isFinite(mEnd) || !ym) continue;
+      let cashIn = 0;
+      let dcOut = 0;
+      for (const r of hpVectors) {
+        for (const s of r.invoiceStreams || []) {
+          const entry = s?.cashGross;
+          if (!entry || entry.startSerial === null || entry.endSerial === null) continue;
+          if (entry.endSerial >= mStart && entry.startSerial <= mEnd) {
+            cashIn += Number(entry.amount) || 0;
+          }
+        }
+        for (const s of r.expenseStreams || []) {
+          const entry = s?.cashGross;
+          if (!entry || entry.startSerial === null || entry.endSerial === null) continue;
+          if (entry.endSerial >= mStart && entry.startSerial <= mEnd) {
+            dcOut -= Number(entry.amount) || 0;
+          }
+        }
+      }
+      if (Math.abs(cashIn) > 1e-6 || Math.abs(dcOut) > 1e-6) {
+        addToYm(ym, cashIn, dcOut);
+      }
+    }
+    return out;
+  }
+
+  // Calendar-free fallback: expand every stream's [startSerial..endSerial] by UTC month
+  const iterStreamYms = (entry, fn) => {
+    if (!entry || entry.startSerial === null || entry.endSerial === null) return;
+    const amt = Number(entry.amount) || 0;
+    if (Math.abs(amt) <= 1e-6) return;
+    let curStart = monthStartSerial(entry.startSerial);
+    const maxEnd = eomonthSerial(entry.endSerial, 0);
+    if (curStart === null || maxEnd === null) return;
+    let guard = 0;
+    while (curStart <= maxEnd && guard < 240) {
+      guard++;
+      const curEnd = eomonthSerial(curStart, 0);
+      if (curEnd === null) break;
+      const dt = new Date(Date.UTC(1899, 11, 30) + curStart * MS_PER_DAY);
+      const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      fn(ym, amt);
+      curStart = curEnd + 1;
+    }
+  };
+  for (const r of hpVectors) {
+    for (const s of r.invoiceStreams || []) {
+      iterStreamYms(s?.cashGross, (ym, amt) => addToYm(ym, amt, 0));
+    }
+    for (const s of r.expenseStreams || []) {
+      iterStreamYms(s?.cashGross, (ym, amt) => addToYm(ym, 0, -amt));
+    }
+  }
+  return out;
+}
+
+const EXCEL_EPOCH_UTC_MS_W = Date.UTC(1899, 11, 30);
+
+function serialToYmdStr_(serial) {
+  const n = Number(serial);
+  if (!Number.isFinite(n)) return "";
+  return msToYmd(EXCEL_EPOCH_UTC_MS_W + Math.trunc(n) * MS_PER_DAY);
+}
+
+function getSeriesNum_(rec, key) {
+  if (!rec || !Object.prototype.hasOwnProperty.call(rec, key)) return 0;
+  const n = Number(rec[key]);
+  return Number.isFinite(n) ? n : 0;
+}
+
+const CANONICAL_ADJ_ROW_SPECS_ = Object.freeze([
+  Object.freeze({ targetRowKey: "cash_incoming_adjustment", primRow: 7, secRow: 49, label: "Cash incoming adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "salaries_adjustment", primRow: 9, secRow: 51, label: "Salaries adjustment", isStep4: true, isStandalone: false }),
+  Object.freeze({ targetRowKey: "dividends_adjustment", primRow: 11, secRow: 53, label: "Dividends adjustment", isStep4: true, isStandalone: false }),
+  Object.freeze({ targetRowKey: "contractors_adjustment", primRow: 13, secRow: 55, label: "Contractors adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "direct_costs_adjustment", primRow: 15, secRow: 57, label: "Direct costs adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "other_expenses_adjustment", primRow: 17, secRow: 59, label: "Other expenses adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "corporation_tax_adjustment", primRow: 20, secRow: 62, label: "Corporation tax adjustment", isStep4: true, isStandalone: false }),
+  Object.freeze({ targetRowKey: "vat_adjustment", primRow: 22, secRow: 64, label: "VAT adjustment", isStep4: true, isStandalone: false }),
+  Object.freeze({ targetRowKey: "non_operating_income_adjustment", primRow: 25, secRow: 67, label: "Non-operating income adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "non_operating_expenses_adjustment", primRow: 27, secRow: 69, label: "Non-operating expenses adjustment", isStep4: false, isStandalone: false }),
+  Object.freeze({ targetRowKey: "other_cash_movements", primRow: 29, secRow: 71, label: "Other cash movements", isStep4: false, isStandalone: true }),
+  Object.freeze({ targetRowKey: "other_adjustments", primRow: 30, secRow: 72, label: "Other adjustments", isStep4: false, isStandalone: true }),
+]);
+
+const COVERED_PRIM_ROWS_ = new Set([4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30]);
+const COVERED_SEC_ROWS_ = new Set([45, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 65, 66, 67, 68, 69, 71, 72]);
+
+function canonAdjKeyShared_(rawKey) {
+  const resolved = resolveComposableCategoryMeta(rawKey)?.targetRowKey;
+  if (resolved) return resolved;
+  const k = String(rawKey || "").trim().toLowerCase();
+  if (k === "cashsalaries" || k === "salaries_outgoing" || k === "salaries_adjustment") return "salaries_adjustment";
+  if (k === "cashdividends" || k === "dividends" || k === "dividends_outgoing" || k === "dividends_adjustment") return "dividends_adjustment";
+  if (k === "vat" || k === "vat_adjustment" || k === "vat_outgoing") return "vat_adjustment";
+  if (k === "corp_tax" || k === "corptax" || k === "corporation_tax_adjustment" || k === "corporation_tax") return "corporation_tax_adjustment";
+  return k;
+}
+
+function getAdjScopeShared_(adj) {
+  const metaObj =
+    adj?.metadata && typeof adj.metadata === "object" && !Array.isArray(adj.metadata)
+      ? adj.metadata
+      : {};
+  const rawMetaScope = String(metaObj.scenarioScope || "").trim().toLowerCase();
+  return rawMetaScope === "nb_only" || String(adj?.pipeline_scope || "").trim().toLowerCase() === "nb_only"
+    ? "nb_only"
+    : String(adj?.pipeline_scope || "both").trim().toLowerCase();
+}
+
+function resolveAdjDateShared_(adj, ym) {
+  const metaObj =
+    adj?.metadata && typeof adj.metadata === "object" && !Array.isArray(adj.metadata)
+      ? adj.metadata
+      : {};
+  const metaDate = String(metaObj.expectedDateYmd || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(metaDate) && metaDate.startsWith(`${ym}-`)) {
+    return clampDayInMonth(ym, Number(metaDate.slice(8, 10)));
+  }
+  if (String(metaObj.dayOfMonth || "").trim().toLowerCase() === "last") {
+    return clampDayInMonth(ym, 31);
+  }
+  if (
+    metaObj.dayOfMonth !== undefined &&
+    metaObj.dayOfMonth !== null &&
+    Number.isInteger(Number(metaObj.dayOfMonth)) &&
+    Number(metaObj.dayOfMonth) >= 1 &&
+    Number(metaObj.dayOfMonth) <= 31
+  ) {
+    return clampDayInMonth(ym, Number(metaObj.dayOfMonth));
+  }
+  return clampDayInMonth(ym, 15);
+}
+
+function formatPushedEvent_(dateYmd, bucket, evt, idFallback) {
+  /** @type {Record<string, any>} */
+  const pushed = {
+    id: evt.id || idFallback,
+    dateYmd,
+    bucket,
+    label: String(evt.label || ""),
+    subLabel: String(evt.subLabel || ""),
+    amount: round2(evt.amount),
+    isSensitive: Boolean(evt.isSensitive),
+    category: String(evt.category || ""),
+    customerName: String(evt.customerName || ""),
+    jobName: String(evt.jobName || ""),
+    invoiceRef: String(evt.invoiceRef || ""),
+    sendDateYmd: String(evt.sendDateYmd || ""),
+    assumedDaysToPay: Number.isFinite(Number(evt.assumedDaysToPay)) ? Number(evt.assumedDaysToPay) : undefined,
+    hasActiveOverride: Boolean(evt.hasActiveOverride),
+    paymentDateSource: String(evt.paymentDateSource || ""),
+    rawLikelihoodPct: Number.isFinite(Number(evt.rawLikelihoodPct)) ? Number(evt.rawLikelihoodPct) : undefined,
+    isPipeline: Boolean(evt.isPipeline),
+    isPlaceholder: Boolean(evt.isPlaceholder),
+  };
+  if (evt.jobTarget && typeof evt.jobTarget === "object") pushed.jobTarget = evt.jobTarget;
+  if (Number.isFinite(Number(evt.netAmount))) pushed.netAmount = round2(evt.netAmount);
+  if (Number.isFinite(Number(evt.vatAmount))) pushed.vatAmount = round2(evt.vatAmount);
+  if (typeof evt.vatApplicable === "boolean") pushed.vatApplicable = evt.vatApplicable;
+  if (Number.isFinite(Number(evt.unweightedGrossAmount))) pushed.unweightedGrossAmount = round2(evt.unweightedGrossAmount);
+  if (Number.isFinite(Number(evt.effectiveWeightPct))) pushed.effectiveWeightPct = Math.round(Number(evt.effectiveWeightPct));
+  if (Number.isFinite(Number(evt.termsDaysToPay))) pushed.termsDaysToPay = Math.round(Number(evt.termsDaysToPay));
+  if (evt.termsDueDateYmd) pushed.termsDueDateYmd = String(evt.termsDueDateYmd);
+  if (evt.predictedPaymentDateYmd) pushed.predictedPaymentDateYmd = String(evt.predictedPaymentDateYmd);
+  if (evt.overrideNote) pushed.overrideNote = String(evt.overrideNote);
+  if (evt.status) pushed.status = String(evt.status);
+  if (evt.receivedDateYmd) pushed.receivedDateYmd = String(evt.receivedDateYmd);
+  if (evt.description) pushed.description = String(evt.description);
+  if (evt.periodYm) pushed.periodYm = String(evt.periodYm);
+  if (Number.isFinite(Number(evt.baseAmount))) pushed.baseAmount = round2(evt.baseAmount);
+  if (Number.isFinite(Number(evt.adjustmentAmount))) pushed.adjustmentAmount = round2(evt.adjustmentAmount);
+  if (Number.isFinite(Number(evt.monthlyTotal))) pushed.monthlyTotal = round2(evt.monthlyTotal);
+  if (evt.timingMode) pushed.timingMode = String(evt.timingMode);
+  if (evt.timingDay !== undefined && evt.timingDay !== null && evt.timingDay !== "") {
+    pushed.timingDay = evt.timingDay === "last" ? "last" : Math.round(Number(evt.timingDay));
+  }
+  if (Number.isFinite(Number(evt.bucketWeightPct))) pushed.bucketWeightPct = Math.round(Number(evt.bucketWeightPct));
+  if (typeof evt.isTaxTransfer === "boolean") pushed.isTaxTransfer = evt.isTaxTransfer;
+  if (evt.clientNote) pushed.clientNote = String(evt.clientNote);
+  if (evt.sourceKind) pushed.sourceKind = String(evt.sourceKind);
+  if (evt.targetRowKey) pushed.targetRowKey = String(evt.targetRowKey);
+  if (evt.pipelineScope) pushed.pipelineScope = String(evt.pipelineScope);
+  return pushed;
+}
+
+/**
+ * Canonical monthly-aligned 13-week compiler.
+ * Guarantees exact month-end closing balance parity (`<= £0.01`) with Monthly Cashflow
+ * (`computeCashBasisSeries`) across all 5 scenarios and both roles (`Admin` & `Senior`).
+ * @param {any} params
+ */
+function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
+  const {
+    startYmd,
+    startMs,
+    endMs,
+    endYmd,
+    startYm,
+    cleanBasis,
+    includeNb,
+    isHighProbBasis,
+    effectiveTransfersMode,
+    profile,
+    windowYms,
+    sortedWindowYms,
+    allSeriesByYm,
+    bankPotSummary,
+    vatRate,
+    defaultDaysToPay,
+    stalePushDays,
+    accountingInvoicesById,
+    fallbackAcctOverrides,
+    apPaymentRunConfig,
+    fallbackContractorOverrides,
+    jobs,
+    invoices,
+    jobExpenses,
+    contractorEntries,
+    paymentTranches,
+    outgoingItems,
+    outgoingPeriodTransactions,
+    fyCalendar,
+    cashAdjustmentItems,
+    nbCashSeries,
+    reconItems,
+    isSeniorUser,
+    tenantKeyInfo,
+    retainerPeriods,
+    retainerSeries,
+    highConfidencePipelineByYm,
+    asOfDate,
+  } = params;
+
+  const useSecondaryBase = cleanBasis === "weighted" || cleanBasis === "full_plan_weighted";
+
+  // 1) Resolve canonical monthly targets via shared `computeCashBasisSeries`
+  const anchorYm = shiftYm(startYm, -1);
+  const rollingYms = allSeriesByYm.has(anchorYm) ? [anchorYm, ...sortedWindowYms] : [...sortedWindowYms];
+  const anchorRec = rollingYms[0] === anchorYm ? allSeriesByYm.get(anchorYm) : null;
+  const hasActualClosingForLatest = Boolean(
+    anchorRec && anchorRec._hasR36 && Math.abs(getSeriesNum_(anchorRec, "R36")) > 0.01
+  );
+
+  const exclOpeningNums = rollingYms.map((ym) => getSeriesNum_(allSeriesByYm.get(ym), "R4"));
+  const exclNetNums = rollingYms.map((ym) => getSeriesNum_(allSeriesByYm.get(ym), "R32"));
+  const exclClosingNums = rollingYms.map((ym, i) =>
+    i === 0 && hasActualClosingForLatest
+      ? getSeriesNum_(anchorRec, "R36")
+      : getSeriesNum_(allSeriesByYm.get(ym), "R34")
+  );
+  const inclOpeningNums = rollingYms.map((ym) => getSeriesNum_(allSeriesByYm.get(ym), "R45"));
+  const inclNetNums = rollingYms.map((ym) => getSeriesNum_(allSeriesByYm.get(ym), "R74"));
+  const inclClosingNums = rollingYms.map((ym, i) =>
+    i === 0 && hasActualClosingForLatest
+      ? getSeriesNum_(anchorRec, "R36")
+      : getSeriesNum_(allSeriesByYm.get(ym), "R76")
+  );
+
+  const reconPinnedPairs = new Set();
+  for (const adj of cashAdjustmentItems || []) {
+    if (!adj || adj.is_active === false) continue;
+    const ym = String(adj.period_ym || "").trim();
+    if (!windowYms.has(ym)) continue;
+    const canonKey = canonAdjKeyShared_(adj.target_row_key || adj.category_key);
+    if (String(adj.effect_mode || "").trim().toLowerCase() === "recon_pin") {
+      reconPinnedPairs.add(`${canonKey}::${ym}`);
+    }
+  }
+
+  /** @type {Record<string, Record<string, any[]>>} */
+  const adjustmentItemsByMonth = Object.create(null);
+  for (const adj of cashAdjustmentItems || []) {
+    if (!adj || adj.is_active === false) continue;
+    const ym = String(adj.period_ym || "").trim();
+    if (!windowYms.has(ym)) continue;
+    const canonKey = canonAdjKeyShared_(adj.target_row_key || adj.category_key);
+    const mode = String(adj.effect_mode || "delta").trim().toLowerCase();
+    const supersededByRecon = mode !== "recon_pin" && reconPinnedPairs.has(`${canonKey}::${ym}`);
+    if (!adjustmentItemsByMonth[ym]) adjustmentItemsByMonth[ym] = Object.create(null);
+    if (!adjustmentItemsByMonth[ym][canonKey]) adjustmentItemsByMonth[ym][canonKey] = [];
+    adjustmentItemsByMonth[ym][canonKey].push({
+      amount: Number(adj.amount) || 0,
+      effectMode: mode,
+      pipelineScope: getAdjScopeShared_(adj),
+      isActive: true,
+      supersededByRecon,
+    });
+  }
+
+  const resolvedHpByYm =
+    highConfidencePipelineByYm && typeof highConfidencePipelineByYm === "object"
+      ? highConfidencePipelineByYm
+      : computeHighConfidencePipelineByYm({
+          jobs,
+          invoices,
+          jobExpenses,
+          retainerPeriods,
+          retainerSeries,
+          paymentTranches,
+          tenantKeyInfo,
+          vatRate,
+          fyCalendar,
+          asOfDate: asOfDate || startYmd,
+        });
+
+  const monthlyBasisKey = cleanBasis === "full_plan_weighted" ? "full_plan" : cleanBasis;
+  const targetSeries = computeCashBasisSeries({
+    slicedData: {
+      rollingMonthKeys: rollingYms,
+      treasuryMeta: { highConfidencePipelineByYm: resolvedHpByYm },
+      nbCashSeries,
+      adjustmentItemsByMonth,
+    },
+    basisKey: monthlyBasisKey,
+    pipelineBasisKey: isHighProbBasis ? "high_prob" : "weighted",
+    exclOpeningNums,
+    exclNetNums,
+    exclClosingNums,
+    inclOpeningNums,
+    inclNetNums,
+    inclClosingNums,
+    hasActualClosingForLatest,
+  });
+
+  /** @type {Map<string, number>} */
+  const targetOpeningByYm = new Map();
+  /** @type {Map<string, number>} */
+  const targetNetByYm = new Map();
+  /** @type {Map<string, number>} */
+  const targetClosingByYm = new Map();
+  rollingYms.forEach((ym, i) => {
+    if (!windowYms.has(ym)) return;
+    const openR = round2(Number(targetSeries.openingNums[i]) || 0);
+    const closeR = round2(Number(targetSeries.closingNums[i]) || 0);
+    const prevCloseR =
+      i > 0 && windowYms.has(rollingYms[i - 1])
+        ? targetClosingByYm.get(rollingYms[i - 1]) ?? openR
+        : openR;
+    targetOpeningByYm.set(ym, prevCloseR);
+    targetClosingByYm.set(ym, closeR);
+    targetNetByYm.set(ym, round2(closeR - prevCloseR));
+  });
+
+  // 2) Full calendar-month event routing
+  const lastDayOfYm_ = (ym) => clampDayInMonth(ym, 31);
+  const clampToMonth_ = (ym, rawYmd) => {
+    const s = String(rawYmd || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      if (s.startsWith(`${ym}-`)) return clampDayInMonth(ym, Number(s.slice(8, 10)));
+      if (s < `${ym}-01`) return `${ym}-01`;
+      return lastDayOfYm_(ym);
+    }
+    return clampDayInMonth(ym, 15);
+  };
+  const clampStartYmUnpaid_ = (dateYmd) => {
+    if (dateYmd >= startYmd) return dateYmd;
+    const pushed = msToYmd(startMs + Math.max(0, Number(stalePushDays) || 0) * MS_PER_DAY);
+    const maxInMonth = lastDayOfYm_(startYm);
+    return pushed > maxInMonth ? maxInMonth : pushed;
+  };
+  const isIn91DayWindow_ = (ymd) => {
+    const ms = parseYmdUtcMs(ymd);
+    return Number.isFinite(ms) && ms >= startMs && ms <= endMs;
+  };
+
+  /** @type {any[][]} */
+  const eventsByDay = Array.from({ length: 91 }, () => []);
+  /** @type {Map<string, number>} */
+  const emittedNetByYm = new Map();
+  /** @type {Map<string, any[]>} */
+  const inWindowRefsByYm = new Map();
+  let preTodayNetMovement = 0;
+
+  const routeEvent_ = (ym, dateYmd, bucket, evt, { settledInCurrentMonth = false } = {}) => {
+    if (!windowYms.has(ym)) return null;
+    const amt = round2(evt?.amount);
+    if (Math.abs(amt) <= 0.004) return null;
+    const effYmd = clampToMonth_(ym, dateYmd);
+    emittedNetByYm.set(ym, round2((emittedNetByYm.get(ym) || 0) + amt));
+    if (ym === startYm && (settledInCurrentMonth || effYmd < startYmd)) {
+      preTodayNetMovement = round2(preTodayNetMovement + amt);
+      return { kind: "pre_today", ym, amount: amt };
+    }
+    if (effYmd >= startYmd && effYmd <= endYmd) {
+      const ms = parseYmdUtcMs(effYmd);
+      const dayIdx = Math.round((ms - startMs) / MS_PER_DAY);
+      if (dayIdx >= 0 && dayIdx <= 90) {
+        const pushed = formatPushedEvent_(
+          msToYmd(startMs + dayIdx * MS_PER_DAY),
+          bucket,
+          { ...evt, amount: amt, periodYm: evt.periodYm || ym },
+          `evt_${dayIdx}_${eventsByDay[dayIdx].length}`
+        );
+        eventsByDay[dayIdx].push(pushed);
+        if (!inWindowRefsByYm.has(ym)) inWindowRefsByYm.set(ym, []);
+        inWindowRefsByYm.get(ym).push(pushed);
+        return { kind: "window", ym, ref: pushed };
+      }
+    }
+    return { kind: "post_window", ym, amount: amt };
+  };
+
+  const reconcileAndRouteList_ = (ym, list, targetRaw, fallbackFn) => {
+    const target = round2(targetRaw);
+    if (Math.abs(target) < 0.005) {
+      return;
+    }
+    const items = list.filter((x) => Math.abs(round2(x.evt.amount)) >= 0.005);
+    let sum = round2(items.reduce((s, x) => s + round2(x.evt.amount), 0));
+    const diff = round2(target - sum);
+    if (items.length > 0 && Math.abs(diff) <= 0.05) {
+      items[items.length - 1].evt.amount = round2(round2(items[items.length - 1].evt.amount) + diff);
+      sum = target;
+    }
+    for (const x of items) {
+      routeEvent_(ym, x.dateYmd, x.bucket, x.evt, { settledInCurrentMonth: x.settledInCurrentMonth });
+    }
+    const residual = round2(target - sum);
+    if (Math.abs(residual) >= 0.005 && typeof fallbackFn === "function") {
+      fallbackFn(residual, items.length);
+    }
+  };
+
+  // Precompute month serial ranges for sortedWindowYms
+  const windowMonthMeta = sortedWindowYms.map((ym) => {
+    const y = Number(ym.slice(0, 4));
+    const mo = Number(ym.slice(5, 7));
+    const startSerial = Math.round((Date.UTC(y, mo - 1, 1) - EXCEL_EPOCH_UTC_MS_W) / MS_PER_DAY);
+    const endSerial = Math.round((Date.UTC(y, mo, 0) - EXCEL_EPOCH_UTC_MS_W) / MS_PER_DAY);
+    return { ym, y, mo, mStart: startSerial, mEnd: endSerial };
+  });
+
+  // 3A) Canonical invoices & direct costs via `computeJobVectors` verbatim
+  const effectiveTki =
+    tenantKeyInfo && typeof tenantKeyInfo === "object"
+      ? {
+          ...tenantKeyInfo,
+          vat_rate: Number.isFinite(Number(tenantKeyInfo.vat_rate))
+            ? Number(tenantKeyInfo.vat_rate)
+            : vatRate,
+        }
+      : { vat_rate: vatRate };
+  const jobsById = new Map();
+  for (const j of jobs || []) {
+    if (j?.id) jobsById.set(j.id, j);
+  }
+  const invById = new Map();
+  for (const inv of invoices || []) {
+    if (inv?.id) invById.set(inv.id, inv);
+  }
+  const expById = new Map();
+  for (const exp of jobExpenses || []) {
+    if (exp?.id) expById.set(exp.id, exp);
+  }
+  const trancheById = new Map();
+  for (const tr of paymentTranches || []) {
+    if (tr?.id) trancheById.set(tr.id, tr);
+  }
+
+  const confVectors = computeJobVectors({
+    jobs,
+    invoices,
+    expenses: jobExpenses,
+    retainerPeriods,
+    retainerSeries,
+    tenantKeyInfo: effectiveTki,
+    tabType: "confirmed",
+    asOfDate: asOfDate || startYmd,
+    allowPipelineOverflow: true,
+    paymentTranches,
+  });
+
+  /** @type {any[]} */
+  let pipeVectors = [];
+  if (cleanBasis !== "confirmed") {
+    const pipeJobs = isHighProbBasis
+      ? (jobs || [])
+          .filter((j) => {
+            if (!j || String(j.tab_type || "").toLowerCase() !== "pipeline") return false;
+            if (String(j.copied_to_confirmed || "").trim().toLowerCase() === "yes") return false;
+            const rawLik = Number(j.likelihood_pct);
+            if (!Number.isFinite(rawLik)) return false;
+            const frac = rawLik > 1 ? rawLik / 100 : rawLik;
+            return frac >= 0.75 - 1e-6;
+          })
+          .map((j) => ({ ...j, likelihood_pct: 1 }))
+      : jobs;
+    pipeVectors = computeJobVectors({
+      jobs: pipeJobs,
+      invoices,
+      expenses: jobExpenses,
+      retainerPeriods,
+      retainerSeries,
+      tenantKeyInfo: effectiveTki,
+      tabType: "pipeline",
+      asOfDate: asOfDate || startYmd,
+      allowPipelineOverflow: true,
+      paymentTranches,
+    });
+  }
+
+  const resolveStreamDayInYm_ = (entry, ym, { overrideYmd = "", baseSendOrRecSerial = null, daysToPay = 0, isRecurring = false } = {}) => {
+    if (overrideYmd && /^\d{4}-\d{2}-\d{2}$/.test(overrideYmd) && overrideYmd.startsWith(`${ym}-`)) {
+      return clampDayInMonth(ym, Number(overrideYmd.slice(8, 10)));
+    }
+    if (!isRecurring && baseSendOrRecSerial !== null && Number.isFinite(baseSendOrRecSerial)) {
+      const payYmd = serialToYmdStr_(baseSendOrRecSerial + (Number(daysToPay) || 0));
+      if (payYmd && payYmd.startsWith(`${ym}-`)) return payYmd;
+    }
+    if (baseSendOrRecSerial !== null && Number.isFinite(baseSendOrRecSerial)) {
+      const payYmd = serialToYmdStr_(baseSendOrRecSerial + (Number(daysToPay) || 0));
+      if (payYmd && /^\d{4}-\d{2}-\d{2}$/.test(payYmd)) {
+        return clampDayInMonth(ym, Number(payYmd.slice(8, 10)));
+      }
+    }
+    if (entry && Number.isFinite(entry.startSerial)) {
+      const sy = serialToYmdStr_(entry.startSerial);
+      if (sy && /^\d{4}-\d{2}-\d{2}$/.test(sy)) {
+        return clampDayInMonth(ym, Number(sy.slice(8, 10)));
+      }
+    }
+    return clampDayInMonth(ym, 15);
+  };
+
+  const collectJobStreamEventsForYm_ = (vecList, mMeta, isPipe, kind) => {
+    const out = [];
+    for (const r of vecList) {
+      const j = jobsById.get(r.jobId);
+      const jobTarget = buildWeeklyJobTarget(j);
+      const weight = isPipe ? (isHighProbBasis ? 1 : Number(r.probMult) || 0) : 1;
+      const rawFrac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
+      const pipeTag = isPipe
+        ? isHighProbBasis
+          ? ` (${Math.round(rawFrac * 100)}% pipeline · 100% incl.)`
+          : ` (${Math.round(weight * 100)}% pipeline)`
+        : "";
+      const streams = kind === "invoice" ? r.invoiceStreams || [] : r.expenseStreams || [];
+      for (const s of streams) {
+        const entry = s?.cashGross;
+        if (!entry || entry.startSerial === null || entry.endSerial === null) continue;
+        if (!(entry.endSerial >= mMeta.mStart && entry.startSerial <= mMeta.mEnd)) continue;
+        const amtRaw = Number(entry.amount) || 0;
+        if (Math.abs(amtRaw) <= 0.004) continue;
+        const vatRaw = Number(entry.vatAmount) || 0;
+        const isRecurring = entry.endSerial - entry.startSerial > 40;
+        if (kind === "invoice") {
+          const inv = s.invoiceId ? invById.get(s.invoiceId) : null;
+          const tr = s.trancheId ? trancheById.get(s.trancheId) : null;
+          const acct = inv?.accounting_invoice_id && accountingInvoicesById
+            ? accountingInvoicesById.get(inv.accounting_invoice_id) || null
+            : null;
+          const acctOv = acct ? extractAccountingInvoiceOverrideMeta(acct, fallbackAcctOverrides) : null;
+          const invMeta = inv ? extractJobInvoiceTimingMeta(inv) : null;
+          const trOverride = tr ? resolveEffectiveTrancheDateYmd(tr) : "";
+          const sameMonthOverride =
+            trOverride || invMeta?.overridePaymentDate || acctOv?.overridePaymentDate || "";
+          const baseDtp = Number.isFinite(Number(inv?.days_to_pay)) ? Number(inv.days_to_pay) : 0;
+          let payYmd = resolveStreamDayInYm_(entry, mMeta.ym, {
+            overrideYmd: sameMonthOverride,
+            baseSendOrRecSerial: Number.isFinite(s.sendSerial) ? s.sendSerial : parseDateToExcelSerial(inv?.send_date),
+            daysToPay: baseDtp,
+            isRecurring,
+          });
+          const settled = mMeta.ym === startYm && !isRecurring && isSettledOrInactiveSlotStatus(tr ? (isSettledTranche(tr) ? "Paid" : "") : inv?.status);
+          if (!settled && mMeta.ym === startYm && payYmd < startYmd) {
+            payYmd = clampStartYmUnpaid_(payYmd);
+          }
+          const grossAmt = round2(amtRaw);
+          const vatAmt = round2(vatRaw);
+          const netAmt = round2(grossAmt - vatAmt);
+          const unweightedGross = weight > 1e-6 ? round2(grossAmt / weight) : grossAmt;
+          out.push({
+            dateYmd: payYmd,
+            bucket: "inflow",
+            settledInCurrentMonth: settled,
+            evt: {
+              id: s.trancheId ? `inv_${s.invoiceId}_tr_${s.trancheId}_${mMeta.ym}` : `inv_${s.invoiceId || r.jobId}_${mMeta.ym}_${out.length}`,
+              label: `${r.customerName || "Customer"}${r.jobName ? ` — ${r.jobName}` : ""}`,
+              subLabel: `${inv?.invoice_ref || "Planned invoice"}${settled ? " · Paid" : ""}${pipeTag}`,
+              amount: grossAmt,
+              category: isPipe ? "pipeline_in" : "confirmed_in",
+              customerName: r.customerName || "",
+              jobName: r.jobName || "",
+              invoiceRef: inv?.invoice_ref || "",
+              sendDateYmd: Number.isFinite(s.sendSerial) ? serialToYmdStr_(s.sendSerial) : String(inv?.send_date || ""),
+              assumedDaysToPay: Math.round(baseDtp),
+              hasActiveOverride: Boolean(sameMonthOverride && sameMonthOverride.startsWith(`${mMeta.ym}-`)),
+              paymentDateSource: sameMonthOverride && sameMonthOverride.startsWith(`${mMeta.ym}-`) ? "override" : "terms",
+              rawLikelihoodPct: Math.round(rawFrac * 100),
+              isPipeline: isPipe,
+              isPlaceholder: Boolean(inv?.is_placeholder) || /^PLACE-/i.test(String(inv?.invoice_ref || "")),
+              ...(jobTarget ? { jobTarget } : {}),
+              netAmount: netAmt,
+              vatAmount: vatAmt,
+              vatApplicable: Boolean(r.vatApplicable),
+              unweightedGrossAmount: unweightedGross,
+              effectiveWeightPct: Math.round(weight * 100),
+              ...(inv?.status ? { status: String(inv.status).trim() } : {}),
+              ...(invMeta?.overrideNote || acctOv?.overrideNote ? { overrideNote: invMeta?.overrideNote || acctOv?.overrideNote } : {}),
+            },
+          });
+        } else {
+          const exp = s.expenseId ? expById.get(s.expenseId) : null;
+          const tr = s.trancheId ? trancheById.get(s.trancheId) : null;
+          const expMeta = exp ? extractJobExpenseTimingMeta(exp) : null;
+          const trOverride = tr ? resolveEffectiveTrancheDateYmd(tr) : "";
+          const baseDtp = Number.isFinite(Number(exp?.days_to_pay)) ? Number(exp.days_to_pay) : 0;
+          const recSerial = parseDateToExcelSerial(exp?.received_date);
+          let sameMonthOverride = trOverride || expMeta?.overridePaymentDate || "";
+          if (!sameMonthOverride && exp && !isRecurring && exp.received_date && apPaymentRunConfig) {
+            const resolvedExp = resolveExpensePaymentDates({
+              status: exp.status || "Received",
+              isCreditNote: (Number(exp.amount) || 0) < -0.005,
+              receivedDateYmd: String(exp.received_date).trim(),
+              termsDueDateYmd: expMeta?.termsDueDate || "",
+              termsDays: expMeta?.termsDaysToPay,
+              defaultDaysToPay: baseDtp,
+              apPaymentRunConfig,
+              todayYmd: startYmd,
+              stalePushDays,
+              rollPastDueToFuture: false,
+              existingDaysToPay: baseDtp,
+              hasAttachedSlot: true,
+            });
+            if (resolvedExp.effectivePaymentDateYmd?.startsWith(`${mMeta.ym}-`)) {
+              sameMonthOverride = resolvedExp.effectivePaymentDateYmd;
+            }
+          }
+          let payYmd = resolveStreamDayInYm_(entry, mMeta.ym, {
+            overrideYmd: sameMonthOverride,
+            baseSendOrRecSerial: recSerial,
+            daysToPay: baseDtp,
+            isRecurring,
+          });
+          const settled = mMeta.ym === startYm && !isRecurring && isSettledOrInactiveSlotStatus(tr ? (isSettledTranche(tr) ? "Paid" : "") : exp?.status);
+          if (!settled && mMeta.ym === startYm && payYmd < startYmd) {
+            payYmd = clampStartYmUnpaid_(payYmd);
+          }
+          const grossOut = -round2(amtRaw);
+          const vatOut = -round2(vatRaw);
+          const netOut = round2(grossOut - vatOut);
+          const unweightedGross = weight > 1e-6 ? round2(grossOut / weight) : grossOut;
+          out.push({
+            dateYmd: payYmd,
+            bucket: "supplier_overhead",
+            settledInCurrentMonth: settled,
+            evt: {
+              id: s.trancheId ? `jexp_${s.expenseId}_tr_${s.trancheId}_${mMeta.ym}` : `jexp_${s.expenseId || r.jobId}_${mMeta.ym}_${out.length}`,
+              label: exp?.description || r.jobName || "Direct cost",
+              subLabel: `${r.customerName ? `Direct cost (${r.customerName})` : "Direct cost"}${settled ? " · Paid" : ""}${pipeTag}`,
+              amount: grossOut,
+              category: "direct_cost",
+              isPipeline: isPipe,
+              ...(jobTarget ? { jobTarget } : {}),
+              customerName: r.customerName || "",
+              jobName: r.jobName || "",
+              description: String(exp?.description || "").trim(),
+              receivedDateYmd: String(exp?.received_date || "").trim(),
+              assumedDaysToPay: Math.round(baseDtp),
+              paymentDateSource: sameMonthOverride && sameMonthOverride.startsWith(`${mMeta.ym}-`) ? "override" : "terms",
+              ...(exp?.status ? { status: String(exp.status).trim() } : {}),
+              netAmount: netOut,
+              vatAmount: vatOut,
+              vatApplicable: Boolean(exp && String(exp.vat_applicable || "").trim().toLowerCase() === "yes"),
+              unweightedGrossAmount: unweightedGross,
+              effectiveWeightPct: Math.round(weight * 100),
+              rawLikelihoodPct: Math.round(rawFrac * 100),
+            },
+          });
+        }
+      }
+    }
+    return out;
+  };
+
+  for (const mMeta of windowMonthMeta) {
+    const mRec = allSeriesByYm.get(mMeta.ym) || {};
+    const hpRec =
+      Object.prototype.hasOwnProperty.call(resolvedHpByYm, mMeta.ym) ? resolvedHpByYm[mMeta.ym] : null;
+    const targetConfIn = useSecondaryBase ? getSeriesNum_(mRec, "R47") : getSeriesNum_(mRec, "R6");
+    const targetPipeIn =
+      cleanBasis === "confirmed"
+        ? 0
+        : isHighProbBasis
+          ? Number(hpRec?.cashIn) || 0
+          : getSeriesNum_(mRec, "R48");
+    const targetDirectCost = useSecondaryBase
+      ? getSeriesNum_(mRec, "R56")
+      : cleanBasis === "confirmed"
+        ? getSeriesNum_(mRec, "R14")
+        : round2(getSeriesNum_(mRec, "R14") + (Number(hpRec?.directCostsOut) || 0));
+
+    const confInList = collectJobStreamEventsForYm_(confVectors, mMeta, false, "invoice");
+    reconcileAndRouteList_(mMeta.ym, confInList, targetConfIn, (resid) => {
+      routeEvent_(mMeta.ym, clampDayInMonth(mMeta.ym, 15), "inflow", {
+        id: `conf_in_recon_${mMeta.ym}`,
+        label: "Confirmed cash incoming adjustment",
+        subLabel: "Monthly forecast alignment",
+        amount: resid,
+        category: "confirmed_in",
+      });
+    });
+
+    const pipeInList = cleanBasis === "confirmed" ? [] : collectJobStreamEventsForYm_(pipeVectors, mMeta, true, "invoice");
+    reconcileAndRouteList_(mMeta.ym, pipeInList, targetPipeIn, (resid) => {
+      routeEvent_(mMeta.ym, clampDayInMonth(mMeta.ym, 15), "inflow", {
+        id: `pipe_in_recon_${mMeta.ym}`,
+        label: "Pipeline cash incoming adjustment",
+        subLabel: "Monthly forecast alignment",
+        amount: resid,
+        category: "pipeline_in",
+        isPipeline: true,
+      });
+    });
+
+    const dcList = [
+      ...collectJobStreamEventsForYm_(confVectors, mMeta, false, "expense"),
+      ...(cleanBasis === "confirmed" ? [] : collectJobStreamEventsForYm_(pipeVectors, mMeta, true, "expense")),
+    ];
+    reconcileAndRouteList_(mMeta.ym, dcList, targetDirectCost, (resid) => {
+      routeEvent_(mMeta.ym, clampDayInMonth(mMeta.ym, 15), "supplier_overhead", {
+        id: `dc_recon_${mMeta.ym}`,
+        label: "Direct costs adjustment",
+        subLabel: "Monthly forecast alignment",
+        amount: resid,
+        category: "direct_cost",
+      });
+    });
+  }
+
+  // 3B) Shared evalMonths calendar for outgoingItems (Overheads, Forecast-mode Contractors, Non-Op)
+  const overheadProfiles = learnOverheadTimingProfiles(outgoingPeriodTransactions, {
+    todayYmd: startYmd,
+    reconItems,
+  });
+  const minWindowYm = sortedWindowYms[0] || startYm;
+  const maxWindowYm = sortedWindowYms[sortedWindowYms.length - 1] || minWindowYm;
+  const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  const calCoversAll =
+    calMonths.length > 0 && sortedWindowYms.every((ym) => calMonths.some((fm) => fm?.ym === ym));
+  let evalMonths = calCoversAll ? calMonths : [];
+  if (!evalMonths.length) {
+    const startBaseYm = shiftYm(minWindowYm, -12);
+    const startBaseYr = Number(startBaseYm.slice(0, 4));
+    const startBaseMo = Number(startBaseYm.slice(5, 7));
+    const fyStartMoRaw = Number(fyCalendar?.fyStartMonth1);
+    const fyStartMo = Number.isInteger(fyStartMoRaw) && fyStartMoRaw >= 1 && fyStartMoRaw <= 12 ? fyStartMoRaw : 4;
+    const alignedYr = startBaseMo >= fyStartMo ? startBaseYr : startBaseYr - 1;
+    const alignedStartYm = `${alignedYr}-${String(fyStartMo).padStart(2, "0")}`;
+    evalMonths = [];
+    for (let i = 0; i < 60; i++) {
+      const ym = shiftYm(alignedStartYm, i);
+      evalMonths.push({ ym });
+      if (i >= 35 && ym >= maxWindowYm) break;
+    }
+  }
+  const evalIdxByYm = new Map();
+  evalMonths.forEach((fm, idx) => {
+    if (fm?.ym) evalIdxByYm.set(String(fm.ym).trim(), idx);
+  });
+  const resolveFyStartYm_ = (targetYm, mIdx) => {
+    if (mIdx !== undefined) {
+      const blockStart = evalMonths[Math.floor(mIdx / 12) * 12]?.ym;
+      if (blockStart) return String(blockStart).trim();
+    }
+    const pm = /^(\d{4})-(\d{2})$/.exec(String(targetYm || "").trim());
+    if (!pm) return "";
+    const yr = Number(pm[1]);
+    const mo = Number(pm[2]);
+    const fyStartMo = Number(fyCalendar?.fyStartMonth1) || 4;
+    const fyYr = mo >= fyStartMo ? yr : yr - 1;
+    return `${fyYr}-${String(fyStartMo).padStart(2, "0")}`;
+  };
+
+  const buildOutgoingEventsForSection_ = (ym, sectionName, { sign = -1, category = "overhead", defaultSubLabel = "Overhead" } = {}) => {
+    const out = [];
+    let matchedProfiles = 0;
+    for (const item of outgoingItems || []) {
+      if (!item || String(item.section || "").toLowerCase() !== sectionName) continue;
+      if (item.is_hidden) continue;
+      if (sectionName === "expense" && (isEmployeeCommissionOutgoingRow(item) || isCommissionPhasingOutgoingRow(item))) continue;
+      const name = String(item.name || "").trim();
+      if (!name || /depreciation/i.test(name)) continue;
+      if (sectionName === "expense" && (Number(item.sheet_row_num) === 226 || /^recharged expenses recovery$/i.test(name))) continue;
+      const rawPayTiming = String(item.payment_timing || "").trim();
+      if (/^(?:none|n\/a|-)$/i.test(rawPayTiming)) continue;
+      const sched = extractOutgoingCashSchedule(item);
+      if (rawPayTiming && !/^(?:curr|next)$/i.test(rawPayTiming) && sched.cashScheduleMode === "follow_pnl") continue;
+      const fyVis = extractOutgoingFyVisibility(item);
+      const manualDom = normalizeOutgoingPaymentDayOfMonth(sched.cashScheduleConfig?.paymentDayOfMonth);
+      const ymMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
+      const vals = evalMonths.map((fm) => Number(ymMap[fm.ym]) || 0);
+      const payTiming = rawPayTiming.toLowerCase() === "next" ? "Next" : "Curr";
+      const invTiming = String(item.invoice_timing || "Curr").trim().toLowerCase() === "next" ? "Next" : "Curr";
+      const vatYes = String(item.vat_applicable || "").trim().toLowerCase() === "yes";
+      const vec = resolveOutgoingMonthlyCashAndVatVectors({
+        vals,
+        totalMonths: evalMonths.length,
+        fyMonths: evalMonths,
+        payTiming,
+        invTiming,
+        vatYes,
+        tenantVatRate: vatRate,
+        schedule: sched,
+      });
+      const mIdx = evalIdxByYm.get(ym);
+      const fyKey = resolveFyStartYm_(ym, mIdx);
+      const hasDirectOrCarryPnl =
+        Math.abs(Number(ymMap[ym]) || 0) >= 0.005 ||
+        (payTiming === "Next" && mIdx !== undefined && mIdx > 0 && Math.abs(Number(vals[mIdx - 1]) || 0) >= 0.005);
+      if (fyKey && fyVis && typeof fyVis === "object" && fyVis[fyKey] === "hidden" && !hasDirectOrCarryPnl) continue;
+      const grossAmt = mIdx !== undefined ? Number(vec.grossCashOut[mIdx]) : 0;
+      if (!Number.isFinite(grossAmt) || Math.abs(grossAmt) <= 0.01) continue;
+      const signedGross = sign * round2(grossAmt);
+      const monthVatAmt = mIdx !== undefined ? Number(vec.cashVat?.[mIdx]) || 0 : 0;
+      const signedVat = sign * round2(monthVatAmt);
+      const signedNet = round2(signedGross - signedVat);
+      const vatRatio = Math.abs(grossAmt) > 0.01 ? monthVatAmt / grossAmt : 0;
+      const ovhVatApplicable = Number(vec.effectiveRate) > 0;
+      const isRestrictedOvh = Boolean(isSeniorUser && isRestrictedPayrollOrDividendCategory(name));
+      const displayLabel = isRestrictedOvh ? "Salaries outgoing" : name;
+      const displayBucket = isRestrictedOvh ? "payroll_tax" : sign > 0 ? "inflow" : "supplier_overhead";
+      const displayCat = isRestrictedOvh ? "salaries" : category;
+      const prof = overheadProfiles.get(normalizeMatchKey(name)) || null;
+      if (manualDom !== null || prof) matchedProfiles++;
+
+      if (manualDom !== null) {
+        const targetDay = manualDom === "last" ? 31 : manualDom;
+        out.push({
+          dateYmd: clampDayInMonth(ym, targetDay),
+          bucket: displayBucket,
+          settledInCurrentMonth: false,
+          evt: {
+            id: `${category}_${item.id}_${ym}`,
+            label: displayLabel,
+            subLabel: isRestrictedOvh ? "Monthly payroll" : manualDom === "last" ? `${defaultSubLabel} (scheduled month-end)` : `${defaultSubLabel} (scheduled day ${manualDom})`,
+            amount: signedGross,
+            category: displayCat,
+            ...(isRestrictedOvh ? { isSensitive: true, clientNote: "" } : {}),
+            periodYm: ym,
+            monthlyTotal: signedGross,
+            netAmount: signedNet,
+            vatAmount: signedVat,
+            vatApplicable: ovhVatApplicable,
+            timingMode: "manual_day",
+            timingDay: manualDom,
+          },
+        });
+      } else if (prof?.mode === "single_day") {
+        out.push({
+          dateYmd: clampDayInMonth(ym, prof.day),
+          bucket: displayBucket,
+          settledInCurrentMonth: false,
+          evt: {
+            id: `${category}_${item.id}_${ym}`,
+            label: displayLabel,
+            subLabel: isRestrictedOvh ? "Monthly payroll" : `${defaultSubLabel} (typical day ${prof.day})`,
+            amount: signedGross,
+            category: displayCat,
+            ...(isRestrictedOvh ? { isSensitive: true, clientNote: "" } : {}),
+            periodYm: ym,
+            monthlyTotal: signedGross,
+            netAmount: signedNet,
+            vatAmount: signedVat,
+            vatApplicable: ovhVatApplicable,
+            timingMode: "single_day",
+            timingDay: prof.day,
+          },
+        });
+      } else if (prof?.mode === "weekly_buckets" && prof.buckets.length > 0) {
+        let allocated = 0;
+        let allocatedVat = 0;
+        prof.buckets.forEach((b, idx) => {
+          const isLast = idx === prof.buckets.length - 1;
+          const part = isLast ? round2(signedGross - allocated) : round2(signedGross * b.weight);
+          const partVat = isLast ? round2(signedVat - allocatedVat) : round2(part * vatRatio);
+          const partNet = round2(part - partVat);
+          allocated = round2(allocated + part);
+          allocatedVat = round2(allocatedVat + partVat);
+          if (Math.abs(part) <= 0.01) return;
+          out.push({
+            dateYmd: clampDayInMonth(ym, b.day),
+            bucket: displayBucket,
+            settledInCurrentMonth: false,
+            evt: {
+              id: `${category}_${item.id}_${ym}_b${b.bucketIdx}`,
+              label: displayLabel,
+              subLabel: isRestrictedOvh ? "Monthly payroll" : `${defaultSubLabel} (historical pattern · ${Math.round(b.weight * 100)}%)`,
+              amount: part,
+              category: displayCat,
+              ...(isRestrictedOvh ? { isSensitive: true, clientNote: "" } : {}),
+              periodYm: ym,
+              monthlyTotal: signedGross,
+              netAmount: partNet,
+              vatAmount: partVat,
+              vatApplicable: ovhVatApplicable,
+              timingMode: "weekly_buckets",
+              timingDay: b.day,
+              bucketWeightPct: Math.round(b.weight * 100),
+            },
+          });
+        });
+      } else {
+        const qPart = round2(signedGross / 4);
+        const rem = round2(signedGross - qPart * 3);
+        const qVat = round2(signedVat / 4);
+        const remVat = round2(signedVat - qVat * 3);
+        [1, 8, 15, 22].forEach((d, idx) => {
+          const part = idx === 3 ? rem : qPart;
+          const partVat = idx === 3 ? remVat : qVat;
+          out.push({
+            dateYmd: clampDayInMonth(ym, d),
+            bucket: displayBucket,
+            settledInCurrentMonth: false,
+            evt: {
+              id: `${category}_${item.id}_${ym}_${d}`,
+              label: displayLabel,
+              subLabel: isRestrictedOvh ? "Monthly payroll" : `${defaultSubLabel} (spread)`,
+              amount: part,
+              category: displayCat,
+              ...(isRestrictedOvh ? { isSensitive: true, clientNote: "" } : {}),
+              periodYm: ym,
+              monthlyTotal: signedGross,
+              netAmount: round2(part - partVat),
+              vatAmount: partVat,
+              vatApplicable: ovhVatApplicable,
+              timingMode: "spread",
+              timingDay: d,
+            },
+          });
+        });
+      }
+    }
+    return { items: out, matchedProfiles };
+  };
+
+  const spreadResidual_ = (ym, bucket, idPrefix, label, subLabel, category, total) => {
+    const t = round2(total);
+    if (Math.abs(t) < 0.005) return;
+    const q = round2(t / 4);
+    const rem = round2(t - q * 3);
+    [1, 8, 15, 22].forEach((d, idx) => {
+      routeEvent_(ym, clampDayInMonth(ym, d), bucket, {
+        id: `${idPrefix}_${ym}_${d}`,
+        label,
+        subLabel,
+        amount: idx === 3 ? rem : q,
+        category,
+        periodYm: ym,
+        monthlyTotal: t,
+        timingMode: "spread",
+        timingDay: d,
+      });
+    });
+  };
+
+  // 3C) Contractors (`notes` mode vs `forecast` mode) + Overheads + Non-op
+  const outgById = new Map();
+  for (const it of outgoingItems || []) {
+    if (it?.id) outgById.set(it.id, it);
+  }
+  const tranchesByCeId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (t && t.domain === "ap_contractor_entry" && t.contractor_entry_id) {
+      if (!tranchesByCeId.has(t.contractor_entry_id)) tranchesByCeId.set(t.contractor_entry_id, []);
+      tranchesByCeId.get(t.contractor_entry_id).push(t);
+    }
+  }
+  const hasConMethod = Boolean(tenantKeyInfo?.cashflow_contractors_method);
+  const isNotesContractors = hasConMethod
+    ? String(tenantKeyInfo.cashflow_contractors_method).trim().toLowerCase().includes("notes")
+    : (contractorEntries?.length || 0) > 0 ||
+      !(outgoingItems || []).some((it) => String(it?.section || "").toLowerCase() === "contractor");
+
+  let learnedOverheadDayCount = 0;
+  for (const ym of sortedWindowYms) {
+    const mRec = allSeriesByYm.get(ym) || {};
+    const targetCon = useSecondaryBase ? getSeriesNum_(mRec, "R54") : getSeriesNum_(mRec, "R12");
+    const conList = [];
+    if (isNotesContractors) {
+      for (const ce of contractorEntries || []) {
+        if (!ce) continue;
+        const stLower = String(ce.status || "").trim().toLowerCase();
+        if (stLower === "void" || stLower === "voided" || stLower === "deleted" || stLower === "cancelled") continue;
+        const amt = Number(ce.amount) || 0;
+        if (Math.abs(amt) <= 0.01) continue;
+        const parent = outgById.get(ce.outgoing_item_id);
+        const vatMult = String(parent?.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
+        const ceMeta = extractContractorEntryTimingMeta(ce, fallbackContractorOverrides);
+        const ceTranches = tranchesByCeId.get(ce.id) || null;
+        if (ceTranches && ceTranches.length > 0) {
+          for (let ti = 0; ti < ceTranches.length; ti++) {
+            const tr = ceTranches[ti];
+            const rawTrDate = resolveEffectiveTrancheDateYmd(tr) || String(ce.payment_date || ce.received_date || "").trim();
+            const trMs = parseYmdUtcMs(rawTrDate);
+            if (!Number.isFinite(trMs)) continue;
+            const trYmd = msToYmd(trMs);
+            if (trYmd.slice(0, 7) !== ym) continue;
+            const tNet = round2(Number(tr.amount_net) || 0);
+            if (Math.abs(tNet) <= 0.01) continue;
+            const tVat = vatMult > 1 ? round2(Number.isFinite(Number(tr.amount_vat)) && Math.abs(Number(tr.amount_vat)) > 0 ? Number(tr.amount_vat) : tNet * vatRate) : 0;
+            const settled = ym === startYm && isSettledTranche(tr);
+            const effDate = !settled && ym === startYm && trYmd < startYmd ? clampStartYmUnpaid_(trYmd) : trYmd;
+            conList.push({
+              dateYmd: effDate,
+              bucket: "supplier_overhead",
+              settledInCurrentMonth: settled,
+              evt: {
+                id: `con_${ce.id}_tr${tr.tranche_index ?? ti}`,
+                label: parent?.name || ce.description || "Contractor",
+                subLabel: "Contractor payment",
+                amount: -round2(tNet + tVat),
+                category: "contractor",
+                description: String(ce.description || "").trim(),
+                receivedDateYmd: String(ce.received_date || "").trim(),
+                netAmount: -tNet,
+                vatAmount: -tVat,
+                vatApplicable: vatMult > 1,
+                isPlaceholder: Boolean(ce.is_placeholder),
+              },
+            });
+          }
+          continue;
+        }
+        const rawDate = String(ce.payment_date || ce.received_date || "").trim();
+        const ceMs = parseYmdUtcMs(rawDate);
+        if (!Number.isFinite(ceMs)) continue;
+        let payYmd = msToYmd(ceMs);
+        if (payYmd.slice(0, 7) !== ym) continue;
+        if (ceMeta.overridePaymentDate && ceMeta.overridePaymentDate.startsWith(`${ym}-`)) {
+          payYmd = clampDayInMonth(ym, Number(ceMeta.overridePaymentDate.slice(8, 10)));
+        }
+        const settled = ym === startYm && isSettledOrInactiveSlotStatus(ce.status);
+        const effDate = !settled && ym === startYm && payYmd < startYmd ? clampStartYmUnpaid_(payYmd) : payYmd;
+        const conNetOut = -round2(amt);
+        const conGrossOut = -round2(amt * vatMult);
+        conList.push({
+          dateYmd: effDate,
+          bucket: "supplier_overhead",
+          settledInCurrentMonth: settled,
+          evt: {
+            id: `con_${ce.id}`,
+            label: parent?.name || ce.description || "Contractor",
+            subLabel: `Contractor payment${settled ? " · Paid" : ""}`,
+            amount: conGrossOut,
+            category: "contractor",
+            description: String(ce.description || "").trim(),
+            receivedDateYmd: String(ce.received_date || "").trim(),
+            netAmount: conNetOut,
+            vatAmount: vatMult > 1 ? round2(conGrossOut - conNetOut) : 0,
+            vatApplicable: vatMult > 1,
+            isPlaceholder: Boolean(ce.is_placeholder),
+            ...(ce.status ? { status: String(ce.status).trim() } : {}),
+          },
+        });
+      }
+    } else {
+      const builtCon = buildOutgoingEventsForSection_(ym, "contractor", {
+        sign: -1,
+        category: "contractor",
+        defaultSubLabel: "Contractor",
+      });
+      conList.push(...builtCon.items);
+    }
+
+    reconcileAndRouteList_(ym, conList, targetCon, (resid, count) => {
+      if (count === 0) {
+        spreadResidual_(ym, "supplier_overhead", "con_spread", "Contractors", "Contractor forecast (spread)", "contractor", resid);
+      } else {
+        routeEvent_(ym, clampDayInMonth(ym, 28), "supplier_overhead", {
+          id: `con_adj_${ym}`,
+          label: "Contractors (cost of sales adjustment)",
+          subLabel: "Monthly forecast alignment",
+          amount: resid,
+          category: "contractor",
+        });
+      }
+    });
+
+    // Overheads
+    const targetOvh = useSecondaryBase ? getSeriesNum_(mRec, "R58") : getSeriesNum_(mRec, "R16");
+    const builtOvh = buildOutgoingEventsForSection_(ym, "expense", {
+      sign: -1,
+      category: "overhead",
+      defaultSubLabel: "Overhead",
+    });
+    learnedOverheadDayCount += builtOvh.matchedProfiles;
+    reconcileAndRouteList_(ym, builtOvh.items, targetOvh, (resid) => {
+      spreadResidual_(ym, "supplier_overhead", "ovh_adj", "Other expenses adjustment", "Monthly forecast alignment", "overhead", resid);
+    });
+
+    // Non-operating income & expenses
+    const targetNonOpIn = useSecondaryBase ? getSeriesNum_(mRec, "R66") : getSeriesNum_(mRec, "R24");
+    const builtNonOpIn = buildOutgoingEventsForSection_(ym, "non_op_income", {
+      sign: 1,
+      category: "non_op_in",
+      defaultSubLabel: "Non-operating income",
+    });
+    reconcileAndRouteList_(ym, builtNonOpIn.items, targetNonOpIn, (resid) => {
+      spreadResidual_(ym, "inflow", "nonop_in_adj", "Non-operating income", "Monthly forecast alignment", "non_op_in", resid);
+    });
+
+    const targetNonOpExp = useSecondaryBase ? getSeriesNum_(mRec, "R68") : getSeriesNum_(mRec, "R26");
+    const builtNonOpExp = buildOutgoingEventsForSection_(ym, "non_op_expense", {
+      sign: -1,
+      category: "non_op_expense",
+      defaultSubLabel: "Non-operating expense",
+    });
+    reconcileAndRouteList_(ym, builtNonOpExp.items, targetNonOpExp, (resid) => {
+      spreadResidual_(ym, "supplier_overhead", "nonop_exp_adj", "Non-operating expense", "Monthly forecast alignment", "non_op_expense", resid);
+    });
+  }
+
+  // 4) Step 4 (Salaries, Dividends, Corp Tax, VAT) & Step 5 (all 12 composable adj rows)
+  const isCommissionAutoAdj_ = (adj) => {
+    const sk = String(adj?.source_kind || "").trim().toLowerCase();
+    if (sk === "commission_auto") return true;
+    if (String(adj?.created_by || "").trim().toLowerCase() === "commission_auto") return true;
+    if (sk === "legacy_backfill" && /^commission payout timing adjustment$/i.test(String(adj?.title || "").trim())) return true;
+    return false;
+  };
+  const isWeeklyAdjInScope_ = (adj) => {
+    const scope = getAdjScopeShared_(adj);
+    if (scope === "nb_only" && !includeNb) return false;
+    if (cleanBasis === "confirmed" && scope === "incl_only") return false;
+    if (cleanBasis !== "confirmed" && scope === "excl_only") return false;
+    return true;
+  };
+
+  for (const ym of sortedWindowYms) {
+    const mRec = allSeriesByYm.get(ym) || {};
+    const seniorInWindowItems = [];
+    const netPayYmd = clampDayInMonth(ym, profile.netPayDay);
+    const divPayYmd = clampDayInMonth(ym, profile.dividendsDay);
+
+    const handleRestrictedEvent_ = (dateYmd, evt) => {
+      const amt = round2(evt.amount);
+      if (Math.abs(amt) <= 0.004) return;
+      const effYmd = clampToMonth_(ym, dateYmd);
+      if (!isSeniorUser) {
+        routeEvent_(ym, effYmd, "payroll_tax", { ...evt, amount: amt });
+        return;
+      }
+      if (ym === startYm && effYmd < startYmd) {
+        emittedNetByYm.set(ym, round2((emittedNetByYm.get(ym) || 0) + amt));
+        preTodayNetMovement = round2(preTodayNetMovement + amt);
+        return;
+      }
+      if (effYmd >= startYmd && effYmd <= endYmd) {
+        seniorInWindowItems.push({ dateYmd: effYmd, amount: amt });
+        return;
+      }
+      emittedNetByYm.set(ym, round2((emittedNetByYm.get(ym) || 0) + amt));
+    };
+
+    for (const spec of CANONICAL_ADJ_ROW_SPECS_) {
+      const baseRowNum = spec.targetRowKey === "salaries_adjustment"
+        ? (useSecondaryBase ? 50 : 8)
+        : spec.targetRowKey === "dividends_adjustment"
+          ? (useSecondaryBase ? 52 : 10)
+          : spec.targetRowKey === "corporation_tax_adjustment"
+            ? (useSecondaryBase ? 61 : 19)
+            : spec.targetRowKey === "vat_adjustment"
+              ? (useSecondaryBase ? 63 : 21)
+              : null;
+      const baseVal = baseRowNum !== null ? getSeriesNum_(mRec, `R${baseRowNum}`) : 0;
+
+      // Target adj row total matching `computeCashBasisSeries`
+      let targetAdjVal = useSecondaryBase
+        ? getSeriesNum_(mRec, `R${spec.secRow}`)
+        : getSeriesNum_(mRec, `R${spec.primRow}`);
+      if (!useSecondaryBase && isHighProbBasis) {
+        let deltaHp = 0;
+        for (const adj of cashAdjustmentItems || []) {
+          if (!adj || adj.is_active === false) continue;
+          if (String(adj.period_ym || "").trim() !== ym) continue;
+          const ck = canonAdjKeyShared_(adj.target_row_key || adj.category_key);
+          if (ck !== spec.targetRowKey) continue;
+          const mode = String(adj.effect_mode || "delta").trim().toLowerCase();
+          if (mode === "pin_total" || mode === "recon_pin") continue;
+          if (reconPinnedPairs.has(`${ck}::${ym}`)) continue;
+          const sc = getAdjScopeShared_(adj);
+          if (sc === "incl_only") deltaHp += Number(adj.amount) || 0;
+          else if (sc === "excl_only") deltaHp -= Number(adj.amount) || 0;
+        }
+        targetAdjVal = round2(targetAdjVal + deltaHp);
+      }
+
+      const activeCatItems = (cashAdjustmentItems || []).filter((adj) => {
+        if (!adj || adj.is_active === false) return false;
+        if (String(adj.period_ym || "").trim() !== ym) return false;
+        if (getAdjScopeShared_(adj) === "nb_only") return false;
+        if (!isWeeklyAdjInScope_(adj)) return false;
+        return canonAdjKeyShared_(adj.target_row_key || adj.category_key) === spec.targetRowKey;
+      });
+      const hasReconPin = reconPinnedPairs.has(`${spec.targetRowKey}::${ym}`);
+      const activePin = activeCatItems.find((adj) => {
+        const mode = String(adj.effect_mode || "").trim().toLowerCase();
+        return mode === "pin_total" || mode === "recon_pin";
+      });
+      const pinBlocksDeltas = Boolean(activePin && !spec.isStandalone);
+
+      let sumEmittedAdj = 0;
+      for (const adj of activeCatItems) {
+        const mode = String(adj.effect_mode || "delta").trim().toLowerCase();
+        if (mode === "formula") continue;
+        if ((mode === "pin_total" || mode === "recon_pin") && !spec.isStandalone) continue;
+        if (hasReconPin && mode !== "recon_pin") continue;
+        if (pinBlocksDeltas) continue;
+        // Skip commission_auto only on salaries_adjustment (residual reconciles R9/R51 onto netPayDay);
+        // keep commission_auto visible as dated events on other_expenses_adjustment (R17/R59).
+        if (spec.targetRowKey === "salaries_adjustment" && isCommissionAutoAdj_(adj)) continue;
+        const amt = round2(Number(adj.amount) || 0);
+        if (Math.abs(amt) <= 0.01) continue;
+        const evtDateYmd = resolveAdjDateShared_(adj, ym);
+        sumEmittedAdj = round2(sumEmittedAdj + amt);
+        const isRestrictedAdj =
+          spec.targetRowKey === "salaries_adjustment" ||
+          spec.targetRowKey === "dividends_adjustment" ||
+          isRestrictedPayrollOrDividendCategory(String(adj.title || "")) ||
+          isRestrictedPayrollOrDividendCategory(String(adj.client_note || ""));
+        if (isRestrictedAdj) {
+          handleRestrictedEvent_(evtDateYmd, {
+            id: `adj_${adj.id}`,
+            label: String(adj.title || spec.label).trim() || spec.label,
+            subLabel: `Adjustment (${formatPulseDateDmy(evtDateYmd)})`,
+            amount: amt,
+            category: spec.targetRowKey,
+            periodYm: ym,
+            clientNote: String(adj.client_note || "").trim(),
+            sourceKind: String(adj.source_kind || "manual").trim(),
+            targetRowKey: spec.targetRowKey,
+            pipelineScope: getAdjScopeShared_(adj),
+            isSensitive: true,
+          });
+        } else {
+          const isTaxTarget = TAX_ADJUSTMENT_TARGET_KEYS.has(spec.targetRowKey);
+          const isTaxTransferAdj = effectiveTransfersMode && isTaxTarget;
+          const rawTitle = String(adj.title || "").trim();
+          const adjLabel = isTaxTransferAdj
+            ? !rawTitle
+              ? spec.targetRowKey.includes("vat")
+                ? "VAT transfer adjustment"
+                : "Corporation tax transfer adjustment"
+              : /transfer/i.test(rawTitle)
+                ? rawTitle
+                : `${rawTitle} (tax transfer)`
+            : rawTitle || spec.label;
+          routeEvent_(ym, evtDateYmd, "adjustment", {
+            id: `adj_${adj.id}`,
+            label: adjLabel,
+            subLabel: `Adjustment (${formatPulseDateDmy(evtDateYmd)})`,
+            amount: amt,
+            category: spec.targetRowKey,
+            periodYm: ym,
+            clientNote: String(adj.client_note || "").trim(),
+            sourceKind: String(adj.source_kind || "manual").trim(),
+            targetRowKey: spec.targetRowKey,
+            pipelineScope: getAdjScopeShared_(adj),
+            ...(isTaxTransferAdj ? { isTaxTransfer: true } : {}),
+          });
+        }
+      }
+
+      const adjResidual = round2(targetAdjVal - sumEmittedAdj);
+      if (spec.isStep4) {
+        const combinedTotal = round2(baseVal + adjResidual);
+        if (spec.targetRowKey === "salaries_adjustment") {
+          if (Math.abs(combinedTotal) > 0.005) {
+            handleRestrictedEvent_(netPayYmd, {
+              id: `sal_${ym}`,
+              label: "Salaries & payroll",
+              subLabel: `Net pay / PAYE (day ${profile.netPayDay})`,
+              amount: combinedTotal,
+              isSensitive: true,
+              category: "salaries",
+              periodYm: ym,
+              baseAmount: round2(baseVal),
+              adjustmentAmount: adjResidual,
+              timingDay: profile.netPayDay,
+            });
+          }
+        } else if (spec.targetRowKey === "dividends_adjustment") {
+          if (Math.abs(combinedTotal) > 0.005) {
+            handleRestrictedEvent_(divPayYmd, {
+              id: `div_${ym}`,
+              label: "Dividends as salary",
+              subLabel: `Director dividends (day ${profile.dividendsDay})`,
+              amount: combinedTotal,
+              isSensitive: true,
+              category: "dividends",
+              periodYm: ym,
+              baseAmount: round2(baseVal),
+              adjustmentAmount: adjResidual,
+              timingDay: profile.dividendsDay,
+            });
+          }
+        } else if (spec.targetRowKey === "vat_adjustment") {
+          if (Math.abs(combinedTotal) > 0.005) {
+            routeEvent_(ym, clampDayInMonth(ym, profile.vatDdDay), "payroll_tax", {
+              id: `vat_${ym}`,
+              label: effectiveTransfersMode ? "VAT transfer" : "VAT payment / receipt",
+              subLabel: effectiveTransfersMode
+                ? `Tax reserve transfer (typical day ${profile.vatDdDay})`
+                : `Typical day ${profile.vatDdDay}`,
+              amount: combinedTotal,
+              category: "vat",
+              periodYm: ym,
+              baseAmount: round2(baseVal),
+              adjustmentAmount: adjResidual,
+              timingDay: profile.vatDdDay,
+              isTaxTransfer: effectiveTransfersMode,
+            });
+          }
+        } else if (spec.targetRowKey === "corporation_tax_adjustment") {
+          if (Math.abs(combinedTotal) > 0.005) {
+            routeEvent_(ym, clampDayInMonth(ym, profile.corpTaxDay), "payroll_tax", {
+              id: `ct_${ym}`,
+              label: effectiveTransfersMode ? "Corporation tax transfer" : "Corporation tax",
+              subLabel: effectiveTransfersMode
+                ? `Tax reserve transfer (typical day ${profile.corpTaxDay})`
+                : `Typical day ${profile.corpTaxDay}`,
+              amount: combinedTotal,
+              category: "corp_tax",
+              periodYm: ym,
+              baseAmount: round2(baseVal),
+              adjustmentAmount: adjResidual,
+              timingDay: profile.corpTaxDay,
+              isTaxTransfer: effectiveTransfersMode,
+            });
+          }
+        }
+      } else if (Math.abs(adjResidual) > 0.005) {
+        const residDate = activePin ? resolveAdjDateShared_(activePin, ym) : clampDayInMonth(ym, 15);
+        const isRestrictedResid =
+          Boolean(activePin) &&
+          (isRestrictedPayrollOrDividendCategory(String(activePin.title || "")) ||
+            isRestrictedPayrollOrDividendCategory(String(activePin.client_note || "")));
+        const residEvt = {
+          id: `adj_resid_${spec.targetRowKey}_${ym}`,
+          label: activePin ? String(activePin.title || spec.label).trim() : spec.label,
+          subLabel: activePin ? `Adjustment (${formatPulseDateDmy(residDate)})` : "Monthly forecast alignment",
+          amount: adjResidual,
+          category: spec.targetRowKey,
+          periodYm: ym,
+          targetRowKey: spec.targetRowKey,
+          ...(activePin?.client_note && !isRestrictedResid ? { clientNote: String(activePin.client_note).trim() } : {}),
+        };
+        if (isRestrictedResid) {
+          handleRestrictedEvent_(residDate, { ...residEvt, isSensitive: true });
+        } else {
+          routeEvent_(ym, residDate, "adjustment", residEvt);
+        }
+      }
+    }
+
+    // Emit combined redacted Salaries outgoing event for Senior (matching Admin totals to the exact penny)
+    if (isSeniorUser && seniorInWindowItems.length > 0) {
+      const combinedAmt = round2(seniorInWindowItems.reduce((s, it) => s + it.amount, 0));
+      const anchorDate = isIn91DayWindow_(netPayYmd)
+        ? netPayYmd
+        : isIn91DayWindow_(divPayYmd)
+          ? divPayYmd
+          : seniorInWindowItems[0].dateYmd;
+      const anchorDay = Number(anchorDate.slice(8, 10));
+      if (Math.abs(combinedAmt) > 0.004) {
+        routeEvent_(ym, anchorDate, "payroll_tax", {
+          id: `sal_combined_${ym}`,
+          label: "Salaries outgoing",
+          subLabel: `Monthly payroll (day ${anchorDay})`,
+          amount: combinedAmt,
+          isSensitive: true,
+          category: "salaries",
+          periodYm: ym,
+          timingDay: anchorDay,
+          clientNote: "",
+        });
+      }
+    }
+
+    // Catch any rare extra non-zero row in R5..R31 / R46..R73 not covered above
+    const rowStart = useSecondaryBase ? 46 : 5;
+    const rowEnd = useSecondaryBase ? 73 : 31;
+    const coveredSet = useSecondaryBase ? COVERED_SEC_ROWS_ : COVERED_PRIM_ROWS_;
+    for (let rn = rowStart; rn <= rowEnd; rn++) {
+      if (coveredSet.has(rn)) continue;
+      const val = getSeriesNum_(mRec, `R${rn}`);
+      if (Math.abs(val) <= 0.005) continue;
+      routeEvent_(ym, clampDayInMonth(ym, 15), "adjustment", {
+        id: `extra_row_${rn}_${ym}`,
+        label: "Other cashflow adjustment",
+        subLabel: "Monthly forecast alignment",
+        amount: val,
+        category: "other",
+        periodYm: ym,
+      });
+    }
+  }
+
+  // 5) NB overlay for `full_plan_*` scenarios
+  if (includeNb) {
+    const nbMonths = Array.isArray(nbCashSeries?.months) ? nbCashSeries.months : [];
+    const nbIdxByYm = new Map();
+    nbMonths.forEach((m, i) => {
+      if (m) nbIdxByYm.set(String(m).trim(), i);
+    });
+    const spreadDays = [7, 14, 21, 28];
+    for (const ym of sortedWindowYms) {
+      const idx = nbIdxByYm.get(ym);
+      let nbSum = 0;
+      if (idx !== undefined && nbCashSeries?.series) {
+        const nbIn = round2(Number(nbCashSeries.series.nb_cash_in?.[idx]) || 0);
+        const nbDc = round2(Number(nbCashSeries.series.nb_direct_costs_out?.[idx]) || 0);
+        const nbVat = round2(Number(nbCashSeries.series.nb_vat_delta?.[idx]) || 0);
+        const nbTargetDelta = round2(
+          Number(nbCashSeries.series.nb_net_cash_delta?.[idx]) || nbIn + nbDc + nbVat
+        );
+        if (Math.abs(nbIn) > 0.005) {
+          const part = round2(nbIn / 4);
+          const rem = round2(nbIn - part * 3);
+          spreadDays.forEach((d, sIdx) => {
+            const amt = sIdx === 3 ? rem : part;
+            nbSum = round2(nbSum + amt);
+            routeEvent_(ym, clampDayInMonth(ym, d), "inflow", {
+              id: `nb_in_${ym}_${d}`,
+              label: "New business target",
+              subLabel: "Target cash incoming (spread)",
+              amount: amt,
+              category: "nb_in",
+              periodYm: ym,
+              monthlyTotal: nbIn,
+              timingMode: "spread",
+              timingDay: d,
+            });
+          });
+        }
+        if (Math.abs(nbDc) > 0.005) {
+          const part = round2(nbDc / 4);
+          const rem = round2(nbDc - part * 3);
+          spreadDays.forEach((d, sIdx) => {
+            const amt = sIdx === 3 ? rem : part;
+            nbSum = round2(nbSum + amt);
+            routeEvent_(ym, clampDayInMonth(ym, d), "supplier_overhead", {
+              id: `nb_dc_${ym}_${d}`,
+              label: "New business direct costs",
+              subLabel: "Target direct costs (spread)",
+              amount: amt,
+              category: "nb_direct_cost",
+              periodYm: ym,
+              monthlyTotal: nbDc,
+              timingMode: "spread",
+              timingDay: d,
+            });
+          });
+        }
+        if (Math.abs(nbVat) > 0.005) {
+          nbSum = round2(nbSum + nbVat);
+          routeEvent_(ym, clampDayInMonth(ym, profile.vatDdDay), "payroll_tax", {
+            id: `nb_vat_${ym}`,
+            label: effectiveTransfersMode ? "New business VAT transfer" : "New business VAT settlement",
+            subLabel: effectiveTransfersMode
+              ? `Tax reserve transfer (typical day ${profile.vatDdDay})`
+              : `Typical day ${profile.vatDdDay}`,
+            amount: nbVat,
+            category: "nb_vat",
+            periodYm: ym,
+            timingDay: profile.vatDdDay,
+            isTaxTransfer: effectiveTransfersMode,
+          });
+        }
+        const nbResid = round2(nbTargetDelta - nbSum);
+        if (Math.abs(nbResid) > 0.005) {
+          routeEvent_(ym, clampDayInMonth(ym, 28), "adjustment", {
+            id: `nb_resid_${ym}`,
+            label: "New business forecast alignment",
+            subLabel: "Monthly forecast alignment",
+            amount: nbResid,
+            category: "nb_adjustment",
+            periodYm: ym,
+          });
+        }
+      }
+      // Active `nb_only` adjustment items (matching `buildNbOverlayVectors`)
+      for (const adj of cashAdjustmentItems || []) {
+        if (!adj || adj.is_active === false) continue;
+        if (String(adj.period_ym || "").trim() !== ym) continue;
+        if (getAdjScopeShared_(adj) !== "nb_only") continue;
+        const mode = String(adj.effect_mode || "delta").trim().toLowerCase();
+        if (mode === "pin_total" || mode === "recon_pin") continue;
+        const ck = canonAdjKeyShared_(adj.target_row_key || adj.category_key);
+        if (reconPinnedPairs.has(`${ck}::${ym}`)) continue;
+        const amt = round2(Number(adj.amount) || 0);
+        if (Math.abs(amt) <= 0.005) continue;
+        const evtDateYmd = resolveAdjDateShared_(adj, ym);
+        const isRestrictedNb =
+          isSeniorUser &&
+          (ck === "salaries_adjustment" ||
+            ck === "dividends_adjustment" ||
+            isRestrictedPayrollOrDividendCategory(String(adj.title || "")) ||
+            isRestrictedPayrollOrDividendCategory(String(adj.client_note || "")));
+        routeEvent_(ym, evtDateYmd, isRestrictedNb ? "payroll_tax" : "adjustment", {
+          id: `nb_adj_${adj.id}`,
+          label: isRestrictedNb ? "Salaries outgoing" : String(adj.title || "New business adjustment").trim(),
+          subLabel: isRestrictedNb ? "Monthly payroll" : `New business adjustment (${formatPulseDateDmy(evtDateYmd)})`,
+          amount: amt,
+          category: isRestrictedNb ? "salaries" : "nb_adjustment",
+          periodYm: ym,
+          pipelineScope: "nb_only",
+          ...(isRestrictedNb ? { isSensitive: true, clientNote: "" } : { clientNote: String(adj.client_note || "").trim() }),
+        });
+      }
+    }
+  }
+
+  // 6) Per-month conservation guard
+  for (const ym of sortedWindowYms) {
+    const expected = targetNetByYm.get(ym) || 0;
+    const actual = emittedNetByYm.get(ym) || 0;
+    const diff = round2(expected - actual);
+    if (Math.abs(diff) <= 0.005) continue;
+    const refs = inWindowRefsByYm.get(ym) || [];
+    if (Math.abs(diff) <= 0.05 && refs.length > 0) {
+      const targetRef = refs[refs.length - 1];
+      targetRef.amount = round2(targetRef.amount + diff);
+      emittedNetByYm.set(ym, round2(actual + diff));
+    } else if (Math.abs(diff) <= 0.05 && ym === startYm) {
+      preTodayNetMovement = round2(preTodayNetMovement + diff);
+      emittedNetByYm.set(ym, round2(actual + diff));
+    } else {
+      const alignDay = ym === startYm && Number(startYmd.slice(8, 10)) > 28 ? 31 : 28;
+      routeEvent_(ym, clampDayInMonth(ym, alignDay), "adjustment", {
+        id: `month_align_${ym}`,
+        label: "Monthly forecast alignment",
+        subLabel: "Monthly forecast alignment",
+        amount: diff,
+        category: "other",
+        periodYm: ym,
+      });
+    }
+  }
+
+  // 7) Daily running balance simulation
+  const monthOpeningBalance = round2(targetOpeningByYm.get(startYm) || 0);
+  const effectiveOpeningBalance = round2(monthOpeningBalance + preTodayNetMovement);
+  let running = effectiveOpeningBalance;
+  let globalLowestBal = running;
+  let globalLowestDate = startYmd;
+  /** @type {Record<string, any>} */
+  const intraMonthTroughsByYm = Object.create(null);
+  const weeks = [];
+
+  for (let w = 0; w < 13; w++) {
+    const wStartIdx = w * 7;
+    const wEndIdx = wStartIdx + 6;
+    const wStartYmd = msToYmd(startMs + wStartIdx * MS_PER_DAY);
+    const wEndYmd = msToYmd(startMs + wEndIdx * MS_PER_DAY);
+    const wOpening = running;
+    let inflows = 0;
+    let payrollAndTaxOut = 0;
+    let suppliersAndOverheadsOut = 0;
+    let adjustmentsNet = 0;
+    let wLowest = running;
+    let wLowestDate = wStartYmd;
+    const wItems = [];
+
+    for (let d = wStartIdx; d <= wEndIdx; d++) {
+      const curYmd = msToYmd(startMs + d * MS_PER_DAY);
+      const curYm = curYmd.slice(0, 7);
+      const dayEvents = (eventsByDay[d] || [])
+        .map((evt, idx) => ({ evt, idx }))
+        .sort((a, b) => {
+          const aIn = a.evt.amount >= 0 ? 0 : 1;
+          const bIn = b.evt.amount >= 0 ? 0 : 1;
+          return aIn - bIn || a.idx - b.idx;
+        })
+        .map((x) => x.evt);
+      for (const evt of dayEvents) {
+        running = round2(running + evt.amount);
+        if (evt.bucket === "inflow") inflows += evt.amount;
+        else if (evt.bucket === "payroll_tax") payrollAndTaxOut += evt.amount;
+        else if (evt.bucket === "supplier_overhead") suppliersAndOverheadsOut += evt.amount;
+        else adjustmentsNet += evt.amount;
+        wItems.push({ ...evt, runningBalance: running });
+      }
+      if (running < wLowest) {
+        wLowest = running;
+        wLowestDate = curYmd;
+      }
+      if (running < globalLowestBal) {
+        globalLowestBal = running;
+        globalLowestDate = curYmd;
+      }
+      const existingTrough = intraMonthTroughsByYm[curYm];
+      if (!existingTrough || running < existingTrough.minDailyBalance) {
+        intraMonthTroughsByYm[curYm] = {
+          ym: curYm,
+          minDailyBalance: running,
+          minDateYmd: curYmd,
+          weekIndex: w,
+        };
+      }
+    }
+
+    const netMovement = round2(running - wOpening);
+    weeks.push({
+      weekIndex: w,
+      startYmd: wStartYmd,
+      endYmd: wEndYmd,
+      label: formatDayShort(wStartYmd),
+      rangeLabel: `${formatDayShort(wStartYmd)} – ${formatDayShort(wEndYmd)}`,
+      openingBalance: wOpening,
+      inflows: round2(inflows),
+      payrollAndTaxOut: round2(payrollAndTaxOut),
+      suppliersAndOverheadsOut: round2(suppliersAndOverheadsOut),
+      adjustmentsNet: round2(adjustmentsNet),
+      netMovement,
+      closingBalance: running,
+      lowestDailyBalance: round2(wLowest),
+      lowestDailyDate: wLowestDate,
+      items: wItems,
+    });
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    todayYmd: startYmd,
+    basisKey: cleanBasis,
+    isTransfersMode: effectiveTransfersMode,
+    openingBalance: effectiveOpeningBalance,
+    preTodaySummary: {
+      monthYm: startYm,
+      fromYmd: `${startYm}-01`,
+      throughYmd: startYmd > `${startYm}-01` ? msToYmd(startMs - MS_PER_DAY) : "",
+      monthOpeningBalance,
+      netMovement: round2(preTodayNetMovement),
+    },
+    bankPotSummary,
+    paymentDayProfile: profile,
+    weeks,
+    intraMonthTroughsByYm,
+    summary: {
+      openingBalance: effectiveOpeningBalance,
+      endOf13WeekBalance: running,
+      net13WeekMovement: round2(running - effectiveOpeningBalance),
+      lowestDailyBalance: round2(globalLowestBal),
+      lowestDailyDate: globalLowestDate,
+      learnedOverheadDayCount,
+    },
+  };
+}
+
+/**
  * Pure deterministic 91-day / 13-week rolling treasury compiler.
  */
 export function compileWeeklyCashflowModel({
@@ -668,6 +2477,7 @@ export function compileWeeklyCashflowModel({
   invoices = [],
   jobExpenses = [],
   contractorEntries = [],
+  paymentTranches = [],
   outgoingItems = [],
   outgoingPeriodTransactions = [],
   fyCalendar = null,
@@ -677,6 +2487,11 @@ export function compileWeeklyCashflowModel({
   reconItems = [],
   isSeniorUser = false,
   isTransfersMode = false,
+  tenantKeyInfo = null,
+  retainerPeriods = [],
+  retainerSeries = [],
+  highConfidencePipelineByYm = null,
+  asOfDate = null,
 } = {}) {
   const effectiveTransfersMode = Boolean(isTransfersMode);
   const cleanBasis = String(basisKey || "weighted").trim().toLowerCase();
@@ -687,6 +2502,8 @@ export function compileWeeklyCashflowModel({
     : getTodayLondonYmd();
   const startMs = parseYmdUtcMs(startYmd);
   const endMs = startMs + 90 * MS_PER_DAY;
+  const endYmd = msToYmd(endMs);
+  const startYm = startYmd.slice(0, 7);
 
   /** @type {import("../types/pulse-domain.js").PaymentDayProfile} */
   const payProfile = paymentDayProfile;
@@ -704,6 +2521,83 @@ export function compileWeeklyCashflowModel({
   const windowYms = new Set();
   for (let d = 0; d < 91; d++) {
     windowYms.add(msToYmd(startMs + d * MS_PER_DAY).slice(0, 7));
+  }
+  const sortedWindowYms = [...windowYms].sort();
+
+  // Build full series index across ALL period_ym rows (never coerce null/"" R36 to 0)
+  const allSeriesByYm = new Map();
+  for (const row of monthlyCashflowSeries || []) {
+    const ym = String(row?.period_ym || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    const mk = String(row?.metric_key || "").trim();
+    if (!mk) continue;
+    const rawVal = row?.numeric_value;
+    if (rawVal === null || rawVal === undefined || rawVal === "") continue;
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) continue;
+    let rec = allSeriesByYm.get(ym);
+    if (!rec) {
+      rec = { _hasR32: false, _hasR34: false, _hasR36: false, _hasR74: false, _hasR76: false };
+      allSeriesByYm.set(ym, rec);
+    }
+    rec[mk] = num;
+    if (mk === "R32") rec._hasR32 = true;
+    else if (mk === "R34") rec._hasR34 = true;
+    else if (mk === "R36") rec._hasR36 = true;
+    else if (mk === "R74") rec._hasR74 = true;
+    else if (mk === "R76") rec._hasR76 = true;
+  }
+
+  const hasCanonicalMonthlySeries =
+    sortedWindowYms.length > 0 &&
+    sortedWindowYms.every((ym) => {
+      const r = allSeriesByYm.get(ym);
+      return Boolean(r && (r._hasR32 || r._hasR34 || r._hasR74 || r._hasR76));
+    });
+
+  if (hasCanonicalMonthlySeries) {
+    return compileCanonicalMonthlyAlignedWeeklyModel_({
+      startYmd,
+      startMs,
+      endMs,
+      endYmd,
+      startYm,
+      cleanBasis,
+      includeNb,
+      isHighProbBasis,
+      effectiveTransfersMode,
+      profile,
+      windowYms,
+      sortedWindowYms,
+      allSeriesByYm,
+      bankPotSummary,
+      vatRate,
+      defaultDaysToPay,
+      expectedPaymentDateMode,
+      stalePushDays,
+      customerPaymentStats,
+      accountingInvoicesById,
+      fallbackAcctOverrides,
+      apPaymentRunConfig,
+      fallbackContractorOverrides,
+      jobs,
+      invoices,
+      jobExpenses,
+      contractorEntries,
+      paymentTranches,
+      outgoingItems,
+      outgoingPeriodTransactions,
+      fyCalendar,
+      cashAdjustmentItems,
+      nbCashSeries,
+      reconItems,
+      isSeniorUser,
+      tenantKeyInfo,
+      retainerPeriods,
+      retainerSeries,
+      highConfidencePipelineByYm,
+      asOfDate,
+    });
   }
 
   // Event store keyed by day index 0..90
@@ -762,6 +2656,23 @@ export function compileWeeklyCashflowModel({
     if (evt.pipelineScope) pushed.pipelineScope = String(evt.pipelineScope);
     eventsByDay[dayIdx].push(pushed);
   };
+
+  const tranchesByInvId = new Map();
+  const tranchesByExpId = new Map();
+  const tranchesByCeId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (!t) continue;
+    if (t.domain === "ar_invoice" && t.job_invoice_id) {
+      if (!tranchesByInvId.has(t.job_invoice_id)) tranchesByInvId.set(t.job_invoice_id, []);
+      tranchesByInvId.get(t.job_invoice_id).push(t);
+    } else if (t.domain === "ap_job_expense" && t.job_expense_id) {
+      if (!tranchesByExpId.has(t.job_expense_id)) tranchesByExpId.set(t.job_expense_id, []);
+      tranchesByExpId.get(t.job_expense_id).push(t);
+    } else if (t.domain === "ap_contractor_entry" && t.contractor_entry_id) {
+      if (!tranchesByCeId.has(t.contractor_entry_id)) tranchesByCeId.set(t.contractor_entry_id, []);
+      tranchesByCeId.get(t.contractor_entry_id).push(t);
+    }
+  }
 
   // 1) Exact-dated incoming invoices (Confirmed & weighted Pipeline)
   const jobsById = new Map();
@@ -855,6 +2766,62 @@ export function compileWeeklyCashflowModel({
       } else {
         dtp = Number.isFinite(Number(inv.days_to_pay)) ? Math.max(0, Math.round(Number(inv.days_to_pay))) : defaultDaysToPay;
         payMs = occSendMs + dtp * MS_PER_DAY;
+      }
+      const invTranchesSrc = mOffset === 0
+        ? (tranchesByInvId.get(inv.id) || (Array.isArray(inv?.field_notes?._paymentTranches) && inv.field_notes._paymentTranches.length > 0 ? inv.field_notes._paymentTranches : null))
+        : null;
+      if (invTranchesSrc && invTranchesSrc.length > 0) {
+        const sortedTr = [...invTranchesSrc].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+        const invJobTarget = buildWeeklyJobTarget(j);
+        for (let ti = 0; ti < sortedTr.length; ti++) {
+          const tr = sortedTr[ti];
+          if (isSettledTranche(tr)) continue;
+          const tPayYmd = resolveEffectiveTrancheDateYmd(tr) || (Number.isFinite(payMs) ? msToYmd(payMs) : "");
+          const tPayMs = parseYmdUtcMs(tPayYmd);
+          if (!Number.isFinite(tPayMs) || tPayMs < startMs || tPayMs > endMs) continue;
+          const tPayYm = tPayYmd.slice(0, 7);
+          const tUnweightedNet = round2(Number(tr.amount_net) || 0);
+          if (Math.abs(tUnweightedNet) <= 0.01) continue;
+          const tUnweightedVat = vatMult > 1 ? round2(Number.isFinite(Number(tr.amount_vat)) && Math.abs(Number(tr.amount_vat)) > 0 ? Number(tr.amount_vat) : tUnweightedNet * vatRate) : 0;
+          const tUnweightedGross = round2(tUnweightedNet + tUnweightedVat);
+          const tGross = round2(tUnweightedGross * weight);
+          const tNet = round2(tUnweightedNet * weight);
+          const tVat = vatMult > 1 ? round2(tGross - tNet) : 0;
+          if (isPipe) scheduledPipeInflowByYm.set(tPayYm, (scheduledPipeInflowByYm.get(tPayYm) || 0) + tGross);
+          else scheduledConfInflowByYm.set(tPayYm, (scheduledConfInflowByYm.get(tPayYm) || 0) + tGross);
+          const trSuffix = tr.tranche_kind === "scheduled_balance" && sortedTr.length === 2
+            ? " · Remaining balance"
+            : ` · Instalment ${ti + 1} of ${sortedTr.length}`;
+          pushEvent(tPayYmd, "inflow", {
+            id: `inv_${inv.id}_tr${tr.tranche_index ?? ti}`,
+            label: `${j.customer_name || "Customer"}${j.job_name ? ` — ${j.job_name}` : ""}`,
+            subLabel: `${inv.invoice_ref || "Planned invoice"}${trSuffix}${pipeTag}`,
+            amount: tGross,
+            category: isPipe ? "pipeline_in" : "confirmed_in",
+            customerName: j.customer_name || "",
+            jobName: j.job_name || "",
+            invoiceRef: inv.invoice_ref || "",
+            sendDateYmd: occSendYmd,
+            assumedDaysToPay: dtp,
+            hasActiveOverride: Boolean(tr.override_payment_date || resolvedTiming?.hasActiveOverride),
+            paymentDateSource: tr.override_payment_date ? "override" : (resolvedTiming?.paymentDateSource || "terms"),
+            rawLikelihoodPct: Math.round(frac * 100),
+            isPipeline: isPipe,
+            isPlaceholder: Boolean(inv.is_placeholder) || /^PLACE-/i.test(String(inv.invoice_ref || "")),
+            ...(invJobTarget ? { jobTarget: invJobTarget } : {}),
+            netAmount: tNet,
+            vatAmount: tVat,
+            vatApplicable: vatMult > 1,
+            unweightedGrossAmount: tUnweightedGross,
+            effectiveWeightPct: Math.round(weight * 100),
+            ...(resolvedTiming ? { termsDaysToPay: resolvedTiming.termsDaysToPay } : {}),
+            ...(resolvedTiming?.termsDueDateYmd ? { termsDueDateYmd: resolvedTiming.termsDueDateYmd } : {}),
+            ...(resolvedTiming?.predictedPaymentDateYmd ? { predictedPaymentDateYmd: resolvedTiming.predictedPaymentDateYmd } : {}),
+            ...(resolvedTiming?.overrideNote ? { overrideNote: resolvedTiming.overrideNote } : {}),
+            ...(inv.status ? { status: String(inv.status).trim() } : {}),
+          });
+        }
+        continue;
       }
       if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
       const payYmd = msToYmd(payMs);
@@ -962,6 +2929,55 @@ export function compileWeeklyCashflowModel({
         hasAttachedSlot: true,
       });
       const payMs = parseYmdUtcMs(resolvedExpTiming.effectivePaymentDateYmd || msToYmd(occRecMs + dtp * MS_PER_DAY));
+      const expTranchesSrc = mOffset === 0
+        ? (tranchesByExpId.get(exp.id) || (Array.isArray(exp?.field_notes?._paymentTranches) && exp.field_notes._paymentTranches.length > 0 ? exp.field_notes._paymentTranches : null))
+        : null;
+      if (expTranchesSrc && expTranchesSrc.length > 0) {
+        const sortedTr = [...expTranchesSrc].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+        const expJobTarget = buildWeeklyJobTarget(j);
+        for (let ti = 0; ti < sortedTr.length; ti++) {
+          const tr = sortedTr[ti];
+          if (isSettledTranche(tr)) continue;
+          const tPayYmd = resolveEffectiveTrancheDateYmd(tr) || (Number.isFinite(payMs) ? msToYmd(payMs) : "");
+          const tPayMs = parseYmdUtcMs(tPayYmd);
+          if (!Number.isFinite(tPayMs) || tPayMs < startMs || tPayMs > endMs) continue;
+          const tUnweightedNet = round2(Number(tr.amount_net) || 0);
+          if (Math.abs(tUnweightedNet) <= 0.01) continue;
+          const tUnweightedVat = vatMult > 1 ? round2(Number.isFinite(Number(tr.amount_vat)) && Math.abs(Number(tr.amount_vat)) > 0 ? Number(tr.amount_vat) : tUnweightedNet * vatRate) : 0;
+          const tUnweightedGross = -round2(tUnweightedNet + tUnweightedVat);
+          const tNetOut = -round2(tUnweightedNet * expWeight);
+          const tGrossOut = -round2((tUnweightedNet + tUnweightedVat) * expWeight);
+          const tVatOut = vatMult > 1 ? round2(tGrossOut - tNetOut) : 0;
+          const trSuffix = tr.tranche_kind === "scheduled_balance" && sortedTr.length === 2
+            ? " · Remaining balance"
+            : ` · Instalment ${ti + 1} of ${sortedTr.length}`;
+          pushEvent(tPayYmd, "supplier_overhead", {
+            id: `jexp_${exp.id}_tr${tr.tranche_index ?? ti}`,
+            label: exp.description || j?.job_name || "Direct cost",
+            subLabel: `${j?.customer_name ? `Direct cost (${j.customer_name})` : "Direct cost"}${trSuffix}${pipeSuffix}`,
+            amount: tGrossOut,
+            category: "direct_cost",
+            isPipeline: isPipe,
+            ...(expJobTarget ? { jobTarget: expJobTarget } : {}),
+            customerName: j?.customer_name || "",
+            jobName: j?.job_name || "",
+            description: String(exp.description || "").trim(),
+            receivedDateYmd: occRecYmd,
+            assumedDaysToPay: resolvedExpTiming.effectiveDaysToPay,
+            paymentDateSource: tr.override_payment_date ? "override" : resolvedExpTiming.paymentDateSource,
+            ...(resolvedExpTiming.termsDueDateYmd ? { termsDueDateYmd: resolvedExpTiming.termsDueDateYmd } : {}),
+            ...(resolvedExpTiming.overrideNote ? { overrideNote: resolvedExpTiming.overrideNote } : {}),
+            ...(exp.status ? { status: String(exp.status).trim() } : {}),
+            netAmount: tNetOut,
+            vatAmount: tVatOut,
+            vatApplicable: vatMult > 1,
+            unweightedGrossAmount: tUnweightedGross,
+            effectiveWeightPct: Math.round(expWeight * 100),
+            rawLikelihoodPct: Math.round(frac * 100),
+          });
+        }
+        continue;
+      }
       if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
       const expJobTarget = buildWeeklyJobTarget(j);
       const expNetOut = -round2(amt * expWeight);
@@ -1022,9 +3038,47 @@ export function compileWeeklyCashflowModel({
       hasAttachedSlot: true,
     });
     const payMs = parseYmdUtcMs(resolvedCeTiming.effectivePaymentDateYmd || ce.payment_date || ce.received_date);
-    if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
     const parent = outgById.get(ce.outgoing_item_id);
     const vatMult = String(parent?.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
+    const ceTranchesSrc = tranchesByCeId.get(ce.id) || null;
+    if (ceTranchesSrc && ceTranchesSrc.length > 0) {
+      const sortedTr = [...ceTranchesSrc].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+      for (let ti = 0; ti < sortedTr.length; ti++) {
+        const tr = sortedTr[ti];
+        if (isSettledTranche(tr)) continue;
+        const tPayYmd = resolveEffectiveTrancheDateYmd(tr) || (Number.isFinite(payMs) ? msToYmd(payMs) : "");
+        const tPayMs = parseYmdUtcMs(tPayYmd);
+        if (!Number.isFinite(tPayMs) || tPayMs < startMs || tPayMs > endMs) continue;
+        const tNet = round2(Number(tr.amount_net) || 0);
+        if (Math.abs(tNet) <= 0.01) continue;
+        const tVat = vatMult > 1 ? round2(Number.isFinite(Number(tr.amount_vat)) && Math.abs(Number(tr.amount_vat)) > 0 ? Number(tr.amount_vat) : tNet * vatRate) : 0;
+        const tNetOut = -tNet;
+        const tGrossOut = -round2(tNet + tVat);
+        const tVatOut = vatMult > 1 ? round2(tGrossOut - tNetOut) : 0;
+        const trSuffix = tr.tranche_kind === "scheduled_balance" && sortedTr.length === 2
+          ? " · Remaining balance"
+          : ` · Instalment ${ti + 1} of ${sortedTr.length}`;
+        pushEvent(tPayYmd, "supplier_overhead", {
+          id: `con_${ce.id}_tr${tr.tranche_index ?? ti}`,
+          label: parent?.name || ce.description || "Contractor",
+          subLabel: `Contractor payment${trSuffix}`,
+          amount: tGrossOut,
+          category: "contractor",
+          description: String(ce.description || "").trim(),
+          receivedDateYmd: String(ce.received_date || "").trim(),
+          paymentDateSource: tr.override_payment_date ? "override" : resolvedCeTiming.paymentDateSource,
+          ...(resolvedCeTiming.termsDueDateYmd ? { termsDueDateYmd: resolvedCeTiming.termsDueDateYmd } : {}),
+          ...(resolvedCeTiming.overrideNote ? { overrideNote: resolvedCeTiming.overrideNote } : {}),
+          ...(ce.status ? { status: String(ce.status).trim() } : {}),
+          netAmount: tNetOut,
+          vatAmount: tVatOut,
+          vatApplicable: vatMult > 1,
+          isPlaceholder: Boolean(ce.is_placeholder),
+        });
+      }
+      continue;
+    }
+    if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
     const conNetOut = -round2(amt);
     const conGrossOut = -round2(amt * vatMult);
     const conVatOut = vatMult > 1 ? round2(conGrossOut - conNetOut) : 0;
@@ -1052,7 +3106,6 @@ export function compileWeeklyCashflowModel({
     todayYmd: startYmd,
     reconItems,
   });
-  const sortedWindowYms = [...windowYms].sort();
   const minWindowYm = sortedWindowYms[0] || startYmd.slice(0, 7);
   const maxWindowYm = sortedWindowYms[sortedWindowYms.length - 1] || minWindowYm;
   const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
@@ -1768,6 +3821,7 @@ export async function buildClientWeeklyCashflow(
     : getTodayLondonYmd();
 
   const minTrailingYm = shiftYm(startYmd.slice(0, 7), -12);
+  const startYm = startYmd.slice(0, 7);
   const [
     tki,
     bankBd,
@@ -1780,6 +3834,8 @@ export async function buildClientWeeklyCashflow(
     adjItemsRes,
     seriesRes,
     reconRes,
+    retainerPeriodsRes,
+    retainerSeriesRes,
   ] = await Promise.all([
     loadTenantKeyInfo(cid, { supabase }).catch(() => null),
     clientName
@@ -1788,22 +3844,23 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, job_type, retainer_series_id, project_code, customer_name, job_name, revenue, direct_costs, recharged_expenses, vat_applicable, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
+        .select("id, sheet_row_num, sort_order, tab_type, job_type, retainer_series_id, project_code, customer_name, job_name, revenue, direct_costs, recharged_expenses, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, product_line, uneven_split, date_confirmed, vat_applicable, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, field_formulas, semantic_formulas, raw_scalars")
         .eq("client_id", cid)
         .in("tab_type", ["confirmed", "pipeline"])
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
     fetchAllPagedRows(async (from, to) => {
+      const baseCols = "id, job_id, accounting_invoice_id, amount, of_which_recharged, cost_month, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, row_offset, slot_index, retainer_period_id, raw_cells, custom_formulas, field_formulas, semantic_formulas";
       const withTiming = await supabase
         .from("pulse_job_invoices")
-        .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, row_offset, slot_index, terms_due_date, terms_days_to_pay, predicted_payment_date, predicted_days_to_pay, override_payment_date, override_note, override_status, payment_date_source")
+        .select(`${baseCols}, terms_due_date, terms_days_to_pay, predicted_payment_date, predicted_days_to_pay, override_payment_date, override_note, override_status, payment_date_source`)
         .eq("client_id", cid)
         .order("id", { ascending: true })
         .range(from, to);
       if (withTiming?.error && isMissingInvoiceTimingColumnError(withTiming.error)) {
         return await supabase
           .from("pulse_job_invoices")
-          .select("id, job_id, accounting_invoice_id, amount, invoice_ref, send_date, days_to_pay, status, is_placeholder, field_notes, row_offset, slot_index")
+          .select(baseCols)
           .eq("client_id", cid)
           .order("id", { ascending: true })
           .range(from, to);
@@ -1811,7 +3868,7 @@ export async function buildClientWeeklyCashflow(
       return withTiming;
     }).catch(() => ({ data: [] })),
     fetchAllPagedRows(async (from, to) => {
-      const baseCols = "id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder, row_offset, slot_index, field_notes";
+      const baseCols = "id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder, row_offset, slot_index, retainer_period_id, field_notes, raw_cells, custom_formulas, field_formulas, semantic_formulas";
       const withApTiming = await supabase
         .from("pulse_job_expenses")
         .select(`${baseCols}, terms_due_date, terms_days_to_pay, override_payment_date, override_note, override_status, payment_date_source`)
@@ -1829,7 +3886,7 @@ export async function buildClientWeeklyCashflow(
       return withApTiming;
     }).catch(() => ({ data: [] })),
     fetchAllPagedRows(async (from, to) => {
-      const baseCols = "id, outgoing_item_id, entry_type, period_ym, amount, status, received_date, payment_date, description, is_placeholder";
+      const baseCols = "id, outgoing_item_id, sheet_row_num, fy_index, month_index, block_order, external_app_id, entry_type, period_ym, amount, status, received_date, payment_date, description, is_placeholder, raw_block, custom_formula";
       const withApTiming = await supabase
         .from("pulse_contractor_entries")
         .select(`${baseCols}, terms_due_date, override_payment_date, override_note, override_status, payment_date_source`)
@@ -1849,7 +3906,7 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(async (from, to) => {
       const withSched = await supabase
         .from("pulse_outgoing_items")
-        .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars, fy_visibility, cash_schedule_mode, cash_schedule_config, effective_vat_rate")
+        .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, is_system_row, delivery_pct, custom_formulas, monthly_ym_amounts, raw_scalars, fy_visibility, cash_schedule_mode, cash_schedule_config, effective_vat_rate")
         .eq("client_id", cid)
         .order("id", { ascending: true })
         .range(from, to);
@@ -1861,7 +3918,7 @@ export async function buildClientWeeklyCashflow(
       ) {
         return await supabase
           .from("pulse_outgoing_items")
-          .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, monthly_ym_amounts, raw_scalars")
+          .select("id, sheet_row_num, section, name, vat_applicable, invoice_timing, payment_timing, is_hidden, is_system_row, delivery_pct, custom_formulas, monthly_ym_amounts, raw_scalars")
           .eq("client_id", cid)
           .order("id", { ascending: true })
           .range(from, to);
@@ -1880,7 +3937,7 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(async (from, to) => {
       const withMeta = await supabase
         .from("pulse_cash_adjustment_items")
-        .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, client_note, source_kind, is_active, metadata")
+        .select("id, schedule_id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, client_note, source_kind, created_by, sort_order, is_active, metadata")
         .eq("client_id", cid)
         .eq("is_active", true)
         .order("id", { ascending: true })
@@ -1888,7 +3945,7 @@ export async function buildClientWeeklyCashflow(
       if (withMeta?.error && /metadata|42703|PGRST204|does not exist/i.test(String(withMeta.error.message || withMeta.error.code || ""))) {
         return await supabase
           .from("pulse_cash_adjustment_items")
-          .select("id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, client_note, source_kind, is_active")
+          .select("id, schedule_id, period_ym, target_row_key, pipeline_scope, effect_mode, amount, title, client_note, source_kind, created_by, sort_order, is_active")
           .eq("client_id", cid)
           .eq("is_active", true)
           .order("id", { ascending: true })
@@ -1899,11 +3956,10 @@ export async function buildClientWeeklyCashflow(
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_metric_series")
-        .select("metric_key, period_ym, numeric_value")
+        .select("metric_key, row_index, period_ym, numeric_value, text_value")
         .eq("client_id", cid)
         .eq("scenario_id", "base")
         .eq("statement_scope", "cashflow")
-        .in("metric_key", ["R4", "R8", "R9", "R10", "R11", "R19", "R20", "R21", "R22", "R36", ...NB_CASH_METRIC_KEYS])
         .order("period_ym", { ascending: true })
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
@@ -1915,7 +3971,70 @@ export async function buildClientWeeklyCashflow(
         .eq("is_reconciled", true)
         .order("id", { ascending: true })
     ).catch(() => ({ data: [] })),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_retainer_periods")
+        .select("id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, vat_applicable, job_type, product_line, likelihood_pct")
+        .eq("client_id", cid)
+        .order("id", { ascending: true })
+    ).catch(() => ({ data: [] })),
+    fetchAllPagedRows(() =>
+      supabase
+        .from("pulse_retainer_series")
+        .select("id, series_type, series_name")
+        .eq("client_id", cid)
+        .order("id", { ascending: true })
+    ).catch(() => ({ data: [] })),
   ]);
+
+  let effectiveSeriesRows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
+  let freshNbCashSeries = null;
+  const seriesDirty = await isClientMetricSeriesDirty(cid).catch(() => false);
+  const hasStartYmTotals = effectiveSeriesRows.some(
+    (r) =>
+      String(r?.period_ym || "").trim() === startYm &&
+      (String(r?.metric_key) === "R32" || String(r?.metric_key) === "R34") &&
+      r?.numeric_value !== null &&
+      r?.numeric_value !== undefined &&
+      r?.numeric_value !== ""
+  );
+  if (seriesDirty || !hasStartYmTotals) {
+    const freshSeries = await loadClientContinuousMetricSeries(
+      { clientId: cid, clientName },
+      { bypassCache: false }
+    ).catch(() => null);
+    const freshMonths = Array.isArray(freshSeries?.fyCalendar?.months) ? freshSeries.fyCalendar.months : [];
+    const freshRowsByKey = freshSeries?.scopes?.cashflow?.rowsByKey || null;
+    if (freshMonths.length > 0 && freshRowsByKey && typeof freshRowsByKey === "object") {
+      const synthesized = [];
+      for (let r = 4; r <= 76; r++) {
+        const mk = `R${r}`;
+        const arr = freshRowsByKey[mk];
+        if (!Array.isArray(arr)) continue;
+        for (let m = 0; m < freshMonths.length; m++) {
+          const ym = String(freshMonths[m]?.ym || "").trim();
+          if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+          const v = arr[m];
+          if (v === "" || v === null || v === undefined) continue;
+          const num = Number(v);
+          if (!Number.isFinite(num)) continue;
+          synthesized.push({
+            metric_key: mk,
+            row_index: r,
+            period_ym: ym,
+            numeric_value: num,
+            text_value: "",
+          });
+        }
+      }
+      if (synthesized.length > 0) {
+        effectiveSeriesRows = synthesized;
+      }
+      if (freshSeries?.nbCashSeries) {
+        freshNbCashSeries = freshSeries.nbCashSeries;
+      }
+    }
+  }
 
   // Anchor opening balance to latest reconciled bank balance or current month R4
   const isTransfersMode = String(tki?.tax_payment_method || "Standard")
@@ -1942,8 +4061,7 @@ export async function buildClientWeeklyCashflow(
       : 0;
 
   if (!latestBdYm || latestBdAccounts.length === 0) {
-    const startYm = startYmd.slice(0, 7);
-    const r4Hit = (seriesRes?.data || []).find(
+    const r4Hit = effectiveSeriesRows.find(
       (r) => String(r.metric_key) === "R4" && String(r.period_ym) === startYm
     );
     if (r4Hit && r4Hit.numeric_value !== null && r4Hit.numeric_value !== undefined) {
@@ -1963,35 +4081,37 @@ export async function buildClientWeeklyCashflow(
     }
   }
 
-  let nbCashSeries = null;
-  const calMonths = Array.isArray(resolvedFyCalendar?.months) ? resolvedFyCalendar.months : [];
-  const nbKeySet = new Set(NB_CASH_METRIC_KEYS);
-  const nbRows = (seriesRes?.data || []).filter((r) => nbKeySet.has(String(r?.metric_key || "").trim()));
-  if (nbRows.length > 0) {
-    const monthYms = Array.from(
-      new Set([
-        ...calMonths.map((m) => String(m?.ym || "").trim()).filter(Boolean),
-        ...nbRows.map((r) => String(r?.period_ym || "").trim()).filter((ym) => /^\d{4}-\d{2}$/.test(ym)),
-      ])
-    ).sort();
-    const ymIdx = new Map(monthYms.map((ym, i) => [ym, i]));
-    const nbSeriesObj = {};
-    for (const k of NB_CASH_METRIC_KEYS) nbSeriesObj[k] = new Array(monthYms.length).fill(0);
-    let hasAnyNb = false;
-    for (const r of nbRows) {
-      const k = String(r.metric_key || "").trim();
-      const idx = ymIdx.get(String(r.period_ym || "").trim());
-      if (idx === undefined || !nbSeriesObj[k]) continue;
-      const num = Number(r.numeric_value) || 0;
-      nbSeriesObj[k][idx] = num;
-      if (Math.abs(num) > 1e-6) hasAnyNb = true;
-    }
-    if (hasAnyNb) {
-      nbCashSeries = { hasAnyNb: true, months: monthYms, series: nbSeriesObj };
+  let nbCashSeries = freshNbCashSeries;
+  if (!nbCashSeries) {
+    const calMonths = Array.isArray(resolvedFyCalendar?.months) ? resolvedFyCalendar.months : [];
+    const nbKeySet = new Set(NB_CASH_METRIC_KEYS);
+    const nbRows = effectiveSeriesRows.filter((r) => nbKeySet.has(String(r?.metric_key || "").trim()));
+    if (nbRows.length > 0) {
+      const monthYms = Array.from(
+        new Set([
+          ...calMonths.map((m) => String(m?.ym || "").trim()).filter(Boolean),
+          ...nbRows.map((r) => String(r?.period_ym || "").trim()).filter((ym) => /^\d{4}-\d{2}$/.test(ym)),
+        ])
+      ).sort();
+      const ymIdx = new Map(monthYms.map((ym, i) => [ym, i]));
+      const nbSeriesObj = {};
+      for (const k of NB_CASH_METRIC_KEYS) nbSeriesObj[k] = new Array(monthYms.length).fill(0);
+      let hasAnyNb = false;
+      for (const r of nbRows) {
+        const k = String(r.metric_key || "").trim();
+        const idx = ymIdx.get(String(r.period_ym || "").trim());
+        if (idx === undefined || !nbSeriesObj[k]) continue;
+        const num = Number(r.numeric_value) || 0;
+        nbSeriesObj[k][idx] = num;
+        if (Math.abs(num) > 1e-6) hasAnyNb = true;
+      }
+      if (hasAnyNb) {
+        nbCashSeries = { hasAnyNb: true, months: monthYms, series: nbSeriesObj };
+      }
     }
   }
 
-  const [customerPaymentStats, acctInvRes] = await Promise.all([
+  const [customerPaymentStats, acctInvRes, paymentTranchesBundle] = await Promise.all([
     loadClientCustomerPaymentStats(supabase, { clientId: cid }).catch(() => null),
     fetchAllPagedRows(async (from, to) => {
       const baseCols = "id, contact_name, due_date, status";
@@ -2014,6 +4134,7 @@ export async function buildClientWeeklyCashflow(
       }
       return res;
     }).catch(() => ({ data: [] })),
+    loadClientPaymentTranchesBundle(supabase, cid, { tki }).catch(() => ({ tranches: [] })),
   ]);
   const accountingInvoicesById = new Map((acctInvRes?.data || []).map((a) => [a.id, a]));
   const fallbackAcctOverrides = getFallbackAccountingOverridesMap(tki);
@@ -2024,6 +4145,19 @@ export async function buildClientWeeklyCashflow(
     tki?.automation_config?.invoices?.stalePushDays,
     DEFAULT_STALE_PUSH_DAYS
   );
+
+  const highConfidencePipelineByYm = computeHighConfidencePipelineByYm({
+    jobs: jobsRes?.data || [],
+    invoices: invsRes?.data || [],
+    jobExpenses: jExpsRes?.data || [],
+    retainerPeriods: retainerPeriodsRes?.data || [],
+    retainerSeries: retainerSeriesRes?.data || [],
+    paymentTranches: paymentTranchesBundle?.tranches || [],
+    tenantKeyInfo: tki,
+    vatRate: Number.isFinite(Number(tki?.vat_rate)) ? Number(tki.vat_rate) : 0.2,
+    fyCalendar: resolvedFyCalendar,
+    asOfDate: startYmd,
+  });
 
   const baseArgs = {
     todayYmd: startYmd,
@@ -2052,14 +4186,20 @@ export async function buildClientWeeklyCashflow(
     invoices: invsRes?.data || [],
     jobExpenses: jExpsRes?.data || [],
     contractorEntries: conEntRes?.data || [],
+    paymentTranches: paymentTranchesBundle?.tranches || [],
     outgoingItems: outgRes?.data || [],
     outgoingPeriodTransactions: outgTxnsRes?.data || [],
     fyCalendar: resolvedFyCalendar,
     cashAdjustmentItems: adjItemsRes?.data || [],
-    monthlyCashflowSeries: seriesRes?.data || [],
+    monthlyCashflowSeries: effectiveSeriesRows,
     nbCashSeries,
     reconItems: reconRes?.data || [],
     isSeniorUser,
+    tenantKeyInfo: tki,
+    retainerPeriods: retainerPeriodsRes?.data || [],
+    retainerSeries: retainerSeriesRes?.data || [],
+    highConfidencePipelineByYm,
+    asOfDate: startYmd,
   };
 
   const modelsByBasis = {
@@ -2082,10 +4222,11 @@ export async function buildClientWeeklyCashflow(
     fallbackAcctOverrides: baseArgs.fallbackAcctOverrides,
     jobs: baseArgs.jobs,
     invoices: baseArgs.invoices,
+    paymentTranches: baseArgs.paymentTranches,
   });
 
   return {
-    _schemaV: 3,
+    _schemaV: WEEKLY_CASHFLOW_SCHEMA_V,
     ...modelsByBasis.weighted,
     modelsByBasis,
     upcomingUnpaidInvoices,

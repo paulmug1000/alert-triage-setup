@@ -1610,7 +1610,19 @@ export function evaluateRelationalInvDomain({
         X = foundMatch ? "" : 1;
       } else {
         const qInt = Math.floor(gsN(toSerialOrNull(Q) ?? Q));
-        X = iInt !== qInt ? 1 : "";
+        let trancheMatched = false;
+        const mInvId = matchedRightObj?.jobInvoiceId;
+        if (iInt !== qInt && mInvId && Array.isArray(entityInputs?.paymentTranches)) {
+          for (const tr of entityInputs.paymentTranches) {
+            if (!tr || tr.domain !== "ar_invoice" || tr.job_invoice_id !== mInvId) continue;
+            const trDate = tr.override_payment_date || tr.expected_or_paid_date || "";
+            if (trDate && Math.floor(gsN(toSerialOrNull(trDate) ?? 0)) === iInt) {
+              trancheMatched = true;
+              break;
+            }
+          }
+        }
+        X = iInt !== qInt && !trancheMatched ? 1 : "";
       }
     }
 
@@ -2345,6 +2357,37 @@ export function evaluateRelationalDirDomain({
     : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
   const rightBaseObjs = [];
+  const dirTrancheDateSerialsByAppId = new Map();
+  if (Array.isArray(entityInputs?.paymentTranches) && entityInputs.paymentTranches.length > 0) {
+    const extByExpId = new Map();
+    if (entityInputs.expensesByJobId instanceof Map) {
+      for (const list of entityInputs.expensesByJobId.values()) {
+        for (const e of list || []) {
+          const aid = String(e?.external_app_id || "").trim().toLowerCase();
+          if (e?.id && aid) extByExpId.set(e.id, aid);
+        }
+      }
+    }
+    const extByCeId = new Map();
+    for (const ce of entityInputs.contractorEntries || []) {
+      const aid = String(ce?.external_app_id || "").trim().toLowerCase();
+      if (ce?.id && aid) extByCeId.set(ce.id, aid);
+    }
+    for (const tr of entityInputs.paymentTranches) {
+      if (!tr || tr.domain === "ar_invoice") continue;
+      const aid =
+        tr.domain === "ap_job_expense"
+          ? extByExpId.get(tr.job_expense_id)
+          : extByCeId.get(tr.contractor_entry_id);
+      if (!aid) continue;
+      const d = tr.override_payment_date || tr.expected_or_paid_date || "";
+      if (!d) continue;
+      const sVal = Math.floor(gsN(toSerialOrNull(d) ?? 0));
+      if (!sVal) continue;
+      if (!dirTrancheDateSerialsByAppId.has(aid)) dirTrancheDateSerialsByAppId.set(aid, new Set());
+      dirTrancheDateSerialsByAppId.get(aid).add(sVal);
+    }
+  }
   const confirmedSlotAppIds = new Set();
   const unpaidPulseBillAppIds = new Set();
   let hasPreStartConfirmedSlot = false;
@@ -2559,7 +2602,8 @@ export function evaluateRelationalDirDomain({
         AU = hasMatch ? "" : 1;
       } else {
         const afInt = Math.floor(gsN(toSerialOrNull(AF) ?? AF));
-        AU = hInt !== afInt ? 1 : "";
+        const trSet = gKey ? dirTrancheDateSerialsByAppId.get(gKey) : null;
+        AU = hInt !== afInt && !(trSet && trSet.has(hInt)) ? 1 : "";
       }
     }
 
@@ -2666,7 +2710,10 @@ export function evaluateRelationalDirDomain({
     const FM = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
     const FN = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
     const FO = FJ === 1 ? "" : Math.floor(gsN(toSerialOrNull(DM) ?? DM)) !== Math.floor(gsN(toSerialOrNull(EQ) ?? EQ)) ? 1 : "";
-    const FP = FJ === 1 || FK === 1 ? "" : Math.floor(gsN(toSerialOrNull(DN) ?? DN)) !== Math.floor(gsN(toSerialOrNull(EW) ?? EW)) ? 1 : "";
+    const dnInt = Math.floor(gsN(toSerialOrNull(DN) ?? DN));
+    const ewInt = Math.floor(gsN(toSerialOrNull(EW) ?? EW));
+    const fpTrSet = epKey ? dirTrancheDateSerialsByAppId.get(epKey) : null;
+    const FP = FJ === 1 || FK === 1 ? "" : dnInt !== ewInt && !(fpTrSet && fpTrSet.has(ewInt)) ? 1 : "";
     const doPartPaid = String(DO ?? "").toLowerCase().includes("part-paid");
     const FQ = FJ === 1 ? "" : !gsEq(DO, EV) && !(gsEq(EV, "Received") && doPartPaid) ? 1 : "";
 

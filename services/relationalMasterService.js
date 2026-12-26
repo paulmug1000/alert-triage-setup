@@ -30,6 +30,7 @@ import {
   checkPhase12Stage2SchemaStatus,
   parseJsonObjectCell_,
 } from "./phase12SchemaStatus.js";
+import { checkPaymentTranchesSchemaStatus } from "./paymentTranchesSchemaStatus.js";
 
 export const PHASE4_RAW_INGESTION_TABS = [
   "InvFromApp",
@@ -788,13 +789,21 @@ export async function syncMasterIngestionRowsAdaptive_(
   const status = await checkPhase8efSchemaStatus();
   let stripMonthlyOverrides = false;
   let stripCreditNoteMeta = false;
+  let stripPayments = false;
   if (table === "time_entries_raw") {
     const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
     const s4 = await checkStage4SchemaStatus({ supabase });
     stripMonthlyOverrides = !s4?.timeOverridesReady;
   } else if (table === "accounting_invoices") {
-    const p12 = await checkPhase12Stage2SchemaStatus({ supabase });
+    const [p12, ptStatus] = await Promise.all([
+      checkPhase12Stage2SchemaStatus({ supabase }),
+      checkPaymentTranchesSchemaStatus({ supabase }),
+    ]);
     stripCreditNoteMeta = !p12?.creditNoteMetaReady;
+    stripPayments = !ptStatus?.acctInvoicesPaymentsReady;
+  } else if (table === "accounting_direct_costs") {
+    const ptStatus = await checkPaymentTranchesSchemaStatus({ supabase });
+    stripPayments = !ptStatus?.acctDirectCostsPaymentsReady;
   }
 
   let stripBillDetails = false;
@@ -816,6 +825,10 @@ export async function syncMasterIngestionRowsAdaptive_(
       if (stripCreditNoteMeta) {
         const { credit_note_meta: _cnm, ...withoutCnm } = next;
         next = withoutCnm;
+      }
+      if (stripPayments) {
+        const { payments: _pay, ...withoutPay } = next;
+        next = withoutPay;
       }
       return next;
     });
@@ -849,6 +862,11 @@ export async function syncMasterIngestionRowsAdaptive_(
     }
     if (/monthly_overrides/i.test(msg) && (code === "42703" || code === "PGRST204" || /column/i.test(msg))) {
       stripMonthlyOverrides = true;
+      await runWithMode(Boolean(status?.masterReady));
+      return;
+    }
+    if (/payments/i.test(msg) && (code === "42703" || code === "PGRST204" || /column/i.test(msg))) {
+      stripPayments = true;
       await runWithMode(Boolean(status?.masterReady));
       return;
     }
@@ -898,6 +916,7 @@ export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
   const cRech = findColByHeader_(headers, ["rechargedamount"], 17);
   const cLines = findColByHeader_(headers, ["linebreakdown"], 18);
   const cCnMeta = findColByHeader_(headers, ["creditnotemeta"], 19);
+  const cPayments = findColByHeader_(headers, ["payments", "paymenthistory", "linkedtxn"], -1);
 
   const nowIso = new Date().toISOString();
   const rows = [];
@@ -937,6 +956,7 @@ export function parseInvFromAppGrid({ clientId, clientName, grid = [] }) {
       draft_amount: 0,
       line_items: cLines >= 0 ? parseJsonArraySafe_(raw[cLines]) : [],
       credit_note_meta: cCnMeta >= 0 ? parseJsonObjectCell_(raw[cCnMeta]) : null,
+      payments: cPayments >= 0 ? parseJsonArraySafe_(raw[cPayments]) : [],
       raw_row: raw,
       synced_at: nowIso,
     });
@@ -1097,6 +1117,7 @@ export function parseJnlsFromAppGrid({
       source_type: meta?.entityType ? String(meta.entityType) : (cSrcType >= 0 ? str_(raw[cSrcType]) : ""),
       source_id: meta?.parentId ? String(meta.parentId) : (cSrcId >= 0 ? str_(raw[cSrcId]) : ""),
       bill_details: meta?.billDetails && typeof meta.billDetails === "object" ? meta.billDetails : {},
+      payments: Array.isArray(meta?.billDetails?.payments) ? meta.billDetails.payments : [],
       raw_row: raw,
       synced_at: nowIso,
     });

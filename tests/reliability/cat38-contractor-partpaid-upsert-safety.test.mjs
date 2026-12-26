@@ -429,19 +429,36 @@ test("Cat38.1 multi-tranche part-paid contractor bill resolves without 21000 ups
       .filter((ce) => ce.outgoing_item_id === row19Id && ce.period_ym === "2026-05")
       .sort((a, b) => a.block_order - b.block_order);
 
-    assert.equal(persistedEntries.length, 5, `Expected 1 note + 4 bill entries (${seedMode})`);
-    assert.equal(new Set(persistedEntries.map((e) => e.id)).size, 5, "All 5 contractor entry UUIDs must be unique");
-    assert.ok(persistedEntries.some((e) => e.id === bal1Uuid), "Preserved balance 1 UUID");
-    assert.ok(persistedEntries.some((e) => e.id === bal2Uuid), "Preserved balance 2 UUID");
+    assert.equal(persistedEntries.length, 3, `Expected 1 note + 2 canonical Paid bill entries (${seedMode})`);
+    assert.equal(new Set(persistedEntries.map((e) => e.id)).size, 3, "All 3 contractor entry UUIDs must be unique");
+    assert.ok(
+      persistedEntries.some((e) => e.id === bal1Uuid || e.id === paid1Uuid),
+      "Preserved bill 1 canonical UUID"
+    );
+    assert.ok(
+      persistedEntries.some((e) => e.id === bal2Uuid || e.id === paid2Uuid),
+      "Preserved bill 2 canonical UUID"
+    );
     assert.equal(persistedEntries[0].entry_type, "note");
-    assert.equal(persistedEntries.map((e) => e.raw_block).join(""), savedNote, "raw_block concatenation must round-trip exact note text");
 
     const billEntries = persistedEntries.filter((e) => e.entry_type === "bill");
-    assert.equal(billEntries.length, 4);
+    assert.equal(billEntries.length, 2);
     for (const be of billEntries) {
       assert.equal(be.status, "Paid");
       assert.ok(be.accounting_direct_cost_id === adc1Id || be.accounting_direct_cost_id === adc2Id);
     }
+    const billAmounts = billEntries.map((b) => Math.round(Number(b.amount) * 100) / 100).sort((a, b) => a - b);
+    assert.deepEqual(billAmounts, [3346.88, 5000]);
+
+    const ceTranches = harness.supabase
+      .__getRows("pulse_payment_tranches")
+      .filter((t) => t.domain === "ap_contractor_entry");
+    assert.equal(ceTranches.length, 4, `Expected 4 historical paid tranches (${seedMode})`);
+    for (const tr of ceTranches) {
+      assert.equal(tr.status, "paid");
+    }
+    const trAmounts = ceTranches.map((t) => Math.round(Number(t.amount_net) * 100) / 100).sort((a, b) => a - b);
+    assert.deepEqual(trAmounts, [400.97, 599.03, 2945.91, 4400.97]);
 
     // Re-evaluate DirComp on the persisted state: both lines must have zero actionable mismatches
     const repoAfter = await loadPureAutomatorRepo(ctx, {
@@ -467,14 +484,8 @@ test("Cat38.1 multi-tranche part-paid contractor bill resolves without 21000 ups
     const leftMraya = dirRes.flaggedRows.filter(
       (r) => r.side === "app_vs_pulse" && (r.entity_key === tx1 || r.entity_key === tx2)
     );
-    assert.equal(leftMraya.length, 2, `Expected 2 matched Mraya rows in DirComp (${seedMode})`);
-    for (const r of leftMraya) {
-      assert.equal(r.discrepancy_flags.missing, false, `${r.entity_key} missing must be false`);
-      assert.equal(r.discrepancy_flags.duplicateAppId, true, `${r.entity_key} duplicateAppId must be true`);
-      assert.equal(r.discrepancy_flags.netMismatch, false, `${r.entity_key} netMismatch must be false`);
-      assert.equal(r.discrepancy_flags.payDateMismatch, false, `${r.entity_key} payDateMismatch must be false`);
-      assert.equal(r.discrepancy_flags.statusMismatch, false, `${r.entity_key} statusMismatch must be false`);
-    }
+    // Phase 2 (0074): single canonical Paid row per bill eliminates duplicateAppId false flags altogether
+    assert.equal(leftMraya.length, 0, `Expected 0 DirComp discrepancies for consolidated Mraya rows (${seedMode})`);
   }
 });
 

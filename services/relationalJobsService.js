@@ -33,6 +33,9 @@ import {
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
 import { addDaysYmd, normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
+import { diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
+import { isSettledTranche, resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { formatInvoiceRefForDisplay, isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -1667,14 +1670,95 @@ export function projectPhase8ModelToTabGrid({
   baseNotesGrid = {},
   occupiedRowRangesToClear = [],
   invDisplayFormatRule = "",
+  expandPaymentTranchesForBridge = false,
+  paymentTranches = [],
 } = {}) {
+  let effectiveInvoicesByJobId = invoicesByJobId;
+  let effectiveExpensesByJobId = expensesByJobId;
+  if (expandPaymentTranchesForBridge && Array.isArray(paymentTranches) && paymentTranches.length > 0) {
+    const trByInv = new Map();
+    const trByExp = new Map();
+    for (const t of paymentTranches) {
+      if (!t) continue;
+      if (t.domain === "ar_invoice" && t.job_invoice_id) {
+        if (!trByInv.has(t.job_invoice_id)) trByInv.set(t.job_invoice_id, []);
+        trByInv.get(t.job_invoice_id).push(t);
+      } else if (t.domain === "ap_job_expense" && t.job_expense_id) {
+        if (!trByExp.has(t.job_expense_id)) trByExp.set(t.job_expense_id, []);
+        trByExp.get(t.job_expense_id).push(t);
+      }
+    }
+    if (trByInv.size > 0 && invoicesByJobId instanceof Map) {
+      effectiveInvoicesByJobId = new Map();
+      for (const [jId, list] of invoicesByJobId.entries()) {
+        const nextList = [];
+        for (const inv of list || []) {
+          const trs = inv?.id ? trByInv.get(inv.id) : null;
+          if (trs && trs.length >= 2) {
+            const sorted = [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+            const sendYmd = normalizePaymentDateYmd(inv.send_date);
+            for (let ti = 0; ti < sorted.length; ti++) {
+              const tr = sorted[ti];
+              const payYmd = resolveEffectiveTrancheDateYmd(tr);
+              const dtp = sendYmd && payYmd ? Math.max(0, diffDaysYmd(sendYmd, payYmd) ?? Number(inv.days_to_pay || 0)) : Number(inv.days_to_pay || 0);
+              nextList.push({
+                ...inv,
+                id: `${inv.id}__tr_${ti}`,
+                amount: Number(tr.amount_net) || 0,
+                of_which_recharged: Number(tr.of_which_recharged) || 0,
+                status: isSettledTranche(tr) ? "Part-paid (received)" : "Part-paid (balance)",
+                days_to_pay: dtp,
+                slot_order: (Number(inv.slot_order) || 0) * 10 + ti,
+                row_offset: null,
+                slot_index: null,
+              });
+            }
+          } else {
+            nextList.push(inv);
+          }
+        }
+        effectiveInvoicesByJobId.set(jId, nextList);
+      }
+    }
+    if (trByExp.size > 0 && expensesByJobId instanceof Map) {
+      effectiveExpensesByJobId = new Map();
+      for (const [jId, list] of expensesByJobId.entries()) {
+        const nextList = [];
+        for (const exp of list || []) {
+          const trs = exp?.id ? trByExp.get(exp.id) : null;
+          if (trs && trs.length >= 2) {
+            const sorted = [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
+            const recYmd = normalizePaymentDateYmd(exp.received_date);
+            for (let ti = 0; ti < sorted.length; ti++) {
+              const tr = sorted[ti];
+              const payYmd = resolveEffectiveTrancheDateYmd(tr);
+              const dtp = recYmd && payYmd ? Math.max(0, diffDaysYmd(recYmd, payYmd) ?? Number(exp.days_to_pay || 0)) : Number(exp.days_to_pay || 0);
+              nextList.push({
+                ...exp,
+                id: `${exp.id}__tr_${ti}`,
+                amount: Number(tr.amount_net) || 0,
+                status: isSettledTranche(tr) ? "Part-paid (paid)" : "Part-paid (balance)",
+                days_to_pay: dtp,
+                slot_order: (Number(exp.slot_order) || 0) * 10 + ti,
+                row_offset: null,
+                slot_index: null,
+              });
+            }
+          } else {
+            nextList.push(exp);
+          }
+        }
+        effectiveExpensesByJobId.set(jId, nextList);
+      }
+    }
+  }
   const layoutByEntity =
     bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
 
   const placedJobs = buildPhase8PlacedJobsList_({
     jobs,
-    invoicesByJobId,
-    expensesByJobId,
+    invoicesByJobId: effectiveInvoicesByJobId,
+    expensesByJobId: effectiveExpensesByJobId,
     retainerPeriodsByJobId,
     seriesById,
     bridgeLayoutByEntityKey: layoutByEntity,
@@ -2655,6 +2739,80 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       return false;
     };
     for (const mod of models) {
+      // Collapse transient Sheet Bridge tranche legs back onto their single canonical parent DB row
+      // when that parent already owns >= 2 persisted `pulse_payment_tranches`.
+      const trBundleInbound = await loadClientPaymentTranchesBundle(supabase, ctx.clientId).catch(() => null);
+      if (trBundleInbound && trBundleInbound.tranches.length > 0) {
+        const multiInvIds = new Set();
+        const multiExpIds = new Set();
+        for (const [id, list] of trBundleInbound.byInvoiceId.entries()) if (list.length >= 2) multiInvIds.add(id);
+        for (const [id, list] of trBundleInbound.byJobExpenseId.entries()) if (list.length >= 2) multiExpIds.add(id);
+        if (multiInvIds.size > 0 || multiExpIds.size > 0) {
+          const tabJobIdsForTr = new Set((existingJobsByTab[mod.tabType] || []).map((j) => j.id));
+          const invParentByRef = new Map();
+          for (const ei of existingInvs) {
+            if (!multiInvIds.has(ei.id) || !tabJobIdsForTr.has(ei.job_id)) continue;
+            const rk = normalizeTextKey_(ei.invoice_ref);
+            if (rk) invParentByRef.set(rk, ei);
+          }
+          const expParentByAppId = new Map();
+          for (const ee of existingExps) {
+            if (!multiExpIds.has(ee.id) || !tabJobIdsForTr.has(ee.job_id)) continue;
+            const ak = normalizeTextKey_(ee.external_app_id);
+            if (ak) expParentByAppId.set(ak, ee);
+          }
+          for (const pj of mod.jobs || []) {
+            if (invParentByRef.size > 0 && Array.isArray(pj.invoices) && pj.invoices.length > 1) {
+              const seenInvRef = new Map();
+              const collapsedInvs = [];
+              for (const invSlot of pj.invoices) {
+                const rk = normalizeTextKey_(invSlot?.invoice_ref);
+                const parentDb = rk ? invParentByRef.get(rk) : null;
+                if (parentDb && String(invSlot?.status || "").toLowerCase().includes("part-paid")) {
+                  if (!seenInvRef.has(rk)) {
+                    const merged = {
+                      ...invSlot,
+                      amount: Number(parentDb.amount) || 0,
+                      of_which_recharged: Number(parentDb.of_which_recharged) || 0,
+                      status: parentDb.status || "Part-paid",
+                      days_to_pay: parentDb.days_to_pay,
+                    };
+                    seenInvRef.set(rk, merged);
+                    collapsedInvs.push(merged);
+                  }
+                } else {
+                  collapsedInvs.push(invSlot);
+                }
+              }
+              pj.invoices = collapsedInvs;
+            }
+            if (expParentByAppId.size > 0 && Array.isArray(pj.expenses) && pj.expenses.length > 1) {
+              const seenExpId = new Map();
+              const collapsedExps = [];
+              for (const expSlot of pj.expenses) {
+                const ak = normalizeTextKey_(expSlot?.external_app_id);
+                const parentDb = ak ? expParentByAppId.get(ak) : null;
+                if (parentDb && String(expSlot?.status || "").toLowerCase().includes("part-paid")) {
+                  if (!seenExpId.has(ak)) {
+                    const merged = {
+                      ...expSlot,
+                      amount: Number(parentDb.amount) || 0,
+                      status: parentDb.status || "Part-paid",
+                      days_to_pay: parentDb.days_to_pay,
+                    };
+                    seenExpId.set(ak, merged);
+                    collapsedExps.push(merged);
+                  }
+                } else {
+                  collapsedExps.push(expSlot);
+                }
+              }
+              pj.expenses = collapsedExps;
+            }
+          }
+        }
+      }
+
       const tabLayoutRows = (existingLayoutRows || []).filter((l) => l.tab_name === mod.tabName);
       const tabExistingJobs = existingJobsByTab[mod.tabType] || [];
       const tabExistingJobIdSet = new Set(tabExistingJobs.map((j) => j.id));

@@ -55,6 +55,7 @@ export const HIGH_VOLUME_TABLES = new Set([
   "pulse_contractor_entries",
   "pulse_contractor_commitments",
   "pulse_direct_cost_allocations",
+  "pulse_payment_tranches",
   "crm_deals_raw",
   "pulse_budget_items",
   "pulse_outgoing_items",

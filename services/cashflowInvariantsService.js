@@ -42,6 +42,13 @@ import {
   runPureRelationalCalculation,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { computeDualFyCalendars, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { computeCashBasisSeries } from "../utils/cashflowHorizonAndBasisHelper.js";
+import { computeNbToFindCashflowSeries } from "./calcEngine/nbCashSeriesCalc.js";
+import {
+  compileWeeklyCashflowModel,
+  computeHighConfidencePipelineByYm,
+  getTodayLondonYmd,
+} from "./weeklyCashflowEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -130,9 +137,325 @@ async function fetchPagedByClient_(supabase, table, selectCols, clientId) {
 }
 
 /**
- * Verifies Cash compiler equivalence, zero-sum timing shifts, and multi-year
- * accounting/roll-forward identities for a single client (strictly read-only).
+ * Read-only invariant Check D: verifies that the 13-week weekly cashflow engine
+ * reproduces the canonical Monthly Cashflow closing balance (`<= tolerance`) at
+ * every calendar month-end inside the 91-day window across all 5 scenarios
+ * (`confirmed`, `weighted`, `high_prob`, `full_plan_weighted`, `full_plan_high_prob`)
+ * AND satisfies exact `Admin === Senior (Restricted)` parity on `weighted`.
+ *
+ * @param {object} [params]
+ * @param {string} [params.clientName]
+ * @param {any} [params.inputs]
+ * @param {any} [params.calcResult]
+ * @param {any[]} [params.cashAdjustmentItems]
+ * @param {string} [params.todayYmd]
+ * @param {number} [params.tolerance]
+ * @param {number} [params.maxViolations]
+ * @param {any} [params._weeklyModelsOverride]
  */
+export function verifyWeeklyMonthlyCashflowParity({
+  clientName = "",
+  inputs = null,
+  calcResult = null,
+  cashAdjustmentItems = [],
+  todayYmd = "",
+  tolerance = 0.01,
+  maxViolations = 15,
+  _weeklyModelsOverride = null,
+} = {}) {
+  /** @type {string[]} */
+  const violations = [];
+  const label = clientName || String(inputs?.clientName || inputs?.clientId || "unknown");
+  const push = (msg) => {
+    if (violations.length < maxViolations) violations.push(msg);
+  };
+  if (!inputs || !calcResult?.cashResult?.rows) {
+    return { ok: true, violations: [], checkedMonthEnds: 0, checkedScenarios: 0 };
+  }
+
+  const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))
+    ? String(todayYmd)
+    : getTodayLondonYmd();
+  const startMs = Date.UTC(
+    Number(startYmd.slice(0, 4)),
+    Number(startYmd.slice(5, 7)) - 1,
+    Number(startYmd.slice(8, 10))
+  );
+  const MS_PER_DAY = 86_400_000;
+  const endYmd = new Date(startMs + 90 * MS_PER_DAY).toISOString().slice(0, 10);
+
+  const { fyCalendar } = buildCalendarsForClient_(inputs, calcResult);
+  const calMonths = Array.isArray(fyCalendar?.months) ? fyCalendar.months : [];
+  if (calMonths.length === 0) {
+    return { ok: true, violations: [], checkedMonthEnds: 0, checkedScenarios: 0 };
+  }
+
+  const cashRowsMap = calcResult.cashResult.rows;
+  const ymToIdx = new Map();
+  calMonths.forEach((m, i) => {
+    if (m?.ym) ymToIdx.set(String(m.ym).trim(), i);
+  });
+
+  // Identify every calendar month-end inside [startYmd .. endYmd]
+  /** @type {{ ym: string, monthEndYmd: string }[]} */
+  const monthEndsInWindow = [];
+  const seenYms = new Set();
+  for (let d = 0; d < 91; d++) {
+    const dt = new Date(startMs + d * MS_PER_DAY);
+    const ym = dt.toISOString().slice(0, 7);
+    if (seenYms.has(ym)) continue;
+    seenYms.add(ym);
+    const lastDay = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
+    const monthEndYmd = `${ym}-${String(lastDay).padStart(2, "0")}`;
+    if (monthEndYmd >= startYmd && monthEndYmd <= endYmd && ymToIdx.has(ym)) {
+      monthEndsInWindow.push({ ym, monthEndYmd });
+    }
+  }
+  if (monthEndsInWindow.length === 0) {
+    return { ok: true, violations: [], checkedMonthEnds: 0, checkedScenarios: 0 };
+  }
+
+  // Synthesize monthlyCashflowSeries from calcResult.cashResult.rows (never coerce blank R36)
+  /** @type {any[]} */
+  const monthlyCashflowSeries = [];
+  for (let r = 4; r <= 76; r++) {
+    const mk = `R${r}`;
+    const arr = Array.isArray(cashRowsMap[mk]) ? cashRowsMap[mk] : [];
+    for (let m = 0; m < calMonths.length; m++) {
+      const ym = String(calMonths[m]?.ym || "").trim();
+      if (!ym) continue;
+      const v = arr[m];
+      if (v === "" || v === null || v === undefined) continue;
+      const num = Number(v);
+      if (!Number.isFinite(num)) continue;
+      monthlyCashflowSeries.push({
+        metric_key: mk,
+        row_index: r,
+        period_ym: ym,
+        numeric_value: num,
+      });
+    }
+  }
+
+  const nbCashSeries =
+    calcResult.nbCashResult ||
+    (calcResult.nbToFindResult && calcResult.outgoingsResult && calcResult.calcsRollups
+      ? computeNbToFindCashflowSeries({
+          fyCalendar,
+          fyCount: fyCalendar?.fyCount || Math.max(3, Math.ceil(calMonths.length / 12)),
+          tenantKeyInfo: inputs.tenantKeyInfo || {},
+          nbToFindResult: calcResult.nbToFindResult,
+          outgoingsResult: calcResult.outgoingsResult,
+          calcsRollups: calcResult.calcsRollups,
+          performanceResult: calcResult.performanceResult,
+        })
+      : null);
+
+  const tki = inputs.tenantKeyInfo || {};
+  const vatRate = Number.isFinite(Number(tki.vat_rate)) ? Number(tki.vat_rate) : 0.2;
+  const isTransfersMode = String(tki.tax_payment_method || "Standard")
+    .trim()
+    .toLowerCase()
+    .startsWith("transfer");
+  const activeAdjItems = (Array.isArray(cashAdjustmentItems) ? cashAdjustmentItems : []).filter(
+    (it) => it && it.is_active !== false
+  );
+
+  const hpByYm = computeHighConfidencePipelineByYm({
+    jobs: inputs.jobs || [],
+    invoices: inputs.invoices || [],
+    jobExpenses: inputs.expenses || [],
+    retainerPeriods: inputs.retainerPeriods || [],
+    retainerSeries: inputs.retainerSeries || [],
+    paymentTranches: inputs.paymentTranches || [],
+    tenantKeyInfo: tki,
+    vatRate,
+    fyCalendar,
+    asOfDate: startYmd,
+  });
+
+  // Build rolling window including anchor month (previous month) for R36 actual closing override
+  const startYm = startYmd.slice(0, 7);
+  const startIdx = ymToIdx.get(startYm);
+  const windowYms = [...seenYms].sort().filter((ym) => ymToIdx.has(ym));
+  const rollingYms =
+    startIdx !== undefined && startIdx > 0 && calMonths[startIdx - 1]?.ym
+      ? [String(calMonths[startIdx - 1].ym), ...windowYms]
+      : [...windowYms];
+  const anchorIdx = ymToIdx.get(rollingYms[0]);
+  const hasActualClosingForLatest = Boolean(
+    rollingYms[0] !== startYm &&
+      anchorIdx !== undefined &&
+      isNumericValue_(cashRowsMap.R36?.[anchorIdx]) &&
+      Math.abs(toNum_(cashRowsMap.R36?.[anchorIdx])) > 0.01
+  );
+
+  const exclOpeningNums = rollingYms.map((ym) => toNum_(cashRowsMap.R4?.[ymToIdx.get(ym)]));
+  const exclNetNums = rollingYms.map((ym) => toNum_(cashRowsMap.R32?.[ymToIdx.get(ym)]));
+  const exclClosingNums = rollingYms.map((ym, i) =>
+    i === 0 && hasActualClosingForLatest
+      ? toNum_(cashRowsMap.R36?.[ymToIdx.get(ym)])
+      : toNum_(cashRowsMap.R34?.[ymToIdx.get(ym)])
+  );
+  const inclOpeningNums = rollingYms.map((ym) => toNum_(cashRowsMap.R45?.[ymToIdx.get(ym)]));
+  const inclNetNums = rollingYms.map((ym) => toNum_(cashRowsMap.R74?.[ymToIdx.get(ym)]));
+  const inclClosingNums = rollingYms.map((ym, i) =>
+    i === 0 && hasActualClosingForLatest
+      ? toNum_(cashRowsMap.R36?.[ymToIdx.get(ym)])
+      : toNum_(cashRowsMap.R76?.[ymToIdx.get(ym)])
+  );
+
+  const reconPinnedPairs = new Set();
+  for (const adj of activeAdjItems) {
+    if (String(adj.effect_mode || "").trim().toLowerCase() === "recon_pin") {
+      reconPinnedPairs.add(`${String(adj.target_row_key || "")}::${String(adj.period_ym || "")}`);
+    }
+  }
+  /** @type {Record<string, Record<string, any[]>>} */
+  const adjustmentItemsByMonth = Object.create(null);
+  for (const adj of activeAdjItems) {
+    const ym = String(adj.period_ym || "").trim();
+    const key = String(adj.target_row_key || "").trim();
+    if (!ym || !key) continue;
+    const mode = String(adj.effect_mode || "delta").trim().toLowerCase();
+    const supersededByRecon = mode !== "recon_pin" && reconPinnedPairs.has(`${key}::${ym}`);
+    if (!adjustmentItemsByMonth[ym]) adjustmentItemsByMonth[ym] = Object.create(null);
+    if (!adjustmentItemsByMonth[ym][key]) adjustmentItemsByMonth[ym][key] = [];
+    adjustmentItemsByMonth[ym][key].push({
+      amount: toNum_(adj.amount),
+      effectMode: mode,
+      pipelineScope: String(adj.pipeline_scope || "both").trim().toLowerCase(),
+      isActive: true,
+      supersededByRecon,
+    });
+  }
+
+  const getWeeklyBalanceAtDate_ = (model, targetYmd) => {
+    let bal = round2(Number(model?.summary?.openingBalance ?? model?.openingBalance) || 0);
+    for (const w of model?.weeks || []) {
+      for (const it of w?.items || []) {
+        if (it?.dateYmd && it.dateYmd <= targetYmd) {
+          bal = round2(bal + (Number(it.amount) || 0));
+        }
+      }
+    }
+    return bal;
+  };
+
+  const baseArgs = {
+    todayYmd: startYmd,
+    openingBalance: 0,
+    isTransfersMode,
+    vatRate,
+    defaultDaysToPay: Number.isFinite(Number(tki.default_days_to_pay)) ? Number(tki.default_days_to_pay) : 30,
+    paymentDayProfile: tki?.key_info_extra?.paymentDayProfile || {},
+    jobs: inputs.jobs || [],
+    invoices: inputs.invoices || [],
+    jobExpenses: inputs.expenses || [],
+    contractorEntries: inputs.contractorEntries || [],
+    paymentTranches: inputs.paymentTranches || [],
+    outgoingItems: inputs.outgoingItems || [],
+    outgoingPeriodTransactions: inputs.outgoingPeriodTransactions || [],
+    fyCalendar,
+    cashAdjustmentItems: activeAdjItems,
+    monthlyCashflowSeries,
+    nbCashSeries,
+    tenantKeyInfo: tki,
+    retainerPeriods: inputs.retainerPeriods || [],
+    retainerSeries: inputs.retainerSeries || [],
+    highConfidencePipelineByYm: hpByYm,
+    asOfDate: startYmd,
+  };
+
+  const scenarios = [
+    { weeklyBasis: "confirmed", monthlyBasis: "confirmed", pipeSub: "weighted" },
+    { weeklyBasis: "weighted", monthlyBasis: "weighted", pipeSub: "weighted" },
+    { weeklyBasis: "high_prob", monthlyBasis: "high_prob", pipeSub: "high_prob" },
+    { weeklyBasis: "full_plan_weighted", monthlyBasis: "full_plan", pipeSub: "weighted" },
+    { weeklyBasis: "full_plan_high_prob", monthlyBasis: "full_plan_high_prob", pipeSub: "high_prob" },
+  ];
+
+  let adminWeighted = null;
+  for (const sc of scenarios) {
+    const weeklyModel =
+      _weeklyModelsOverride?.[sc.weeklyBasis] ||
+      compileWeeklyCashflowModel({ ...baseArgs, basisKey: sc.weeklyBasis, isSeniorUser: false });
+    if (sc.weeklyBasis === "weighted") adminWeighted = weeklyModel;
+
+    const monthlySeries = computeCashBasisSeries({
+      slicedData: {
+        rollingMonthKeys: rollingYms,
+        treasuryMeta: { highConfidencePipelineByYm: hpByYm },
+        nbCashSeries,
+        adjustmentItemsByMonth,
+      },
+      basisKey: sc.monthlyBasis,
+      pipelineBasisKey: sc.pipeSub,
+      exclOpeningNums,
+      exclNetNums,
+      exclClosingNums,
+      inclOpeningNums,
+      inclNetNums,
+      inclClosingNums,
+      hasActualClosingForLatest,
+    });
+
+    for (const me of monthEndsInWindow) {
+      const rIdx = rollingYms.indexOf(me.ym);
+      if (rIdx < 0) continue;
+      const expectedBal = round2(Number(monthlySeries.closingNums[rIdx]) || 0);
+      const weeklyBal = getWeeklyBalanceAtDate_(weeklyModel, me.monthEndYmd);
+      const diff = Math.abs(weeklyBal - expectedBal);
+      if (diff > tolerance) {
+        push(
+          `${label}: weekly/monthly month-end drift [${sc.weeklyBasis}] @${me.ym} (${me.monthEndYmd}): weekly=${weeklyBal.toFixed(2)} vs monthly=${expectedBal.toFixed(2)} (diff=${(weeklyBal - expectedBal).toFixed(2)})`
+        );
+      }
+    }
+  }
+
+  // Verify Admin === Senior (Restricted) parity on `weighted`
+  const seniorWeighted =
+    _weeklyModelsOverride?.weightedSenior ||
+    compileWeeklyCashflowModel({ ...baseArgs, basisKey: "weighted", isSeniorUser: true });
+  if (adminWeighted && seniorWeighted) {
+    const openDiff = Math.abs(
+      round2(Number(adminWeighted.openingBalance) || 0) -
+        round2(Number(seniorWeighted.openingBalance) || 0)
+    );
+    if (openDiff > tolerance) {
+      push(
+        `${label}: weekly Admin vs Senior opening balance drift: admin=${Number(adminWeighted.openingBalance).toFixed(2)} vs senior=${Number(seniorWeighted.openingBalance).toFixed(2)}`
+      );
+    }
+    for (const me of monthEndsInWindow) {
+      const adminBal = getWeeklyBalanceAtDate_(adminWeighted, me.monthEndYmd);
+      const seniorBal = getWeeklyBalanceAtDate_(seniorWeighted, me.monthEndYmd);
+      if (Math.abs(adminBal - seniorBal) > tolerance) {
+        push(
+          `${label}: weekly Admin vs Senior month-end drift @${me.ym}: admin=${adminBal.toFixed(2)} vs senior=${seniorBal.toFixed(2)}`
+        );
+      }
+    }
+    const endDiff = Math.abs(
+      round2(Number(adminWeighted.summary?.endOf13WeekBalance) || 0) -
+        round2(Number(seniorWeighted.summary?.endOf13WeekBalance) || 0)
+    );
+    if (endDiff > tolerance) {
+      push(
+        `${label}: weekly Admin vs Senior 13-week end balance drift: admin=${Number(adminWeighted.summary?.endOf13WeekBalance).toFixed(2)} vs senior=${Number(seniorWeighted.summary?.endOf13WeekBalance).toFixed(2)}`
+      );
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    checkedMonthEnds: monthEndsInWindow.length,
+    checkedScenarios: scenarios.length,
+  };
+}
+
 /**
  * Verifies Cash compiler equivalence, zero-sum timing shifts, and multi-year
  * accounting/roll-forward identities for a single client (strictly read-only).
@@ -202,6 +525,7 @@ export async function verifyClientCashflowInvariants({
   // --------------------------------------------------------------------------
   // CHECK A & CHECK B: Composable timing_shift zero-sum + compiler equivalence
   // --------------------------------------------------------------------------
+  let loadedAdjItems = [];
   const adjSchema = await checkCashAdjustmentsSchemaStatus(supabase);
   if (adjSchema.schemaReady) {
     checksRun.push("timing_shift_zero_sum", "compiler_equivalence");
@@ -220,6 +544,7 @@ export async function verifyClientCashflowInvariants({
       fetchPagedByClient_(supabase, "pulse_cash_adjustment_items", itemCols, clientId),
       checkTaxBillsSchemaStatus(supabase),
     ]);
+    loadedAdjItems = items;
 
     let taxBillRows = [];
     if (tbStatus.taxBillsTableReady) {
@@ -535,6 +860,22 @@ export async function verifyClientCashflowInvariants({
         }
       }
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // CHECK D: Weekly vs Monthly cashflow month-end parity & Admin === Senior
+  // --------------------------------------------------------------------------
+  checksRun.push("weekly_monthly_monthend_parity");
+  const weeklyParity = verifyWeeklyMonthlyCashflowParity({
+    clientName: label,
+    inputs: loadedInputs,
+    calcResult: loadedResult,
+    cashAdjustmentItems: loadedAdjItems,
+    tolerance,
+    maxViolations: Math.max(1, maxViolations - violations.length),
+  });
+  if (!weeklyParity.ok) {
+    for (const v of weeklyParity.violations) pushViolation(v);
   }
 
   return {

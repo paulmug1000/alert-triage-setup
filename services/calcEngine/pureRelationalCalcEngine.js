@@ -25,6 +25,7 @@ import { redisClient, ensureRedisConnected } from "../redisClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
+import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
@@ -1651,6 +1652,7 @@ export async function loadPureRelationalInputs(
           existingYear0Rows,
           vatPeriodActuals,
           outgoingPeriodTransactions,
+          paymentTranchesBundle,
         ] = await Promise.all([
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_jobs", clientId) : Promise.resolve([]),
           needJobs ? fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId) : Promise.resolve([]),
@@ -1678,6 +1680,9 @@ export async function loadPureRelationalInputs(
           needOutgoings && stage3Status.periodActualsReady
             ? fetchPaginatedByClientId_(supabase, "pulse_outgoing_period_transactions", clientId)
             : Promise.resolve([]),
+          needJobs || needOutgoings
+            ? loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] }))
+            : Promise.resolve({ tranches: [] }),
         ]);
 
         const resolvedName = clientRow?.client_name || tenantKeyInfo?.client_name || "";
@@ -1709,6 +1714,7 @@ export async function loadPureRelationalInputs(
           existingYear0Rows,
           vatPeriodActuals,
           outgoingPeriodTransactions,
+          paymentTranches: paymentTranchesBundle?.tranches || [],
           stage3SchemaStatus: stage3Status,
           _stage5SchemaStatus: stage5Status,
           _dagState: dagStateRow,
@@ -1773,7 +1779,7 @@ export async function loadPureRelationalInputs(
     nonOpSectionsReady: false,
   }));
   const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
-  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments] = await Promise.all([
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle] = await Promise.all([
     stage3Status.periodActualsReady
       ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
       : Promise.resolve([]),
@@ -1783,6 +1789,7 @@ export async function loadPureRelationalInputs(
     adjStatus.schemaReady
       ? fetchPaginatedByClientId_(supabase, "pulse_employee_adjustments", clientId, EMP_ADJ_SELECT_COLS)
       : Promise.resolve([]),
+    loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] })),
   ]);
 
   const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
@@ -1845,6 +1852,7 @@ export async function loadPureRelationalInputs(
     existingYear0Rows,
     vatPeriodActuals,
     outgoingPeriodTransactions,
+    paymentTranches: paymentTranchesBundle?.tranches || [],
     stage3SchemaStatus: stage3Status,
     _stage5SchemaStatus: stage5Status,
     _dagState: dagStateRow,
@@ -1880,6 +1888,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     existingYear0Rows = [],
     vatPeriodActuals = [],
     outgoingPeriodTransactions = [],
+    paymentTranches = [],
   } = inputs || {};
 
   const {
@@ -1958,6 +1967,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       tenantKeyInfo,
       tabType: "confirmed",
       useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
+      paymentTranches,
     });
   }
 
@@ -1973,6 +1983,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       tabType: "pipeline",
       asOfDate: refDateIso,
       allowPipelineOverflow: effectiveAllowPipelineOverflow,
+      paymentTranches,
     });
   }
 
@@ -2248,6 +2259,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       fyCalendar,
       allowRunRateContinuation,
       windowOffsetMonths,
+      paymentTranches,
     });
   }
 

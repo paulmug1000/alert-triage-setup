@@ -16,6 +16,7 @@
  */
 
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
+import { resolveEffectiveTrancheDateYmd } from "../../utils/paymentTranchesEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
@@ -603,8 +604,21 @@ export function computeJobVectors({
   asOfDate = null,
   allowPipelineOverflow = true,
   useLegacyRetainerSlot1Only = false,
+  paymentTranches = [],
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
+  const tranchesByInvId = new Map();
+  const tranchesByExpId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (!t) continue;
+    if (t.domain === "ar_invoice" && t.job_invoice_id) {
+      if (!tranchesByInvId.has(t.job_invoice_id)) tranchesByInvId.set(t.job_invoice_id, []);
+      tranchesByInvId.get(t.job_invoice_id).push(t);
+    } else if (t.domain === "ap_job_expense" && t.job_expense_id) {
+      if (!tranchesByExpId.has(t.job_expense_id)) tranchesByExpId.set(t.job_expense_id, []);
+      tranchesByExpId.get(t.job_expense_id).push(t);
+    }
+  }
   const todaySerial = asOfDate !== null && asOfDate !== undefined
     ? parseDateToExcelSerial(asOfDate)
     : getLondonTodaySerial_();
@@ -885,6 +899,47 @@ export function computeJobVectors({
               : eomonthSerial(sendSerial, 0)
             : null;
 
+        const invFallbackTranches =
+          Array.isArray(inv?.field_notes?._paymentTranches) && inv.field_notes._paymentTranches.length > 0
+            ? inv.field_notes._paymentTranches
+            : null;
+        const invTranchesSource = inv.id && tranchesByInvId.has(inv.id)
+          ? tranchesByInvId.get(inv.id)
+          : invFallbackTranches;
+        const invTranches = invTranchesSource && invTranchesSource.length > 0
+          ? [...invTranchesSource].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+          : null;
+        if (invTranches && invTranches.length > 0 && !isRecurringPrimary) {
+          for (let ti = 0; ti < invTranches.length; ti++) {
+            const tr = invTranches[ti];
+            const tNet = toNum_(tr.amount_net, 0) * probMult;
+            const tVat = vatFlag ? tNet * vatRate : 0;
+            const tGross = tNet + tVat;
+            const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
+            const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : paySerial;
+            const tPayStart = tPaySerial !== null ? monthStartSerial(tPaySerial) : null;
+            const tPayEnd = tPaySerial !== null ? eomonthSerial(tPaySerial, 0) : null;
+            streams.push({
+              invoiceId: inv.id || null,
+              trancheId: tr.id || null,
+              slotIndex: slotIdx,
+              netAmt: ti === 0 ? netAmt : 0,
+              rechargedAmt: ti === 0 ? recharged : 0,
+              costMonthRaw: ti === 0 ? inv.cost_month || "" : "",
+              sendSerial,
+              payStart: tPayStart,
+              payEnd: tPayEnd,
+              sentStart: ti === 0 ? sentStart : null,
+              sentEnd: ti === 0 ? sentEnd : null,
+              cashGross: buildStreamEntry_(tGross, tPayStart, tPayEnd, tVat),
+              vatOnSent: ti === 0 ? buildStreamEntry_(vatAmt, sentStart, sentEnd, vatAmt) : buildStreamEntry_(0, null, null, 0),
+              netOnSent: ti === 0 ? buildStreamEntry_(netAmt, sentStart, sentEnd, 0) : buildStreamEntry_(0, null, null, 0),
+              netOnPay: buildStreamEntry_(tNet, tPayStart, tPayEnd, 0),
+            });
+          }
+          continue;
+        }
+
         streams.push({
           invoiceId: inv.id || null,
           slotIndex: slotIdx,
@@ -937,6 +992,39 @@ export function computeJobVectors({
               ? eomonthSerial(paySerial, esForRow - 1)
               : eomonthSerial(paySerial, 0)
             : null;
+
+        const expFallbackTranches =
+          Array.isArray(exp?.field_notes?._paymentTranches) && exp.field_notes._paymentTranches.length > 0
+            ? exp.field_notes._paymentTranches
+            : null;
+        const expTranchesSource = exp.id && tranchesByExpId.has(exp.id)
+          ? tranchesByExpId.get(exp.id)
+          : expFallbackTranches;
+        const expTranches = expTranchesSource && expTranchesSource.length > 0
+          ? [...expTranchesSource].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+          : null;
+        if (expTranches && expTranches.length > 0 && !isRecurringPrimary) {
+          for (let ti = 0; ti < expTranches.length; ti++) {
+            const tr = expTranches[ti];
+            const tNet = toNum_(tr.amount_net, 0) * probMult;
+            const tVat = expVatYes ? tNet * vatRate : 0;
+            const tGross = tNet + tVat;
+            const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
+            const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : paySerial;
+            const tPayStart = tPaySerial !== null ? monthStartSerial(tPaySerial) : null;
+            const tPayEnd = tPaySerial !== null ? eomonthSerial(tPaySerial, 0) : null;
+            streams.push({
+              expenseId: exp.id || null,
+              trancheId: tr.id || null,
+              slotIndex: slotIdx,
+              netAmt: ti === 0 ? netAmt : 0,
+              cashGross: buildStreamEntry_(tGross, tPayStart, tPayEnd, tVat),
+              vatOnRec: ti === 0 ? buildStreamEntry_(vatAmt, recStart, recEnd, vatAmt) : buildStreamEntry_(0, null, null, 0),
+              netOnRec: ti === 0 ? buildStreamEntry_(netAmt, recStart, recEnd, 0) : buildStreamEntry_(0, null, null, 0),
+            });
+          }
+          continue;
+        }
 
         streams.push({
           expenseId: exp.id || null,
@@ -1979,9 +2067,17 @@ export function computeContractorCashScheduleFromEntries({
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   fyCalendar = undefined,
   windowOffsetMonths = 0,
+  paymentTranches = [],
 } = {}) {
   const months = fyCalendar?.months || [];
   const vatRate = toNum_(tenantKeyInfo.vat_rate, 0.2);
+  const tranchesByCeId = new Map();
+  for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
+    if (t && t.domain === "ap_contractor_entry" && t.contractor_entry_id) {
+      if (!tranchesByCeId.has(t.contractor_entry_id)) tranchesByCeId.set(t.contractor_entry_id, []);
+      tranchesByCeId.get(t.contractor_entry_id).push(t);
+    }
+  }
 
   const itemsById = new Map();
   const itemsByRow = new Map();
@@ -2055,6 +2151,33 @@ export function computeContractorCashScheduleFromEntries({
     if (structuredBlocks.length >= 2) {
       // Multi-block path (`EC3:EP1000` -> `ET..FG`)
       for (const blk of structuredBlocks) {
+        const blkTranches = blk.id && tranchesByCeId.has(blk.id)
+          ? [...tranchesByCeId.get(blk.id)].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+          : null;
+        if (blkTranches && blkTranches.length > 0) {
+          for (const tr of blkTranches) {
+            const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
+            const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : parseDateToExcelSerial(blk.payment_date);
+            if (tPaySerial === null) continue;
+            const netAmt = toNum_(tr.amount_net, 0);
+            const grossRounded = round2_(netAmt * vatMult);
+            scheduleEntries.push({
+              outgoingRowNum: rowNum,
+              outgoingItemUuid: item.id || null,
+              contractorName: item.name,
+              sourceYm: ym,
+              externalAppId: blk.external_app_id || "",
+              description: blk.description || "",
+              netAmount: netAmt,
+              grossAmount: grossRounded,
+              paySerial: tPaySerial,
+              status: tr.status === "paid" ? "Part-paid (paid)" : "Part-paid (balance)",
+              recSerial: parseDateToExcelSerial(blk.received_date),
+              isSingleBlock: false,
+            });
+          }
+          continue;
+        }
         const paySerial = parseDateToExcelSerial(blk.payment_date);
         if (paySerial === null) continue;
         const netAmt = toNum_(blk.amount, 0);
@@ -2077,6 +2200,36 @@ export function computeContractorCashScheduleFromEntries({
     } else if (structuredBlocks.length === 1) {
       // Single structured block (`DM3:DZ1000` -> `ET..FG`)
       const blk = structuredBlocks[0];
+      const blkTranches = blk.id && tranchesByCeId.has(blk.id)
+        ? [...tranchesByCeId.get(blk.id)].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+        : null;
+      if (blkTranches && blkTranches.length > 0) {
+        const recSerialTr =
+          parseDateToExcelSerial(blk.received_date) ??
+          (mInfo ? eomonthSerial(mInfo.startSerial, 0) : null);
+        for (const tr of blkTranches) {
+          const tPayYmd = resolveEffectiveTrancheDateYmd(tr);
+          const tPaySerial = tPayYmd ? parseDateToExcelSerial(tPayYmd) : parseDateToExcelSerial(blk.payment_date);
+          if (tPaySerial === null) continue;
+          const netAmt = toNum_(tr.amount_net, 0);
+          const grossRounded = round2_(netAmt * vatMult);
+          scheduleEntries.push({
+            outgoingRowNum: rowNum,
+            outgoingItemUuid: item.id || null,
+            contractorName: item.name,
+            sourceYm: ym,
+            externalAppId: blk.external_app_id || "",
+            description: blk.description || "",
+            netAmount: netAmt,
+            grossAmount: grossRounded,
+            paySerial: tPaySerial,
+            status: tr.status === "paid" ? "Part-paid (paid)" : "Part-paid (balance)",
+            recSerial: recSerialTr,
+            isSingleBlock: false,
+          });
+        }
+        continue;
+      }
       const paySerial = parseDateToExcelSerial(blk.payment_date);
       if (paySerial === null) continue;
       // C119 checks OutgNotes numeric Amt (`DQ`) when present, else `DP`

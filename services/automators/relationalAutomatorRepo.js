@@ -49,6 +49,12 @@ import {
   checkInvoiceLineAllocationsSchemaStatus,
 } from "../invoiceLineAllocationsSchemaStatus.js";
 import {
+  checkPaymentTranchesSchemaStatus,
+  isMissingPaymentTranchesSchemaError,
+  loadClientPaymentTranchesBundle,
+} from "../paymentTranchesSchemaStatus.js";
+import { normalizePaymentTranches } from "../../utils/paymentTranchesEngine.js";
+import {
   computeJobVectors,
   parseDateToExcelSerial,
 } from "../calcEngine/jobVectors.js";
@@ -770,7 +776,7 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
-  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus] = await Promise.all([
+  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, paymentTranchesSchemaStatus] = await Promise.all([
     checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
       jobInvoicesTimingReady: false,
       accountingInvoicesTimingReady: false,
@@ -779,7 +785,32 @@ export async function loadPureAutomatorRepo(
     checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
       lineAllocationsReady: false,
     })),
+    checkPaymentTranchesSchemaStatus({ supabase }).catch(() => ({
+      tranchesTableReady: false,
+      acctInvoicesPaymentsReady: false,
+      acctDirectCostsPaymentsReady: false,
+    })),
   ]);
+  const paymentTranchesReady = Boolean(paymentTranchesSchemaStatus?.tranchesTableReady);
+  const paymentTranchesBundle = paymentTranchesReady
+    ? await loadClientPaymentTranchesBundle(supabase, clientId, {
+        schemaStatus: paymentTranchesSchemaStatus,
+        tki: tenantKeyInfo,
+      }).catch(() => ({ tranches: [], byInvoiceId: new Map(), byJobExpenseId: new Map(), byContractorEntryId: new Map() }))
+    : { tranches: [], byInvoiceId: new Map(), byJobExpenseId: new Map(), byContractorEntryId: new Map() };
+  const paymentTranchesByKey = new Map();
+  const dirtyTrancheParents = new Map();
+  const trancheFkCol_ = (dom) =>
+    dom === "ar_invoice" ? "job_invoice_id" : dom === "ap_job_expense" ? "job_expense_id" : "contractor_entry_id";
+  for (const t of paymentTranchesBundle?.tranches || []) {
+    if (!t || !t.domain) continue;
+    const fk = trancheFkCol_(t.domain);
+    const pId = t[fk];
+    if (!pId) continue;
+    const k = `${t.domain}:${pId}`;
+    if (!paymentTranchesByKey.has(k)) paymentTranchesByKey.set(k, []);
+    paymentTranchesByKey.get(k).push(cloneObj_(t));
+  }
   const invTimingOpts = {
     timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady),
     lineAllocationsReady: Boolean(lineAllocSchemaStatus?.lineAllocationsReady),
@@ -956,6 +987,45 @@ export async function loadPureAutomatorRepo(
 
     getPeriodsForJob(jobId) {
       return retainerPeriodsByJobId.get(jobId) || [];
+    },
+
+    paymentTranchesReady,
+
+    getAllPaymentTranches() {
+      const out = [];
+      for (const list of paymentTranchesByKey.values()) {
+        if (Array.isArray(list) && list.length > 0) out.push(...list);
+      }
+      return out;
+    },
+
+    getTranchesForParent(domain, parentId) {
+      if (!domain || !parentId) return [];
+      const k = `${domain}:${parentId}`;
+      return paymentTranchesByKey.get(k) || [];
+    },
+
+    setTranchesForParent(domain, parentId, tranches, meta = {}) {
+      if (!domain || !parentId) return;
+      const k = `${domain}:${parentId}`;
+      const list = Array.isArray(tranches) ? tranches : [];
+      const fk = trancheFkCol_(domain);
+      const nextRows = list.map((t, idx) => ({
+        ...t,
+        client_id: clientId,
+        domain,
+        job_invoice_id: domain === "ar_invoice" ? parentId : null,
+        job_expense_id: domain === "ap_job_expense" ? parentId : null,
+        contractor_entry_id: domain === "ap_contractor_entry" ? parentId : null,
+        accounting_invoice_id: domain === "ar_invoice" ? (t.accounting_invoice_id ?? meta.accountingInvoiceId ?? null) : null,
+        accounting_direct_cost_id: domain !== "ar_invoice" ? (t.accounting_direct_cost_id ?? meta.accountingDirectCostId ?? null) : null,
+        tranche_index: Number.isInteger(Number(t.tranche_index)) ? Number(t.tranche_index) : idx,
+      }));
+      const prevRows = paymentTranchesByKey.get(k) || [];
+      if (stableJson_(prevRows) === stableJson_(nextRows)) return;
+      if (nextRows.length > 0) paymentTranchesByKey.set(k, nextRows);
+      else paymentTranchesByKey.delete(k);
+      dirtyTrancheParents.set(k, { domain, parentId, fk });
     },
 
     getAllInvoices(tabName = null) {
@@ -1183,6 +1253,7 @@ export async function loadPureAutomatorRepo(
         bridgeLayoutByTab: repo.bridgeLayoutByTab,
         outgoingItems,
         contractorEntries,
+        paymentTranches: repo.getAllPaymentTranches(),
         outgoingsRollups: outR,
         tenantKeyInfo,
         fyCalendar: bridgeFyCalendar,
@@ -1208,6 +1279,7 @@ export async function loadPureAutomatorRepo(
         tenantKeyInfo,
         tabType: isPipe ? "pipeline" : "confirmed",
         asOfDate,
+        paymentTranches: repo.getAllPaymentTranches(),
       });
       const byJobId = new Map();
       for (const v of vecs || []) {
@@ -1244,6 +1316,7 @@ export async function loadPureAutomatorRepo(
         retainerPeriods: [...retainerPeriodsByJobId.values()].flat(),
         outgoingItems,
         contractorEntries,
+        paymentTranches: repo.getAllPaymentTranches(),
         nbToFindRow: nbToFindRow || baseInputs?.nbToFindRow || null,
       };
       const calcRes = runPureRelationalCalculation(mergedCalcInputs);
@@ -1403,6 +1476,18 @@ export async function loadPureAutomatorRepo(
 
           // Existing entries for this cell in order for UUID preservation (Cat5 F5.6)
           const existingCellEntries = contractorEntries.filter(matchesCell);
+          const multiTrancheParentByAppId = new Map();
+          if (paymentTranchesReady) {
+            for (const e of existingCellEntries) {
+              if (!e || e.entry_type !== "bill" || !e.id) continue;
+              const ek = String(e.external_app_id || "").trim().toLowerCase();
+              if (!ek) continue;
+              if (repo.getTranchesForParent("ap_contractor_entry", e.id).length >= 2) {
+                if (!multiTrancheParentByAppId.has(ek)) multiTrancheParentByAppId.set(ek, e);
+              }
+            }
+          }
+          const seenMultiTrancheAppIds = new Set();
 
           // Remove old cell entries from contractorEntries before re-inserting preserved/updated ones
           for (let i = contractorEntries.length - 1; i >= 0; i--) {
@@ -1421,8 +1506,25 @@ export async function loadPureAutomatorRepo(
               ? parseMonthColFyInfo_(effectiveColIdx)
               : { fyIndex: 1, monthIndex: Math.max(0, (parseInt(String(ym).slice(5, 7), 10) || 1) - 1) };
 
+          let nextBlockOrder = 0;
           for (const ce of parsedChunks) {
             const extK = String(ce.external_app_id || "").trim().toLowerCase();
+            if (ce.entry_type === "bill" && extK && multiTrancheParentByAppId.has(extK)) {
+              if (seenMultiTrancheAppIds.has(extK)) continue;
+              seenMultiTrancheAppIds.add(extK);
+              const parentEntry = multiTrancheParentByAppId.get(extK);
+              usedIds.add(parentEntry.id);
+              contractorEntries.push({
+                ...parentEntry,
+                sheet_row_num: rowNum ?? parentEntry.sheet_row_num ?? null,
+                sheet_col_idx: effectiveColIdx ?? parentEntry.sheet_col_idx,
+                fy_index: fyIndex,
+                month_index: monthIndex,
+                period_ym: ym,
+                block_order: nextBlockOrder++,
+              });
+              continue;
+            }
             const amtR = round2Repo_(ce.amount);
             const rawTrim = String(ce.raw_block || "").trim();
 
@@ -1486,7 +1588,7 @@ export async function loadPureAutomatorRepo(
               fy_index: fyIndex,
               month_index: monthIndex,
               period_ym: ym,
-              block_order: ce.block_order,
+              block_order: nextBlockOrder++,
               external_app_id: ce.external_app_id,
               amount: ce.amount,
               status: ce.status,
@@ -1663,7 +1765,8 @@ export async function loadPureAutomatorRepo(
         invUpserts.length + invDeletes.length +
         expUpserts.length + expDeletes.length +
         outUpserts.length + outDeletes.length +
-        ceUpserts.length + ceDeletes.length > 0 || nbOutgoingsRollupsDirty;
+        ceUpserts.length + ceDeletes.length +
+        dirtyTrancheParents.size > 0 || nbOutgoingsRollupsDirty;
 
       const summary = {
         dryRun: Boolean(dryRun),
@@ -1760,6 +1863,61 @@ export async function loadPureAutomatorRepo(
       await chunkedUpsert("pulse_job_expenses", expUpserts);
       await chunkedUpsert("pulse_outgoing_items", outUpserts);
       await chunkedUpsert("pulse_contractor_entries", ceUpserts);
+
+      if (paymentTranchesReady && dirtyTrancheParents.size > 0) {
+        const survivingParents = {
+          ar_invoice: currentInvIds,
+          ap_job_expense: currentExpIds,
+          ap_contractor_entry: currentCeIds,
+        };
+        for (const { domain, parentId, fk } of dirtyTrancheParents.values()) {
+          const { error: delTrErr } = await supabase
+            .from("pulse_payment_tranches")
+            .delete()
+            .eq("client_id", clientId)
+            .eq("domain", domain)
+            .eq(fk, parentId);
+          if (delTrErr && !isMissingPaymentTranchesSchemaError(delTrErr)) {
+            throw new Error(`pulse_payment_tranches delete failed: ${delTrErr.message}`);
+          }
+          if (!survivingParents[domain]?.has(parentId)) continue;
+          const rows = paymentTranchesByKey.get(`${domain}:${parentId}`) || [];
+          if (rows.length === 0) continue;
+          const normalized = rows.map((r, idx) => ({
+            id: isValidUuid_(r.id) ? r.id : crypto.randomUUID(),
+            client_id: clientId,
+            client_name: clientName || "",
+            domain,
+            job_invoice_id: domain === "ar_invoice" ? parentId : null,
+            job_expense_id: domain === "ap_job_expense" ? parentId : null,
+            contractor_entry_id: domain === "ap_contractor_entry" ? parentId : null,
+            accounting_invoice_id: domain === "ar_invoice" ? (isValidUuid_(r.accounting_invoice_id) ? r.accounting_invoice_id : null) : null,
+            accounting_direct_cost_id: domain !== "ar_invoice" ? (isValidUuid_(r.accounting_direct_cost_id) ? r.accounting_direct_cost_id : null) : null,
+            external_payment_id: r.external_payment_id ?? r.externalPaymentId ? String(r.external_payment_id ?? r.externalPaymentId) : "",
+            tranche_index: idx,
+            tranche_kind: String(r.tranche_kind ?? r.trancheKind ?? "remaining_balance"),
+            amount_net: round2Repo_(r.amount_net ?? r.amountNet),
+            amount_vat: round2Repo_(r.amount_vat ?? r.amountVat),
+            amount_gross: round2Repo_(
+              r.amount_gross ?? r.amountGross ?? (round2Repo_(r.amount_net ?? r.amountNet) + round2Repo_(r.amount_vat ?? r.amountVat))
+            ),
+            of_which_recharged: round2Repo_(r.of_which_recharged ?? r.ofWhichRecharged ?? 0),
+            expected_or_paid_date: String(r.expected_or_paid_date ?? r.expectedOrPaidDate ?? ""),
+            override_payment_date: String(r.override_payment_date ?? r.overridePaymentDate ?? ""),
+            status: String(r.status || "scheduled"),
+            notes: String(r.notes || ""),
+          }));
+          for (let i = 0; i < normalized.length; i += COMMIT_CHUNK_SIZE) {
+            const { error: insTrErr } = await supabase
+              .from("pulse_payment_tranches")
+              .insert(normalized.slice(i, i + COMMIT_CHUNK_SIZE));
+            if (insTrErr && !isMissingPaymentTranchesSchemaError(insTrErr)) {
+              throw new Error(`pulse_payment_tranches insert failed: ${insTrErr.message}`);
+            }
+          }
+        }
+        dirtyTrancheParents.clear();
+      }
 
       if (stage3SchemaStatus.periodActualsReady && (pendingVatActualsByYm.size > 0 || pendingTxnsByYm.size > 0)) {
         const rollupRows = nbToFindRow?.outgoings_rollups?.rows;
@@ -2043,6 +2201,7 @@ export async function loadPureAutomatorRepo(
         baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName)));
       }
       nbOutgoingsRollupsDirty = false;
+      dirtyTrancheParents.clear();
       stagedStructuralRequests.length = 0;
 
       try {

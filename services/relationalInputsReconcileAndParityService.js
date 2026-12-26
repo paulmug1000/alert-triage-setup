@@ -18,6 +18,7 @@ import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySch
 import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { MONTHLY_48_COLS, PROTOTYPE_KEYS, UUID_REGEX, YEAR_MONTH_BANDS, YM_SCOPED_JSON_FIELDS_, _inFlightInputReconcileByClient, _pendingInputReconcileByClient, checkPhase3RelationalSchemaStatus, compareGridsStrict_, extractBudgetRollups_, extractOutgoingsRollups_, extractSalariesRollups_, fetchAllRowsForClient_, fetchPaginatedInputTable_, hasRecordChanged_, normalizeTextKey_, parseBankBreakdownsToRelational, parseBudgetTabToItems, parseCashTabToAdjustments, parseNbToFindTabToRecord, parseOutgNotesTabToContractorEntries, parseOutgoingsTabToItems, parseSalariesTabToEmployees, preserveOutOfWindowSemMap_, preserveOutOfWindowYmKeys_, projectBudgetItemsToGrid, projectCashAdjustmentsToGrid, projectContractorEntriesToOutgNotesGrid, projectEmployeesToSalariesGrid, projectNbToFindRecordToGrid, projectOutgoingItemsToGrid, stableJson_, syncNormalizedOutgoingsPeriodActualsFromGrid_, syncPulseNotesInputIdsForClient_ } from "./relationalInputsService.js";
 
 if (typeof window !== "undefined") {
@@ -646,7 +647,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
       },
     });
-    const desiredEntries = parseOutgNotesTabToContractorEntries({
+    const rawDesiredEntries = parseOutgNotesTabToContractorEntries({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       valuesGrid: tabSet.has("OutgNotes") ? g.values_grid : synthOutgValuesGrid,
@@ -655,6 +656,43 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       accCostFkByExtId,
       colToYm: outgNotesLookups.Outgoings.colToYm,
     });
+    // Collapse transient Sheet Bridge tranche blocks back onto their single canonical parent
+    // `pulse_contractor_entries` row when that parent owns >= 2 persisted `pulse_payment_tranches`.
+    let desiredEntries = rawDesiredEntries;
+    const ceTrBundle = await loadClientPaymentTranchesBundle(supabase, ctx.clientId).catch(() => null);
+    if (ceTrBundle && ceTrBundle.byContractorEntryId instanceof Map && ceTrBundle.byContractorEntryId.size > 0) {
+      const multiCeByCellApp = new Map();
+      for (const ee of existingEntries) {
+        const trs = ee?.id ? ceTrBundle.byContractorEntryId.get(ee.id) : null;
+        const ak = normalizeTextKey_(ee.external_app_id);
+        if (ak && Array.isArray(trs) && trs.length >= 2) {
+          multiCeByCellApp.set(`${ee.sheet_row_num}:${ee.sheet_col_idx}:${ak}`, ee);
+        }
+      }
+      if (multiCeByCellApp.size > 0) {
+        const seenMulti = new Set();
+        desiredEntries = [];
+        for (const ce of rawDesiredEntries) {
+          const ak = normalizeTextKey_(ce.external_app_id);
+          const key = ak ? `${ce.sheet_row_num}:${ce.sheet_col_idx}:${ak}` : "";
+          const parentDb = key ? multiCeByCellApp.get(key) : null;
+          if (parentDb && String(ce.status || "").toLowerCase().includes("part-paid")) {
+            if (!seenMulti.has(key)) {
+              seenMulti.add(key);
+              desiredEntries.push({
+                ...ce,
+                amount: parentDb.amount,
+                status: parentDb.status || "Part-paid",
+                payment_date: parentDb.payment_date || ce.payment_date,
+                raw_block: parentDb.raw_block || ce.raw_block,
+              });
+            }
+          } else {
+            desiredEntries.push(ce);
+          }
+        }
+      }
+    }
 
     const round2Ce_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
     const byCellAppEntries = new Map();
@@ -2039,6 +2077,7 @@ export async function preloadClientRelationalInputsBundle(
     vatPeriodActuals,
     outgoingPeriodTransactions,
     directCostOverheadAllocations,
+    paymentTranchesBundle,
   ] =
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
@@ -2076,6 +2115,12 @@ export async function preloadClientRelationalInputsBundle(
             .then((rows) => (Array.isArray(rows) ? rows.filter((r) => r.target_domain === "outgoing_overhead") : []))
             .catch((err) => (isMissingApPhase1SchemaError(err) ? [] : []))
         : Promise.resolve([]),
+      includeOutgoings || includeOutgNotes
+        ? loadClientPaymentTranchesBundle(supabase, ctx.clientId).catch(() => ({
+            tranches: [],
+            byContractorEntryId: new Map(),
+          }))
+        : Promise.resolve({ tranches: [], byContractorEntryId: new Map() }),
     ]);
 
   const outgNameByIdForAlloc = new Map();
@@ -2109,6 +2154,8 @@ export async function preloadClientRelationalInputsBundle(
     employeeAdjustments,
     outgoingItems,
     contractorEntries,
+    paymentTranches: (paymentTranchesBundle?.tranches || []).filter((t) => t?.domain === "ap_contractor_entry"),
+    paymentTranchesByContractorEntryId: paymentTranchesBundle?.byContractorEntryId || new Map(),
     directCostOverheadAllocations: hydratedOverheadAllocations,
     nbRecord,
     budgetItems,

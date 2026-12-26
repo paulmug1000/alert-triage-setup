@@ -248,12 +248,13 @@ export default function CashflowView({
   const weeklyCacheType = isSenior ? "portal_cash_weekly_senior" : "portal_cash_weekly";
   const payStatsCacheType = "portal_payment_stats";
 
+  const WEEKLY_SCHEMA_V = 4;
   const [weeklyData, setWeeklyData] = useState(() => {
     const cached =
       clientId && typeof getCachedClientData === "function"
         ? getCachedClientData(clientId, weeklyCacheType)?.data
         : null;
-    return cached && cached._schemaV === 3 ? cached : null;
+    return cached && cached._schemaV === WEEKLY_SCHEMA_V ? cached : null;
   });
   const [weeklyLoading, setWeeklyLoading] = useState(false);
   const [weeklyError, setWeeklyError] = useState("");
@@ -418,7 +419,7 @@ export default function CashflowView({
         ? getCachedClientData(clientId, weeklyCacheType)
         : null;
     const rawCachedWeekly = cachedEntry?.data || null;
-    const cachedWeekly = rawCachedWeekly && rawCachedWeekly._schemaV === 3 ? rawCachedWeekly : null;
+    const cachedWeekly = rawCachedWeekly && rawCachedWeekly._schemaV === WEEKLY_SCHEMA_V ? rawCachedWeekly : null;
     if (cachedWeekly) {
       setWeeklyData(cachedWeekly);
       setWeeklyError("");
@@ -437,7 +438,7 @@ export default function CashflowView({
             await inFlight;
             if (cancelled) return;
             const fresh = getCachedClientData?.(clientId, weeklyCacheType)?.data;
-            if (fresh && fresh._schemaV === 3) {
+            if (fresh && fresh._schemaV === WEEKLY_SCHEMA_V) {
               setWeeklyData(fresh);
               setWeeklyLoading(false);
               return;
@@ -1084,24 +1085,30 @@ export default function CashflowView({
     (r) => r?.metricKey === "actual_closing_balance" || (r.label || "").toLowerCase().includes("actual closing")
   );
   const actual0Raw = actualClosingRow?.rollingValues?.[0];
+  const actual0RawNum = actualClosingRow?.rollingRawValues?.[0];
   const hasActualClosingForLatest = Boolean(
     actual0Raw && actual0Raw !== "—" && Math.abs(parseMoney(actual0Raw)) > 0.01
   );
+  const parsedActual0 = hasActualClosingForLatest
+    ? actual0RawNum !== undefined && actual0RawNum !== null && actual0RawNum !== "" && Number.isFinite(Number(actual0RawNum))
+      ? Number(actual0RawNum)
+      : parseMoney(actual0Raw)
+    : 0;
 
   const applyActualClosing = (closingVals) => {
     if (!hasActualClosingForLatest || closingVals.length === 0) return closingVals;
     const updated = [...closingVals];
-    updated[0] = formatMoney(parseMoney(actual0Raw));
+    updated[0] = formatMoney(parsedActual0);
     return updated;
   };
 
   const exclClosing = applyActualClosing(rawExclClosing);
   const inclClosing = applyActualClosing(rawInclClosing);
   const exclRawClosing = hasActualClosingForLatest && rawExclClosingNums.length > 0
-    ? [parseMoney(actual0Raw), ...rawExclClosingNums.slice(1)]
+    ? [parsedActual0, ...rawExclClosingNums.slice(1)]
     : rawExclClosingNums;
   const inclRawClosing = hasActualClosingForLatest && rawInclClosingNums.length > 0
-    ? [parseMoney(actual0Raw), ...rawInclClosingNums.slice(1)]
+    ? [parsedActual0, ...rawInclClosingNums.slice(1)]
     : rawInclClosingNums;
 
   const resolvedMode = String(data?.mode || keyData?.outgoingsMeta?.mode || "").trim().toLowerCase();
@@ -1545,8 +1552,8 @@ export default function CashflowView({
   const isRowEmpty = (vals) => vals.every((v) => Math.abs(parseMoney(v)) < 0.01);
 
   // Line chart numbers + Phase 4 basis, reserve threshold & what-if sandbox
-  const baseExclClosingNums = exclClosing.map(parseMoney);
-  const baseInclClosingNums = inclClosing.map(parseMoney);
+  const baseExclClosingNums = exclRawClosing.map(parseMoney);
+  const baseInclClosingNums = inclRawClosing.map(parseMoney);
 
   const overheadMonthlyOutflows = rollingMonths.map((_, mIdx) => {
     let sum = 0;

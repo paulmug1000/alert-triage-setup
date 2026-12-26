@@ -328,6 +328,15 @@ export function formatWeeklyEventToPopoverItem(
 function buildOpeningWeek0Popover(week, weeklyData, { isTransfersMode, currencySymbol, thousandsSeparator }) {
   const period = week?.startYmd ? `From ${formatPulseDateDmy(week.startYmd)}` : formatWeekPeriodLabel(week);
   const opening = round2(Number(week?.openingBalance ?? weeklyData?.summary?.openingBalance) || 0);
+  const preToday = weeklyData?.preTodaySummary || null;
+  const preTodayNet = preToday ? round2(Number(preToday.netMovement) || 0) : 0;
+  const preTodayMonthOpening = preToday && Number.isFinite(Number(preToday.monthOpeningBalance))
+    ? round2(Number(preToday.monthOpeningBalance))
+    : opening;
+  const hasPreTodayMove = Boolean(preToday && Math.abs(preTodayNet) >= 0.02);
+  const preTodayDetail = preToday?.fromYmd && preToday?.throughYmd
+    ? `${formatPulseDateDmy(preToday.fromYmd)} – ${formatPulseDateDmy(preToday.throughYmd)}`
+    : "Settled items in current month";
   const pot = weeklyData?.bankPotSummary || null;
   const accounts = Array.isArray(pot?.includedAccounts) ? pot.includedAccounts : [];
   const monthSuffix = pot?.latestPeriodYm ? formatMonthPeriodLabel(pot.latestPeriodYm) : "";
@@ -344,7 +353,18 @@ function buildOpeningWeek0Popover(week, weeklyData, { isTransfersMode, currencyS
       amount: round2(Number(a.amount) || 0),
     }));
     const sum = round2(items.reduce((s, it) => s + it.amount, 0));
-    const residual = round2(opening - sum);
+    const rollForwardDiff = round2(preTodayMonthOpening - sum);
+    if (Math.abs(rollForwardDiff) >= 0.02) {
+      items.push({ name: "Prior open forecast roll-forward", amount: rollForwardDiff });
+    }
+    if (hasPreTodayMove) {
+      items.push({
+        name: "Month-to-date cash movements",
+        detail: preTodayDetail,
+        amount: preTodayNet,
+      });
+    }
+    const residual = round2(opening - round2(items.reduce((s, it) => s + it.amount, 0)));
     if (Math.abs(residual) >= 0.02) {
       items.push({ name: "Balance adjustment", amount: residual });
     }
@@ -380,17 +400,27 @@ function buildOpeningWeek0Popover(week, weeklyData, { isTransfersMode, currencyS
     };
   }
 
+  const fallbackItems = [
+    {
+      name: "Opening cash balance",
+      detail: monthSuffix ? `Anchored to ${monthSuffix}` : "Latest available balance",
+      amount: hasPreTodayMove ? preTodayMonthOpening : opening,
+    },
+    ...(hasPreTodayMove
+      ? [
+          {
+            name: "Month-to-date cash movements",
+            detail: preTodayDetail,
+            amount: preTodayNet,
+          },
+        ]
+      : []),
+  ];
   return {
     title: "Opening balance",
     period,
     total: opening,
-    items: [
-      {
-        name: "Opening cash balance",
-        detail: monthSuffix ? `Anchored to ${monthSuffix}` : "Latest available balance",
-        amount: opening,
-      },
-    ],
+    items: fallbackItems,
     sections: null,
     jobTarget: null,
   };

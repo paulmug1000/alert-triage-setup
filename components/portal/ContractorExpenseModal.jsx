@@ -18,6 +18,7 @@ import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../utils/pulseNotesKeys";
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
+import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimingSection";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -98,6 +99,7 @@ export default function ContractorExpenseModal({
   onSaveSuccess,
   onReturnToInbox = null,
   onMoveMonth = null,
+  onTimingMutated = null,
 }) {
   const isNew = !item;
   const [currentAppId, setCurrentAppId] = useState("");
@@ -831,6 +833,44 @@ export default function ContractorExpenseModal({
               />
             </div>
           </div>
+
+          {!isNew && !isPlaceholder && !isPaid && !isCommissionManaged && Boolean(currentAppId && String(currentAppId).trim()) && (
+            <DirectCostPaymentTimingSection
+              clientId={clientId || ""}
+              clientName={clientName || ""}
+              contractorEntryId={item?.entryId || item?.id || null}
+              externalAppId={String(currentAppId).trim()}
+              status={item?.status || ""}
+              termsDueDate={item?.termsDueDate || ""}
+              effectivePaymentDate={payDate || item?.payDate || ""}
+              overridePaymentDate={item?.overridePaymentDate || ""}
+              overrideNote={item?.overrideNote || ""}
+              overrideStatus={item?.overrideStatus || ""}
+              paymentDateSource={item?.paymentDateSource || ""}
+              isReadOnly={isReadOnlyBlocked}
+              onMutated={async (json) => {
+                const nextYmd = json?.timing?.effectivePaymentDateYmd || "";
+                if (nextYmd) {
+                  const nextInputDate = toInputDateFormat(nextYmd) || nextYmd;
+                  setPayDate(nextInputDate);
+                  try {
+                    const prevSnap = JSON.parse(initialSnapshotRef.current || "{}");
+                    initialSnapshotRef.current = JSON.stringify({ ...prevSnap, payDate: nextInputDate });
+                  } catch {
+                    // ignore JSON parse error
+                  }
+                  const sheetPay = toSheetDateFormat(nextYmd) || nextYmd;
+                  const updatedBlocks = (Array.isArray(allBlocks) ? allBlocks : []).map((b) =>
+                    isSameBlock(b) ? { ...b, payDate: sheetPay } : b
+                  );
+                  if (typeof onSaveSuccess === "function" && updatedBlocks.length > 0) {
+                    onSaveSuccess(updatedBlocks);
+                  }
+                }
+                if (typeof onTimingMutated === "function") await onTimingMutated(json);
+              }}
+            />
+          )}
 
           {/* Actions */}
           <div

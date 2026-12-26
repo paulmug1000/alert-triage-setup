@@ -25,8 +25,8 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { normalizeApPaymentRunConfig } from "../utils/expensePaymentDateEngine.js";
+import { fetchAllPagedRows, getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { normalizeApPaymentRunConfig, normalizePaymentDateYmd } from "../utils/expensePaymentDateEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -616,4 +616,120 @@ export function resolvePartialDirectCostAssignmentWrite({ authItem, reqItem, all
     amount,
     lineIds,
   };
+}
+
+/**
+ * Preserves Migration 0073 metadata (`terms_due_date`, `override_*`,
+ * `payment_date_source`, `accounting_line_ids`, `commitment_id`) on
+ * `pulse_contractor_entries` rows rebuilt from `OutgNotes` cell-note edits.
+ *
+ * @param {{ supabase: any, clientId: string, entriesToInsert: any[] }} params
+ */
+export async function preserveContractorEntriesPhase1Meta({
+  supabase,
+  clientId,
+  entriesToInsert,
+}) {
+  if (!supabase || !clientId || !Array.isArray(entriesToInsert) || entriesToInsert.length === 0) {
+    return entriesToInsert;
+  }
+  const outgIds = [
+    ...new Set(
+      entriesToInsert
+        .filter((e) => e && e.outgoing_item_id && String(e.external_app_id || "").trim())
+        .map((e) => String(e.outgoing_item_id))
+    ),
+  ];
+  if (outgIds.length === 0) return entriesToInsert;
+
+  const status = await checkApPhase1SchemaStatus({ supabase });
+  if (
+    !status.contractorEntriesTimingReady &&
+    !status.contractorEntriesLineAllocReady &&
+    !status.contractorEntriesCommitmentReady
+  ) {
+    return entriesToInsert;
+  }
+
+  const extraCols = [];
+  if (status.contractorEntriesTimingReady) {
+    extraCols.push(
+      "terms_due_date",
+      "override_payment_date",
+      "override_note",
+      "override_status",
+      "override_set_by",
+      "override_set_at",
+      "payment_date_source"
+    );
+  }
+  if (status.contractorEntriesLineAllocReady) extraCols.push("accounting_line_ids");
+  if (status.contractorEntriesCommitmentReady) extraCols.push("commitment_id");
+
+  const { data: existingRows, error } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_contractor_entries")
+      .select(["id", "outgoing_item_id", "period_ym", "external_app_id", "payment_date", ...extraCols].join(", "))
+      .eq("client_id", clientId)
+      .in("outgoing_item_id", outgIds)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (error || !Array.isArray(existingRows) || existingRows.length === 0) {
+    return entriesToInsert;
+  }
+
+  const exactByKey = new Map();
+  const fallbackByExt = new Map();
+  for (const r of existingRows) {
+    const extLower = String(r.external_app_id || "").trim().toLowerCase();
+    if (!extLower) continue;
+    const outgId = String(r.outgoing_item_id || "");
+    const ym = String(r.period_ym || "").trim();
+    const exactKey = `${outgId}::${ym}::${extLower}`;
+    if (!exactByKey.has(exactKey)) exactByKey.set(exactKey, r);
+    const fbKey = `${outgId}::*::${extLower}`;
+    if (!fallbackByExt.has(fbKey)) fallbackByExt.set(fbKey, r);
+  }
+
+  for (const ent of entriesToInsert) {
+    if (!ent || !ent.outgoing_item_id) continue;
+    const extLower = String(ent.external_app_id || "").trim().toLowerCase();
+    if (!extLower) continue;
+    const outgId = String(ent.outgoing_item_id);
+    const ym = String(ent.period_ym || "").trim();
+    const prev = exactByKey.get(`${outgId}::${ym}::${extLower}`) || fallbackByExt.get(`${outgId}::*::${extLower}`);
+    if (!prev) continue;
+
+    if (status.contractorEntriesTimingReady) {
+      if (!safeStr(ent.terms_due_date) && safeStr(prev.terms_due_date)) {
+        ent.terms_due_date = prev.terms_due_date;
+      }
+      const prevPayYmd = normalizePaymentDateYmd(prev.payment_date);
+      const nextPayYmd = normalizePaymentDateYmd(ent.payment_date);
+      if (prevPayYmd && nextPayYmd && prevPayYmd === nextPayYmd) {
+        if (!safeStr(ent.override_payment_date) && safeStr(prev.override_payment_date)) {
+          ent.override_payment_date = prev.override_payment_date;
+          ent.override_note = safeStr(prev.override_note);
+          ent.override_status = safeStr(prev.override_status);
+          ent.override_set_by = safeStr(prev.override_set_by);
+          ent.override_set_at = prev.override_set_at || null;
+        }
+        if (!safeStr(ent.payment_date_source) && safeStr(prev.payment_date_source)) {
+          ent.payment_date_source = prev.payment_date_source;
+        }
+      }
+    }
+    if (status.contractorEntriesLineAllocReady) {
+      const prevLines = normalizeDirectCostLineIds(prev.accounting_line_ids);
+      if (normalizeDirectCostLineIds(ent.accounting_line_ids).length === 0 && prevLines.length > 0) {
+        ent.accounting_line_ids = prevLines;
+      }
+    }
+    if (status.contractorEntriesCommitmentReady && !ent.commitment_id && prev.commitment_id) {
+      ent.commitment_id = prev.commitment_id;
+    }
+  }
+
+  return entriesToInsert;
 }

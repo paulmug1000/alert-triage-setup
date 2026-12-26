@@ -7,14 +7,14 @@ import {
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
-import { updateExpensePaymentTiming } from "../../../services/expensePaymentDateService.js";
+import { getExpensePaymentTiming, updateExpensePaymentTiming } from "../../../services/expensePaymentDateService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ success: false, error: "Method not allowed. Use POST." });
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed. Use GET or POST." });
   }
-  if (!assertTrustedOrigin(req, res)) return;
+  if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
 
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
@@ -23,7 +23,7 @@ export default async function handler(req, res) {
 
   installSheetIdBoundary(req, res, sessionUser);
 
-  if (isReadOnlySession(sessionUser)) {
+  if (req.method === "POST" && isReadOnlySession(sessionUser)) {
     return res.status(403).json({
       success: false,
       error: "Pulse is read-only when logged in with a one-time password.",
@@ -39,6 +39,7 @@ export default async function handler(req, res) {
   }
 
   const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+  const src = req.method === "GET" ? req.query || {} : req.body || {};
   const {
     clientId = "",
     clientSheetId = "",
@@ -51,13 +52,13 @@ export default async function handler(req, res) {
     overridePaymentDate = "",
     overrideNote = "",
     apPaymentRunConfig = null,
-  } = req.body || {};
+  } = src;
 
   if (!String(clientId || "").trim() && !String(clientSheetId || "").trim() && !String(clientName || "").trim()) {
     return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
   }
   if (
-    mode !== "set_payment_run_config" &&
+    (req.method === "GET" || mode !== "set_payment_run_config") &&
     !accountingDirectCostId &&
     !expenseUuid &&
     !contractorEntryId &&
@@ -99,6 +100,19 @@ export default async function handler(req, res) {
         success: false,
         error: "Expected payment date overrides require a connected workspace database.",
       });
+    }
+
+    if (req.method === "GET") {
+      const lookup = await getExpensePaymentTiming({
+        clientId: auth.clientId,
+        clientSheetId: auth.clientSheetId,
+        clientName: verifiedName,
+        accountingDirectCostId: accountingDirectCostId ? String(accountingDirectCostId).trim() : null,
+        expenseUuid: expenseUuid ? String(expenseUuid).trim() : null,
+        contractorEntryId: contractorEntryId ? String(contractorEntryId).trim() : null,
+        externalAppId: String(externalAppId || "").trim(),
+      });
+      return res.status(200).json(lookup);
     }
 
     const result = await updateExpensePaymentTiming({

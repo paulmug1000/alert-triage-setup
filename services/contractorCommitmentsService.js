@@ -31,6 +31,8 @@ import { markClientRelationalInputsDirty, recalculateClientPureRelational } from
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
+import { loadClientYmLookups_, computeOutgoingFyTotals_ } from "./relationalWorkspaceInputsService.js";
+import { convertColMapToYmMap, convertYmMapToColMap } from "./phase8BridgeLayoutService.js";
 import { addDaysYmd, normalizePaymentDateYmd } from "../utils/expensePaymentDateEngine.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 
@@ -393,32 +395,15 @@ export async function materializeContractorCommitmentEntries({
     }
   }
 
-  // Recompute monthly_ym_amounts for touched open months
+  // Recompute field_notes, cell_notes, monthly_ym_amounts, monthly_amounts, fy_totals for touched open months
   if (!dryRun && touchedMonths.size > 0) {
-    const nextYmMap =
-      outgItem.monthly_ym_amounts && typeof outgItem.monthly_ym_amounts === "object"
-        ? { ...outgItem.monthly_ym_amounts }
-        : {};
-    for (const ym of touchedMonths) {
-      const { data: mEntries } = await supabase
-        .from("pulse_contractor_entries")
-        .select("amount, entry_type")
-        .eq("client_id", clientId)
-        .eq("outgoing_item_id", outgoingItemId)
-        .eq("period_ym", ym)
-        .limit(500);
-      nextYmMap[ym] = ROUND2(
-        (mEntries || [])
-          .filter((e) => e.entry_type !== "note")
-          .reduce((s, e) => s + parseNum(e.amount, 0), 0)
-      );
-    }
-    const { error: outgUpdErr } = await supabase
-      .from("pulse_outgoing_items")
-      .update({ monthly_ym_amounts: nextYmMap })
-      .eq("client_id", clientId)
-      .eq("id", outgoingItemId);
-    if (outgUpdErr) throw new Error(`Failed updating contractor monthly total: ${outgUpdErr.message}`);
+    await syncOutgoingItemNotesAndTotalsForMonths({
+      supabase,
+      clientId,
+      outgoingItemId,
+      touchedMonths: [...touchedMonths],
+      updateAmounts: true,
+    });
   }
 
   return {
@@ -427,6 +412,131 @@ export async function materializeContractorCommitmentEntries({
     placeholdersRemoved,
     touchedMonths: [...touchedMonths].sort(),
   };
+}
+
+/**
+ * Projects `pulse_contractor_entries` blocks into `pulse_outgoing_items`
+ * `field_notes["ym:..."]`, `cell_notes[colIdx]`, and optionally recomputes
+ * `monthly_ym_amounts`, `monthly_amounts`, and `fy_totals` for touched months.
+ *
+ * @param {{ supabase: any, clientId: string, outgoingItemId: string, touchedMonths: string[], updateAmounts?: boolean }} params
+ */
+export async function syncOutgoingItemNotesAndTotalsForMonths({
+  supabase,
+  clientId,
+  outgoingItemId,
+  touchedMonths,
+  updateAmounts = true,
+}) {
+  if (!supabase || !clientId || !outgoingItemId || !Array.isArray(touchedMonths) || touchedMonths.length === 0) {
+    return;
+  }
+  const uniqueMonths = [...new Set(touchedMonths.map((ym) => String(ym || "").trim()).filter((ym) => YM_RE.test(ym)))];
+  if (uniqueMonths.length === 0) return;
+
+  const [{ data: outgItem, error: outgErr }, { data: entries, error: entErr }, ymLookups] = await Promise.all([
+    supabase
+      .from("pulse_outgoing_items")
+      .select("id, sheet_row_num, monthly_amounts, monthly_ym_amounts, fy_totals, field_notes, cell_notes")
+      .eq("client_id", clientId)
+      .eq("id", outgoingItemId)
+      .maybeSingle(),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_contractor_entries")
+        .select("id, period_ym, block_order, amount, entry_type, raw_block")
+        .eq("client_id", clientId)
+        .eq("outgoing_item_id", outgoingItemId)
+        .in("period_ym", uniqueMonths)
+        .order("block_order", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    loadClientYmLookups_(supabase, clientId).catch(() => null),
+  ]);
+  if (outgErr || !outgItem) return;
+  if (entErr) throw new Error(`Failed reading contractor entries for note sync: ${entErr.message}`);
+
+  const fieldNotes =
+    outgItem.field_notes && typeof outgItem.field_notes === "object" ? { ...outgItem.field_notes } : {};
+  const cellNotes =
+    outgItem.cell_notes && typeof outgItem.cell_notes === "object" ? { ...outgItem.cell_notes } : {};
+  const monthlyAmounts =
+    outgItem.monthly_amounts && typeof outgItem.monthly_amounts === "object" ? { ...outgItem.monthly_amounts } : {};
+  const monthlyYmAmounts =
+    outgItem.monthly_ym_amounts && typeof outgItem.monthly_ym_amounts === "object"
+      ? { ...outgItem.monthly_ym_amounts }
+      : {};
+  const ymToCol = ymLookups?.Outgoings?.ymToCol;
+  const colToYm = ymLookups?.Outgoings?.colToYm;
+
+  const rowsByYm = new Map();
+  for (const e of entries || []) {
+    if (!e || e.entry_type === "note") continue;
+    const ym = String(e.period_ym || "").trim();
+    if (!ym) continue;
+    if (!rowsByYm.has(ym)) rowsByYm.set(ym, []);
+    rowsByYm.get(ym).push(e);
+  }
+
+  for (const ym of uniqueMonths) {
+    const mEntries = rowsByYm.get(ym) || [];
+    const combinedNoteBlocks = mEntries
+      .map((e) => String(e.raw_block || "").trim())
+      .filter(Boolean)
+      .join("");
+    const colIdx = ymToCol instanceof Map ? ymToCol.get(ym) : undefined;
+    if (combinedNoteBlocks) {
+      fieldNotes[`ym:${ym}`] = combinedNoteBlocks;
+      if (Number.isInteger(colIdx)) cellNotes[String(colIdx)] = combinedNoteBlocks;
+    } else {
+      delete fieldNotes[`ym:${ym}`];
+      if (Number.isInteger(colIdx)) delete cellNotes[String(colIdx)];
+    }
+
+    if (updateAmounts) {
+      const sum = ROUND2(mEntries.reduce((s, e) => s + parseNum(e.amount, 0), 0));
+      if (mEntries.length > 0 || Math.abs(sum) > 0.005) {
+        monthlyYmAmounts[ym] = sum;
+      } else {
+        delete monthlyYmAmounts[ym];
+      }
+    }
+  }
+
+  /** @type {Record<string, any>} */
+  const updatePayload = {
+    field_notes: fieldNotes,
+    cell_notes: cellNotes,
+  };
+  if (updateAmounts) {
+    const mergedYmAmounts = { ...convertColMapToYmMap(monthlyAmounts, colToYm), ...monthlyYmAmounts };
+    for (const ym of uniqueMonths) {
+      if (!Object.prototype.hasOwnProperty.call(monthlyYmAmounts, ym)) {
+        delete mergedYmAmounts[ym];
+      }
+    }
+    const nextMonthlyAmounts = {
+      ...monthlyAmounts,
+      ...convertYmMapToColMap(mergedYmAmounts, ymToCol),
+    };
+    for (const ym of uniqueMonths) {
+      const colIdx = ymToCol instanceof Map ? ymToCol.get(ym) : undefined;
+      if (Number.isInteger(colIdx) && !Object.prototype.hasOwnProperty.call(mergedYmAmounts, ym)) {
+        delete nextMonthlyAmounts[String(colIdx)];
+      }
+    }
+    updatePayload.monthly_ym_amounts = mergedYmAmounts;
+    updatePayload.monthly_amounts = nextMonthlyAmounts;
+    updatePayload.fy_totals = computeOutgoingFyTotals_(nextMonthlyAmounts, outgItem.fy_totals, outgItem.sheet_row_num);
+  }
+
+  const { error: outgUpdErr } = await supabase
+    .from("pulse_outgoing_items")
+    .update(updatePayload)
+    .eq("client_id", clientId)
+    .eq("id", outgoingItemId);
+  if (outgUpdErr) throw new Error(`Failed updating contractor item notes/totals: ${outgUpdErr.message}`);
 }
 
 /**

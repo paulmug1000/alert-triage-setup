@@ -1662,6 +1662,9 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           availableMonths={availableContractorMonthsForModal}
           onReturnToInbox={canManageContractors ? handleReturnContractorBillToInbox : null}
           onMoveMonth={canManageContractors ? handleMoveContractorBillMonth : null}
+          onTimingMutated={async () => {
+            await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);
+          }}
           thousandsSeparator={thousandsSeparator}
           currencySymbol={currencySymbol}
           onClose={() => setContractorModalConfig(null)}
@@ -1806,6 +1809,8 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
             clientName,
           }}
           surface="portal"
+          currencySymbol={currencySymbol}
+          showCommitments={category === "contractors"}
           isReadOnly={isReadOnly}
           user={user}
           onClose={() => setEditingContractor(null)}

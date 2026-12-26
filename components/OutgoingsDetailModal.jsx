@@ -2919,7 +2919,7 @@ export default function OutgoingsDetailModal({
                   contractorName={String(target?.contractor || matchedContractorObj?.name || "").trim()}
                   currencySymbol={currencySymbol || "£"}
                   isReadOnly={false}
-                  canManage={Boolean(canEditActiveMonth)}
+                  canManage={true}
                   onMutated={onSaved}
                 />
               )}

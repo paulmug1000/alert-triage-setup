@@ -3,7 +3,6 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
-  canAccessPma,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
@@ -33,12 +32,6 @@ export default async function handler(req, res) {
       return res.status(403).json({
         success: false,
         error: "Pulse is read-only when logged in with a one-time password.",
-      });
-    }
-    if (!canAccessPma(sessionUser)) {
-      return res.status(403).json({
-        success: false,
-        error: "Only admins and client managers can edit recurring contractor commitments.",
       });
     }
   }

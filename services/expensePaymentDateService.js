@@ -29,6 +29,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { syncOutgoingItemNotesAndTotalsForMonths } from "./contractorCommitmentsService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
   buildContractorEntryTimingPatch,
@@ -260,6 +261,200 @@ async function fetchContractorEntriesForTarget(
     for (const r of rows) found.set(r.id, r);
   }
   return [...found.values()];
+}
+
+/**
+ * Reads resolved AP payment timing metadata for a single direct cost,
+ * job expense, or contractor entry (read-only).
+ *
+ * @param {object} params
+ * @param {string} [params.clientId]
+ * @param {string} [params.clientSheetId]
+ * @param {string} [params.clientName]
+ * @param {string | null} [params.accountingDirectCostId]
+ * @param {string | null} [params.expenseUuid]
+ * @param {string | null} [params.contractorEntryId]
+ * @param {string} [params.externalAppId]
+ */
+export async function getExpensePaymentTiming({
+  clientId = "",
+  clientSheetId = "",
+  clientName = "",
+  accountingDirectCostId = null,
+  expenseUuid = null,
+  contractorEntryId = null,
+  externalAppId = "",
+}) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Database is not configured.");
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: clientSheetId || clientId,
+    clientName,
+  });
+  if (!sbCtx?.clientId) throw new Error("Client workspace could not be resolved.");
+  const cid = sbCtx.clientId;
+  const todayYmd = getTodayLocalIsoDate();
+
+  const [status, tki] = await Promise.all([
+    checkApPhase1SchemaStatus({ supabase }),
+    loadTenantKeyInfo(cid, { supabase }).catch(() => null),
+  ]);
+  const defaultDaysToPay = 30;
+  const stalePushDays = parseStalePushDays(
+    tki?.automation_config?.expenses?.stalePushDays ??
+      tki?.automation_config?.invoices?.stalePushDays,
+    DEFAULT_STALE_PUSH_DAYS
+  );
+  const activeRunConfig = extractApPaymentRunConfig(tki);
+
+  const acctRow = await fetchAcctDirectCostById(supabase, cid, accountingDirectCostId, status);
+  const [jobExpRows, contrRows] = await Promise.all([
+    fetchJobExpensesForTarget(
+      supabase,
+      cid,
+      {
+        accountingDirectCostId: acctRow?.id || accountingDirectCostId,
+        expenseUuid,
+        externalAppId: externalAppId || acctRow?.external_id || "",
+      },
+      status
+    ),
+    fetchContractorEntriesForTarget(
+      supabase,
+      cid,
+      {
+        accountingDirectCostId: acctRow?.id || accountingDirectCostId,
+        contractorEntryId,
+        externalAppId: externalAppId || acctRow?.external_id || "",
+      },
+      status
+    ),
+  ]);
+
+  let resolvedAcct = acctRow;
+  if (!resolvedAcct && jobExpRows[0]?.accounting_direct_cost_id) {
+    resolvedAcct = await fetchAcctDirectCostById(supabase, cid, jobExpRows[0].accounting_direct_cost_id, status);
+  }
+  if (!resolvedAcct && contrRows[0]?.accounting_direct_cost_id) {
+    resolvedAcct = await fetchAcctDirectCostById(supabase, cid, contrRows[0].accounting_direct_cost_id, status);
+  }
+  if (!resolvedAcct && externalAppId) {
+    const cleanExt = String(externalAppId).trim();
+    const { data: extMatch } = await supabase
+      .from("accounting_direct_costs")
+      .select("id")
+      .eq("client_id", cid)
+      .eq("external_id", cleanExt)
+      .limit(1);
+    if (extMatch?.[0]?.id) {
+      resolvedAcct = await fetchAcctDirectCostById(supabase, cid, extMatch[0].id, status);
+    }
+  }
+
+  const primaryContr = contractorEntryId
+    ? contrRows[0] || null
+    : contrRows.length > 0 && jobExpRows.length === 0
+      ? contrRows[0]
+      : null;
+  const primaryExp = !primaryContr ? jobExpRows[0] || null : null;
+
+  if (!primaryContr && !primaryExp && !resolvedAcct) {
+    return {
+      success: true,
+      found: false,
+      contractorEntryId: null,
+      expenseUuid: null,
+      accountingDirectCostId: null,
+      termsDueDate: "",
+      effectivePaymentDate: "",
+      overridePaymentDate: "",
+      overrideNote: "",
+      overrideStatus: "",
+      paymentDateSource: "",
+    };
+  }
+
+  const isCredit = isCreditNoteDirectCost(resolvedAcct);
+  /** @type {any} */
+  let resolved;
+  if (primaryContr) {
+    const fallbackContrOverrides = getFallbackContractorEntryOverridesMap(tki);
+    const meta = extractContractorEntryTimingMeta(primaryContr, fallbackContrOverrides);
+    resolved = resolveExpensePaymentDates({
+      status: primaryContr.status || "Received",
+      isCreditNote: isCredit || Number(primaryContr.amount || 0) < -0.005,
+      receivedDateYmd: primaryContr.received_date || resolvedAcct?.txn_date || "",
+      termsDueDateYmd: meta.termsDueDate,
+      acctDueDateYmd: resolvedAcct?.due_date || "",
+      acctPaidDateYmd: resolvedAcct?.paid_date || "",
+      defaultDaysToPay,
+      apPaymentRunConfig: activeRunConfig,
+      overridePaymentDateYmd: meta.overridePaymentDate,
+      overrideNote: meta.overrideNote,
+      overrideStatus: meta.overrideStatus,
+      todayYmd,
+      stalePushDays,
+      rollPastDueToFuture: true,
+      existingPaymentDateYmd: primaryContr.payment_date || "",
+      storedPaymentDateSource: meta.paymentDateSource,
+      hasAttachedSlot: true,
+    });
+  } else if (primaryExp) {
+    const meta = extractJobExpenseTimingMeta(primaryExp);
+    resolved = resolveExpensePaymentDates({
+      status: primaryExp.status || "Received",
+      isCreditNote: isCredit || Number(primaryExp.amount || 0) < -0.005,
+      receivedDateYmd: primaryExp.received_date || resolvedAcct?.txn_date || "",
+      termsDueDateYmd: meta.termsDueDate,
+      termsDays: meta.termsDaysToPay,
+      acctDueDateYmd: resolvedAcct?.due_date || "",
+      acctPaidDateYmd: resolvedAcct?.paid_date || "",
+      defaultDaysToPay,
+      apPaymentRunConfig: activeRunConfig,
+      overridePaymentDateYmd: meta.overridePaymentDate,
+      overrideNote: meta.overrideNote,
+      overrideStatus: meta.overrideStatus,
+      todayYmd,
+      stalePushDays,
+      rollPastDueToFuture: true,
+      existingDaysToPay: primaryExp.days_to_pay,
+      storedPaymentDateSource: meta.paymentDateSource,
+      hasAttachedSlot: true,
+    });
+  } else {
+    const fallbackDcOverrides = getFallbackDirectCostOverridesMap(tki);
+    const meta = extractAccountingDirectCostOverrideMeta(resolvedAcct, fallbackDcOverrides);
+    resolved = resolveExpensePaymentDates({
+      status: resolvedAcct?.status || "AUTHORISED",
+      isCreditNote: isCredit,
+      receivedDateYmd: resolvedAcct?.txn_date || "",
+      acctDueDateYmd: resolvedAcct?.due_date || "",
+      acctPaidDateYmd: resolvedAcct?.paid_date || "",
+      defaultDaysToPay,
+      apPaymentRunConfig: activeRunConfig,
+      overridePaymentDateYmd: meta.overridePaymentDate,
+      overrideNote: meta.overrideNote,
+      overrideStatus: meta.overrideStatus,
+      todayYmd,
+      stalePushDays,
+      rollPastDueToFuture: true,
+      hasAttachedSlot: false,
+    });
+  }
+
+  return {
+    success: true,
+    found: true,
+    contractorEntryId: primaryContr?.id || contrRows[0]?.id || null,
+    expenseUuid: primaryExp?.id || jobExpRows[0]?.id || null,
+    accountingDirectCostId: resolvedAcct?.id || primaryExp?.accounting_direct_cost_id || null,
+    termsDueDate: resolved.termsDueDateYmd || "",
+    effectivePaymentDate: resolved.effectivePaymentDateYmd || "",
+    overridePaymentDate: resolved.overridePaymentDateYmd || "",
+    overrideNote: resolved.overrideNote || "",
+    overrideStatus: resolved.overrideStatus || "",
+    paymentDateSource: resolved.paymentDateSource || "",
+  };
 }
 
 /**
@@ -528,6 +723,7 @@ export async function updateExpensePaymentTiming({
   // 3. Update matching unpaid pulse_contractor_entries rows
   let updatedContractors = 0;
   const contrFallbackUpdates = Object.create(null);
+  const touchedContrNotesByOutgId = new Map();
   for (const ce of contrRows) {
     if (isSettledExpenseStatus(ce.status)) continue;
     const existingMeta = extractContractorEntryTimingMeta(ce, fallbackContrOverrides);
@@ -584,8 +780,23 @@ export async function updateExpensePaymentTiming({
     if (!status.contractorEntriesTimingReady && !PROTOTYPE_KEYS.has(String(ce.id))) {
       contrFallbackUpdates[ce.id] = cleanOverrideYmd ? metaObj : null;
     }
+    if (ce.outgoing_item_id && ce.period_ym) {
+      if (!touchedContrNotesByOutgId.has(ce.outgoing_item_id)) {
+        touchedContrNotesByOutgId.set(ce.outgoing_item_id, new Set());
+      }
+      touchedContrNotesByOutgId.get(ce.outgoing_item_id).add(String(ce.period_ym));
+    }
     updatedContractors++;
     touchedTabs.add("OutgNotes");
+  }
+  for (const [outgId, ymsSet] of touchedContrNotesByOutgId.entries()) {
+    await syncOutgoingItemNotesAndTotalsForMonths({
+      supabase,
+      clientId: cid,
+      outgoingItemId: outgId,
+      touchedMonths: [...ymsSet],
+      updateAmounts: false,
+    }).catch(() => {});
   }
 
   if (Object.keys(contrFallbackUpdates).length > 0) {
@@ -701,7 +912,7 @@ async function reconcileClientUnpaidExpensesTiming({
   }
 
   // Also reconcile open contractor entries when not manually overridden
-  const ceBase = "id, received_date, payment_date, status, amount, raw_block";
+  const ceBase = "id, outgoing_item_id, period_ym, received_date, payment_date, status, amount, raw_block";
   const ceCols = status.contractorEntriesTimingReady
     ? `${ceBase}, terms_due_date, override_payment_date, override_note, override_status, override_set_by, override_set_at, payment_date_source`
     : ceBase;
@@ -713,6 +924,7 @@ async function reconcileClientUnpaidExpensesTiming({
       .order("id", { ascending: true })
       .range(from, to)
   );
+  const touchedReconNotesByOutgId = new Map();
   for (const ce of ces || []) {
     if (isSettledExpenseStatus(ce.status)) continue;
     const meta = extractContractorEntryTimingMeta(ce, fallbackContrMap);
@@ -762,7 +974,24 @@ async function reconcileClientUnpaidExpensesTiming({
       })
       .eq("client_id", clientId)
       .eq("id", ce.id);
-    if (!error) updatedCount++;
+    if (!error) {
+      updatedCount++;
+      if (ce.outgoing_item_id && ce.period_ym) {
+        if (!touchedReconNotesByOutgId.has(ce.outgoing_item_id)) {
+          touchedReconNotesByOutgId.set(ce.outgoing_item_id, new Set());
+        }
+        touchedReconNotesByOutgId.get(ce.outgoing_item_id).add(String(ce.period_ym));
+      }
+    }
+  }
+  for (const [outgId, ymsSet] of touchedReconNotesByOutgId.entries()) {
+    await syncOutgoingItemNotesAndTotalsForMonths({
+      supabase,
+      clientId,
+      outgoingItemId: outgId,
+      touchedMonths: [...ymsSet],
+      updateAmounts: false,
+    }).catch(() => {});
   }
 
   return { updatedCount };

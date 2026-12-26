@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import {
   normalizeApPaymentRunConfig,
@@ -14,6 +16,7 @@ import {
   resolvePartialDirectCostAssignmentWrite,
   buildDirectCostLineIdsDbPatch,
   extractDirectCostLineIds,
+  preserveContractorEntriesPhase1Meta,
 } from "../../services/apTimingAndAllocationsSchemaStatus.js";
 import {
   computeCommitmentMonthlyAmount,
@@ -429,4 +432,130 @@ test("Cat200.6: reconcileClientContractorCommitments supports dryRun, multi-cont
   assert.equal(secondRes.placeholdersCreated, 0);
   assert.equal(secondRes.placeholdersUpdated, 0);
   assert.equal(secondRes.placeholdersRemoved, 0);
+});
+
+test("Cat200.7: unified modal wiring, open permissions, note projection & 0073 metadata preservation", async () => {
+  // 1. Verify open commitment permissions & unified modal mounts
+  const root = path.join(process.cwd());
+  const apiSrc = fs.readFileSync(path.join(root, "pages/api/portal/contractor-commitments.js"), "utf8");
+  assert.equal(apiSrc.includes("canAccessPma"), false, "all non-read-only users can edit commitments");
+  assert.ok(apiSrc.includes("isReadOnlySession"), "read-only sessions remain blocked on POST");
+
+  const vendorModalSrc = fs.readFileSync(path.join(root, "components/OutgoingsEditVendorModal.jsx"), "utf8");
+  assert.ok(vendorModalSrc.includes("ContractorCommitmentsPanel"), "unified vendor modal hosts ContractorCommitmentsPanel");
+
+  const contrModalSrc = fs.readFileSync(path.join(root, "components/portal/ContractorExpenseModal.jsx"), "utf8");
+  assert.ok(contrModalSrc.includes("DirectCostPaymentTimingSection"), "unified monthly contractor modal hosts DirectCostPaymentTimingSection");
+
+  const payApiSrc = fs.readFileSync(path.join(root, "pages/api/portal/expense-payment-date.js"), "utf8");
+  assert.ok(payApiSrc.includes("getExpensePaymentTiming"), "GET lookup supports modal auto-hydration");
+
+  // 2. Verify materializeContractorCommitmentEntries projects raw_block into pulse_outgoing_items.field_notes
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const outgId = "22222222-2222-4222-8222-222222222222";
+  const sb = createInMemorySupabase(
+    {
+      clients: [{ id: clientId, client_name: "Demo Co", normalized_key: "demo_co", status: "Active" }],
+      pulse_outgoing_items: [{
+        id: outgId,
+        client_id: clientId,
+        client_name: "Demo Co",
+        section: "contractor",
+        name: "Jane",
+        sheet_row_num: 13,
+        vat_applicable: "Yes",
+        invoice_timing: "Curr",
+        payment_timing: "Next",
+        monthly_amounts: {},
+        monthly_ym_amounts: {},
+        fy_totals: {},
+        field_notes: {},
+        cell_notes: {},
+        metadata: {},
+      }],
+      pulse_contractor_commitments: [{
+        id: "33333333-3333-4333-8333-333333333333",
+        client_id: clientId,
+        client_name: "Demo Co",
+        outgoing_item_id: outgId,
+        supplier_match_name: "Jane",
+        title: "Jane retainer",
+        commitment_type: "fixed_monthly",
+        day_rate: 0,
+        days_per_month: 0,
+        monthly_amount: 2000,
+        vat_applicable: "Yes",
+        invoice_timing: "Curr",
+        payment_lag_days: 30,
+        start_ym: "2026-12",
+        end_ym: "2027-01",
+        is_active: true,
+        notes: "",
+      }],
+      pulse_contractor_entries: [
+        {
+          id: "44444444-4444-4444-8444-444444444444",
+          client_id: clientId,
+          client_name: "Demo Co",
+          outgoing_item_id: outgId,
+          entry_type: "bill",
+          period_ym: "2026-12",
+          block_order: 0,
+          external_app_id: "xero-bill-777",
+          amount: 500,
+          status: "Received",
+          received_date: "15-Dec-26",
+          payment_date: "20-Jan-27",
+          description: "Synced bill",
+          is_placeholder: false,
+          terms_due_date: "2027-01-14",
+          override_payment_date: "2027-01-20",
+          override_note: "Friday run",
+          override_status: "active",
+          override_set_by: "user@example.com",
+          override_set_at: "2026-12-20T09:00:00.000Z",
+          payment_date_source: "override",
+          accounting_line_ids: ["L1"],
+          commitment_id: "33333333-3333-4333-8333-333333333333",
+          raw_block: "{App ID: xero-bill-777}{Amt: 500.00}{Status: Received}{Rec date: 15-Dec-26}{Pay date: 20-Jan-27}{Description: Synced bill}",
+        },
+      ],
+    },
+    { strictSchema: true }
+  );
+
+  await materializeContractorCommitmentEntries({
+    supabase: sb,
+    clientId,
+    clientName: "Demo Co",
+    outgoingItemId: outgId,
+    reconciledThroughYm: "2026-11",
+    fyCalendar: { months: [{ ym: "2026-12" }, { ym: "2027-01" }] },
+  });
+
+  const { data: outgRow } = await sb
+    .from("pulse_outgoing_items")
+    .select("field_notes, monthly_ym_amounts")
+    .eq("id", outgId)
+    .single();
+  assert.match(String(outgRow.field_notes?.["ym:2026-12"] || ""), /PLACE-COMMIT-/);
+  assert.match(String(outgRow.field_notes?.["ym:2026-12"] || ""), /xero-bill-777/);
+  assert.equal(outgRow.monthly_ym_amounts?.["2026-12"], 2000);
+  assert.equal(outgRow.monthly_ym_amounts?.["2027-01"], 2000);
+
+  // 3. Verify preserveContractorEntriesPhase1Meta carries forward 0073 fields when pay date matches
+  const rebuilt = [{
+    outgoing_item_id: outgId,
+    period_ym: "2026-12",
+    external_app_id: "xero-bill-777",
+    payment_date: "20-Jan-27",
+  }];
+  await preserveContractorEntriesPhase1Meta({ supabase: sb, clientId, entriesToInsert: rebuilt });
+  assert.equal(rebuilt[0].terms_due_date, "2027-01-14");
+  assert.equal(rebuilt[0].override_payment_date, "2027-01-20");
+  assert.equal(rebuilt[0].override_note, "Friday run");
+  assert.equal(rebuilt[0].override_status, "active");
+  assert.equal(rebuilt[0].payment_date_source, "override");
+  assert.deepEqual(rebuilt[0].accounting_line_ids, ["L1"]);
+  assert.equal(rebuilt[0].commitment_id, "33333333-3333-4333-8333-333333333333");
 });

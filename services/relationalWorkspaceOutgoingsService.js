@@ -16,6 +16,7 @@ import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } 
 import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSchemaStatus.js";
 import { checkOutgoingFyVisibilitySchemaStatus, invalidateOutgoingFyVisibilitySchemaStatusCache, isMissingOutgoingFyVisibilitySchemaError } from "./outgoingFyVisibilitySchemaStatus.js";
 import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
+import { preserveContractorEntriesPhase1Meta } from "./apTimingAndAllocationsSchemaStatus.js";
 import { buildOutgoingFyVisibilityDbColumns } from "./outgoingFyVisibilityService.js";
 import { ISO_FY_YM_RE, applyFyVisibilityPatch, extractOutgoingFyVisibility, isOutgoingPinnedInFy, normalizeOutgoingMatchName, isSystemManagedCommissionExpenseLabel, isSystemManagedCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 import { planOutgoingsContractorCategoryLayout_, applyContractorCategoryLayoutUpdates_ } from "./contractorCategoriesService.js";
@@ -2507,6 +2508,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
     }
   }
 
+  await preserveContractorEntriesPhase1Meta({ supabase, clientId: sbCtx.clientId, entriesToInsert: allEntriesToInsert });
   for (let i = 0; i < delTasks.length; i += 10) {
     await Promise.all(delTasks.slice(i, i + 10).map((fn) => fn()));
   }
@@ -3689,6 +3691,24 @@ export async function writeOutgoingsExpenseDirect({
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed saving out-of-window Outgoings expense (${ymKey}): ${updErr.message}`);
 
+    const ceInserts = resultingBlocks.map((b, idx) => ({
+      client_id: sbCtx.clientId,
+      outgoing_item_id: matchedItem.id,
+      entry_type: "contractor",
+      sheet_row_num: sheetRow,
+      sheet_col_idx: null,
+      period_ym: ymKey,
+      block_order: idx,
+      external_app_id: String(b.appId || ""),
+      amount: parseFloat(String(b.amount)) || 0,
+      status: String(b.status || ""),
+      received_date: String(b.recDate || ""),
+      payment_date: String(b.payDate || ""),
+      description: String(b.description || ""),
+      is_placeholder: isPlaceholderExpense(b.appId, b.description, b.status),
+      raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(String(b.amount)) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
+    }));
+    await preserveContractorEntriesPhase1Meta({ supabase, clientId: sbCtx.clientId, entriesToInsert: ceInserts });
     const { error: delCeErr } = await supabase
       .from("pulse_contractor_entries")
       .delete()
@@ -3696,24 +3716,7 @@ export async function writeOutgoingsExpenseDirect({
       .eq("outgoing_item_id", matchedItem.id)
       .eq("period_ym", ymKey);
     if (delCeErr) throw new Error(`Failed clearing out-of-window contractor entries (${ymKey}): ${delCeErr.message}`);
-    if (resultingBlocks.length > 0) {
-      const ceInserts = resultingBlocks.map((b, idx) => ({
-        client_id: sbCtx.clientId,
-        outgoing_item_id: matchedItem.id,
-        entry_type: "contractor",
-        sheet_row_num: sheetRow,
-        sheet_col_idx: null,
-        period_ym: ymKey,
-        block_order: idx,
-        external_app_id: String(b.appId || ""),
-        amount: parseFloat(String(b.amount)) || 0,
-        status: String(b.status || ""),
-        received_date: String(b.recDate || ""),
-        payment_date: String(b.payDate || ""),
-        description: String(b.description || ""),
-        is_placeholder: isPlaceholderExpense(b.appId, b.description, b.status),
-        raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(String(b.amount)) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
-      }));
+    if (ceInserts.length > 0) {
       const { error: ceErr } = await supabase.from("pulse_contractor_entries").insert(ceInserts);
       if (ceErr) throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
     }

@@ -26,25 +26,84 @@ export default function DirectCostPaymentTimingSection({
   onMutated,
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [liveMeta, setLiveMeta] = useState(null);
   const [draftDate, setDraftDate] = useState("");
   const [draftNote, setDraftNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
+  const effTermsDueDate = liveMeta?.termsDueDate ?? termsDueDate;
+  const effPaymentDate = liveMeta?.effectivePaymentDate ?? effectivePaymentDate;
+  const effOverridePaymentDate = liveMeta?.overridePaymentDate ?? overridePaymentDate;
+  const effOverrideNote = liveMeta?.overrideNote ?? overrideNote;
+  const effOverrideStatus = liveMeta?.overrideStatus ?? overrideStatus;
+  const effPaymentDateSource = liveMeta?.paymentDateSource ?? paymentDateSource;
+  const resolvedContractorEntryId = liveMeta?.contractorEntryId || contractorEntryId || null;
+  const resolvedExpenseUuid = liveMeta?.expenseUuid || expenseUuid || null;
+  const resolvedAcctId = liveMeta?.accountingDirectCostId || accountingDirectCostId || null;
+
   const isPaid = String(status || "").trim().toLowerCase() === "paid";
-  const hasOverride = Boolean(normalizePaymentDateYmd(overridePaymentDate));
-  const isLapsed = String(overrideStatus || "").trim().toLowerCase() === "lapsed";
+  const hasOverride = Boolean(normalizePaymentDateYmd(effOverridePaymentDate));
+  const isLapsed = String(effOverrideStatus || "").trim().toLowerCase() === "lapsed";
+  const isSyntheticId = /^(PLACE-|MANUAL-|UNRECON-)/i.test(String(externalAppId || "").trim());
 
   useEffect(() => {
-    setDraftDate(normalizePaymentDateYmd(overridePaymentDate || effectivePaymentDate || termsDueDate || ""));
-    setDraftNote(String(overrideNote || ""));
+    setLiveMeta(null);
+  }, [expenseUuid, contractorEntryId, accountingDirectCostId, externalAppId]);
+
+  useEffect(() => {
+    if (
+      isPaid ||
+      (!clientId && !clientName) ||
+      paymentDateSource ||
+      termsDueDate ||
+      overridePaymentDate ||
+      isSyntheticId ||
+      (!contractorEntryId && !expenseUuid && !accountingDirectCostId && !externalAppId)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      clientId: clientId || "",
+      clientName: clientName || "",
+      ...(accountingDirectCostId ? { accountingDirectCostId } : {}),
+      ...(expenseUuid ? { expenseUuid } : {}),
+      ...(contractorEntryId ? { contractorEntryId } : {}),
+      ...(externalAppId ? { externalAppId } : {}),
+    });
+    fetch(`/api/portal/expense-payment-date?${qs.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.success || !json?.found) return;
+        setLiveMeta({
+          contractorEntryId: json.contractorEntryId || null,
+          expenseUuid: json.expenseUuid || null,
+          accountingDirectCostId: json.accountingDirectCostId || null,
+          termsDueDate: json.termsDueDate || "",
+          effectivePaymentDate: json.effectivePaymentDate || "",
+          overridePaymentDate: json.overridePaymentDate || "",
+          overrideNote: json.overrideNote || "",
+          overrideStatus: json.overrideStatus || "",
+          paymentDateSource: json.paymentDateSource || "",
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isPaid, clientId, clientName, accountingDirectCostId, expenseUuid, contractorEntryId, externalAppId, paymentDateSource, termsDueDate, overridePaymentDate, isSyntheticId]);
+
+  useEffect(() => {
+    setDraftDate(normalizePaymentDateYmd(effOverridePaymentDate || effPaymentDate || effTermsDueDate || ""));
+    setDraftNote(String(effOverrideNote || ""));
     setErrorMsg("");
-  }, [overridePaymentDate, effectivePaymentDate, termsDueDate, overrideNote, expenseUuid, contractorEntryId, accountingDirectCostId]);
+  }, [effOverridePaymentDate, effPaymentDate, effTermsDueDate, effOverrideNote, expenseUuid, contractorEntryId, accountingDirectCostId]);
 
   if (isPaid) return null;
-  if (!accountingDirectCostId && !expenseUuid && !contractorEntryId && !externalAppId) return null;
+  if (!resolvedAcctId && !resolvedExpenseUuid && !resolvedContractorEntryId && !externalAppId) return null;
 
-  const sourceLabel = formatExpensePaymentDateSourceLongLabel(paymentDateSource || (hasOverride ? (isLapsed ? "lapsed_override_rolled" : "override") : "terms"));
+  const sourceLabel = formatExpensePaymentDateSourceLongLabel(effPaymentDateSource || (hasOverride ? (isLapsed ? "lapsed_override_rolled" : "override") : "terms"));
 
   const handleSave = async (mode) => {
     if (busy || isReadOnly) return;
@@ -57,9 +116,9 @@ export default function DirectCostPaymentTimingSection({
         body: JSON.stringify({
           clientId: clientId || "",
           clientName: clientName || "",
-          accountingDirectCostId: accountingDirectCostId || null,
-          expenseUuid: expenseUuid || null,
-          contractorEntryId: contractorEntryId || null,
+          accountingDirectCostId: resolvedAcctId,
+          expenseUuid: resolvedExpenseUuid,
+          contractorEntryId: resolvedContractorEntryId,
           externalAppId: externalAppId || "",
           mode,
           overridePaymentDate: mode === "override" ? draftDate : "",
@@ -69,6 +128,19 @@ export default function DirectCostPaymentTimingSection({
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok || !json?.success) {
         throw new Error(json?.error || "Could not update expected payment date.");
+      }
+      if (json?.timing) {
+        setLiveMeta((prev) => ({
+          contractorEntryId: resolvedContractorEntryId || prev?.contractorEntryId || null,
+          expenseUuid: resolvedExpenseUuid || prev?.expenseUuid || null,
+          accountingDirectCostId: resolvedAcctId || prev?.accountingDirectCostId || null,
+          termsDueDate: json.timing.termsDueDateYmd ?? prev?.termsDueDate ?? "",
+          effectivePaymentDate: json.timing.effectivePaymentDateYmd ?? prev?.effectivePaymentDate ?? "",
+          overridePaymentDate: json.timing.overridePaymentDateYmd ?? "",
+          overrideNote: json.timing.overrideNote ?? "",
+          overrideStatus: json.timing.overrideStatus ?? "",
+          paymentDateSource: json.timing.paymentDateSource ?? "",
+        }));
       }
       toast.success(mode === "reset" ? "Payment date reset to default." : "Expected payment date saved.");
       setExpanded(false);
@@ -115,9 +187,9 @@ export default function DirectCostPaymentTimingSection({
           >
             {isLapsed ? "Missed plan" : sourceLabel}
           </span>
-          {termsDueDate && (
+          {effTermsDueDate && (
             <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-              Terms due: {termsDueDate}
+              Terms due: {effTermsDueDate}
             </span>
           )}
         </div>
@@ -143,8 +215,8 @@ export default function DirectCostPaymentTimingSection({
 
       {hasOverride && !expanded && (
         <div style={{ marginTop: "6px", fontSize: "12px", color: "#475569" }}>
-          Planned date: <strong>{overridePaymentDate}</strong>
-          {overrideNote ? ` — ${overrideNote}` : ""}
+          Planned date: <strong>{effOverridePaymentDate}</strong>
+          {effOverrideNote ? ` — ${effOverrideNote}` : ""}
         </div>
       )}
 

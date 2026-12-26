@@ -1,6 +1,7 @@
 import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
@@ -15,6 +16,8 @@ export default function OutgoingsEditVendorModal({
   surface = "pma",
   isReadOnly = false,
   user: userProp = null,
+  currencySymbol = "£",
+  showCommitments = true,
   onClose,
   onUpdated
 }) {
@@ -416,6 +419,20 @@ export default function OutgoingsEditVendorModal({
             </div>
           )}
         </form>
+        {showCommitments && (outgoingItemUuid || contractor?.outgoingItemUuid) && (
+          <div style={{ marginTop: "14px" }}>
+            <ContractorCommitmentsPanel
+              clientId={clientId || outgoingsClient?.clientId || ""}
+              clientName={outgoingsClient?.clientName || ""}
+              outgoingItemId={outgoingItemUuid || contractor?.outgoingItemUuid}
+              contractorName={vendorName || contractor?.name || ""}
+              currencySymbol={currencySymbol || "£"}
+              isReadOnly={effectiveReadOnly}
+              canManage={!effectiveReadOnly}
+              onMutated={() => onUpdated?.(null)}
+            />
+          </div>
+        )}
         </div>
 
           <div style={{

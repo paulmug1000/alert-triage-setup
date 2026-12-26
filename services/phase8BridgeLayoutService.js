@@ -1273,14 +1273,30 @@ export function extractFixedRetainerPeriodsForJob({
       if (it?.retainer_period_id) seenLinkedPeriodIds.add(it.retainer_period_id);
     }
     const primaryInv = rowInvs[0] || null;
+    const nextPeriodIdx = periods.length;
+    offsetPeriodIndexMap.set(off, nextPeriodIdx);
     const periodStartRaw = Object.prototype.hasOwnProperty.call(childCols, "37") ? childCols["37"] : "";
     const periodEndRaw = Object.prototype.hasOwnProperty.call(childCols, "38") ? childCols["38"] : "";
-    const derivedYm =
+    const tentativeYm =
       parseDateYearMonth_(periodStartRaw) ||
       parseDateYearMonth_(primaryInv?.send_date) ||
       "";
-    const nextPeriodIdx = periods.length;
-    offsetPeriodIndexMap.set(off, nextPeriodIdx);
+    const matchedExistingPeriod =
+      existingPeriodByIdx.get(nextPeriodIdx) ||
+      (tentativeYm ? existingPeriodByYm.get(tentativeYm) : null) ||
+      null;
+    const derivedYm =
+      tentativeYm ||
+      String(matchedExistingPeriod?.period_ym || "").trim() ||
+      "";
+    const preservedStartDate =
+      parseCellDateText_(periodStartRaw) ||
+      String(matchedExistingPeriod?.start_date || "").trim() ||
+      "";
+    const preservedEndDate =
+      parseCellDateText_(periodEndRaw) ||
+      String(matchedExistingPeriod?.end_date || "").trim() ||
+      "";
 
     const hasExplicitChildRev =
       Object.prototype.hasOwnProperty.call(childCols, "32") &&
@@ -1292,10 +1308,14 @@ export function extractFixedRetainerPeriodsForJob({
       childCols["33"] !== null &&
       childCols["33"] !== undefined &&
       String(childCols["33"]).trim() !== "";
-    const matchedExistingPeriod =
-      existingPeriodByIdx.get(nextPeriodIdx) ||
-      (derivedYm ? existingPeriodByYm.get(derivedYm) : null) ||
-      null;
+    const preservedUnifiedLifecycle = Boolean(
+      matchedExistingPeriod &&
+        (matchedExistingPeriod.metadata?.unifiedPeriodAnchor === true ||
+          matchedExistingPeriod.metadata?._lifecycle ||
+          matchedExistingPeriod.period_status === "paused" ||
+          matchedExistingPeriod.period_status === "closed_pin" ||
+          matchedExistingPeriod.is_manual_override === true)
+    );
     const preservedRevOv = hasExplicitChildRev
       ? { overridden: false, amount: null }
       : resolveFixedRetainerPeriodRevenueOverride({
@@ -1332,14 +1352,18 @@ export function extractFixedRetainerPeriodsForJob({
       project_code: Object.prototype.hasOwnProperty.call(childCols, "2")
         ? String(childCols["2"] ?? "").trim()
         : "",
-      start_date: parseCellDateText_(periodStartRaw),
-      end_date: parseCellDateText_(periodEndRaw),
+      start_date: preservedStartDate,
+      end_date: preservedEndDate,
       revenue: hasExplicitChildRev
         ? parseNumericOrDefault_(childCols["32"], 0)
-        : (preservedRevOv.overridden ? preservedRevOv.amount : 0),
+        : (preservedRevOv.overridden
+            ? preservedRevOv.amount
+            : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.revenue) || 0) : 0)),
       direct_costs: hasExplicitChildDc
         ? parseNumericOrDefault_(childCols["33"], 0)
-        : (preservedDcOv.overridden ? preservedDcOv.amount : 0),
+        : (preservedDcOv.overridden
+            ? preservedDcOv.amount
+            : (preservedUnifiedLifecycle ? (Number(matchedExistingPeriod?.direct_costs) || 0) : 0)),
       vat_applicable: Object.prototype.hasOwnProperty.call(childCols, "34")
         ? String(childCols["34"] ?? "").trim()
         : "",
@@ -1352,11 +1376,21 @@ export function extractFixedRetainerPeriodsForJob({
       likelihood_pct: Object.prototype.hasOwnProperty.call(childCols, "39")
         ? parseNullableLikelihood_(childCols["39"])
         : null,
+      ...(matchedExistingPeriod && Object.prototype.hasOwnProperty.call(matchedExistingPeriod, "rate_tier_id")
+        ? {
+            rate_tier_id: matchedExistingPeriod.rate_tier_id ?? null,
+            period_status: matchedExistingPeriod.period_status || "active",
+            is_manual_override: Boolean(matchedExistingPeriod.is_manual_override),
+            billing_group_key: String(matchedExistingPeriod.billing_group_key || ""),
+          }
+        : {}),
       field_formulas: fieldFormulas,
       field_notes: fieldNotes,
       metadata: {
         sourceRowOffset: off,
         childCols,
+        ...(matchedExistingPeriod?.metadata?.unifiedPeriodAnchor === true ? { unifiedPeriodAnchor: true } : {}),
+        ...(matchedExistingPeriod?.metadata?._lifecycle ? { _lifecycle: matchedExistingPeriod.metadata._lifecycle } : {}),
         ...(preservedRevOv.overridden ? { revenueOverridden: true } : {}),
         ...(preservedDcOv.overridden ? { directCostOverridden: true } : {}),
         ...(Object.keys(sheetCellFormulas).length > 0 ? { sheetCellFormulas } : {}),

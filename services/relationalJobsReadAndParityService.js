@@ -7,6 +7,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "./jobRecognitionSchedulesSchemaStatus.js";
+import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
@@ -940,7 +941,7 @@ export async function preloadClientRelationalJobsBundle(
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
-  const [paymentTranchesBundle, jobRecSchedulesBundle] = await Promise.all([
+  const [paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle] = await Promise.all([
     loadClientPaymentTranchesBundle(supabase, ctx.clientId, { tki: tenantKeyInfo }).catch(() => ({
       tranches: [],
       byInvoiceId: new Map(),
@@ -950,6 +951,10 @@ export async function preloadClientRelationalJobsBundle(
     loadClientJobRecognitionSchedulesBundle(supabase, ctx.clientId, { jobs }).catch(() => ({
       schedules: [],
       byJobId: new Map(),
+    })),
+    loadClientRetainerRateTiersBundle(supabase, ctx.clientId, { retainerSeries: series }).catch(() => ({
+      tiers: [],
+      tiersBySeriesId: new Map(),
     })),
   ]);
 
@@ -976,6 +981,8 @@ export async function preloadClientRelationalJobsBundle(
     paymentTranchesByExpenseId: paymentTranchesBundle?.byJobExpenseId || new Map(),
     jobRecognitionSchedules: jobRecSchedulesBundle?.schedules || [],
     jobRecognitionSchedulesByJobId: jobRecSchedulesBundle?.byJobId || new Map(),
+    retainerRateTiers: retainerRateTiersBundle?.tiers || [],
+    retainerRateTiersBySeriesId: retainerRateTiersBundle?.tiersBySeriesId || new Map(),
     bridgeLayoutByTab,
     relLookup: {
       clientId: ctx.clientId,
@@ -987,6 +994,10 @@ export async function preloadClientRelationalJobsBundle(
       seriesById,
       retainerPeriodsByJobId,
       retainerPeriodsByJobOffset,
+      paymentTranchesByInvoiceId: paymentTranchesBundle?.byInvoiceId || new Map(),
+      paymentTranchesByExpenseId: paymentTranchesBundle?.byJobExpenseId || new Map(),
+      jobRecognitionSchedulesByJobId: jobRecSchedulesBundle?.byJobId || new Map(),
+      tenantKeyInfo: tenantKeyInfo || null,
     },
   };
 }
@@ -1662,6 +1673,23 @@ export function parsePortalJobsFromFormattedRows({
         return null;
       };
 
+      const attachInvTranches_ = (relInv) => {
+        if (!relInv?.id) return {};
+        const trs = relLookup?.paymentTranchesByInvoiceId?.get(relInv.id);
+        if (!Array.isArray(trs) || trs.length < 2) return {};
+        return {
+          paymentTranches: [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0)),
+        };
+      };
+      const attachExpTranches_ = (relExp) => {
+        if (!relExp?.id) return {};
+        const trs = relLookup?.paymentTranchesByExpenseId?.get(relExp.id);
+        if (!Array.isArray(trs) || trs.length < 2) return {};
+        return {
+          paymentTranches: [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0)),
+        };
+      };
+
       const relJob = relLookup?.jobsByTabAndRow?.get(`${jobType.toLowerCase()}:${rowNum}`) || null;
       let parentHasInvoice = false;
       for (let s = 1; s <= 3; s++) {
@@ -1672,7 +1700,7 @@ export function parsePortalJobsFromFormattedRows({
             ...inv,
             isChild: false,
             isParent: true,
-            ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+            ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
           });
           parentHasInvoice = true;
         }
@@ -1692,7 +1720,7 @@ export function parsePortalJobsFromFormattedRows({
                 ...inv,
                 isChild: true,
                 childRowNum: cr.rowNum,
-                ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+                ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
               });
               childInvSum += parseMoneyLocal(inv.amount);
               childRechgdSum += parseMoneyLocal(inv.ofWhichRechgd);
@@ -1725,7 +1753,7 @@ export function parsePortalJobsFromFormattedRows({
                 ...inv,
                 isChild: true,
                 childRowNum: cr.rowNum,
-                ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+                ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
               });
             }
           }
@@ -1773,6 +1801,7 @@ export function parsePortalJobsFromFormattedRows({
                   expenseUuid: relExp.id,
                   accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                   isPlaceholder: Boolean(relExp.is_placeholder),
+                  ...attachExpTranches_(relExp),
                 }
               : {}),
             ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
@@ -1798,6 +1827,7 @@ export function parsePortalJobsFromFormattedRows({
                     expenseUuid: relExp.id,
                     accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                     isPlaceholder: Boolean(relExp.is_placeholder),
+                    ...attachExpTranches_(relExp),
                   }
                 : {}),
               ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
@@ -1893,6 +1923,39 @@ export function parsePortalJobsFromFormattedRows({
         totalDC: directCosts,
         eqStartDate: parseDateToYMD(rawEqStart, false),
         erEndDate: parseDateToYMD(rawErEnd, true),
+        adjStartDate: parseDateToYMD(rawEqStart, false),
+        adjEndDate: parseDateToYMD(rawErEnd, true),
+        ...(() => {
+          const extra = {};
+          const tkiCurrency = String(relLookup?.tenantKeyInfo?.currency_code || relLookup?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+          const jCurrency = String(relJob?.currency_code || relJob?.raw_scalars?.currencyCode || "").trim().toUpperCase();
+          const rawFx = Number(relJob?.fx_rate ?? relJob?.exchange_rate ?? relJob?.currency_rate ?? relJob?.raw_scalars?.exchangeRate ?? relJob?.raw_scalars?.fxRate);
+          if (jCurrency && jCurrency !== tkiCurrency && Number.isFinite(rawFx) && rawFx > 0) {
+            extra.fxMult = rawFx;
+          }
+          const recRows = relJob?.id ? relLookup?.jobRecognitionSchedulesByJobId?.get(relJob.id) : null;
+          if (Array.isArray(recRows) && recRows.length > 0) {
+            const hasClosedPin = recRows.some(
+              (rr) => rr?.revenue_mode === "closed_pin" || rr?.direct_cost_mode === "closed_pin"
+            );
+            const hasCustomDc =
+              recRows.some((rr) => rr?.direct_cost_mode && rr.direct_cost_mode !== "follow_revenue") ||
+              ["auto_even", "custom_schedule"].includes(String(relJob?.direct_cost_phasing_mode || "").trim().toLowerCase());
+            if (hasClosedPin) extra.hasClosedPinSchedule = true;
+            if (hasCustomDc) {
+              const dcMap = {};
+              const shortMos = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+              for (const rr of recRows) {
+                const ym = String(rr?.period_ym || "").trim();
+                if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+                const mKey = `${shortMos[Number(ym.slice(5, 7)) - 1]}-${ym.slice(2, 4)}`;
+                dcMap[mKey] = Number(rr?.recognized_direct_costs) || 0;
+              }
+              if (Object.keys(dcMap).length > 0) extra.directCostSplitMap = dcMap;
+            }
+          }
+          return extra;
+        })(),
         splitStr: getValueByHeader(row, ["revunevensplit"]) || (row[30] !== undefined ? String(row[30]) : ""),
         hasSplit: getValueByHeader(row, ["has split"]) || (row[253] !== undefined ? String(row[253]) : ""),
         origBaseRev: getValueByHeader(row, ["orig base rev"]) || (row[258] !== undefined ? String(row[258]) : ""),

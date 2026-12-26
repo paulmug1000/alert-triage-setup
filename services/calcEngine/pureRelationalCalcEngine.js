@@ -27,6 +27,7 @@ import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
+import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
@@ -420,9 +421,9 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 7;
+export const DAG_VECTORS_VERSION = 8;
 const RETAINER_SERIES_SELECT_COLS =
-  "id, client_id, tab_type, series_type, series_key, series_name, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date";
+  "id, client_id, tab_type, series_type, series_key, series_name, product_line, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date, metadata";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isBlankMetricCell_(v) {
@@ -1690,6 +1691,9 @@ export async function loadPureRelationalInputs(
             : Promise.resolve({ schedules: [] }),
         ]);
 
+        const retainerRateTiersBundle = needJobs
+          ? await loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries }).catch(() => ({ tiers: [] }))
+          : { tiers: [] };
         const resolvedName = clientRow?.client_name || tenantKeyInfo?.client_name || "";
         const reconGrids = needCash
           ? await loadReconGridsForAdjustments_(supabase, cashAdjustments, { clientId, clientName: resolvedName })
@@ -1705,6 +1709,7 @@ export async function loadPureRelationalInputs(
           expenses,
           retainerPeriods,
           retainerSeries,
+          retainerRateTiers: retainerRateTiersBundle?.tiers || [],
           employees,
           employeeAdjustments,
           outgoingItems,
@@ -1785,7 +1790,7 @@ export async function loadPureRelationalInputs(
     nonOpSectionsReady: false,
   }));
   const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
-  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle] = await Promise.all([
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle] = await Promise.all([
     stage3Status.periodActualsReady
       ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
       : Promise.resolve([]),
@@ -1797,6 +1802,7 @@ export async function loadPureRelationalInputs(
       : Promise.resolve([]),
     loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] })),
     loadClientJobRecognitionSchedulesBundle(supabase, clientId, { jobs }).catch(() => ({ schedules: [] })),
+    loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries }).catch(() => ({ tiers: [] })),
   ]);
 
   const stage5Status = await checkStage5SchemaStatus({ supabase }).catch(() => ({
@@ -1845,6 +1851,7 @@ export async function loadPureRelationalInputs(
     expenses,
     retainerPeriods,
     retainerSeries,
+    retainerRateTiers: retainerRateTiersBundle?.tiers || [],
     employees,
     employeeAdjustments,
     outgoingItems,
@@ -1883,6 +1890,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     expenses = [],
     retainerPeriods = [],
     retainerSeries = [],
+    retainerRateTiers = [],
     employees = [],
     employeeAdjustments = [],
     outgoingItems = [],
@@ -1981,6 +1989,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       expenses,
       retainerPeriods,
       retainerSeries,
+      retainerRateTiers,
       tenantKeyInfo,
       tabType: "confirmed",
       useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
@@ -1997,6 +2006,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       expenses,
       retainerPeriods,
       retainerSeries,
+      retainerRateTiers,
       tenantKeyInfo,
       tabType: "pipeline",
       asOfDate: refDateIso,
@@ -2008,13 +2018,27 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 
   const pipelineBridgeOverflowJobs = [];
   if (String(inputs?.clientRow?.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
+    const trCountByInv = new Map();
+    const trCountByExp = new Map();
+    for (const tr of paymentTranches || []) {
+      if (!tr) continue;
+      if (tr.domain === "ar_invoice" && tr.job_invoice_id) {
+        trCountByInv.set(tr.job_invoice_id, (trCountByInv.get(tr.job_invoice_id) || 0) + 1);
+      } else if (tr.domain === "ap_job_expense" && tr.job_expense_id) {
+        trCountByExp.set(tr.job_expense_id, (trCountByExp.get(tr.job_expense_id) || 0) + 1);
+      }
+    }
     const invCountByJob = new Map();
     for (const inv of invoices || []) {
-      if (inv?.job_id) invCountByJob.set(inv.job_id, (invCountByJob.get(inv.job_id) || 0) + 1);
+      if (!inv?.job_id) continue;
+      const slots = (inv.id && trCountByInv.get(inv.id) >= 2) ? trCountByInv.get(inv.id) : 1;
+      invCountByJob.set(inv.job_id, (invCountByJob.get(inv.job_id) || 0) + slots);
     }
     const expCountByJob = new Map();
     for (const exp of expenses || []) {
-      if (exp?.job_id) expCountByJob.set(exp.job_id, (expCountByJob.get(exp.job_id) || 0) + 1);
+      if (!exp?.job_id) continue;
+      const slots = (exp.id && trCountByExp.get(exp.id) >= 2) ? trCountByExp.get(exp.id) : 1;
+      expCountByJob.set(exp.job_id, (expCountByJob.get(exp.job_id) || 0) + slots);
     }
     for (const j of jobs || []) {
       if (String(j?.tab_type || "").toLowerCase() !== "pipeline") continue;

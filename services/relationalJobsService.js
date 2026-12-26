@@ -1689,24 +1689,45 @@ export function projectPhase8ModelToTabGrid({
         trByExp.get(t.job_expense_id).push(t);
       }
     }
+    const jobsByIdLocal = new Map((jobs || []).filter((j) => j?.id).map((j) => [j.id, j]));
+    const isRecurringPrimarySlot_ = (jId, item, idx, list) => {
+      const j = jobsByIdLocal.get(jId);
+      if (!j || String(j.job_type || "").trim().toLowerCase() !== "retainer") return false;
+      if (j.retainer_series_id) return false;
+      const hasPeriods = Boolean(retainerPeriodsByJobId instanceof Map && (retainerPeriodsByJobId.get(jId) || []).length > 0);
+      if (hasPeriods) return false;
+      const hasChild = (list || []).some((it) => Number(it?.row_offset) > 0 || Boolean(it?.retainer_period_id));
+      if (hasChild) return false;
+      const hasExplicitSlot = item?.slot_index !== null && item?.slot_index !== undefined;
+      return idx === 0 && (!hasExplicitSlot || Number(item.slot_index) === 0);
+    };
     if (trByInv.size > 0 && invoicesByJobId instanceof Map) {
       effectiveInvoicesByJobId = new Map();
       for (const [jId, list] of invoicesByJobId.entries()) {
         const nextList = [];
-        for (const inv of list || []) {
+        const srcList = list || [];
+        for (let invIdx = 0; invIdx < srcList.length; invIdx++) {
+          const inv = srcList[invIdx];
           const trs = inv?.id ? trByInv.get(inv.id) : null;
-          if (trs && trs.length >= 2) {
+          if (trs && trs.length >= 2 && !isRecurringPrimarySlot_(jId, inv, invIdx, srcList)) {
             const sorted = [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
             const sendYmd = normalizePaymentDateYmd(inv.send_date);
             for (let ti = 0; ti < sorted.length; ti++) {
               const tr = sorted[ti];
               const payYmd = resolveEffectiveTrancheDateYmd(tr);
               const dtp = sendYmd && payYmd ? Math.max(0, diffDaysYmd(sendYmd, payYmd) ?? Number(inv.days_to_pay || 0)) : Number(inv.days_to_pay || 0);
+              const clonedRawCells = Array.isArray(inv.raw_cells) ? [...inv.raw_cells] : undefined;
+              if (clonedRawCells) {
+                if (clonedRawCells.length > 5) clonedRawCells[5] = Number(tr.of_which_recharged) || 0;
+                if (ti > 0 && clonedRawCells.length > 6) clonedRawCells[6] = "";
+              }
               nextList.push({
                 ...inv,
                 id: `${inv.id}__tr_${ti}`,
                 amount: Number(tr.amount_net) || 0,
                 of_which_recharged: Number(tr.of_which_recharged) || 0,
+                cost_month: ti === 0 ? (inv.cost_month ?? "") : "",
+                ...(clonedRawCells ? { raw_cells: clonedRawCells } : {}),
                 status: isSettledTranche(tr) ? "Part-paid (received)" : "Part-paid (balance)",
                 days_to_pay: dtp,
                 slot_order: (Number(inv.slot_order) || 0) * 10 + ti,
@@ -1725,9 +1746,11 @@ export function projectPhase8ModelToTabGrid({
       effectiveExpensesByJobId = new Map();
       for (const [jId, list] of expensesByJobId.entries()) {
         const nextList = [];
-        for (const exp of list || []) {
+        const srcList = list || [];
+        for (let expIdx = 0; expIdx < srcList.length; expIdx++) {
+          const exp = srcList[expIdx];
           const trs = exp?.id ? trByExp.get(exp.id) : null;
-          if (trs && trs.length >= 2) {
+          if (trs && trs.length >= 2 && !isRecurringPrimarySlot_(jId, exp, expIdx, srcList)) {
             const sorted = [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0));
             const recYmd = normalizePaymentDateYmd(exp.received_date);
             for (let ti = 0; ti < sorted.length; ti++) {
@@ -2755,6 +2778,10 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
             if (!multiInvIds.has(ei.id) || !tabJobIdsForTr.has(ei.job_id)) continue;
             const rk = normalizeTextKey_(ei.invoice_ref);
             if (rk) invParentByRef.set(rk, ei);
+            if (invDisplayFormatRule && String(invDisplayFormatRule).trim().toLowerCase() !== "full" && ei.invoice_ref) {
+              const dispKey = normalizeTextKey_(formatInvoiceRefForDisplay(ei.invoice_ref, invDisplayFormatRule));
+              if (dispKey && !invParentByRef.has(dispKey)) invParentByRef.set(dispKey, ei);
+            }
           }
           const expParentByAppId = new Map();
           for (const ee of existingExps) {
@@ -2764,21 +2791,33 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
           }
           for (const pj of mod.jobs || []) {
             if (invParentByRef.size > 0 && Array.isArray(pj.invoices) && pj.invoices.length > 1) {
-              const seenInvRef = new Map();
+              const matchCountsByParentId = new Map();
+              for (const invSlot of pj.invoices) {
+                const rk = normalizeTextKey_(invSlot?.invoice_ref);
+                const pDb = rk ? invParentByRef.get(rk) : null;
+                if (pDb) matchCountsByParentId.set(pDb.id, (matchCountsByParentId.get(pDb.id) || 0) + 1);
+              }
+              const seenInvParentId = new Map();
               const collapsedInvs = [];
               for (const invSlot of pj.invoices) {
                 const rk = normalizeTextKey_(invSlot?.invoice_ref);
                 const parentDb = rk ? invParentByRef.get(rk) : null;
-                if (parentDb && String(invSlot?.status || "").toLowerCase().includes("part-paid")) {
-                  if (!seenInvRef.has(rk)) {
+                const shouldCollapse = Boolean(
+                  parentDb &&
+                    (String(invSlot?.status || "").toLowerCase().includes("part-paid") ||
+                      (matchCountsByParentId.get(parentDb.id) || 0) >= 2)
+                );
+                if (shouldCollapse) {
+                  if (!seenInvParentId.has(parentDb.id)) {
                     const merged = {
                       ...invSlot,
+                      invoice_ref: parentDb.invoice_ref || invSlot.invoice_ref,
                       amount: Number(parentDb.amount) || 0,
                       of_which_recharged: Number(parentDb.of_which_recharged) || 0,
                       status: parentDb.status || "Part-paid",
                       days_to_pay: parentDb.days_to_pay,
                     };
-                    seenInvRef.set(rk, merged);
+                    seenInvParentId.set(parentDb.id, merged);
                     collapsedInvs.push(merged);
                   }
                 } else {
@@ -2788,20 +2827,31 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
               pj.invoices = collapsedInvs;
             }
             if (expParentByAppId.size > 0 && Array.isArray(pj.expenses) && pj.expenses.length > 1) {
-              const seenExpId = new Map();
+              const matchCountsByExpParentId = new Map();
+              for (const expSlot of pj.expenses) {
+                const ak = normalizeTextKey_(expSlot?.external_app_id);
+                const pDb = ak ? expParentByAppId.get(ak) : null;
+                if (pDb) matchCountsByExpParentId.set(pDb.id, (matchCountsByExpParentId.get(pDb.id) || 0) + 1);
+              }
+              const seenExpParentId = new Map();
               const collapsedExps = [];
               for (const expSlot of pj.expenses) {
                 const ak = normalizeTextKey_(expSlot?.external_app_id);
                 const parentDb = ak ? expParentByAppId.get(ak) : null;
-                if (parentDb && String(expSlot?.status || "").toLowerCase().includes("part-paid")) {
-                  if (!seenExpId.has(ak)) {
+                const shouldCollapse = Boolean(
+                  parentDb &&
+                    (String(expSlot?.status || "").toLowerCase().includes("part-paid") ||
+                      (matchCountsByExpParentId.get(parentDb.id) || 0) >= 2)
+                );
+                if (shouldCollapse) {
+                  if (!seenExpParentId.has(parentDb.id)) {
                     const merged = {
                       ...expSlot,
                       amount: Number(parentDb.amount) || 0,
                       status: parentDb.status || "Part-paid",
                       days_to_pay: parentDb.days_to_pay,
                     };
-                    seenExpId.set(ak, merged);
+                    seenExpParentId.set(parentDb.id, merged);
                     collapsedExps.push(merged);
                   }
                 } else {

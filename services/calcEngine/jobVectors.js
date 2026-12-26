@@ -21,6 +21,11 @@ import {
   buildJobDeliveryMonthsList,
   compileJobRecognitionSchedule,
 } from "../../utils/jobRecognitionScheduleEngine.js";
+import {
+  normalizeRateTiers,
+  readRetainerPeriodLifecycle,
+  resolveEffectiveTierForYm,
+} from "../../utils/retainerLifecycleEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
@@ -603,6 +608,7 @@ export function computeJobVectors({
   expenses = [],
   retainerPeriods = [],
   retainerSeries = [],
+  retainerRateTiers = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   tabType = "confirmed",
   asOfDate = null,
@@ -612,6 +618,13 @@ export function computeJobVectors({
   jobRecognitionSchedules = [],
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
+  const rateTiersBySeriesId = new Map();
+  for (const rt of Array.isArray(retainerRateTiers) ? retainerRateTiers : []) {
+    const sid = rt?.retainer_series_id ?? rt?.retainerSeriesId;
+    if (!sid) continue;
+    if (!rateTiersBySeriesId.has(sid)) rateTiersBySeriesId.set(sid, []);
+    rateTiersBySeriesId.get(sid).push(rt);
+  }
   const schedulesByJobId = new Map();
   for (const s of Array.isArray(jobRecognitionSchedules) ? jobRecognitionSchedules : []) {
     if (!s || !s.job_id) continue;
@@ -856,6 +869,26 @@ export function computeJobVectors({
       ? String(linkedSeries.series_type || "").toLowerCase() === "variable"
       : /^\[varret/i.test(String(job.uneven_split || "").trim());
     const isFixedScheduleRetainer = !isPipeline && isRetainer && !isVariableRetainer;
+    const rawSeriesTiers = isFixedScheduleRetainer && linkedSeries
+      ? (rateTiersBySeriesId.get(linkedSeries.id) ||
+          (Array.isArray(linkedSeries?.metadata?._rateTiers) ? linkedSeries.metadata._rateTiers : []))
+      : [];
+    const normalizedSeriesTiers = isFixedScheduleRetainer && (rawSeriesTiers.length > 0 || linkedSeries)
+      ? normalizeRateTiers(rawSeriesTiers, linkedSeries, job)
+      : [];
+    const useUnifiedPeriodAnchor =
+      isFixedScheduleRetainer &&
+      (rawSeriesTiers.length > 1 ||
+        normalizedSeriesTiers.some((t) => t.tierStatus === "paused") ||
+        jobPeriods.some((p) => {
+          const lc = readRetainerPeriodLifecycle(p);
+          return (
+            lc.periodStatus === "paused" ||
+            lc.periodStatus === "closed_pin" ||
+            Boolean(lc.billingGroupKey) ||
+            p?.metadata?.unifiedPeriodAnchor === true
+          );
+        }));
 
     const periodKeyByOffset = new Map();
     jobPeriods.forEach((p, idx) => {
@@ -1129,6 +1162,17 @@ export function computeJobVectors({
       directCostSplitMap,
       hasCustomDirectCostSplit,
       hasClosedPinSchedule,
+      retainerTierFallback:
+        useUnifiedPeriodAnchor && normalizedSeriesTiers.length > 0
+          ? normalizedSeriesTiers.map((t) => ({
+              fromYm: t.effectiveFromYm,
+              toYm: t.effectiveToYm || null,
+              rev: t.monthlyRevenue,
+              dc: t.monthlyDirectCosts,
+              status: t.tierStatus,
+              plCode: normalizePlCode_(t.productLine || job.product_line),
+            }))
+          : null,
       totalDays,
       totalFlatMonths,
       dayStartSerial,
@@ -1178,6 +1222,198 @@ export function computeJobVectors({
         });
       }
       childEntries.sort((a, b) => (a.off - b.off) || (a.sortIdx - b.sortIdx));
+
+      if (useUnifiedPeriodAnchor) {
+        const bgAgg = new Map();
+        const enrichedEntries = childEntries.map((entry) => {
+          const { off, periodRec, cInvs, cExps } = entry;
+          const lc = periodRec
+            ? readRetainerPeriodLifecycle(periodRec)
+            : { rateTierId: null, periodStatus: "active", isManualOverride: false, billingGroupKey: "" };
+          const periodYm = String(periodRec?.period_ym || "").trim();
+          const tier = periodYm ? resolveEffectiveTierForYm(normalizedSeriesTiers, periodYm) : null;
+          let invNetSum = 0;
+          for (const inv of cInvs || []) {
+            if (!inv) continue;
+            const invExact = inv?.semantic_formulas?._exact || {};
+            const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
+            const rech = resolveFullPrecisionAmount_(inv.of_which_recharged, inv.field_formulas?.of_which_recharged, inv.raw_cells, 5, 0, invExact.of_which_recharged);
+            invNetSum += gross - rech;
+          }
+          const expSum = (cExps || []).reduce(
+            (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount),
+            0
+          );
+          const bgKey = lc.billingGroupKey || "";
+          const basePeriodTargetRev =
+            lc.periodStatus === "paused"
+              ? 0
+              : lc.isManualOverride || lc.periodStatus === "closed_pin" || periodRec?.metadata?.revenueOverridden
+                ? toNum_(periodRec?.revenue, tier?.monthlyRevenue ?? revenue)
+                : (toNum_(periodRec?.revenue, 0) > 0 ? toNum_(periodRec.revenue, 0) : (tier?.monthlyRevenue ?? revenue));
+          const rowInfo = { entry, lc, periodYm, tier, invNetSum, expSum, bgKey, basePeriodTargetRev };
+          if (bgKey) {
+            if (!bgAgg.has(bgKey)) {
+              bgAgg.set(bgKey, {
+                groupNetFee: 0,
+                groupHasInvoices: false,
+                groupExpSum: 0,
+                groupHasExpenses: false,
+                activeMembers: [],
+                lockedRevSum: 0,
+                unlockedWeightSum: 0,
+              });
+            }
+            const g = bgAgg.get(bgKey);
+            if ((cInvs || []).length > 0) {
+              g.groupHasInvoices = true;
+              g.groupNetFee += invNetSum;
+            }
+            if ((cExps || []).length > 0) {
+              g.groupHasExpenses = true;
+              g.groupExpSum += expSum;
+            }
+            if (lc.periodStatus !== "paused") {
+              g.activeMembers.push(rowInfo);
+              if (lc.periodStatus === "closed_pin" || lc.isManualOverride) {
+                g.lockedRevSum += basePeriodTargetRev;
+              } else {
+                g.unlockedWeightSum += Math.max(0, basePeriodTargetRev);
+              }
+            }
+          }
+          return rowInfo;
+        });
+
+        for (const info of enrichedEntries) {
+          const { entry, lc, periodYm, tier, invNetSum, expSum, bgKey, basePeriodTargetRev } = info;
+          const { off, periodRec, cInvs, cExps } = entry;
+          const childVatYes = periodRec ? isYes_(periodRec.vat_applicable) : rowVatYes;
+          const cSlot0 = cInvs.find((inv) => inv && (inv.slot_index == null || Number(inv.slot_index) === 0)) || null;
+          const cSlot0Exact = cSlot0?.semantic_formulas?._exact || {};
+          const cAp = cSlot0
+            ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount)
+            : 0;
+          const cAu = cSlot0
+            ? resolveFullPrecisionAmount_(cSlot0.of_which_recharged, cSlot0.field_formulas?.of_which_recharged, cSlot0.raw_cells, 5, 0, cSlot0Exact.of_which_recharged)
+            : 0;
+          const cApNet = cAp - cAu;
+          const childPlCode = normalizePlCode_(tier?.productLine || periodRec?.product_line || job.product_line);
+
+          let cEq = /^\d{4}-\d{2}$/.test(periodYm) ? parseDateToExcelSerial(`${periodYm}-01`) : null;
+          if (cEq === null && eqSerial !== null && eqSerial > 0) {
+            cEq = edateSerial(eqSerial, Math.max(0, Number(entry.sortIdx) || 0));
+          }
+          const cEs = cEq !== null ? 1 : 0;
+          const cEr = cEq !== null ? eomonthSerial(cEq, 0) : null;
+
+          let cEt = 0;
+          let cEw = 0;
+          if (lc.periodStatus === "paused") {
+            cEt = 0;
+            cEw = 0;
+          } else if (bgKey && bgAgg.has(bgKey)) {
+            const g = bgAgg.get(bgKey);
+            if (lc.periodStatus === "closed_pin" || lc.isManualOverride) {
+              cEt = basePeriodTargetRev;
+            } else if (g.groupHasInvoices) {
+              const openPool = g.groupNetFee - g.lockedRevSum;
+              const unlockedCount = g.activeMembers.filter(
+                (m) => m.lc.periodStatus !== "closed_pin" && !m.lc.isManualOverride
+              ).length;
+              cEt =
+                g.unlockedWeightSum > 0
+                  ? openPool * (Math.max(0, basePeriodTargetRev) / g.unlockedWeightSum)
+                  : unlockedCount > 0
+                    ? openPool / unlockedCount
+                    : 0;
+            } else {
+              cEt = basePeriodTargetRev;
+            }
+            if (lc.periodStatus === "closed_pin" || lc.isManualOverride || periodRec?.metadata?.directCostOverridden) {
+              cEw = toNum_(periodRec?.direct_costs, 0);
+            } else if (g.groupHasExpenses && g.activeMembers.length > 0) {
+              cEw = g.groupExpSum / g.activeMembers.length;
+            } else {
+              cEw = toNum_(periodRec?.direct_costs, 0) > 0
+                ? toNum_(periodRec.direct_costs, 0)
+                : (tier?.monthlyDirectCosts ?? directCosts);
+            }
+          } else {
+            if (cInvs.length > 0 && lc.periodStatus !== "closed_pin") {
+              cEt = invNetSum;
+            } else {
+              cEt = basePeriodTargetRev;
+            }
+            if (cExps.length > 0 && lc.periodStatus !== "closed_pin") {
+              cEw = expSum;
+            } else if (
+              lc.isManualOverride ||
+              lc.periodStatus === "closed_pin" ||
+              periodRec?.metadata?.directCostOverridden ||
+              periodRec?.metadata?.unifiedPeriodAnchor === true
+            ) {
+              cEw = toNum_(periodRec?.direct_costs, 0);
+            } else {
+              cEw = tier?.monthlyDirectCosts ?? directCosts;
+            }
+          }
+
+          const cEu = cEt - cEw;
+          vectors.push({
+            jobId: job.id,
+            tabType: "confirmed",
+            isChildRow: true,
+            rowOffset: off,
+            periodId: periodRec?.id || null,
+            customerName,
+            jobName,
+            customerJobKey: `${customerName.toLowerCase()}|${jobName.toLowerCase()}`,
+            jobType: "",
+            isProject: false,
+            isRetainer: false,
+            plCode: childPlCode,
+            leadSource: String(job.lead_source || "").trim(),
+            vatApplicable: childVatYes,
+            likelihoodPct: 1,
+            copiedToConfirmed: false,
+            activeMult: 1,
+            probMult: 1,
+            revenue: 0,
+            directCosts: 0,
+            income: 0,
+            eoRev: 0,
+            epInc: 0,
+            eqSerial: cEq,
+            erSerial: cEr,
+            esMonths: cEs,
+            etRevPm: cEt,
+            euIncPm: cEu,
+            ewCostPm: cEw,
+            iyOrigBaseRev: 0,
+            izOrigBaseInc: 0,
+            hasSplit: false,
+            splitMap: new Map(),
+            totalDays: 0,
+            totalFlatMonths: 0,
+            hkBookStart: null,
+            hlBookEnd: null,
+            hmIncBooked: 0,
+            hnRevBooked: 0,
+            flRevPmPct: 0,
+            fmIncPmPct: 0,
+            foCostPmPct: 0,
+            slot1InvAmount: cAp,
+            slot1InvNetAmount: cApNet,
+            periodInvNetAmount: cEt,
+            periodInvSpanAmount: cEt,
+            hasActiveChildInvoice: true,
+            invoiceStreams: buildInvoiceStreams_(cInvs, childVatYes, false, 0),
+            expenseStreams: buildExpenseStreams_(cExps, false, 0),
+          });
+        }
+        continue;
+      }
 
       let runningPrevSpanFee = 0;
 
@@ -1381,11 +1617,23 @@ function isChildPeriodActive_(r) {
     : Number(r?.slot1InvAmount || 0) > 0;
 }
 
+function resolveRetainerTierFallbackForMonth_(r, mStart) {
+  const tiers = r?.retainerTierFallback;
+  if (!Array.isArray(tiers) || tiers.length === 0) return null;
+  const ymd = excelSerialToYmd(mStart);
+  if (!ymd) return null;
+  const ym = `${String(ymd.year).padStart(4, "0")}-${String(ymd.month1).padStart(2, "0")}`;
+  for (const t of tiers) {
+    if (t.fromYm <= ym && (!t.toYm || ym <= t.toYm)) return t;
+  }
+  return null;
+}
+
 function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unevenSplitEnabled, plFilter = null, spreadMethodKey = "evenbymonth", daysInM = 30) {
-  // Child mask matches ES > 0 (v5 multi-slot/credit-note) or AP > 0 (legacy v4)
+  // Child mask matches ES > 0 (v5 multi-slot/credit-note) or AP > 0 (legacy v4);
+  // do NOT filter by plFilter here so tier-overridden child PL codes still suppress parent fallback.
   const activeChildKeys = new Set();
   for (const r of vectors) {
-    if (plFilter && r.plCode !== plFilter) continue;
     if (r.isChildRow && isChildPeriodActive_(r) && r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
       activeChildKeys.add(r.customerJobKey);
     }
@@ -1400,8 +1648,9 @@ function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unev
   let splitCostSum = 0;
 
   for (const r of vectors) {
-    if (plFilter && r.plCode !== plFilter) continue;
     if (r.erSerial === null || r.eqSerial === null || r.erSerial < mStart || r.eqSerial > mEnd) continue;
+    const isTieredRetFallback = r.isRetainer && !r.isChildRow && Array.isArray(r.retainerTierFallback) && r.retainerTierFallback.length > 0;
+    if (plFilter && !isTieredRetFallback && r.plCode !== plFilter) continue;
 
     if (r.isChildRow) {
       if (isChildPeriodActive_(r)) {
@@ -1410,8 +1659,18 @@ function computeConfirmedSplitSummaryForMonth_(vectors, mStart, mEnd, mTag, unev
       }
     } else if (r.isRetainer) {
       if (!activeChildKeys.has(r.customerJobKey)) {
-        retRev += r.revenue;
-        retCost += r.directCosts;
+        const fbTier = isTieredRetFallback ? resolveRetainerTierFallbackForMonth_(r, mStart) : null;
+        if (fbTier) {
+          if (plFilter && (fbTier.plCode || r.plCode) !== plFilter) continue;
+          if (fbTier.status !== "paused") {
+            retRev += fbTier.rev;
+            retCost += fbTier.dc;
+          }
+        } else {
+          if (plFilter && r.plCode !== plFilter) continue;
+          retRev += r.revenue;
+          retCost += r.directCosts;
+        }
       }
     } else if (r.jobType !== "") {
       if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
@@ -1872,9 +2131,20 @@ export function computeJobPeriodRecognitions({
           }
         } else if (r.isRetainer) {
           if (!activeChildKeys.has(r.customerJobKey)) {
-            acc.recognised_revenue += r.revenue;
-            acc.recognised_direct_cost += r.directCosts;
-            acc.recognised_net_income += r.revenue - r.directCosts;
+            const fbTier = Array.isArray(r.retainerTierFallback) && r.retainerTierFallback.length > 0
+              ? resolveRetainerTierFallbackForMonth_(r, mStart)
+              : null;
+            if (fbTier) {
+              if (fbTier.status !== "paused") {
+                acc.recognised_revenue += fbTier.rev;
+                acc.recognised_direct_cost += fbTier.dc;
+                acc.recognised_net_income += fbTier.rev - fbTier.dc;
+              }
+            } else {
+              acc.recognised_revenue += r.revenue;
+              acc.recognised_direct_cost += r.directCosts;
+              acc.recognised_net_income += r.revenue - r.directCosts;
+            }
           }
         } else if (r.jobType !== "") {
           if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
@@ -2383,9 +2653,19 @@ export function computeMonthlyClientBreakdown({
         cost = r.ewCostPm;
       } else if (r.isRetainer) {
         if (activeChildKeys.has(r.customerJobKey)) continue;
-        rev = r.revenue;
-        cost = r.directCosts;
-        inc = r.income;
+        const fbTier = Array.isArray(r.retainerTierFallback) && r.retainerTierFallback.length > 0
+          ? resolveRetainerTierFallbackForMonth_(r, mStart)
+          : null;
+        if (fbTier) {
+          if (fbTier.status === "paused") continue;
+          rev = fbTier.rev;
+          cost = fbTier.dc;
+          inc = fbTier.rev - fbTier.dc;
+        } else {
+          rev = r.revenue;
+          cost = r.directCosts;
+          inc = r.income;
+        }
       } else if (r.jobType !== "") {
         if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
           const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;

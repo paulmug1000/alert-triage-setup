@@ -315,3 +315,71 @@ export interface CompiledJobRecognitionSchedule {
   validationError: string;
   compiledSplitTagString: string;
 }
+
+export type RetainerBillingTiming = "upfront" | "in_month" | "arrears";
+export type RetainerPeriodStatus = "active" | "paused" | "closed_pin";
+export type RetainerTierStatus = "active" | "paused";
+
+export interface RetainerRateTierRow {
+  id?: string | null;
+  clientId?: string;
+  retainerSeriesId?: string;
+  effectiveFromYm: string;
+  effectiveToYm?: string | null;
+  monthlyRevenue: number;
+  monthlyDirectCosts: number;
+  billingIntervalMonths: number;
+  billingTiming: RetainerBillingTiming;
+  invoiceSendDay: number;
+  tierStatus: RetainerTierStatus;
+  productLine?: string;
+  changeReason?: string;
+  createdBy?: string;
+}
+
+export interface CompiledRetainerPeriodPlan {
+  periodIndex: number;
+  periodYm: string;
+  startDate: string;
+  endDate: string;
+  startYmd: string;
+  endYmd: string;
+  rateTierId: string | null;
+  periodStatus: RetainerPeriodStatus;
+  isManualOverride: boolean;
+  monthlyRevenue: number;
+  monthlyDirectCosts: number;
+  tierMonthlyRevenue: number;
+  tierMonthlyDirectCosts: number;
+  productLine: string;
+  billingIntervalMonths: number;
+  billingTiming: RetainerBillingTiming;
+  billingGroupKey: string;
+  isBillingAnchorMonth: boolean;
+  expectsInvoice: boolean;
+  expectedGroupInvoiceNet: number;
+  expectedGroupDirectCosts: number;
+  expectedGroupSendDate: string;
+  expectedGroupSendYmd: string;
+  isClosedMonth: boolean;
+  hasRealInvoice: boolean;
+  invoiceRefs: string[];
+  invoiceStatuses: string[];
+  existingPeriodId: string | null;
+  notes: string;
+}
+
+export interface CompiledRetainerTimeline {
+  tiers: RetainerRateTierRow[];
+  periods: CompiledRetainerPeriodPlan[];
+  startYm: string;
+  effectiveEndYm: string;
+  noEndDate: boolean;
+  shouldUseUnifiedPeriodAnchor: boolean;
+  hasPausedPeriods: boolean;
+  hasDecoupledBilling: boolean;
+  hasOverrides: boolean;
+  hasClosedPins: boolean;
+  totalScheduledRevenue: number;
+  totalScheduledDirectCosts: number;
+}

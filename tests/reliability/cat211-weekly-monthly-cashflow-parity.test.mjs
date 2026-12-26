@@ -515,8 +515,8 @@ function buildRealisticParityFixture({ contractorsMethod = "Notes metadata" } = 
   return { inputs, calcResult, cashAdjustmentItems, fyCalendar };
 }
 
-test("Cat211.1: Weekly schema version is bumped to 4", () => {
-  assert.equal(WEEKLY_CASHFLOW_SCHEMA_V, 4);
+test("Cat211.1: Weekly schema version is bumped to 5", () => {
+  assert.equal(WEEKLY_CASHFLOW_SCHEMA_V, 5);
 });
 
 test("Cat211.2: Mid-month (2026-12-26) & 1st-of-month (2027-01-01) reach exact month-end parity across all 5 scenarios + Admin === Senior", () => {

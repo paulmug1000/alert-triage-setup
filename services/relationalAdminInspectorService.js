@@ -101,13 +101,21 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "customer_name", ascending: true }, { col: "series_name", ascending: true }],
     searchCols: ["customer_name", "series_name", "project_code"],
   }),
+  pulse_retainer_rate_tiers: Object.freeze({
+    group: "Jobs & retainers",
+    scope: "client_id",
+    label: "Retainer rate tiers",
+    cols: "id, client_id, retainer_series_id, effective_from_ym, effective_to_ym, monthly_revenue, monthly_direct_costs, billing_interval_months, billing_timing, invoice_send_day, tier_status, product_line, change_reason, created_by, updated_at",
+    orderBy: [{ col: "effective_from_ym", ascending: true }],
+    searchCols: ["effective_from_ym", "tier_status", "product_line", "change_reason"],
+  }),
   pulse_retainer_periods: Object.freeze({
     group: "Jobs & retainers",
     scope: "client_id",
     label: "Retainer periods",
-    cols: "id, client_id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, start_date, end_date, revenue, direct_costs, updated_at",
+    cols: "id, client_id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, start_date, end_date, revenue, direct_costs, rate_tier_id, period_status, is_manual_override, billing_group_key, updated_at",
     orderBy: [{ col: "period_ym", ascending: true }, { col: "period_index", ascending: true }],
-    searchCols: ["customer_name", "job_name", "period_ym"],
+    searchCols: ["customer_name", "job_name", "period_ym", "period_status", "billing_group_key"],
   }),
   pulse_pipeline_snapshots: Object.freeze({
     group: "Jobs & retainers",

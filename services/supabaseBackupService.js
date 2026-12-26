@@ -232,6 +232,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "bank_recon_learning_map", domain: "recon" },
   // Client domain (parent entities before child & cross-domain FK tables)
   { table: "pulse_retainer_series", domain: "client" },
+  { table: "pulse_retainer_rate_tiers", domain: "client", optionalTable: true },
   { table: "pulse_jobs", domain: "client" },
   { table: "pulse_job_recognition_schedules", domain: "client", optionalTable: true },
   { table: "pulse_retainer_periods", domain: "client", optionalTable: true },
@@ -1458,6 +1459,7 @@ export async function restoreClientSnapshot({
     const nowIsoV2 = new Date().toISOString();
     const restoredParentIds = {
       pulse_jobs: new Set(),
+      pulse_retainer_rate_tiers: new Set(),
       pulse_retainer_periods: new Set(),
       pulse_job_invoices: new Set(),
       pulse_job_expenses: new Set(),
@@ -1497,6 +1499,9 @@ export async function restoreClientSnapshot({
       }
       let stamped = srcRows.map((row, idx) => {
         const clean = sanitizeAndStampRow_(row, table, idx);
+        if (table === "pulse_retainer_periods" && clean.rate_tier_id && !restoredParentIds.pulse_retainer_rate_tiers.has(clean.rate_tier_id)) {
+          clean.rate_tier_id = null;
+        }
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);
         return clean;
       });

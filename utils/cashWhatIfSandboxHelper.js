@@ -182,6 +182,8 @@ export function extractSandboxCandidateInvoices({
         sendDateYmd: inv.sendDateYmd || "",
         expectedDateYmd: inv.expectedDateYmd || "",
         periodYm: inv.periodYm || String(inv.expectedDateYmd || "").slice(0, 7),
+        ...(inv.baselineMonthlyYm ? { baselineMonthlyYm: String(inv.baselineMonthlyYm) } : {}),
+        ...(inv.baselineWeeklyDateYmd ? { baselineWeeklyDateYmd: String(inv.baselineWeeklyDateYmd) } : {}),
         assumedDaysToPay: Number.isFinite(Number(inv.assumedDaysToPay)) ? Number(inv.assumedDaysToPay) : defaultDaysToPay,
         grossAmount: round2(modeAmt),
         confirmedGrossAmount: round2(Number(inv.confirmedGrossAmount) || 0),
@@ -395,8 +397,10 @@ export function applyWhatIfSandboxToMonthly({
     const invAmt = resolveCandidateAmountForMode(inv, seriesMode);
     if (invAmt <= 0.01) continue;
     hasActiveMutations = true;
-    const oldYm = String(inv.expectedDateYmd || "").slice(0, 7);
-    let newYm = addDaysYmd(inv.expectedDateYmd, shiftDays).slice(0, 7);
+    const oldYm = String(inv.baselineMonthlyYm || inv.periodYm || String(inv.expectedDateYmd || "").slice(0, 7)).trim();
+    if (firstOpenYm && oldYm < firstOpenYm) continue;
+    const anchorYmd = String(inv.baselineWeeklyDateYmd || inv.expectedDateYmd || "");
+    let newYm = addDaysYmd(anchorYmd, shiftDays).slice(0, 7);
     // Conservation-of-cash guard: bringing an unpaid invoice earlier cannot drop it into a closed month
     if (shiftDays < 0 && firstOpenYm && oldYm >= firstOpenYm && newYm < firstOpenYm) {
       newYm = firstOpenYm;
@@ -477,12 +481,16 @@ export function applyWhatIfSandboxToWeekly({
     ? weeks.map((w) => w.items.map((it) => ({ ...it })))
     : null;
   const origById = new Map();
+  const origWeekIdxById = new Map();
   if (hasItemsData) {
-    for (const w of weeks) {
+    weeks.forEach((w, wIdx) => {
       for (const it of w.items) {
-        if (it?.id) origById.set(it.id, it);
+        if (it?.id) {
+          origById.set(it.id, it);
+          origWeekIdxById.set(it.id, wIdx);
+        }
       }
-    }
+    });
   }
 
   const firstWeekStartYmd = weeks[0]?.startYmd || "";
@@ -490,8 +498,9 @@ export function applyWhatIfSandboxToWeekly({
     const shiftDays = Number(invoiceShiftsById?.[inv.id]) || 0;
     if (shiftDays === 0) continue;
     hasActiveMutations = true;
-    const oldIdx = findWeekIdx(inv.expectedDateYmd);
-    const rawNewYmd = addDaysYmd(inv.expectedDateYmd, shiftDays);
+    const anchorYmd = origById.get(inv.id)?.dateYmd || inv.baselineWeeklyDateYmd || inv.expectedDateYmd || "";
+    const oldIdx = origWeekIdxById.has(inv.id) ? origWeekIdxById.get(inv.id) : findWeekIdx(anchorYmd);
+    const rawNewYmd = addDaysYmd(anchorYmd, shiftDays);
     let clampedNewYmd = rawNewYmd;
     let newIdx = findWeekIdx(rawNewYmd);
     // Conservation-of-cash guard: bringing an unpaid invoice earlier cannot vanish before Week 1

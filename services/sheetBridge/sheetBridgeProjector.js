@@ -48,7 +48,7 @@ import { buildClientHeaderYmLookups, MONTHLY_48_COLS, SALARIES_SUBCOL_KEYS } fro
 import {
   isCanonicalCashBlueprintFormula,
 } from "../calcEngine/statementsCalc.js";
-import { hasCustomOutgoingCashScheduleOrVat } from "../../utils/outgoingsCashScheduleHelpers.js";
+import { hasCustomOutgoingMonthlyCashOrVat } from "../../utils/outgoingsCashScheduleHelpers.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
 import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../../utils/btbTasksHelpers.js";
@@ -1009,7 +1009,7 @@ export async function projectRelationalTabsForBridge(
           if (!valuesOnly) finalForms = projected.formulasGrid;
           finalNotes = projected.notesGrid;
           const hasCustomOutgoingsCash = (inputsBundle.outgoingItems || []).some(
-            (it) => it?.section === "expense" && !it?.is_hidden && hasCustomOutgoingCashScheduleOrVat(it)
+            (it) => it?.section === "expense" && !it?.is_hidden && hasCustomOutgoingMonthlyCashOrVat(it)
           );
           if (hasCustomOutgoingsCash) {
             const overrideMap =

@@ -92,7 +92,7 @@ function extractCashflowMonthSnapshotPayload_(calcResult, fyCalendar, periodYm) 
   const mIdx = months.findIndex((m) => m?.ym === periodYm);
   if (mIdx < 0) return null;
 
-  const cashRows = calcResult?.cash?.rows || {};
+  const cashRows = calcResult?.cashResult?.rows || calcResult?.cash?.rows || {};
   const categoryBreakdown = {};
   for (const cat of CASH_COMPOSABLE_CATEGORIES) {
     const baseVal = cat.primaryBaseRow ? toNum_(cashRows[`R${cat.primaryBaseRow}`]?.[mIdx]) : 0;

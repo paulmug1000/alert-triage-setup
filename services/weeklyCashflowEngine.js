@@ -79,7 +79,7 @@ if (typeof window !== "undefined") {
 const MS_PER_DAY = 86_400_000;
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-export const WEEKLY_CASHFLOW_SCHEMA_V = 4;
+export const WEEKLY_CASHFLOW_SCHEMA_V = 5;
 
 export const DEFAULT_PAYMENT_DAY_PROFILE = Object.freeze({
   netPayDay: 28,
@@ -513,6 +513,39 @@ function isSettledOrInactiveSlotStatus(rawStatus) {
   return false;
 }
 
+function resolveConfirmedRetainerMonthSpan(job, baseYmd, windowStartYmd, noEndMonths = 18) {
+  if (!job || String(job.job_type || "").trim().toLowerCase() !== "retainer") {
+    return { minMonthOffset: 0, maxMonthOffset: 0 };
+  }
+  const bm = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(baseYmd || "").trim());
+  if (!bm) return { minMonthOffset: 0, maxMonthOffset: 0 };
+  const baseYr = Number(bm[1]);
+  const baseMo = Number(bm[2]);
+  let endYm = "";
+  if (Boolean(job.no_end_date)) {
+    const startMs = parseYmdUtcMs(job.start_date || baseYmd);
+    if (Number.isFinite(startMs)) {
+      const capYmd = edateYmd(msToYmd(startMs), Math.max(1, Math.round(Number(noEndMonths) || 18)) - 1);
+      endYm = capYmd.slice(0, 7);
+    }
+  } else {
+    const endMs = parseYmdUtcMs(job.end_date);
+    if (Number.isFinite(endMs)) {
+      endYm = msToYmd(endMs).slice(0, 7);
+    }
+  }
+  const em = /^(\d{4})-(\d{2})$/.exec(endYm);
+  if (!em) return { minMonthOffset: 0, maxMonthOffset: 0 };
+  const maxMonthOffset = Math.max(0, (Number(em[1]) * 12 + Number(em[2])) - (baseYr * 12 + baseMo));
+  if (maxMonthOffset <= 0) return { minMonthOffset: 0, maxMonthOffset: 0 };
+  let minMonthOffset = 0;
+  const wm = /^(\d{4})-(\d{2})/.exec(String(windowStartYmd || "").trim());
+  if (wm) {
+    minMonthOffset = Math.max(0, (Number(wm[1]) * 12 + Number(wm[2])) - (baseYr * 12 + baseMo) - 14);
+  }
+  return { minMonthOffset, maxMonthOffset };
+}
+
 export function extractUpcomingUnpaidInvoices({
   todayYmd = "",
   horizonDays = 400,
@@ -526,6 +559,9 @@ export function extractUpcomingUnpaidInvoices({
   jobs = [],
   invoices = [],
   paymentTranches = [],
+  useCanonicalBaselineDates = false,
+  retainerPeriods = [],
+  noEndDateRetainerMonths = 18,
 } = {}) {
   const tranchesByInvId = new Map();
   for (const t of Array.isArray(paymentTranches) ? paymentTranches : []) {
@@ -536,13 +572,26 @@ export function extractUpcomingUnpaidInvoices({
   const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(todayYmd || ""))
     ? String(todayYmd)
     : getTodayLondonYmd();
+  const startYm = startYmd.slice(0, 7);
   const startMs = parseYmdUtcMs(startYmd);
   const endMs = startMs + Math.max(90, Number(horizonDays) || 400) * MS_PER_DAY;
   const jobsById = new Map();
   for (const j of jobs || []) {
     if (j?.id) jobsById.set(j.id, j);
   }
+  const jobsWithRetPeriods = new Set();
+  for (const rp of Array.isArray(retainerPeriods) ? retainerPeriods : []) {
+    if (rp?.job_id) jobsWithRetPeriods.add(rp.job_id);
+  }
+  const invCountByJob = new Map();
+  const childInvJobs = new Set();
+  for (const iv of invoices || []) {
+    if (!iv?.job_id) continue;
+    invCountByJob.set(iv.job_id, (invCountByJob.get(iv.job_id) || 0) + 1);
+    if (!isPrimaryTemplateSlot(iv) || iv.retainer_period_id) childInvJobs.add(iv.job_id);
+  }
   const primaryPipeRetainerInvSeen = new Set();
+  const primaryConfRetainerInvSeen = new Set();
   const out = [];
   for (const inv of invoices || []) {
     if (!inv || !inv.job_id) continue;
@@ -562,9 +611,22 @@ export function extractUpcomingUnpaidInvoices({
       isPrimaryTemplateSlot(inv) &&
       !primaryPipeRetainerInvSeen.has(j.id);
     if (isPipeRetainerPrimary) primaryPipeRetainerInvSeen.add(j.id);
+    const isConfRetainerPrimary =
+      useCanonicalBaselineDates &&
+      !isPipe &&
+      String(j.job_type || "").trim().toLowerCase() === "retainer" &&
+      !j.retainer_series_id &&
+      !jobsWithRetPeriods.has(j.id) &&
+      !childInvJobs.has(j.id) &&
+      (invCountByJob.get(j.id) || 0) === 1 &&
+      isPrimaryTemplateSlot(inv) &&
+      !primaryConfRetainerInvSeen.has(j.id);
+    if (isConfRetainerPrimary) primaryConfRetainerInvSeen.add(j.id);
     const span = isPipeRetainerPrimary
       ? resolvePipelineRetainerMonthSpan(j, baseSendYmd, startYmd)
-      : { minMonthOffset: 0, maxMonthOffset: 0 };
+      : isConfRetainerPrimary
+        ? resolveConfirmedRetainerMonthSpan(j, baseSendYmd, startYmd, noEndDateRetainerMonths)
+        : { minMonthOffset: 0, maxMonthOffset: 0 };
     const isRecurringPipeTemplate = span.maxMonthOffset > 0;
     const acct = inv.accounting_invoice_id && accountingInvoicesById
       ? accountingInvoicesById.get(inv.accounting_invoice_id) || null
@@ -583,6 +645,10 @@ export function extractUpcomingUnpaidInvoices({
     if (Math.abs(unweightedGross) <= 0.01) continue;
     const frac = isPipe ? resolveRawLikelihoodFrac(j) : 1;
     const isHighProb = !isPipe || frac >= 0.75 - 1e-6;
+    const canonicalDtp = Number.isFinite(Number(inv.days_to_pay))
+      ? Math.max(0, Math.round(Number(inv.days_to_pay)))
+      : defaultDaysToPay;
+    const activeOverrideYmd = invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "";
 
     for (let mOffset = span.minMonthOffset; mOffset <= span.maxMonthOffset; mOffset++) {
       const occSendYmd = mOffset === 0 ? baseSendYmd : edateYmd(baseSendYmd, mOffset);
@@ -605,7 +671,7 @@ export function extractUpcomingUnpaidInvoices({
           customerStat: customerPaymentStats
             ? lookupCustomerPaymentStatPure(customerPaymentStats, acct?.contact_name || j.customer_name)
             : null,
-          overridePaymentDateYmd: mOffset === 0 ? (invMeta.overridePaymentDate || acctOv?.overridePaymentDate || "") : "",
+          overridePaymentDateYmd: mOffset === 0 ? activeOverrideYmd : "",
           overrideNote: mOffset === 0 ? (invMeta.overrideNote || acctOv?.overrideNote || "") : "",
           overrideStatus: mOffset === 0 ? (invMeta.overrideStatus || acctOv?.overrideStatus || "") : "",
           todayYmd: startYmd,
@@ -618,13 +684,28 @@ export function extractUpcomingUnpaidInvoices({
         payMs = parseYmdUtcMs(resolvedTiming.effectivePaymentDateYmd);
         dtp = resolvedTiming.effectiveDaysToPay;
       } else {
-        dtp = Number.isFinite(Number(inv.days_to_pay))
-          ? Math.max(0, Math.round(Number(inv.days_to_pay)))
-          : defaultDaysToPay;
+        dtp = canonicalDtp;
         payMs = occSendMs + dtp * MS_PER_DAY;
       }
-      if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
-      const expectedDateYmd = msToYmd(payMs);
+
+      const canonicalMonthlyDateYmd = msToYmd(occSendMs + canonicalDtp * MS_PER_DAY);
+      const canonicalMonthlyYm = canonicalMonthlyDateYmd.slice(0, 7);
+      let canonicalWeeklyDateYmd = canonicalMonthlyDateYmd;
+      if (mOffset === 0 && activeOverrideYmd && activeOverrideYmd.startsWith(`${canonicalMonthlyYm}-`)) {
+        canonicalWeeklyDateYmd = clampDayInMonth(canonicalMonthlyYm, Number(activeOverrideYmd.slice(8, 10)));
+      }
+      if (canonicalMonthlyYm === startYm && canonicalWeeklyDateYmd < startYmd) {
+        const pushed = msToYmd(startMs + Math.max(0, Number(stalePushDays) || 0) * MS_PER_DAY);
+        const maxInMonth = clampDayInMonth(canonicalMonthlyYm, 31);
+        canonicalWeeklyDateYmd = pushed > maxInMonth ? maxInMonth : pushed;
+      }
+      const canonicalWeeklyMs = parseYmdUtcMs(canonicalWeeklyDateYmd);
+
+      const filterMs = useCanonicalBaselineDates ? canonicalWeeklyMs : payMs;
+      if (!Number.isFinite(filterMs) || filterMs < startMs || filterMs > endMs) continue;
+      const expectedDateYmd = useCanonicalBaselineDates ? canonicalWeeklyDateYmd : msToYmd(payMs);
+      const periodYm = useCanonicalBaselineDates ? canonicalMonthlyYm : expectedDateYmd.slice(0, 7);
+      const outAssumedDtp = useCanonicalBaselineDates ? canonicalDtp : dtp;
       const jobTarget = buildWeeklyJobTarget(j);
       const netAmt = round2(amt);
       const vatAmt = vatMult > 1 ? round2(unweightedGross - netAmt) : 0;
@@ -638,8 +719,15 @@ export function extractUpcomingUnpaidInvoices({
         for (let ti = 0; ti < sortedTr.length; ti++) {
           const tr = sortedTr[ti];
           if (isSettledTranche(tr)) continue;
-          const tPayYmd = resolveEffectiveTrancheDateYmd(tr) || expectedDateYmd;
-          const tPayMs = parseYmdUtcMs(tPayYmd);
+          const tRawYmd = resolveEffectiveTrancheDateYmd(tr) || (useCanonicalBaselineDates ? canonicalMonthlyDateYmd : expectedDateYmd);
+          const tMonthlyYm = tRawYmd.slice(0, 7);
+          let tWeeklyYmd = tRawYmd;
+          if (useCanonicalBaselineDates && tMonthlyYm === startYm && tWeeklyYmd < startYmd) {
+            const pushed = msToYmd(startMs + Math.max(0, Number(stalePushDays) || 0) * MS_PER_DAY);
+            const maxInMonth = clampDayInMonth(tMonthlyYm, 31);
+            tWeeklyYmd = pushed > maxInMonth ? maxInMonth : pushed;
+          }
+          const tPayMs = parseYmdUtcMs(tWeeklyYmd);
           if (!Number.isFinite(tPayMs) || tPayMs < startMs || tPayMs > endMs) continue;
           const tNet = round2(Number(tr.amount_net) || 0);
           if (Math.abs(tNet) <= 0.01) continue;
@@ -655,10 +743,13 @@ export function extractUpcomingUnpaidInvoices({
             jobName: String(j.job_name || ""),
             invoiceRef: `${baseRef} · ${trLabel}`,
             sendDateYmd: occSendYmd,
-            expectedDateYmd: tPayYmd,
-            periodYm: tPayYmd.slice(0, 7),
-            assumedDaysToPay: dtp,
-            termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : dtp,
+            expectedDateYmd: tWeeklyYmd,
+            periodYm: tMonthlyYm,
+            ...(useCanonicalBaselineDates
+              ? { baselineMonthlyYm: tMonthlyYm, baselineWeeklyDateYmd: tWeeklyYmd }
+              : {}),
+            assumedDaysToPay: outAssumedDtp,
+            termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : outAssumedDtp,
             termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
             predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
             paymentDateSource: tr.override_payment_date ? "override" : (resolvedTiming ? resolvedTiming.paymentDateSource : "terms"),
@@ -690,9 +781,12 @@ export function extractUpcomingUnpaidInvoices({
         invoiceRef: String(inv.invoice_ref || ""),
         sendDateYmd: occSendYmd,
         expectedDateYmd,
-        periodYm: expectedDateYmd.slice(0, 7),
-        assumedDaysToPay: dtp,
-        termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : dtp,
+        periodYm,
+        ...(useCanonicalBaselineDates
+          ? { baselineMonthlyYm: canonicalMonthlyYm, baselineWeeklyDateYmd: canonicalWeeklyDateYmd }
+          : {}),
+        assumedDaysToPay: outAssumedDtp,
+        termsDaysToPay: resolvedTiming ? resolvedTiming.termsDaysToPay : outAssumedDtp,
         termsDueDateYmd: resolvedTiming ? resolvedTiming.termsDueDateYmd : "",
         predictedPaymentDateYmd: resolvedTiming ? resolvedTiming.predictedPaymentDateYmd : "",
         paymentDateSource: resolvedTiming ? resolvedTiming.paymentDateSource : "terms",
@@ -1375,12 +1469,33 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
           const vatAmt = round2(vatRaw);
           const netAmt = round2(grossAmt - vatAmt);
           const unweightedGross = weight > 1e-6 ? round2(grossAmt / weight) : grossAmt;
+          let evtId = "";
+          if (s.trancheId) {
+            const trIdx = tr?.tranche_index ?? 0;
+            evtId = s.invoiceId ? `inv_${s.invoiceId}_tr${trIdx}` : `inv_${r.jobId}_tr_${s.trancheId}_${mMeta.ym}`;
+          } else if (s.invoiceId) {
+            let mOffset = 0;
+            const baseSendSerial = Number.isFinite(s.sendSerial) ? s.sendSerial : parseDateToExcelSerial(inv?.send_date);
+            if (isRecurring && Number.isFinite(baseSendSerial)) {
+              const basePayYmd = serialToYmdStr_(baseSendSerial + baseDtp);
+              if (/^\d{4}-\d{2}/.test(basePayYmd)) {
+                mOffset = Math.max(
+                  0,
+                  (mMeta.y * 12 + mMeta.mo) - (Number(basePayYmd.slice(0, 4)) * 12 + Number(basePayYmd.slice(5, 7)))
+                );
+              }
+            }
+            const baseId = mOffset === 0 ? `inv_${s.invoiceId}` : `inv_${s.invoiceId}_m${mOffset}`;
+            evtId = out.some((x) => x.evt?.id === baseId) ? `${baseId}_${mMeta.ym}_${out.length}` : baseId;
+          } else {
+            evtId = `inv_${r.jobId}_${mMeta.ym}_${out.length}`;
+          }
           out.push({
             dateYmd: payYmd,
             bucket: "inflow",
             settledInCurrentMonth: settled,
             evt: {
-              id: s.trancheId ? `inv_${s.invoiceId}_tr_${s.trancheId}_${mMeta.ym}` : `inv_${s.invoiceId || r.jobId}_${mMeta.ym}_${out.length}`,
+              id: evtId,
               label: `${r.customerName || "Customer"}${r.jobName ? ` — ${r.jobName}` : ""}`,
               subLabel: `${inv?.invoice_ref || "Planned invoice"}${settled ? " · Paid" : ""}${pipeTag}`,
               amount: grossAmt,
@@ -4223,6 +4338,9 @@ export async function buildClientWeeklyCashflow(
     jobs: baseArgs.jobs,
     invoices: baseArgs.invoices,
     paymentTranches: baseArgs.paymentTranches,
+    useCanonicalBaselineDates: true,
+    retainerPeriods: baseArgs.retainerPeriods,
+    noEndDateRetainerMonths: Math.max(1, Number(tki?.no_end_date_retainer_months ?? tki?.date_adjustment_rules?.noEndDateRetainerMonths) || 18),
   });
 
   return {

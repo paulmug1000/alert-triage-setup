@@ -721,6 +721,24 @@ export function compileCategoryMonthProjection({
       pulseColIdx,
       currencySymbol,
     });
+    if (!secondary && primary) {
+      const colIdx = bridgeColIdx !== null && bridgeColIdx >= 1 && bridgeColIdx <= 36 ? bridgeColIdx : null;
+      secondary = {
+        section_key: "secondary",
+        sheet_row_num: meta.secondaryAdjRow,
+        sheet_col_idx: colIdx ?? pulseColIdx ?? null,
+        period_ym: cleanYm,
+        line_key: meta.lineKey,
+        semantic_line_key: meta.lineKey,
+        formula: "",
+        semantic_formula: "",
+        numeric_value: 0,
+        raw_value: 0,
+        cell_note: "",
+        managed_by_tax_bills: false,
+        managed_tax_bill_ids: [],
+      };
+    }
   }
 
   return {

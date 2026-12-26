@@ -722,6 +722,16 @@ function resolveBoundaryCashCarryTargets_({
           `Carried forward automatically for Month ${cOff + 1} VAT lag (${cYm}).`
         );
       }
+      const v63 = rows.R63?.[gIdx];
+      if (v63 !== "" && v63 !== null && v63 !== undefined && Number.isFinite(Number(v63))) {
+        pushTarget(
+          63,
+          cOff + 1,
+          cYm,
+          Number(v63),
+          `Carried forward automatically for Month ${cOff + 1} VAT lag (${cYm}).`
+        );
+      }
     }
   }
 

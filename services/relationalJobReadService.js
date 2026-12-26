@@ -1000,6 +1000,22 @@ export function buildPortalJobsDirectFromBundle(
       return null;
     };
 
+    const attachInvTranches_ = (relInv) => {
+      if (!relInv?.id) return {};
+      const trs = relLookup?.paymentTranchesByInvoiceId?.get(relInv.id);
+      if (!Array.isArray(trs) || trs.length < 2) return {};
+      return {
+        paymentTranches: [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0)),
+      };
+    };
+    const attachExpTranches_ = (relExp) => {
+      if (!relExp?.id) return {};
+      const trs = relLookup?.paymentTranchesByExpenseId?.get(relExp.id);
+      if (!Array.isArray(trs) || trs.length < 2) return {};
+      return {
+        paymentTranches: [...trs].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0)),
+      };
+    };
     const relJob = rowsByNum?.get(rowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`${tabName.toLowerCase()}:${rowNum}`) || null;
     let parentHasInvoice = false;
     for (let s = 1; s <= 3; s++) {
@@ -1010,7 +1026,7 @@ export function buildPortalJobsDirectFromBundle(
           ...inv,
           isChild: false,
           isParent: true,
-          ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+          ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
         });
         parentHasInvoice = true;
       }
@@ -1032,7 +1048,7 @@ export function buildPortalJobsDirectFromBundle(
               childRowNum: cr.rowNum,
               rowOffset: childOffset,
               slotNum: s,
-              ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+              ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
             });
             childInvSum += parseMoneyLocal_(inv.amount);
             childRechgdSum += parseMoneyLocal_(inv.ofWhichRechgd);
@@ -1069,7 +1085,7 @@ export function buildPortalJobsDirectFromBundle(
               childRowNum: cr.rowNum,
               rowOffset: childOffset,
               slotNum: s,
-              ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null } : {}),
+              ...(relInv ? { invoiceUuid: relInv.id, accountingInvoiceId: relInv.accounting_invoice_id || null, ...attachInvTranches_(relInv) } : {}),
             });
           }
         }
@@ -1118,6 +1134,7 @@ export function buildPortalJobsDirectFromBundle(
                 expenseUuid: relExp.id,
                 accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                 isPlaceholder: Boolean(relExp.is_placeholder),
+                ...attachExpTranches_(relExp),
               }
             : {}),
           ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
@@ -1144,6 +1161,7 @@ export function buildPortalJobsDirectFromBundle(
                   expenseUuid: relExp.id,
                   accountingDirectCostId: relExp.accounting_direct_cost_id || null,
                   isPlaceholder: Boolean(relExp.is_placeholder),
+                  ...attachExpTranches_(relExp),
                 }
               : {}),
             ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
@@ -1246,6 +1264,39 @@ export function buildPortalJobsDirectFromBundle(
       totalDC: directCosts,
       eqStartDate: parseMonthDateToYmd_(rawEqStart, false),
       erEndDate: parseMonthDateToYmd_(rawErEnd, true),
+      adjStartDate: parseMonthDateToYmd_(rawEqStart, false),
+      adjEndDate: parseMonthDateToYmd_(rawErEnd, true),
+      ...(() => {
+        const extra = {};
+        const tkiCurrency = String(bundle?.tenantKeyInfo?.currency_code || bundle?.tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+        const jCurrency = String(relJob?.currency_code || relJob?.raw_scalars?.currencyCode || "").trim().toUpperCase();
+        const rawFx = Number(relJob?.fx_rate ?? relJob?.exchange_rate ?? relJob?.currency_rate ?? relJob?.raw_scalars?.exchangeRate ?? relJob?.raw_scalars?.fxRate);
+        if (jCurrency && jCurrency !== tkiCurrency && Number.isFinite(rawFx) && rawFx > 0) {
+          extra.fxMult = rawFx;
+        }
+        const recRows = relJob?.id ? relLookup?.jobRecognitionSchedulesByJobId?.get(relJob.id) : null;
+        if (Array.isArray(recRows) && recRows.length > 0) {
+          const hasClosedPin = recRows.some(
+            (rr) => rr?.revenue_mode === "closed_pin" || rr?.direct_cost_mode === "closed_pin"
+          );
+          const hasCustomDc =
+            recRows.some((rr) => rr?.direct_cost_mode && rr.direct_cost_mode !== "follow_revenue") ||
+            ["auto_even", "custom_schedule"].includes(String(relJob?.direct_cost_phasing_mode || "").trim().toLowerCase());
+          if (hasClosedPin) extra.hasClosedPinSchedule = true;
+          if (hasCustomDc) {
+            const dcMap = {};
+            const shortMos = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+            for (const rr of recRows) {
+              const ym = String(rr?.period_ym || "").trim();
+              if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+              const mKey = `${shortMos[Number(ym.slice(5, 7)) - 1]}-${ym.slice(2, 4)}`;
+              dcMap[mKey] = Number(rr?.recognized_direct_costs) || 0;
+            }
+            if (Object.keys(dcMap).length > 0) extra.directCostSplitMap = dcMap;
+          }
+        }
+        return extra;
+      })(),
       splitStr: getByH(cells, ["revunevensplit"]) || (cells[30] !== undefined ? String(cells[30]) : ""),
       hasSplit: getByH(cells, ["has split"]) || (cells[253] !== undefined ? String(cells[253]) : ""),
       origBaseRev: getByH(cells, ["orig base rev"]) || (cells[258] !== undefined ? String(cells[258]) : ""),

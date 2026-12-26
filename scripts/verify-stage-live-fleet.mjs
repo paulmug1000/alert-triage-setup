@@ -123,7 +123,7 @@ async function run() {
       runPureRelationalCalculation,
     },
     { detectClientDuplicateJobsAndCrmBurst },
-    { verifyClientCashflowInvariants },
+    { verifyClientCashflowInvariants, verifyClientMetricSeriesVsBridgeTablesParity },
   ] = await Promise.all([
     import("../services/supabaseClient.js"),
     import("../utils/helpers.js"),
@@ -579,6 +579,67 @@ async function run() {
       bad.push(`ALL: L11 fatal: ${err?.message || String(err)}`);
     }
     recordCheck("L11", `Master synthesizer fidelity & crm_deals_raw vs CRMList alignment (${activeClients.length} client(s))`, bad);
+  }
+
+  // L12. Full-row 3-FY Bridge SQL tables vs Portal pulse_metric_series parity
+  {
+    const bad = [];
+    try {
+      const msRes = await fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_metric_series")
+          .select("client_id, statement_scope, row_index, period_ym, numeric_value")
+          .in("client_id", activeIds)
+          .eq("scenario_id", "base")
+          .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (msRes?.error) throw new Error(`pulse_metric_series query failed: ${msRes.error.message}`);
+      const msByClient = new Map();
+      for (const r of msRes?.data || []) {
+        if (!r?.client_id) continue;
+        if (!msByClient.has(r.client_id)) msByClient.set(r.client_id, []);
+        msByClient.get(r.client_id).push(r);
+      }
+      const stmtByClient = new Map();
+      for (const r of statements) {
+        if (!r?.client_id) continue;
+        if (!stmtByClient.has(r.client_id)) stmtByClient.set(r.client_id, []);
+        stmtByClient.get(r.client_id).push(r);
+      }
+      const vatByClient = new Map();
+      for (const r of vatRows) {
+        if (!r?.client_id) continue;
+        if (!vatByClient.has(r.client_id)) vatByClient.set(r.client_id, []);
+        vatByClient.get(r.client_id).push(r);
+      }
+      const cashByClient = new Map();
+      for (const r of cashRows) {
+        if (!r?.client_id) continue;
+        if (!cashByClient.has(r.client_id)) cashByClient.set(r.client_id, []);
+        cashByClient.get(r.client_id).push(r);
+      }
+      for (const c of activeClients) {
+        const cached = cachedCalcByClientId.get(c.id) || null;
+        const bridgeCal = cached?.result?.bridgeFyCalendar || cached?.result?.fyCalendar || null;
+        const res = verifyClientMetricSeriesVsBridgeTablesParity({
+          clientName: c.client_name,
+          bridgeFyCalendar: bridgeCal,
+          statementsRows: stmtByClient.get(c.id) || [],
+          cashflowLineRows: cashByClient.get(c.id) || [],
+          vatScheduleRows: vatByClient.get(c.id) || [],
+          metricSeriesRows: msByClient.get(c.id) || [],
+          tolerance: 0.02,
+        });
+        if (!res.ok) {
+          for (const v of res.violations) bad.push(v);
+        }
+      }
+    } catch (err) {
+      bad.push(`ALL: L12 fatal: ${err?.message || String(err)}`);
+    }
+    recordCheck("L12", `3-FY Bridge SQL tables vs Portal pulse_metric_series full-row parity (${activeClients.length} client(s))`, bad);
   }
 
   console.table(

@@ -27,8 +27,10 @@ import {
   isYes_,
   normalizeLikelihoodPct_,
   parseDateToExcelSerial,
+  resolveFullPrecisionAmount_,
   toNum_,
 } from "./calcEngine/jobVectors.js";
+import { evaluateSemanticFormula } from "./semanticFormulaService.js";
 import {
   NO_LEAD_SOURCE_KEY,
   NO_LEAD_SOURCE_LABEL,
@@ -160,8 +162,57 @@ export function computeBookingsAndPipelineItemsFromJobs({
 
       const jtLower = jobType.toLowerCase();
       const isProject = jtLower === "project";
-      const revenue = toNum_(job?.revenue, 0);
-      const directCosts = toNum_(job?.direct_costs, 0);
+      const baseRevenue = resolveFullPrecisionAmount_(
+        job?.revenue,
+        job?.field_formulas?.revenue,
+        job?.raw_scalars,
+        0,
+        0,
+        job?.semantic_formulas?._exact?.revenue
+      );
+      const baseDirectCosts = resolveFullPrecisionAmount_(
+        job?.direct_costs,
+        job?.field_formulas?.direct_costs,
+        job?.raw_scalars,
+        1,
+        0,
+        job?.semantic_formulas?._exact?.direct_costs
+      );
+      const resolveSemAmt_ = (field, fallback) => {
+        const sem = job?.semantic_formulas?.[field];
+        if (typeof sem !== "string" || !sem.trim().startsWith("=")) return fallback;
+        const ev = evaluateSemanticFormula(
+          sem,
+          (refKey) => {
+            const ks = String(refKey || "");
+            if (ks.startsWith("keyinfo.")) {
+              const k = ks.slice(8);
+              if (!PROTOTYPE_KEYS.has(k) && tenantKeyInfo && Object.prototype.hasOwnProperty.call(tenantKeyInfo, k)) {
+                const raw = tenantKeyInfo[k];
+                return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+              }
+              return 0;
+            }
+            if (ks.startsWith("job.")) {
+              const f = ks.slice(4);
+              if (!PROTOTYPE_KEYS.has(f) && job && Object.prototype.hasOwnProperty.call(job, f)) {
+                const raw = job[f];
+                return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+              }
+              return 0;
+            }
+            return 0;
+          },
+          { strictNoSheetCoords: false }
+        );
+        return ev?.ok && typeof ev.value === "number" && Number.isFinite(ev.value) ? ev.value : fallback;
+      };
+      const primaryCurrency = String(tenantKeyInfo?.currency_code || tenantKeyInfo?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+      const jobCurrency = String(job?.currency_code || job?.raw_scalars?.currencyCode || "").trim().toUpperCase();
+      const rawJobFx = Number(job?.fx_rate ?? job?.exchange_rate ?? job?.currency_rate ?? job?.raw_scalars?.exchangeRate ?? job?.raw_scalars?.fxRate);
+      const fxMult = jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0 ? rawJobFx : 1;
+      const revenue = resolveSemAmt_("revenue", baseRevenue) * fxMult;
+      const directCosts = resolveSemAmt_("direct_costs", baseDirectCosts) * fxMult;
       const epInc = revenue - directCosts;
 
       const alSerial = parseDateToExcelSerial(job?.start_date);

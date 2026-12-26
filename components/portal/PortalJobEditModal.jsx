@@ -18,6 +18,7 @@ import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
 import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, ExternalSheetModalToggle, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
+import RetainerLifecycleSection from "./jobs/RetainerLifecycleSection";
 
 export default function PortalJobEditModal({ ctx }) {
   const {
@@ -2445,6 +2446,24 @@ export default function PortalJobEditModal({ ctx }) {
                     </div>
                     );
                   })()}
+
+                  {isPersistedEditingJob &&
+                    editingJob?.jobUuid &&
+                    String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" && (
+                      <RetainerLifecycleSection
+                        clientId={clientId || ""}
+                        clientName={clientName || ""}
+                        jobUuid={editingJob.jobUuid}
+                        retainerSeriesId={editingJob.retainerSeriesId || ""}
+                        isPipeline={String(editingJob.type || "").toLowerCase() === "pipeline"}
+                        currencySymbol={currencySymbol || "£"}
+                        canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
+                        isReadOnly={Boolean(isReadOnly)}
+                        onLifecycleMutated={() => {
+                          if (typeof onRefresh === "function") onRefresh();
+                        }}
+                      />
+                    )}
 
                   <PortalJobModalItemsSection ctx={ctx} />
                   {/* Commissions section inside Edit Job modal */}

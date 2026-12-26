@@ -136,6 +136,16 @@ function parseDateAnyLocal_(v) {
     const ser = parseFloat(s);
     if (ser > 20000 && ser < 100000) return new Date(EPOCH_1899_MS + Math.round(ser * 86400000));
   }
+  const ukSlash = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
+  if (ukSlash) {
+    const dd = Number(ukSlash[1]);
+    const mm = Number(ukSlash[2]);
+    let yy = Number(ukSlash[3]);
+    if (yy < 100) yy += 2000;
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return new Date(yy, mm - 1, dd);
+    }
+  }
   const parsed = parseDateSafe_(s);
   if (parsed && !Number.isNaN(parsed.getTime())) return parsed;
   const d = new Date(s);
@@ -1876,7 +1886,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           const cleanDesc = exp.desc.replace(/\s*\((?:Part payment|Balance|Part \d+)\)/gi, "").trim();
           const paidBlock = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${exp.paidNet.toFixed(2)}}{Status: Part-paid (paid)}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(payStr)}}{Description: ${sanitizeOutgoingsNoteField_(cleanDesc)}}`;
           const balBlock = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${exp.dueNet.toFixed(2)}}{Status: Part-paid (balance)}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(duePayStr)}}{Description: ${sanitizeOutgoingsNoteField_(cleanDesc)}}`;
-          otherBlocks.push(paidBlock, balBlock);
+          let finalEntityBlocks = [paidBlock, balBlock];
 
           if (repo.paymentTranchesReady) {
             const ymForCol = repo.getYmForColIdx(c);
@@ -1894,7 +1904,19 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
               const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
               const vatYes = /^yes|true|1|y$/i.test(String(item.vat_applicable ?? "Yes"));
-              const existingTr = repo.getTranchesForParent("ap_contractor_entry", primaryCe.id);
+              const currentMonthStartYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+              const rawExistingTr = repo.getTranchesForParent("ap_contractor_entry", primaryCe.id) || [];
+              const existingOpenTr = rawExistingTr.filter(
+                (t) => t && t.status !== "paid" && t.tranche_kind !== "actual_settled"
+              );
+              const keepExistingTr =
+                existingOpenTr.length === 1 &&
+                existingOpenTr[0].tranche_kind === "remaining_balance" &&
+                !String(existingOpenTr[0].override_payment_date || "").trim() &&
+                String(existingOpenTr[0].expected_or_paid_date || "").trim() &&
+                String(existingOpenTr[0].expected_or_paid_date).trim() < currentMonthStartYmd
+                  ? rawExistingTr.filter((t) => t !== existingOpenTr[0])
+                  : rawExistingTr;
               const compiled = compileAccountingPaymentsToTranches({
                 parentNetAmount: exp.rawNet,
                 parentGrossAmount: exp.rawGross,
@@ -1905,7 +1927,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
                 amountDueGross: exp.rawDue,
                 fallbackPaidDateYmd: normalizePaymentDateYmd(exp.payDate),
                 remainingDueDateYmd: normalizePaymentDateYmd(duePayStr),
-                existingOpenTranches: existingTr,
+                existingOpenTranches: keepExistingTr,
               });
               const dbTr = compiled.tranches.map((t, idx) => ({
                 domain: "ap_contractor_entry",
@@ -1923,12 +1945,24 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
                 status: t.status,
                 notes: t.notes || "",
               }));
+              const openCompiled = compiled.tranches.filter((t) => t.status !== "paid" && t.trancheKind !== "actual_settled");
+              const lastOpen = openCompiled[openCompiled.length - 1] || null;
+              const syncedDueYmd =
+                normalizePaymentDateYmd(lastOpen?.overridePaymentDate || lastOpen?.expectedOrPaidDate || "") ||
+                normalizePaymentDateYmd(duePayStr);
+              const syncedDueStr = (syncedDueYmd && fmtDate_(parseDateAnyLocal_(syncedDueYmd))) || duePayStr;
+              finalEntityBlocks = compiled.tranches.map((t) => {
+                const effYmd = normalizePaymentDateYmd(t.overridePaymentDate || t.expectedOrPaidDate || "");
+                const effStr = (effYmd && fmtDate_(parseDateAnyLocal_(effYmd))) || (t.status === "paid" ? payStr : syncedDueStr);
+                const statusLabel = t.status === "paid" || t.trancheKind === "actual_settled" ? "Part-paid (paid)" : "Part-paid (balance)";
+                return `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${Number(t.amountNet).toFixed(2)}}{Status: ${statusLabel}}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(effStr)}}{Description: ${sanitizeOutgoingsNoteField_(cleanDesc)}}`;
+              });
               primaryCe.external_app_id = txnId;
               primaryCe.amount = exp.rawNet;
               primaryCe.status = "Part-paid";
-              primaryCe.payment_date = normalizePaymentDateYmd(duePayStr) || primaryCe.payment_date;
-              primaryCe.description = exp.desc.replace(/\s*\((?:Part payment|Balance|Part \d+)\)/gi, "").trim();
-              primaryCe.raw_block = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${exp.rawNet.toFixed(2)}}{Status: Part-paid}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(duePayStr)}}{Description: ${sanitizeOutgoingsNoteField_(primaryCe.description)}}`;
+              primaryCe.payment_date = syncedDueYmd || primaryCe.payment_date;
+              primaryCe.description = cleanDesc;
+              primaryCe.raw_block = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${exp.rawNet.toFixed(2)}}{Status: Part-paid}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(syncedDueStr)}}{Description: ${sanitizeOutgoingsNoteField_(primaryCe.description)}}`;
               // Drop sibling clone rows from repo.contractorEntries
               for (const sib of matchingCes.slice(1)) {
                 const sIdx = repo.contractorEntries.findIndex((x) => x.id === sib.id);
@@ -1940,6 +1974,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               repo.markOutgoingItemsDirty();
             }
           }
+          otherBlocks.push(...finalEntityBlocks);
 
           const ts = formatNoteTsLocal_(nowDate);
           const auditMsg = `${ts}: Part-payment split applied (Paid £${exp.paidNet.toFixed(2)}, Due £${exp.dueNet.toFixed(2)})`;

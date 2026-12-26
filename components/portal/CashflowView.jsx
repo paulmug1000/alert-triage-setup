@@ -248,7 +248,7 @@ export default function CashflowView({
   const weeklyCacheType = isSenior ? "portal_cash_weekly_senior" : "portal_cash_weekly";
   const payStatsCacheType = "portal_payment_stats";
 
-  const WEEKLY_SCHEMA_V = 4;
+  const WEEKLY_SCHEMA_V = 5;
   const [weeklyData, setWeeklyData] = useState(() => {
     const cached =
       clientId && typeof getCachedClientData === "function"

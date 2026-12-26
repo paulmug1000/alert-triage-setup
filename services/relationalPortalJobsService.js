@@ -3267,6 +3267,17 @@ export async function confirmPortalJobDirect({
   if (postConfJob?.retainer_series_id) {
     confirmedSeriesId = postConfJob.retainer_series_id;
   }
+  if (isRetainer && confirmedSeriesId && persistConf.savedJob?.id) {
+    const { syncConfirmedRetainerLifecycleAfterPromotion } = await import("./unifiedRetainerService.js");
+    await syncConfirmedRetainerLifecycleAfterPromotion({
+      supabase,
+      sbCtx,
+      pipelineJob: pipeJob,
+      confirmedJobId: persistConf.savedJob.id,
+      confirmedSeriesId,
+      sessionUser: userEmail ? { email: userEmail, role: userRole, isAdmin } : null,
+    }).catch(() => { });
+  }
 
   await markPipelineCopiedHelper_();
   await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);

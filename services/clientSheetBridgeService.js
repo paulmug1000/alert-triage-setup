@@ -1477,7 +1477,26 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
   }
 
   if (tabName === "Cash") {
-    return isCashCellEditable(row0 + 1, col0);
+    const r1 = row0 + 1;
+    if (isCashCellEditable(r1, col0)) return true;
+    return (
+      col0 >= 1 &&
+      col0 <= 36 &&
+      (r1 === 16 ||
+        r1 === 63 ||
+        r1 === 49 ||
+        r1 === 51 ||
+        r1 === 53 ||
+        r1 === 55 ||
+        r1 === 57 ||
+        r1 === 59 ||
+        r1 === 62 ||
+        r1 === 64 ||
+        r1 === 67 ||
+        r1 === 69 ||
+        r1 === 71 ||
+        r1 === 72)
+    );
   }
 
   if (tabName === "KeyInfo") {
@@ -2211,7 +2230,10 @@ export function computeThreeWayTabMerge({
         tabName === "Cash" &&
         CASH_FORMULA_CORE_EDITABLE_ROWS_.has(r + 1) &&
         !isSupaFormula &&
-        !hasExplicitCashStaticOverride
+        !hasExplicitCashStaticOverride &&
+        (!(r + 1 === 16 || r + 1 === 21 || r + 1 === 63) ||
+          isSheetFormula ||
+          areBridgeCellsEquivalent(supaVal, sheetVal, isBridgeTextOnlyCell_(tabName, r, c) ? { strictText: true } : undefined))
       );
       const isCanonicalCashTemplateFormula =
         tabName === "Cash" &&
@@ -2445,8 +2467,8 @@ export function computeThreeWayTabMerge({
           !isCanonicalCashTemplateFormula &&
           !isPureFormulaRecalcDrift &&
           !isIdenticalFormulaNoOp &&
-          !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
-          (!isSheetFormula || isSupaFormula));
+          (!areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) || (!isSheetFormula && isSupaFormula)) &&
+          (!isSheetFormula || isSupaFormula || hasExplicitCashStaticOverride));
 
       const outChanged =
         isCoercedSheetArtifact ||

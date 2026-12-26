@@ -1516,7 +1516,10 @@ import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.j
 function formatShortUkDateForNote_(ymd) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || "").trim());
   if (!m) return "";
-  return `${m[3]}/${m[2]}/${m[1]}`;
+  const mos = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const moIdx = Number(m[2]) - 1;
+  if (moIdx < 0 || moIdx > 11) return "";
+  return `${Number(m[3])}-${mos[moIdx]}-${m[1].slice(2)}`;
 }
 
 function expandContractorEntryRawBlockWithTranches_(entry, tranches = []) {
@@ -2438,6 +2441,7 @@ export function parseCashTabToAdjustments({
 }
 
 const CASH_FORMULA_CORE_EDITABLE_ROWS = new Set([4, 6, 8, 12, 14, 16, 19, 21, 45, 54, 61, 63]);
+const CASH_TABLE2_SECONDARY_ADJ_ROWS = new Set([49, 51, 53, 55, 57, 59, 62, 64, 67, 69, 71, 72]);
 
 export function projectCashAdjustmentsToGrid({
   adjustments = [],
@@ -2486,7 +2490,7 @@ export function projectCashAdjustmentsToGrid({
     const rowNum = r0 + 1;
     const keepComputedCore = preferComputedFormulaValues && CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum);
     for (let c = 1; c <= 36; c++) {
-      if (isCashCellEditable(rowNum, c)) {
+      if (isCashCellEditable(rowNum, c) || CASH_TABLE2_SECONDARY_ADJ_ROWS.has(rowNum)) {
         if (!keepComputedCore) {
           if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
           if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
@@ -2496,6 +2500,17 @@ export function projectCashAdjustmentsToGrid({
     }
   }
 
+  const colIdx0ToLetter_ = (col0) => {
+    let n = col0 + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  };
+  const writtenAdjCells = new Set();
   for (const adj of adjustments || []) {
     const rawSecKey =
       adj.section_key || (Number(adj.sheet_row_num) >= 43 ? "secondary" : "primary");
@@ -2513,13 +2528,14 @@ export function projectCashAdjustmentsToGrid({
       c = Number(adj.sheet_col_idx);
     }
     if (!Number.isInteger(r0) || r0 < 0 || r0 >= 76 || !Number.isInteger(c) || c < 1 || c > 36) continue;
+    writtenAdjCells.add(`${rowNum}:${c}`);
 
-    if (isCashCellEditable(rowNum, c)) {
+    if (isCashCellEditable(rowNum, c) || CASH_TABLE2_SECONDARY_ADJ_ROWS.has(rowNum)) {
       const fStr = isFormulaStr_(adj.formula) ? adj.formula : undefined;
       const rawVal = adj.raw_value !== undefined && adj.raw_value !== null ? adj.raw_value : "";
       const origBaseVal = Array.isArray(baseValuesGrid?.[r0]) ? baseValuesGrid[r0][c] : undefined;
       if (isNonEmptyCell_(rawVal) || fStr) {
-        if (!fStr && CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum)) {
+        if (!fStr && (CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum) || CASH_TABLE2_SECONDARY_ADJ_ROWS.has(rowNum))) {
           if (!notesGrid.__cashStaticOverrideCells) notesGrid.__cashStaticOverrideCells = {};
           notesGrid.__cashStaticOverrideCells[`${r0}:${c}`] = true;
         }
@@ -2563,7 +2579,7 @@ export function projectCashAdjustmentsToGrid({
         writeCellToProjectedGrid_(valuesGrid, formulasGrid, notesGrid, r0, c, outVal, outFormula, undefined, adj.cell_note || "");
       } else {
         if (preferComputedFormulaValues && (adj.raw_value === "" || origBaseVal === "")) {
-          if (CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum)) {
+          if (CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum) || CASH_TABLE2_SECONDARY_ADJ_ROWS.has(rowNum)) {
             if (!notesGrid.__cashStaticOverrideCells) notesGrid.__cashStaticOverrideCells = {};
             notesGrid.__cashStaticOverrideCells[`${r0}:${c}`] = true;
           }
@@ -2576,6 +2592,35 @@ export function projectCashAdjustmentsToGrid({
       }
     } else if (adj.cell_note) {
       notesGrid[`${r0}:${c}`] = adj.cell_note;
+    }
+  }
+
+  if (preferComputedFormulaValues) {
+    const TABLE2_MIRROR_PAIRS = [
+      [49, 7],
+      [51, 9],
+      [53, 11],
+      [55, 13],
+      [57, 15],
+      [59, 17],
+      [62, 20],
+      [64, 22],
+      [67, 25],
+      [69, 27],
+      [71, 29],
+      [72, 30],
+    ];
+    for (const [secRow, primRow] of TABLE2_MIRROR_PAIRS) {
+      const secR0 = secRow - 1;
+      const primR0 = primRow - 1;
+      for (let c = 1; c <= 36; c++) {
+        if (writtenAdjCells.has(`${secRow}:${c}`)) continue;
+        const colL = colIdx0ToLetter_(c);
+        while (valuesGrid.length <= secR0) valuesGrid.push([]);
+        while (formulasGrid.length <= secR0) formulasGrid.push([]);
+        valuesGrid[secR0][c] = valuesGrid[primR0]?.[c] ?? "";
+        formulasGrid[secR0][c] = `=${colL}${primRow}`;
+      }
     }
   }
 

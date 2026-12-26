@@ -224,6 +224,16 @@ export function hasCustomOutgoingCashScheduleOrVat(item) {
 }
 
 /**
+ * Returns true ONLY when an outgoing item alters MONTHLY cash timing or
+ * effective VAT rate (excluding intra-month-only `paymentDayOfMonth`, which
+ * does not affect monthly Cash/VAT rows on the Google Sheet).
+ */
+export function hasCustomOutgoingMonthlyCashOrVat(item) {
+  const s = extractOutgoingCashSchedule(item);
+  return s.cashScheduleMode !== "follow_pnl" || s.effectiveVatRate !== null;
+}
+
+/**
  * Builds DB column patches for `raw_scalars._cashSchedule` (and Migration 0058
  * columns when `schemaReady` is true).
  */

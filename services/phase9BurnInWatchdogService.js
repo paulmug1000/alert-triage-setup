@@ -15,7 +15,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { getPrimaryRawGoogleClients, getSheetTitles, withRetry } from "./sheetsClient.js";
+import { getPrimaryRawGoogleClients, withRetry } from "./sheetsClient.js";
 import {
   resolveSupabaseSheetContext,
   isVirtualSupabaseSheetId,
@@ -24,6 +24,8 @@ import {
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { getLatestBridgeSourceUpdatedAtMs_ } from "./clientSheetBridgeService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
+import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
+import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import { computePipelineBridge3SlotAdjustedGrids } from "./calcEngine/pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
@@ -68,8 +70,12 @@ const GP_CHECK_ROWS = [
   63, 64, 65, 68, 69, 70, 71, 73, 75,
   81, 82, 83, 86, 87, 88, 89, 91, 93,
   99, 100, 101, 104, 105, 106, 107, 109, 111,
+  117, 118, 119, 122, 123, 124, 125, 127, 129,
+  135, 136, 137, 140, 141, 142, 143, 145, 147,
+  153, 154, 155, 158, 159, 160, 161, 163, 165,
+  171, 172, 173, 176, 177, 178, 179, 181, 183,
 ];
-const GP_RATIO_ROWS = new Set([57, 75, 93, 111]);
+const GP_RATIO_ROWS = new Set([57, 75, 93, 111, 129, 147, 165, 183]);
 
 const VAT_CHECK_ROWS = [
   4, 5, 6, 7, 8,
@@ -80,8 +86,18 @@ const VAT_CHECK_ROWS = [
 ];
 
 const CASH_CHECK_ROWS = [
-  6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34,
-  48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76,
+  4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26, 27, 29, 30, 32, 34, 36, 37,
+  45, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 66, 67, 68, 69, 71, 72, 74, 76,
+];
+
+const BUDGET_EDITABLE_CHECK_ROWS = [
+  5, 6, 7, 8, 9,
+  13, 14, 15, 16, 17,
+  24, 25,
+  ...Array.from({ length: 55 }, (_, i) => 58 + i),
+  119,
+  ...Array.from({ length: 16 }, (_, i) => 126 + i),
+  ...Array.from({ length: 103 }, (_, i) => 149 + i),
 ];
 
 const NON_DIV_FORMULA_ERR_RE = /^#(REF!|NAME\?|VALUE!|ERROR!|NUM!)/i;
@@ -246,6 +262,7 @@ export async function runLiveGoogleSheetsParityCheck({
 
   const { rawSheets } = getPrimaryRawGoogleClients();
   const targets = await listActiveBurnInClients_(supabase, { clientName, bridgedOnly: true });
+  /** @type {Array<Record<string, any>>} */
   const results = [];
 
   for (let i = 0; i < targets.length; i++) {
@@ -264,33 +281,86 @@ export async function runLiveGoogleSheetsParityCheck({
 
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
-      const allTabSpecs = [
-        { tabName: "Performance", range: "Performance!A1:AX83", rows: PERF_CHECK_ROWS, ratios: PERF_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "Dashboard", range: "Dashboard!A1:AX54", rows: DASH_CHECK_ROWS, ratios: DASH_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "GPbyPL", range: "GPbyPL!A1:AX201", rows: GP_CHECK_ROWS, ratios: GP_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "VAT", range: "VAT!A1:AX35", rows: VAT_CHECK_ROWS, ratios: new Set(), cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
-        { tabName: "Cash", range: "Cash!A1:AK76", rows: CASH_CHECK_ROWS, ratios: new Set(), cols: Array.from({ length: 36 }, (_, k) => k + 1) },
+      const allFinSpecs = [
+        { tabName: "Performance", maxR: 83, maxC: 50, rows: PERF_CHECK_ROWS, ratios: PERF_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
+        { tabName: "Dashboard", maxR: 54, maxC: 50, rows: DASH_CHECK_ROWS, ratios: DASH_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
+        { tabName: "GPbyPL", maxR: 201, maxC: 50, rows: GP_CHECK_ROWS, ratios: GP_RATIO_ROWS, cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
+        { tabName: "VAT", maxR: 35, maxC: 50, rows: VAT_CHECK_ROWS, ratios: new Set(), cols: [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS] },
+        { tabName: "Cash", maxR: 76, maxC: 37, rows: CASH_CHECK_ROWS, ratios: new Set(), cols: Array.from({ length: 36 }, (_, k) => k + 1) },
+      ];
+      const extraTabSpecs = [
+        { tabName: "Year0Data", maxR: 60, maxC: 20 },
+        { tabName: "NBtoFind", maxR: 26, maxC: 50 },
+        { tabName: "Outgoings", maxR: 305, maxC: 50 },
+        { tabName: "Salaries", maxR: 368, maxC: 269 },
+        { tabName: "Budget", maxR: 255, maxC: 50 },
       ];
 
-      const [latestSourceMs, relRes, sheetTitles] = await Promise.all([
+      const [latestSourceMs, relRes, metaResp] = await Promise.all([
         getLatestBridgeSourceUpdatedAtMs_(supabase, ctx),
-        loadRelationalFinancialGrids(ctx, allTabSpecs.map((s) => s.tabName), {
+        loadRelationalFinancialGrids(ctx, allFinSpecs.map((s) => s.tabName), {
           includeFormulas: false,
         }),
-        getSheetTitles(rawSheets, c.client_sheet_id),
+        withRetry(() =>
+          rawSheets.spreadsheets.get({
+            spreadsheetId: c.client_sheet_id,
+            fields: "sheets(properties(title,gridProperties(rowCount,columnCount)))",
+          })
+        ),
       ]);
 
-      const tabSpecs = allTabSpecs.filter((s) => sheetTitles.has(s.tabName));
-      const sheetResp =
-        tabSpecs.length > 0
-          ? await withRetry(() =>
+      const tabProps = new Map();
+      for (const s of metaResp?.data?.sheets || []) {
+        const title = s?.properties?.title;
+        if (!title) continue;
+        tabProps.set(title, {
+          rows: Number(s?.properties?.gridProperties?.rowCount || 1000),
+          cols: Number(s?.properties?.gridProperties?.columnCount || 50),
+        });
+      }
+
+      const tabSpecs = allFinSpecs.filter((s) => tabProps.has(s.tabName));
+      const presentExtraTabs = extraTabSpecs.filter((s) => tabProps.has(s.tabName));
+      const batchSpecs = [
+        ...tabSpecs.map((s) => {
+          const p = tabProps.get(s.tabName);
+          return {
+            tabName: s.tabName,
+            range: `'${s.tabName}'!A1:${colIdx0ToLetter(Math.min(s.maxC, p.cols) - 1)}${Math.min(s.maxR, p.rows)}`,
+          };
+        }),
+        ...presentExtraTabs.map((s) => {
+          const p = tabProps.get(s.tabName);
+          return {
+            tabName: s.tabName,
+            range: `'${s.tabName}'!A1:${colIdx0ToLetter(Math.min(s.maxC, p.cols) - 1)}${Math.min(s.maxR, p.rows)}`,
+          };
+        }),
+      ];
+
+      const [sheetResp, projectedExtras, metricSeries] = await Promise.all([
+        batchSpecs.length > 0
+          ? withRetry(() =>
               rawSheets.spreadsheets.values.batchGet({
                 spreadsheetId: c.client_sheet_id,
-                ranges: tabSpecs.map((s) => s.range),
+                ranges: batchSpecs.map((s) => s.range),
                 valueRenderOption: "UNFORMATTED_VALUE",
               })
             )
-          : { data: { valueRanges: [] } };
+          : Promise.resolve({ data: { valueRanges: [] } }),
+        presentExtraTabs.length > 0
+          ? projectRelationalTabsForBridge(
+              ctx,
+              presentExtraTabs.map((s) => s.tabName),
+              { includeNotes: false, valuesOnly: true }
+            ).catch(() => ({}))
+          : Promise.resolve({}),
+        tabProps.has("NBtoFind")
+          ? loadClientContinuousMetricSeries(ctx).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      /** @type {Record<string, any>} */
+      const extrasByTab = projectedExtras || {};
 
       const nowMs = Date.now();
       const hasBridgeError = Boolean(String(bridgeState?.lastError || "").trim());
@@ -303,8 +373,8 @@ export async function runLiveGoogleSheetsParityCheck({
       );
 
       const sheetGrids = {};
-      for (let tIdx = 0; tIdx < tabSpecs.length; tIdx++) {
-        sheetGrids[tabSpecs[tIdx].tabName] = sheetResp?.data?.valueRanges?.[tIdx]?.values || [];
+      for (let tIdx = 0; tIdx < batchSpecs.length; tIdx++) {
+        sheetGrids[batchSpecs[tIdx].tabName] = sheetResp?.data?.valueRanges?.[tIdx]?.values || [];
       }
 
       let diffs = [];
@@ -312,8 +382,27 @@ export async function runLiveGoogleSheetsParityCheck({
       const evalSpecsWithGrids_ = (vatOverride = null, cashOverride = null, gpByPlOverride = null) => {
         const nextDiffs = [];
         const nextByTab = {};
+        const addTabDiff_ = (tabName, row1, col0, expectedVal, actualVal, isRatio = false) => {
+          const beforeLen = nextDiffs.length;
+          pushCellDiff_({
+            diffs: nextDiffs,
+            tabName,
+            row1,
+            col0,
+            expectedVal,
+            actualVal,
+            tolerance,
+            ratioTolerance,
+            isRatio,
+          });
+          if (nextDiffs.length > beforeLen) {
+            nextByTab[tabName] = (nextByTab[tabName] || 0) + 1;
+          }
+        };
+
         for (const spec of tabSpecs) {
           const sGrid = sheetGrids[spec.tabName] || [];
+          const p = tabProps.get(spec.tabName);
           const rGrid =
             spec.tabName === "VAT" && vatOverride
               ? vatOverride
@@ -322,28 +411,121 @@ export async function runLiveGoogleSheetsParityCheck({
                 : spec.tabName === "GPbyPL" && gpByPlOverride
                   ? gpByPlOverride
                   : relRes?.tabs?.[spec.tabName]?.values_grid || [];
-          let tabDiffCount = 0;
           for (const row1 of spec.rows) {
+            if (p && row1 > p.rows) continue;
             const r0 = row1 - 1;
             const isRatio = spec.ratios.has(row1);
             for (const col0 of spec.cols) {
-              const beforeLen = nextDiffs.length;
-              pushCellDiff_({
-                diffs: nextDiffs,
-                tabName: spec.tabName,
-                row1,
-                col0,
-                expectedVal: sGrid[r0]?.[col0],
-                actualVal: rGrid[r0]?.[col0],
-                tolerance,
-                ratioTolerance,
-                isRatio,
-              });
-              if (nextDiffs.length > beforeLen) tabDiffCount++;
+              if (p && col0 >= p.cols) continue;
+              addTabDiff_(spec.tabName, row1, col0, sGrid[r0]?.[col0], rGrid[r0]?.[col0], isRatio);
             }
           }
-          if (tabDiffCount > 0) nextByTab[spec.tabName] = tabDiffCount;
         }
+
+        // Expanded tabs: Year0Data, NBtoFind (editable + calculated), Outgoings, Salaries, Budget
+        if (tabProps.has("Year0Data") && extrasByTab.Year0Data?.values_grid) {
+          const sGrid = sheetGrids.Year0Data || [];
+          const rGrid = extrasByTab.Year0Data.values_grid;
+          const p = tabProps.get("Year0Data");
+          const y0Cols = [...Array.from({ length: 12 }, (_, k) => 6 + k), 19].filter((c0) => c0 < p.cols);
+          for (let row1 = 3; row1 <= Math.min(60, p.rows); row1++) {
+            const r0 = row1 - 1;
+            for (const col0 of y0Cols) {
+              addTabDiff_("Year0Data", row1, col0, sGrid[r0]?.[col0], rGrid[r0]?.[col0], false);
+            }
+          }
+        }
+
+        if (tabProps.has("NBtoFind") && extrasByTab.NBtoFind?.values_grid) {
+          const sGrid = sheetGrids.NBtoFind || [];
+          const rGrid = extrasByTab.NBtoFind.values_grid;
+          const p = tabProps.get("NBtoFind");
+          const allCols = [...STMT_MONTH_COLS_36, ...STMT_FY_TOTAL_COLS].filter((c0) => c0 < p.cols);
+          for (const row1 of [3, 5, 10, 16, 25]) {
+            if (row1 > p.rows) continue;
+            for (const col0 of allCols) {
+              addTabDiff_("NBtoFind", row1, col0, sGrid[row1 - 1]?.[col0], rGrid[row1 - 1]?.[col0], false);
+            }
+          }
+          const nbRowsByKey = metricSeries?.scopes?.nb_to_find?.rowsByKey || null;
+          const bridgeOff = (Number(metricSeries?.bridgeOffsetYears) || 0) * 12;
+          if (nbRowsByKey && typeof nbRowsByKey === "object") {
+            const useTargetsNo = String(sGrid[8]?.[0] ?? "").trim().toLowerCase() === "no";
+            const a12Yes = String(sGrid[11]?.[0] ?? "").trim().toLowerCase() === "yes";
+            for (const row1 of [12, 14, 18, 20, 23]) {
+              if (row1 > p.rows) continue;
+              const arr = nbRowsByKey[`R${row1}`];
+              if (!Array.isArray(arr)) continue;
+              for (let m = 0; m < 36; m++) {
+                const col0 = STMT_MONTH_COLS_36[m];
+                if (col0 >= p.cols) continue;
+                if ((row1 === 12 || row1 === 14) && useTargetsNo && a12Yes && isBlankVal_(arr[bridgeOff + m])) {
+                  continue;
+                }
+                addTabDiff_("NBtoFind", row1, col0, sGrid[row1 - 1]?.[col0], arr[bridgeOff + m], false);
+              }
+            }
+          }
+        }
+
+        if (tabProps.has("Outgoings") && extrasByTab.Outgoings?.values_grid) {
+          const sGrid = sheetGrids.Outgoings || [];
+          const rGrid = extrasByTab.Outgoings.values_grid;
+          const p = tabProps.get("Outgoings");
+          const outRows = [];
+          for (let row1 = 13; row1 <= 225; row1++) {
+            if (row1 > 111 && row1 < 126) continue;
+            if (row1 > p.rows) continue;
+            if (!isBlankVal_(sGrid[row1 - 1]?.[0]) || !isBlankVal_(rGrid[row1 - 1]?.[0])) {
+              outRows.push(row1);
+            }
+          }
+          for (const extraR of [226, 243, 304, 305]) {
+            if (extraR <= p.rows) outRows.push(extraR);
+          }
+          for (const row1 of outRows) {
+            for (const col0 of STMT_MONTH_COLS_36) {
+              if (col0 >= p.cols) continue;
+              addTabDiff_("Outgoings", row1, col0, sGrid[row1 - 1]?.[col0], rGrid[row1 - 1]?.[col0], false);
+            }
+          }
+        }
+
+        if (tabProps.has("Salaries") && extrasByTab.Salaries?.values_grid) {
+          const sGrid = sheetGrids.Salaries || [];
+          const rGrid = extrasByTab.Salaries.values_grid;
+          const p = tabProps.get("Salaries");
+          const salCols = [];
+          for (let m = 0; m < 36; m++) {
+            const b = 11 + m * 7;
+            for (const cOff of [0, 1, 2, 6]) {
+              if (b + cOff < p.cols) salCols.push(b + cOff);
+            }
+          }
+          for (let empRow1 = 4; empRow1 <= 53; empRow1++) {
+            const effRow1 = empRow1 + 300;
+            if (effRow1 > p.rows) continue;
+            if (isBlankVal_(sGrid[empRow1 - 1]?.[0]) && isBlankVal_(rGrid[empRow1 - 1]?.[0])) continue;
+            for (const col0 of salCols) {
+              addTabDiff_("Salaries", effRow1, col0, sGrid[effRow1 - 1]?.[col0], rGrid[effRow1 - 1]?.[col0], false);
+            }
+          }
+        }
+
+        if (tabProps.has("Budget") && extrasByTab.Budget?.values_grid) {
+          const sGrid = sheetGrids.Budget || [];
+          const rGrid = extrasByTab.Budget.values_grid;
+          const p = tabProps.get("Budget");
+          for (const row1 of BUDGET_EDITABLE_CHECK_ROWS) {
+            if (row1 > p.rows) continue;
+            if (isBlankVal_(sGrid[row1 - 1]?.[0]) && isBlankVal_(rGrid[row1 - 1]?.[0])) continue;
+            for (const col0 of STMT_MONTH_COLS_36) {
+              if (col0 >= p.cols) continue;
+              addTabDiff_("Budget", row1, col0, sGrid[row1 - 1]?.[col0], rGrid[row1 - 1]?.[col0], false);
+            }
+          }
+        }
+
         return { nextDiffs, nextByTab };
       };
 
@@ -412,6 +594,7 @@ export async function runLiveGoogleSheetsParityCheck({
     checkedAt: new Date().toISOString(),
     clientsChecked: results.length,
     matchedClientsCount: results.filter((r) => !r.error && r.matched).length,
+    maskedPipelineOverflowClientsCount: results.filter((r) => Number(r.pipelineBridgeOverflowJobsCount || 0) > 0).length,
     pendingBridgeClientsCount: results.filter((r) => !r.error && !r.matched && r.bridgePendingSync).length,
     productionMismatchClientsCount: productionResults.filter((r) => !r.error && !r.matched && !r.bridgePendingSync).length,
     testMismatchClientsCount: results.filter((r) => r.isTestClient && (!r.matched || Boolean(r.error))).length,
@@ -517,6 +700,7 @@ export async function collectAndPersistPhase9BurnInTelemetry({
       ? {
           clientsChecked: liveSheets.clientsChecked,
           matchedClientsCount: liveSheets.matchedClientsCount,
+          maskedPipelineOverflowClientsCount: liveSheets.maskedPipelineOverflowClientsCount || 0,
           pendingBridgeClientsCount: liveSheets.pendingBridgeClientsCount,
           productionMismatchClientsCount: liveSheets.productionMismatchClientsCount,
           testMismatchClientsCount: liveSheets.testMismatchClientsCount,

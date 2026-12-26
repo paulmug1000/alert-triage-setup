@@ -628,6 +628,10 @@ export function hydrateLiveReconPeriodGrid({
       invoices,
       expenses,
       retainerPeriods,
+      retainerSeries: jobsBundle?.relLookup?.seriesById instanceof Map
+        ? Array.from(jobsBundle.relLookup.seriesById.values())
+        : [],
+      retainerRateTiers: Array.isArray(jobsBundle?.retainerRateTiers) ? jobsBundle.retainerRateTiers : [],
       tenantKeyInfo: tki,
       paymentTranches: Array.isArray(jobsBundle?.paymentTranches) ? jobsBundle.paymentTranches : [],
       jobRecognitionSchedules: Array.isArray(jobsBundle?.jobRecognitionSchedules) ? jobsBundle.jobRecognitionSchedules : [],

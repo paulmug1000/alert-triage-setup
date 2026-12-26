@@ -151,12 +151,13 @@ export default function MonthView({
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
       const p = activePopover._clickParams;
+      const resolvedYm = resolvePortalPeriodYearAndMonth(p.monthPeriod, keyData);
       const ddData = buildDeepDiveData({
         ddType: p.ddType,
         periodLabel: p.monthPeriod,
-        monthIndex: p.mIdx,
+        monthIndex: resolvedYm.monthIndex,
         cellValue: p.val,
-        yearIndex: 1,
+        yearIndex: resolvedYm.yearIndex,
         targetDate: p.parsedTargetDate,
         keyData,
         isIncomeMode: p.isIncomeMode,
@@ -240,6 +241,37 @@ export default function MonthView({
     return 0;
   };
 
+  const resolvePortalPeriodYearAndMonth = (periodStr, kd) => {
+    const fallbackM = getMonthIndexFromPeriod(periodStr);
+    const parsedTarget = periodStr ? DeepDiveEngine.parseHeaderDate(periodStr) : null;
+    const headersObj = kd?.outgoings?.headers;
+    if (!parsedTarget || !headersObj || typeof headersObj !== "object") {
+      return { yearIndex: 1, monthIndex: fallbackM };
+    }
+    const tYr = parsedTarget.getFullYear();
+    const tMo = parsedTarget.getMonth();
+    const yearKeys = Object.keys(headersObj)
+      .map((k) => Number(k))
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    let firstValidDate = null;
+    for (const yNum of yearKeys) {
+      const arr = Array.isArray(headersObj[yNum]) ? headersObj[yNum] : [];
+      for (let m = 0; m < arr.length; m++) {
+        const hd = arr[m] ? DeepDiveEngine.parseHeaderDate(arr[m]) : null;
+        if (!hd) continue;
+        if (!firstValidDate) firstValidDate = hd;
+        if (hd.getFullYear() === tYr && hd.getMonth() === tMo) {
+          return { yearIndex: yNum, monthIndex: m };
+        }
+      }
+    }
+    if (firstValidDate && (tYr < firstValidDate.getFullYear() || (tYr === firstValidDate.getFullYear() && tMo < firstValidDate.getMonth()))) {
+      return { yearIndex: 0, monthIndex: 0 };
+    }
+    return { yearIndex: 1, monthIndex: fallbackM };
+  };
+
   const isNoGrossProfitMode = Boolean(
     currMonth?.tableRows?.some((r) => String(r?.label || "").toLowerCase().trim() === "total outgoings")
   );
@@ -251,7 +283,8 @@ export default function MonthView({
     if (!ddType || !val || val === "£0" || val === `${currencySymbol}0` || val === "0" || val === "—") return;
 
     const rect = e.currentTarget.getBoundingClientRect();
-    const mIdx = getMonthIndexFromPeriod(monthPeriod);
+    const resolvedYm = resolvePortalPeriodYearAndMonth(monthPeriod, keyData);
+    const mIdx = resolvedYm.monthIndex;
     const parsedTargetDate = DeepDiveEngine.parseHeaderDate(monthPeriod);
     const isIncomeMode =
       String(keyData?.outgoingsMeta?.mode || "").toLowerCase() === "income" ||
@@ -264,7 +297,7 @@ export default function MonthView({
       periodLabel: monthPeriod,
       monthIndex: mIdx,
       cellValue: val,
-      yearIndex: 1,
+      yearIndex: resolvedYm.yearIndex,
       targetDate: parsedTargetDate,
       keyData,
       isIncomeMode,

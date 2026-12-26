@@ -4,6 +4,8 @@
  */
 
 import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
+import { resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
+import { resolveOutgoingMonthlyCashAndVatVectors } from "../utils/outgoingsCashScheduleHelpers.js";
 
 /**
  * deepDiveHelper.js
@@ -669,27 +671,38 @@ export const PulseMath = {
     const hasChildRetainers = isRetainer && Array.isArray(job.childRetainers) && job.childRetainers.length > 0;
     const withinParentDates = (eqEnd >= tStart && eqStart <= tEnd);
 
-    // Strict boundary enforcement: must be within parent dates OR covered by child retainers
-    if (!withinParentDates && !hasChildRetainers) return 0;
+    const hasClosedPinSchedule = Boolean(job.hasClosedPinSchedule);
+    const hasCustomDcSplit = Boolean(job.directCostSplitMap && typeof job.directCostSplitMap === "object" && Object.keys(job.directCostSplitMap).length > 0);
+    const fxMult = Number.isFinite(Number(job.fxMult)) && Number(job.fxMult) > 0 ? Number(job.fxMult) : 1;
+    const monthNamesShort_ = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const mStrKey_ = `${monthNamesShort_[targetMonth]}-${String(targetYear).slice(-2)}`;
+    const hasDcKeyInMonth = hasCustomDcSplit && Object.prototype.hasOwnProperty.call(job.directCostSplitMap, mStrKey_);
 
-    // --- RESTORED SPLIT LOGIC ---
-    if (splitEnabled && hasSplit && !isRetainer && job.splitStr) {
+    // Strict boundary enforcement: must be within parent dates OR covered by child retainers / closed-pin schedule
+    if (!withinParentDates && !hasChildRetainers && !hasClosedPinSchedule && !hasDcKeyInMonth) return 0;
+
+    // --- RESTORED SPLIT LOGIC (with decoupled directCostSplitMap & fxMult support) ---
+    if (
+      ((splitEnabled && hasSplit) || hasClosedPinSchedule || hasDcKeyInMonth) &&
+      !isRetainer &&
+      (job.splitStr || hasDcKeyInMonth)
+    ) {
       const splitStr = String(job.splitStr || "").trim();
-      const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-      const mStr = `${monthNames[targetMonth]}-${String(targetYear).slice(-2)}`;
+      const mStr = mStrKey_;
       const regex = new RegExp(`${mStr}\\s*:\\s*([^,]+)`, "i");
-      const match = splitStr.match(regex);
-      let splitRevVal = match ? pm(match[1]) : 0;
+      const match = splitStr ? splitStr.match(regex) : null;
+      const splitRevVal = match ? pm(match[1]) * fxMult : 0;
 
-      let unadjustedRawRev = pm(job.totalAmount || job.totalRev || job.revenue);
-      let rawDC = pm(job.totalDC || job.directCosts);
-      let prop = unadjustedRawRev !== 0 ? rawDC / unadjustedRawRev : 0;
+      const unadjustedRawRev = pm(job.totalAmount || job.totalRev || job.revenue) * fxMult;
+      const rawDC = pm(job.totalDC || job.directCosts) * fxMult;
+      const prop = unadjustedRawRev !== 0 ? rawDC / unadjustedRawRev : 0;
+      const splitDcVal = hasDcKeyInMonth ? Number(job.directCostSplitMap[mStr]) * fxMult : splitRevVal * prop;
 
       let valToReturn = 0;
       if (valueType === "directCosts") {
-        valToReturn = splitRevVal * prop;
+        valToReturn = splitDcVal;
       } else {
-        valToReturn = isIncomeMode ? splitRevVal - splitRevVal * prop : splitRevVal;
+        valToReturn = isIncomeMode ? splitRevVal - splitDcVal : splitRevVal;
       }
 
       if (isPipeline && !ignoreLikelihood) {
@@ -1548,10 +1561,10 @@ export const CashDeepDiveEngine = {
         (isDirCash && cashItems.some((item) => item.isChild || item.childRowNum))
       );
       const parentHasNoInvoice = job.parentHasInvoice === false;
-      const isRecurringRetainer = isRetainer && !job.isVariableRetainer && !hasMultipleInvoices && !isDirCash && !hasChildInvoice && !hasChildRows && !parentHasNoInvoice;
+      const isRecurringRetainer = isRetainer && !job.isVariableRetainer && !hasMultipleInvoices && cashItems.length === 1 && !hasChildInvoice && !hasChildRows && !parentHasNoInvoice;
 
       if (isRecurringRetainer) {
-        const amountRaw = job[`${prefix}1Amount`] || job.revenue;
+        const amountRaw = isDirCash ? cashItems[0]?.amount : (job[`${prefix}1Amount`] || job.revenue);
         const parsedSend = this.parseSafeDate(job[`${prefix}1SendDate`] || job[`${prefix}1RecDate`] || job.startDate);
         const parsedStart = this.parseSafeDate(job.adjStartDate || job.startDate);
         const parsedEnd = this.parseSafeDate(job.adjEndDate || job.endDate);
@@ -1568,11 +1581,11 @@ export const CashDeepDiveEngine = {
           const ref = job[`${prefix}1Ref`] || "";
 
           // First payment date in Google Sheets PipeCalcs / ConfCalcs:
-          // FS = SendDate + DaysToPay
-          // Retainer recurs once per calendar month from month(FS) until month(endDate)
-          const sendD = parsedSend?.d || 1;
-          const sendM = parsedStart.m !== undefined ? parsedStart.m : parsedStart.getMonth();
-          const sendY = parsedStart.y !== undefined ? parsedStart.y : parsedStart.getFullYear();
+          // FS = SendDate + DaysToPay (matching jobVectors.js)
+          const sendAnchor = parsedSend || parsedStart;
+          const sendD = sendAnchor.d !== undefined ? sendAnchor.d : sendAnchor.getDate();
+          const sendM = sendAnchor.m !== undefined ? sendAnchor.m : sendAnchor.getMonth();
+          const sendY = sendAnchor.y !== undefined ? sendAnchor.y : sendAnchor.getFullYear();
 
           const firstPay = new Date(sendY, sendM, sendD + daysToPay);
           const startPayY = firstPay.getFullYear();
@@ -1631,67 +1644,91 @@ export const CashDeepDiveEngine = {
           if (!parsedSend) continue;
 
           const daysToPay = this.parseSafeDays(item?.days ?? item?.daysToPay);
-          const payDate = new Date(parsedSend.y, parsedSend.m, parsedSend.d + daysToPay);
+          const basePayDate = new Date(parsedSend.y, parsedSend.m, parsedSend.d + daysToPay);
+          const itemTranches = Array.isArray(item?.paymentTranches) && item.paymentTranches.length >= 2
+            ? [...item.paymentTranches].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+            : null;
+          const legList = itemTranches
+            ? itemTranches.map((tr, ti) => {
+                const effYmd = resolveEffectiveTrancheDateYmd(tr);
+                const parsedLeg = effYmd ? this.parseSafeDate(effYmd) : null;
+                const legDate = parsedLeg ? new Date(parsedLeg.y, parsedLeg.m, parsedLeg.d) : basePayDate;
+                const legBase = (Number(tr.amount_net) || 0) * likelihood;
+                const legGross = isDirCash ? -Math.abs(legBase * multiplier) : legBase * multiplier;
+                return {
+                  payDate: legDate,
+                  amount: legGross,
+                  rawBaseAmount: legBase,
+                  statusVal: isPipelineType ? "" : (tr.status || item?.status || "Part-paid"),
+                  isTrancheLeg: true,
+                  trancheIdx: ti,
+                };
+              })
+            : [{ payDate: basePayDate, amount, rawBaseAmount, statusVal: isPipelineType ? "" : (item?.status || ""), isTrancheLeg: false, trancheIdx: 0 }];
 
-          if (payDate.getFullYear() === targetYear && payDate.getMonth() === targetMonth) {
-            const defaultDesc = isDirCash ? `Direct cost ${i}` : `Invoice ${i}`;
-            const rawDescBeforeSuffix = item?.description || item?.desc || item?.ref || "";
-            const vendorInfo = isDirCash ? extractDirectCostVendorInfo(item, isPassThrough) : null;
-            let actualDesc = rawDescBeforeSuffix || defaultDesc;
-            const statusVal = isPipelineType ? "" : (item?.status || "");
+          for (const leg of legList) {
+            const payDate = leg.payDate;
+            if (payDate.getFullYear() === targetYear && payDate.getMonth() === targetMonth) {
+              const defaultDesc = isDirCash ? `Direct cost ${i}` : `Invoice ${i}`;
+              const rawDescBeforeSuffix = item?.description || item?.desc || item?.ref || "";
+              const vendorInfo = isDirCash ? extractDirectCostVendorInfo(item, isPassThrough) : null;
+              let actualDesc = rawDescBeforeSuffix || defaultDesc;
+              const statusVal = leg.statusVal;
 
-            const rawRefKey = String(item?.ref || (isDirCash ? (item?.appId || item?.desc || item?.description) : "") || "").trim().toUpperCase();
-            const isSplitTranche = (rawRefKey && (refCounts.get(rawRefKey) || 0) > 1) ||
-              statusVal.toLowerCase().includes("part") ||
-              statusVal.toLowerCase().includes("balance");
+              const rawRefKey = String(item?.ref || (isDirCash ? (item?.appId || item?.desc || item?.description) : "") || "").trim().toUpperCase();
+              const isSplitTranche = leg.isTrancheLeg || (rawRefKey && (refCounts.get(rawRefKey) || 0) > 1) ||
+                statusVal.toLowerCase().includes("part") ||
+                statusVal.toLowerCase().includes("balance");
 
-            if (statusVal.toLowerCase().includes("balance") && !actualDesc.toLowerCase().includes("bal")) {
-              actualDesc = `${actualDesc} (balance)`;
-            } else if (isSplitTranche && !actualDesc.toLowerCase().includes("part") && !actualDesc.toLowerCase().includes("bal")) {
-              actualDesc = `${actualDesc} (part payment)`;
+              if (statusVal.toLowerCase().includes("balance") && !actualDesc.toLowerCase().includes("bal")) {
+                actualDesc = `${actualDesc} (balance)`;
+              } else if (isSplitTranche && !actualDesc.toLowerCase().includes("part") && !actualDesc.toLowerCase().includes("bal")) {
+                actualDesc = `${actualDesc} (part payment)`;
+              }
+              const jobLabel = job.client ? `${job.client} – ${job.jobName || ""}` : (job.jobName || "");
+              const grossRounded = Math.round(leg.amount * 100) / 100;
+              const netRounded = Math.round(-Math.abs(leg.rawBaseAmount) * 100) / 100;
+              const vatRounded = itemVatYes ? Math.round((grossRounded - netRounded) * 100) / 100 : 0;
+              const jobTarget = buildJobLinkTarget(job);
+              results.push({
+                jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
+                ...(jobTarget ? { jobTarget } : {}),
+                client: job.client,
+                name: job.jobName,
+                desc: isPipelineType ? "" : actualDesc,
+                ...(isDirCash
+                  ? {
+                      isDirectCost: true,
+                      vendor: vendorInfo ? vendorInfo.vendor : (job.jobName || ""),
+                      isVendorTbc: vendorInfo ? vendorInfo.isVendorTbc : false,
+                      isPassThrough: vendorInfo ? vendorInfo.isPassThrough : Boolean(isPassThrough),
+                      billDesc: isPipelineType ? "" : (vendorInfo?.billDesc || ""),
+                      jobClient: job.client || "",
+                      jobName: job.jobName || "",
+                      jobLabel,
+                      amountNet: netRounded,
+                      vatAmount: vatRounded,
+                      grossAmount: grossRounded,
+                      vatSetting: itemVatYes ? "Yes" : "No",
+                      recDate: item?.recDate || item?.sendDate || item?.date || "",
+                      payDateStr: DeepDiveEngine.formatShortDate(payDate),
+                      jobStatus: isJobPipeline ? "pipeline" : "confirmed",
+                    }
+                  : {}),
+                amount: grossRounded,
+                payDate,
+                status: statusVal,
+                isPipeline: isPipelineType,
+                isPartPayment: isSplitTranche,
+                type: job.projectRetainer || "Project",
+                jobType: isRetainer ? "Retainer" : "Project",
+                productLine: String(job.productLine || "").trim(),
+                leadSource: String(job.leadSource || "").trim(),
+                likelihood: isJobPipeline ? (job.likelihood || "50%") : "100%",
+              });
             }
-            const jobLabel = job.client ? `${job.client} – ${job.jobName || ""}` : (job.jobName || "");
-            const grossRounded = Math.round(amount * 100) / 100;
-            const netRounded = Math.round(-Math.abs(rawBaseAmount) * 100) / 100;
-            const vatRounded = itemVatYes ? Math.round((grossRounded - netRounded) * 100) / 100 : 0;
-            const jobTarget = buildJobLinkTarget(job);
-            results.push({
-              jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
-              ...(jobTarget ? { jobTarget } : {}),
-              client: job.client,
-              name: job.jobName,
-              desc: isPipelineType ? "" : actualDesc,
-              ...(isDirCash
-                ? {
-                    isDirectCost: true,
-                    vendor: vendorInfo ? vendorInfo.vendor : (job.jobName || ""),
-                    isVendorTbc: vendorInfo ? vendorInfo.isVendorTbc : false,
-                    isPassThrough: vendorInfo ? vendorInfo.isPassThrough : Boolean(isPassThrough),
-                    billDesc: isPipelineType ? "" : (vendorInfo?.billDesc || ""),
-                    jobClient: job.client || "",
-                    jobName: job.jobName || "",
-                    jobLabel,
-                    amountNet: netRounded,
-                    vatAmount: vatRounded,
-                    grossAmount: grossRounded,
-                    vatSetting: itemVatYes ? "Yes" : "No",
-                    recDate: item?.recDate || item?.sendDate || item?.date || "",
-                    payDateStr: DeepDiveEngine.formatShortDate(payDate),
-                    jobStatus: isJobPipeline ? "pipeline" : "confirmed",
-                  }
-                : {}),
-              amount: grossRounded,
-              payDate,
-              status: statusVal,
-              isPipeline: isPipelineType,
-              isPartPayment: isSplitTranche,
-              type: job.projectRetainer || "Project",
-              jobType: isRetainer ? "Retainer" : "Project",
-              productLine: String(job.productLine || "").trim(),
-              leadSource: String(job.leadSource || "").trim(),
-              likelihood: isJobPipeline ? (job.likelihood || "50%") : "100%",
-            });
           }
+          continue;
         }
       }
     });
@@ -2340,6 +2377,73 @@ export const CashDeepDiveEngine = {
 
     cacheItems.forEach((row) => {
       if (!row.name || row.name.toLowerCase() === "hide") return;
+      if (!isContractor) {
+        if (
+          row.isEmployeeCommissionRow ||
+          row.isCommissionPhasingRow ||
+          /depreciation/i.test(String(row.name || "")) ||
+          Number(row.rowNumber) === 226 ||
+          /^recharged expenses recovery$/i.test(String(row.name || "").trim())
+        ) {
+          return;
+        }
+      }
+
+      const hasCustomMode =
+        !isContractor &&
+        Boolean(
+          (row.cashScheduleMode && row.cashScheduleMode !== "follow_pnl") ||
+            (row.effectiveVatRate !== null && row.effectiveVatRate !== undefined)
+        );
+      if (hasCustomMode) {
+        const yearKeys = Object.keys(headersObj)
+          .map((k) => Number(k))
+          .filter((n) => Number.isInteger(n) && n >= 1)
+          .sort((a, b) => a - b);
+        const flatVals = [];
+        const flatMonths = [];
+        let targetFlatIdx = -1;
+        for (const yNum of yearKeys) {
+          const hdrs = Array.isArray(headersObj[yNum]) ? headersObj[yNum] : [];
+          const allocs = row.rawAllocations?.[yNum] || row.allocations?.[yNum] || [];
+          for (let c = 0; c < Math.max(hdrs.length, 12); c++) {
+            if (yNum === foundY && c === foundC) targetFlatIdx = flatVals.length;
+            flatVals.push(parseMoney(allocs[c] || 0));
+            const hStr = String(hdrs[c] || "").trim();
+            const parsedH = hStr ? DeepDiveEngine.parseHeaderDate(hStr) : null;
+            const ym = parsedH
+              ? `${parsedH.getFullYear()}-${String(parsedH.getMonth() + 1).padStart(2, "0")}`
+              : "";
+            flatMonths.push({ ym });
+          }
+        }
+        if (targetFlatIdx >= 0 && flatVals.length > 0) {
+          const pTim = String(row.paymentTiming || "Curr").trim().toLowerCase() === "next" ? "Next" : "Curr";
+          const iTim = String(row.invoiceTiming || "Curr").trim().toLowerCase() === "next" ? "Next" : "Curr";
+          const vec = resolveOutgoingMonthlyCashAndVatVectors({
+            vals: flatVals,
+            totalMonths: flatVals.length,
+            fyMonths: flatMonths,
+            payTiming: pTim,
+            invTiming: iTim,
+            vatYes: String(row.vat || "").trim().toLowerCase() === "yes",
+            tenantVatRate: vatRate,
+            schedule: {
+              cashScheduleMode: row.cashScheduleMode || "follow_pnl",
+              cashScheduleConfig: row.cashScheduleConfig || {},
+              effectiveVatRate: row.effectiveVatRate ?? null,
+            },
+          });
+          const gOut = Number(vec?.grossCashOut?.[targetFlatIdx]) || 0;
+          if (Math.abs(gOut) > 0.01) {
+            results.push({
+              name: row.name,
+              amount: -Math.abs(Math.round(gOut * 100) / 100),
+            });
+          }
+        }
+        return;
+      }
 
       const payTiming = String(row.paymentTiming !== undefined ? row.paymentTiming : "Curr").trim().toLowerCase();
       if (payTiming !== "curr" && payTiming !== "next") return;

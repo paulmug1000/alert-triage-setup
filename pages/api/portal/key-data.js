@@ -31,6 +31,7 @@ import {
   isSystemManagedCommissionOutgoingRow,
 } from "../../../utils/outgoingFyVisibilityHelpers.js";
 import { extractOutgoingCashSchedule } from "../../../utils/outgoingsCashScheduleHelpers.js";
+import { resolveEffectiveTrancheDateYmd } from "../../../utils/paymentTranchesEngine.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../../../utils/crmSyncPermissions.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { extractPayrollTaxTable } from "../../../utils/budgetCalcHelper.js";
@@ -2178,54 +2179,74 @@ export async function buildPortalKeyDataPayload({
       });
 
       if (isNotesMode) {
-        const vatAmt = isItemVat ? Math.round(netAmt * effVatRate * 100) / 100 : 0;
-        const grossAmt = Math.round((netAmt + vatAmt) * 100) / 100;
-        if (isPinned) {
-          const normTx = normalizeContractorCashTransaction({
-            rowNumber,
-            contractorName,
-            rawDesc,
-            appId,
-          });
-          contractorTransactions.push({
-            appId,
-            contractorEntryUuid: ent.id || null,
-            contractorKey: normTx.contractorKey,
-            isPlaceholder: normTx.isPlaceholder,
-            vendor: normTx.vendor,
-            itemDesc: normTx.itemDesc,
-            rawDesc: normTx.rawDesc,
-            contractorName,
-            netAmount: netAmt,
-            vatAmount: vatAmt,
-            grossAmount: grossAmt,
-            amount: -Math.abs(grossAmt),
-            vatSetting: isItemVat ? "Yes" : "No",
-            status: st,
-            recDate,
-            payDate,
-            rowNumber,
-          });
+        const ceTranchesRaw = ent.id && Array.isArray(relInputsBundle?.paymentTranches)
+          ? relInputsBundle.paymentTranches.filter(
+              (t) => t && t.domain === "ap_contractor_entry" && t.contractor_entry_id === ent.id
+            )
+          : [];
+        const ceTranches = ceTranchesRaw.length >= 2
+          ? [...ceTranchesRaw].sort((a, b) => (Number(a.tranche_index) || 0) - (Number(b.tranche_index) || 0))
+          : null;
+        const emitConTx_ = (txNetAmt, txPayDate, txStatus, trIdx = null) => {
+          const vatAmt = isItemVat ? Math.round(txNetAmt * effVatRate * 100) / 100 : 0;
+          const grossAmt = Math.round((txNetAmt + vatAmt) * 100) / 100;
+          const suffix = trIdx !== null ? ` (part ${trIdx + 1})` : "";
+          if (isPinned) {
+            const normTx = normalizeContractorCashTransaction({
+              rowNumber,
+              contractorName,
+              rawDesc: `${rawDesc}${suffix}`,
+              appId,
+            });
+            contractorTransactions.push({
+              appId,
+              contractorEntryUuid: ent.id || null,
+              contractorKey: normTx.contractorKey,
+              isPlaceholder: normTx.isPlaceholder,
+              vendor: normTx.vendor,
+              itemDesc: normTx.itemDesc,
+              rawDesc: normTx.rawDesc,
+              contractorName,
+              netAmount: txNetAmt,
+              vatAmount: vatAmt,
+              grossAmount: grossAmt,
+              amount: -Math.abs(grossAmt),
+              vatSetting: isItemVat ? "Yes" : "No",
+              status: txStatus,
+              recDate,
+              payDate: txPayDate,
+              rowNumber,
+            });
+          } else {
+            contractorTransactions.push({
+              appId,
+              contractorEntryUuid: ent.id || null,
+              vendor: contractorName,
+              itemDesc: `${rawDesc || "Contractor entry"}${suffix}`,
+              rawDesc: `${rawDesc}${suffix}`,
+              contractorName,
+              netAmount: txNetAmt,
+              vatAmount: vatAmt,
+              grossAmount: grossAmt,
+              amount: -Math.abs(grossAmt),
+              vatSetting: isItemVat ? "Yes" : "No",
+              status: txStatus,
+              recDate,
+              payDate: txPayDate,
+              rowNumber: null,
+              outgoingItemUuid: rowUuid,
+              periodYm: ym,
+            });
+          }
+        };
+        if (ceTranches) {
+          for (let ti = 0; ti < ceTranches.length; ti++) {
+            const tr = ceTranches[ti];
+            const tPay = resolveEffectiveTrancheDateYmd(tr) || payDate;
+            emitConTx_(Number(tr.amount_net) || 0, tPay, tr.status || st, ti);
+          }
         } else {
-          contractorTransactions.push({
-            appId,
-            contractorEntryUuid: ent.id || null,
-            vendor: contractorName,
-            itemDesc: rawDesc || "Contractor entry",
-            rawDesc,
-            contractorName,
-            netAmount: netAmt,
-            vatAmount: vatAmt,
-            grossAmount: grossAmt,
-            amount: -Math.abs(grossAmt),
-            vatSetting: isItemVat ? "Yes" : "No",
-            status: st,
-            recDate,
-            payDate,
-            rowNumber: null,
-            outgoingItemUuid: rowUuid,
-            periodYm: ym,
-          });
+          emitConTx_(netAmt, payDate, st, null);
         }
       }
     }

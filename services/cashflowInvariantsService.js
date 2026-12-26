@@ -884,3 +884,148 @@ export async function verifyClientCashflowInvariants({
     checksRun,
   };
 }
+
+/**
+ * Full-row read-only parity check between 3-FY Bridge SQL tables
+ * (`pulse_financial_statements`, `pulse_cashflow_lines`, `pulse_vat_schedules`)
+ * and Portal `pulse_metric_series` (`scenario_id = 'base'`) across all 36 bridge months.
+ *
+ * @param {object} [params]
+ * @param {string} [params.clientName]
+ * @param {any} [params.bridgeFyCalendar]
+ * @param {any[]} [params.statementsRows]
+ * @param {any[]} [params.cashflowLineRows]
+ * @param {any[]} [params.vatScheduleRows]
+ * @param {any[]} [params.metricSeriesRows]
+ * @param {number} [params.tolerance]
+ * @param {number} [params.maxViolations]
+ */
+export function verifyClientMetricSeriesVsBridgeTablesParity({
+  clientName = "",
+  bridgeFyCalendar = null,
+  statementsRows = [],
+  cashflowLineRows = [],
+  vatScheduleRows = [],
+  metricSeriesRows = [],
+  tolerance = 0.02,
+  maxViolations = 15,
+} = {}) {
+  /** @type {string[]} */
+  const violations = [];
+  const label = clientName || "unknown";
+  const yms = (Array.isArray(bridgeFyCalendar?.months) ? bridgeFyCalendar.months : [])
+    .slice(0, 36)
+    .map((m) => String(m?.ym || "").trim())
+    .filter(Boolean);
+  if (yms.length === 0 || !Array.isArray(metricSeriesRows) || metricSeriesRows.length === 0) {
+    return { ok: true, violations: [], checkedCells: 0, diffCount: 0, maxDiff: 0 };
+  }
+
+  const msMap = new Map();
+  for (const r of metricSeriesRows) {
+    if (!r || (r.scenario_id && r.scenario_id !== "base")) continue;
+    const scope = String(r.statement_scope || "").trim().toLowerCase();
+    const rowIdx = Number(r.row_index);
+    const ym = String(r.period_ym || "").trim();
+    if (!scope || !Number.isInteger(rowIdx) || !ym) continue;
+    const raw = r.numeric_value;
+    if (raw === null || raw === undefined || raw === "") {
+      msMap.set(`${scope}:${rowIdx}:${ym}`, null);
+    } else {
+      const n = Number(raw);
+      msMap.set(`${scope}:${rowIdx}:${ym}`, Number.isFinite(n) ? n : null);
+    }
+  }
+
+  let checkedCells = 0;
+  let diffCount = 0;
+  let maxDiff = 0;
+  const blankAllowedCashRows = new Set([23, 36, 37, 43, 65]);
+
+  const compareCell_ = (scope, rowIdx, ym, bridgeVal, allowBlankMatch = false) => {
+    const key = `${scope}:${rowIdx}:${ym}`;
+    const hasMs = msMap.has(key);
+    const msVal = hasMs ? msMap.get(key) : undefined;
+    const bBlank = bridgeVal === "" || bridgeVal === null || bridgeVal === undefined;
+    const bNum = bBlank ? null : isNumericValue_(bridgeVal) ? toNum_(bridgeVal) : null;
+    if (bBlank && (msVal === null || msVal === undefined)) return;
+    if (!bBlank && bNum === null) return;
+    if (allowBlankMatch && bBlank && (msVal === null || msVal === undefined)) return;
+    checkedCells++;
+    if (!hasMs || msVal === null || msVal === undefined) {
+      if (bNum === null || Math.abs(bNum) <= tolerance) return;
+      diffCount++;
+      const d = Math.abs(bNum);
+      if (d > maxDiff) maxDiff = d;
+      if (violations.length < maxViolations) {
+        violations.push(`${label}: ${scope}!R${rowIdx}@${ym} bridge=${bNum.toFixed(2)} vs metric_series=missing`);
+      }
+      return;
+    }
+    if (bNum === null) {
+      if (Math.abs(msVal) <= tolerance) return;
+      diffCount++;
+      const d = Math.abs(msVal);
+      if (d > maxDiff) maxDiff = d;
+      if (violations.length < maxViolations) {
+        violations.push(`${label}: ${scope}!R${rowIdx}@${ym} bridge=blank vs metric_series=${msVal.toFixed(2)}`);
+      }
+      return;
+    }
+    const diff = Math.abs(bNum - msVal);
+    if (diff > tolerance) {
+      diffCount++;
+      if (diff > maxDiff) maxDiff = diff;
+      if (violations.length < maxViolations) {
+        violations.push(`${label}: ${scope}!R${rowIdx}@${ym} bridge=${bNum.toFixed(2)} vs metric_series=${msVal.toFixed(2)} (diff=${(bNum - msVal).toFixed(2)})`);
+      }
+    }
+  };
+
+  for (const sr of Array.isArray(statementsRows) ? statementsRows : []) {
+    const scope = String(sr?.statement_type || "").trim().toLowerCase();
+    if (scope !== "performance" && scope !== "dashboard" && scope !== "gp_by_pl") continue;
+    const rIdx = Number(sr?.row_index);
+    if (!Number.isInteger(rIdx) || rIdx <= 1) continue;
+    if (scope === "dashboard" && rIdx > 54) continue;
+    const vals = [
+      ...(Array.isArray(sr.fy1_months) ? sr.fy1_months : []),
+      ...(Array.isArray(sr.fy2_months) ? sr.fy2_months : []),
+      ...(Array.isArray(sr.fy3_months) ? sr.fy3_months : []),
+    ];
+    for (let i = 0; i < Math.min(yms.length, vals.length); i++) {
+      compareCell_(scope, rIdx, yms[i], vals[i], true);
+    }
+  }
+
+  for (const vr of Array.isArray(vatScheduleRows) ? vatScheduleRows : []) {
+    const rIdx = Number(vr?.row_index);
+    if (!Number.isInteger(rIdx) || rIdx <= 1) continue;
+    const vals = [
+      ...(Array.isArray(vr.fy1_months) ? vr.fy1_months : []),
+      ...(Array.isArray(vr.fy2_months) ? vr.fy2_months : []),
+      ...(Array.isArray(vr.fy3_months) ? vr.fy3_months : []),
+    ];
+    for (let i = 0; i < Math.min(yms.length, vals.length); i++) {
+      compareCell_("vat", rIdx, yms[i], vals[i], true);
+    }
+  }
+
+  for (const cr of Array.isArray(cashflowLineRows) ? cashflowLineRows : []) {
+    const rIdx = Number(cr?.row_index);
+    if (!Number.isInteger(rIdx)) continue;
+    const vals = Array.isArray(cr.monthly_values) ? cr.monthly_values : [];
+    const allowBlank = blankAllowedCashRows.has(rIdx);
+    for (let i = 0; i < Math.min(yms.length, vals.length); i++) {
+      compareCell_("cashflow", rIdx, yms[i], vals[i], allowBlank);
+    }
+  }
+
+  return {
+    ok: diffCount === 0,
+    violations,
+    checkedCells,
+    diffCount,
+    maxDiff: Number(maxDiff.toFixed(4)),
+  };
+}

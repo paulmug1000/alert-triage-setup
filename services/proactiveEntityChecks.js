@@ -24,6 +24,7 @@ import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import { parseSalaryCellNum_ } from "./salariesService.js";
 import { serialToDate } from "./utils/sheetValueUtils.js";
 import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
+import { readRetainerPeriodLifecycle } from "../utils/retainerLifecycleEngine.js";
 
 /**
  * ============================================================================
@@ -2297,6 +2298,23 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
             const metaOff = Number(p?.metadata?.sourceRowOffset);
             return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === k;
           }) || null;
+        if (matchedRetPeriod) {
+          const lc = readRetainerPeriodLifecycle(matchedRetPeriod);
+          if (lc.periodStatus === "paused") continue;
+          if (lc.billingGroupKey) {
+            const siblingHasInv = job.childBuckets.some((otherCb, otherIdx) => {
+              if (otherIdx === k) return false;
+              const otherP = periodsForRetJob.find((p) => {
+                const mOff = Number(p?.metadata?.sourceRowOffset);
+                return (Number.isInteger(mOff) && mOff === otherCb.rowOffset) || Number(p?.period_index) === otherIdx;
+              });
+              if (!otherP) return false;
+              const otherLc = readRetainerPeriodLifecycle(otherP);
+              return otherLc.billingGroupKey === lc.billingGroupKey && otherCb.invoices.length > 0;
+            });
+            if (siblingHasInv) continue;
+          }
+        }
         const firstBucketInv = cb.invoices.find((i) => i.slotIndex === 0) || cb.invoices[0] || null;
         const schedBucketYm = (() => {
           if (matchedRetPeriod?.period_ym && /^\d{4}-\d{2}$/.test(matchedRetPeriod.period_ym)) return matchedRetPeriod.period_ym;
@@ -2476,6 +2494,10 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
             const metaOff = Number(p?.metadata?.sourceRowOffset);
             return (Number.isInteger(metaOff) && metaOff === cb.rowOffset) || Number(p?.period_index) === idx;
           }) || null;
+        if (matchedP) {
+          const lc = readRetainerPeriodLifecycle(matchedP);
+          if (lc.periodStatus === "paused") return true;
+        }
         const t = resolveFixedRetainerPeriodTargetRevenue({
           baseMonthlyRevenue: monthlyRevenue,
           rowInterval: intervalMonths,

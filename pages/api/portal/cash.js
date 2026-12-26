@@ -362,14 +362,28 @@ export async function buildPortalCashPayload({
         const computeExpectedFromSeries_ = async () => {
           try {
             const s = await loadClientContinuousMetricSeries(sbCtx, { bypassCache }).catch(() => null);
-            const rowsArr = Array.isArray(s?.rows) ? s.rows : [];
             const vals = { R19: 0, R20: 0, R21: 0, R22: 0 };
             let foundAny = false;
-            for (const r of rowsArr) {
-              const mk = String(r?.metric_key || "").trim();
-              if (String(r?.period_ym || "").trim() === currentMonthYm && Object.prototype.hasOwnProperty.call(vals, mk)) {
-                vals[mk] = Number(r?.numeric_value) || 0;
-                foundAny = true;
+            const rowsByKey = s?.scopes?.cashflow?.rowsByKey || null;
+            const calMonths = Array.isArray(s?.fyCalendar?.months) ? s.fyCalendar.months : [];
+            if (rowsByKey && calMonths.length > 0) {
+              const mIdx = calMonths.findIndex((m) => String(m?.ym || "").trim() === currentMonthYm);
+              if (mIdx >= 0) {
+                for (const mk of ["R19", "R20", "R21", "R22"]) {
+                  const arr = rowsByKey[mk];
+                  if (Array.isArray(arr) && mIdx < arr.length) {
+                    vals[mk] = Number(arr[mIdx]) || 0;
+                    foundAny = true;
+                  }
+                }
+              }
+            } else if (Array.isArray(s?.rows)) {
+              for (const r of s.rows) {
+                const mk = String(r?.metric_key || "").trim();
+                if (String(r?.period_ym || "").trim() === currentMonthYm && Object.prototype.hasOwnProperty.call(vals, mk)) {
+                  vals[mk] = Number(r?.numeric_value) || 0;
+                  foundAny = true;
+                }
               }
             }
             if (!foundAny) return null;
@@ -442,7 +456,7 @@ export async function buildPortalCashPayload({
       });
     }
     treasuryMeta = {
-      _hpV: 2,
+      _hpV: 3,
       cashReserveConfig,
       isTransfersMode,
       bankPotSummary: {
@@ -789,7 +803,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: CASH_CACHE_TTL_SECS,
       redisTtlSecs: CASH_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 4 && (!p.treasuryMeta || p.treasuryMeta._hpV === 2) && (p._notFound || (Array.isArray(p.allMonths) && p.directCostsMode))),
+      isValidPayload: (p) => Boolean(p && p._horizonV === 4 && (!p.treasuryMeta || p.treasuryMeta._hpV === 3) && (p._notFound || (Array.isArray(p.allMonths) && p.directCostsMode))),
       fetchFreshFn: async () =>
         buildPortalCashPayload({
           sheets,

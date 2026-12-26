@@ -33,7 +33,7 @@ import { isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { GLOBAL_EXECUTION_CONTROLS_KEY, normalizeGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_, readUiCrashTelemetryState, evaluateUiCrashEvents_ } from "./apiErrorTelemetryService.js";
-import { verifyClientCashflowInvariants } from "./cashflowInvariantsService.js";
+import { verifyClientCashflowInvariants, verifyClientMetricSeriesVsBridgeTablesParity } from "./cashflowInvariantsService.js";
 import { auditPhase12Stage4InputsAndBudgetIntegrity, auditPhase12Stage5MasterAndAutomatorsIntegrity, auditPhase12Stage6ReconIntegrity, auditPhase12Stage7EomAndSetupIntegrity, auditPhase12Stage8FirewallAndBridgeHealth } from "./systemHealthNotifierAndStageAudits.js";
 
 if (typeof window !== "undefined") {
@@ -1777,56 +1777,52 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
               });
             }
 
-            // Stage 5 headline parity spot-check (Cash closing balance R76 & Dash R12/R40)
+            // Stage 5 full-row parity check (3-FY Bridge SQL tables vs Portal pulse_metric_series)
             if (dagRes?.data && tkiRes?.data) {
               const dual = computeDualFyCalendars(tkiRes.data);
-              const yms = (dual?.bridgeFyCalendar?.months || dual?.pulseFyCalendar?.months || [])
+              const bridgeCal = dual?.bridgeFyCalendar || dual?.pulseFyCalendar || null;
+              const yms = (bridgeCal?.months || [])
                 .slice(0, 36)
                 .map((m) => m.ym)
                 .filter(Boolean);
               if (yms.length > 0) {
-                const [msCf76Res, msDashRes] = await Promise.all([
+                const [msAllRes, vatAllRes] = await Promise.all([
                   safeWatchdogQuery_(() =>
-                    client
-                      .from("pulse_metric_series")
-                      .select("period_ym, numeric_value")
-                      .eq("client_id", c.id)
-                      .eq("scenario_id", "base")
-                      .eq("statement_scope", "cashflow")
-                      .eq("row_index", 76)
-                      .in("period_ym", yms)
-                      .limit(50)
+                    fetchAllPagedRows((from, to) =>
+                      client
+                        .from("pulse_metric_series")
+                        .select("statement_scope, row_index, period_ym, numeric_value")
+                        .eq("client_id", c.id)
+                        .eq("scenario_id", "base")
+                        .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
+                        .in("period_ym", yms)
+                        .order("id", { ascending: true })
+                        .range(from, to)
+                    )
                   ),
                   safeWatchdogQuery_(() =>
                     client
-                      .from("pulse_metric_series")
-                      .select("row_index, period_ym, numeric_value")
+                      .from("pulse_vat_schedules")
+                      .select("row_index, fy1_months, fy2_months, fy3_months")
                       .eq("client_id", c.id)
-                      .eq("scenario_id", "base")
-                      .eq("statement_scope", "dashboard")
-                      .in("row_index", [12, 40])
-                      .in("period_ym", yms)
                       .limit(100)
                   ),
                 ]);
-                if (!msCf76Res?.error && !msDashRes?.error) {
-                  const drift = compareStage5SeriesParity_({
+                if (!msAllRes?.error && !vatAllRes?.error) {
+                  const fullParity = verifyClientMetricSeriesVsBridgeTablesParity({
                     clientName: cName,
-                    yms,
-                    cash76Row: cashRows.find((r) => Number(r.row_index) === 76) || null,
-                    msCash76Rows: msCf76Res.data || [],
-                    dashStmtRows: stmtRows.filter(
-                      (r) =>
-                        String(r.statement_type || "").toLowerCase() === "dashboard" &&
-                        [12, 40].includes(Number(r.row_index))
-                    ),
-                    msDashRows: msDashRes.data || [],
+                    bridgeFyCalendar: bridgeCal,
+                    statementsRows: stmtRows,
+                    cashflowLineRows: cashRows,
+                    vatScheduleRows: vatAllRes?.data || [],
+                    metricSeriesRows: msAllRes?.data || [],
+                    tolerance: 0.05,
                   });
-                  if (drift) {
+                  if (!fullParity.ok) {
                     stage5HealthIssues.push({
                       clientName: cName,
                       kind: "metric_series_statement_drift",
-                      detail: `${drift.diffCount} cell(s) drifted (max=${drift.maxDiff}, e.g. ${drift.firstDiff})`,
+                      detail: `${fullParity.diffCount} cell(s) drifted (max=${fullParity.maxDiff}, e.g. ${fullParity.violations[0] || ""})`,
                     });
                   }
                 }

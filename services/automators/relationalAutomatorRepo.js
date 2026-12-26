@@ -57,6 +57,7 @@ import {
   checkJobRecognitionSchedulesSchemaStatus,
   loadClientJobRecognitionSchedulesBundle,
 } from "../jobRecognitionSchedulesSchemaStatus.js";
+import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "../jobRecognitionScheduleService.js";
 import { normalizePaymentTranches } from "../../utils/paymentTranchesEngine.js";
 import {
@@ -416,6 +417,14 @@ function cleanPeriodRowPayload_(p, clientId, clientName) {
     field_notes: p.field_notes && typeof p.field_notes === "object" ? p.field_notes : {},
     semantic_formulas: p.semantic_formulas && typeof p.semantic_formulas === "object" ? p.semantic_formulas : {},
     metadata: p.metadata && typeof p.metadata === "object" ? p.metadata : {},
+    ...(Object.prototype.hasOwnProperty.call(p, "rate_tier_id")
+      ? {
+          rate_tier_id: p.rate_tier_id || null,
+          period_status: String(p.period_status || "active"),
+          is_manual_override: Boolean(p.is_manual_override),
+          billing_group_key: String(p.billing_group_key || ""),
+        }
+      : {}),
   };
 }
 
@@ -807,6 +816,9 @@ export async function loadPureAutomatorRepo(
         jobs: [...confirmedJobs, ...pipelineJobs],
       }).catch(() => ({ schedules: [], byJobId: new Map() }))
     : { schedules: [], byJobId: new Map() };
+  const retainerRateTiersBundle = await loadClientRetainerRateTiersBundle(supabase, clientId, {
+    retainerSeries: [...seriesById.values()],
+  }).catch(() => ({ tiers: [], tiersBySeriesId: new Map() }));
   const baselineJobRawById = new Map();
   for (const [id, j] of jobsById) baselineJobRawById.set(id, cloneObj_(j));
   const paymentTranchesReady = Boolean(paymentTranchesSchemaStatus?.tranchesTableReady);
@@ -1294,6 +1306,8 @@ export async function loadPureAutomatorRepo(
         invoices,
         expenses,
         retainerPeriods,
+        retainerSeries: [...seriesById.values()],
+        retainerRateTiers: retainerRateTiersBundle?.tiers || [],
         tenantKeyInfo,
         tabType: isPipe ? "pipeline" : "confirmed",
         asOfDate,

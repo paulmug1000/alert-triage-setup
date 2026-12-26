@@ -1459,6 +1459,7 @@ export interface PulsePlAdjustmentsRow {
 }
 
 export interface PulseRetainerPeriodsRow {
+  billing_group_key: string;
   client_id: string;
   client_name: string;
   created_at: string;
@@ -1468,15 +1469,18 @@ export interface PulseRetainerPeriodsRow {
   field_formulas: any;
   field_notes: any;
   id: string;
+  is_manual_override: boolean;
   job_id: string;
   job_name: string;
   job_type: string;
   likelihood_pct: number | null;
   metadata: any;
   period_index: number;
+  period_status: string;
   period_ym: string;
   product_line: string;
   project_code: string;
+  rate_tier_id: string | null;
   retainer_series_id: string | null;
   revenue: number;
   semantic_formulas: any;
@@ -1484,6 +1488,26 @@ export interface PulseRetainerPeriodsRow {
   tab_type: string;
   updated_at: string;
   vat_applicable: string;
+}
+
+export interface PulseRetainerRateTiersRow {
+  billing_interval_months: number;
+  billing_timing: string;
+  change_reason: string;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  created_by: string;
+  effective_from_ym: string;
+  effective_to_ym: string | null;
+  id: string;
+  invoice_send_day: number;
+  monthly_direct_costs: number;
+  monthly_revenue: number;
+  product_line: string;
+  retainer_series_id: string;
+  tier_status: string;
+  updated_at: string;
 }
 
 export interface PulseRetainerSeriesRow {
@@ -1901,6 +1925,7 @@ export interface DatabaseTables {
   "pulse_pipeline_snapshots": PulsePipelineSnapshotsRow;
   "pulse_pl_adjustments": PulsePlAdjustmentsRow;
   "pulse_retainer_periods": PulseRetainerPeriodsRow;
+  "pulse_retainer_rate_tiers": PulseRetainerRateTiersRow;
   "pulse_retainer_series": PulseRetainerSeriesRow;
   "pulse_scenarios": PulseScenariosRow;
   "pulse_sheet_bridge_baselines": PulseSheetBridgeBaselinesRow;

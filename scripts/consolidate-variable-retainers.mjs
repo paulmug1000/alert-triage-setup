@@ -650,6 +650,32 @@ async function main() {
       }
 
       if (varConsolidationPlans.length > 0) {
+        const mergedConfirmedCount = varConsolidationPlans.reduce((sum, p) => sum + (p.mergedJobIds?.length || 0), 0);
+        if (mergedConfirmedCount > 0) {
+          const { data: pmRow } = await supabase
+            .from("system_config")
+            .select("value")
+            .eq("key", "client_parity_monitor_state")
+            .maybeSingle();
+          const pmVal = pmRow?.value && typeof pmRow.value === "object" ? pmRow.value : null;
+          const prevBase = pmVal?.baselines?.[cl.client_name];
+          if (pmVal && prevBase && typeof prevBase === "object" && prevBase.confirmedJobsCount !== undefined) {
+            const nextPmVal = {
+              ...pmVal,
+              baselines: {
+                ...(pmVal.baselines || {}),
+                [cl.client_name]: {
+                  ...prevBase,
+                  confirmedJobsCount: Math.max(0, (Number(prevBase.confirmedJobsCount) || 0) - mergedConfirmedCount),
+                },
+              },
+            };
+            await supabase
+              .from("system_config")
+              .upsert({ key: "client_parity_monitor_state", value: nextPmVal }, { onConflict: "key" });
+            console.log(`    -> Adjusted parity monitor confirmedJobsCount baseline for ${cl.client_name} by -${mergedConfirmedCount}.`);
+          }
+        }
         const sbCtx = await resolveSupabaseSheetContext({ clientId: cl.id, clientName: cl.client_name });
         if (sbCtx) {
           await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true }).catch(() => {});

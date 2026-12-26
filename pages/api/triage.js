@@ -444,6 +444,16 @@ export default async function handler(req, res) {
           }
           copy.carryoverByPair = filtered;
         }
+        if (Array.isArray(copy.splits)) {
+          copy.splits = copy.splits.map((leg) => {
+            if (!leg || typeof leg !== "object") return leg;
+            const lc = String(leg.cash_category || leg.cashCategory || "").trim().toLowerCase();
+            if (lc === "salaries" || lc === "dividends") {
+              return { ...leg, note: "", pl_category: "", isRestricted: true };
+            }
+            return leg;
+          });
+        }
       }
       for (const [k, v] of Object.entries(copy)) {
         if (v && typeof v === "object") copy[k] = redactNonAdminReconPayload_(v);

@@ -1298,12 +1298,9 @@ export default function CashflowWorkbenchView({
       Other: 0
     };
 
-    (bankTxns || []).forEach(tx => {
-      const cat = getResolvedCategory(tx);
-      const inVal = parseAmount(tx.inAmount || tx.inAmt);
-      const outVal = parseAmount(tx.outAmount || tx.outAmt);
-      let canonicalKey = cat;
-      const lower = (cat || "").toLowerCase();
+    const applyCatTotal_ = (rawCat, inAmt, outAmt) => {
+      let canonicalKey = String(rawCat || "").trim();
+      const lower = canonicalKey.toLowerCase();
       if (lower.includes("corp")) canonicalKey = "Corp tax";
       else if (lower === "vat" || lower.includes("vat")) canonicalKey = "VAT";
       else if (lower === "transfer" || lower.includes("transfer")) canonicalKey = "Transfer";
@@ -1317,12 +1314,25 @@ export default function CashflowWorkbenchView({
       else if (lower.includes("non-operating income")) canonicalKey = "Non-operating income";
       else if (lower.includes("non-operating expense")) canonicalKey = "Non-operating expenses";
       else if (lower === "revenue") canonicalKey = "Revenue";
-
       if (canonicalKey === "Revenue" || canonicalKey === "Non-operating income") {
-        totals[canonicalKey] = (totals[canonicalKey] || 0) + inVal;
+        totals[canonicalKey] = (totals[canonicalKey] || 0) + inAmt;
       } else {
-        totals[canonicalKey] = (totals[canonicalKey] || 0) + outVal;
+        totals[canonicalKey] = (totals[canonicalKey] || 0) + outAmt;
       }
+    };
+
+    (bankTxns || []).forEach(tx => {
+      if (Array.isArray(tx?.splits) && tx.splits.length > 0) {
+        tx.splits.forEach(leg => {
+          const g = Number(leg?.gross_amount ?? leg?.grossAmount) || 0;
+          applyCatTotal_(leg?.cash_category || leg?.cashCategory, g > 0 ? g : 0, g < 0 ? Math.abs(g) : 0);
+        });
+        return;
+      }
+      const cat = getResolvedCategory(tx);
+      const inVal = parseAmount(tx.inAmount || tx.inAmt);
+      const outVal = parseAmount(tx.outAmount || tx.outAmt);
+      applyCatTotal_(cat, inVal, outVal);
     });
 
     return totals;
@@ -1333,18 +1343,8 @@ export default function CashflowWorkbenchView({
     if (!bankTxns || bankTxns.length === 0) return null;
     let revenue = 0, salaries = 0, dividends = 0, contractors = 0, directCosts = 0, outgoings = 0, vat = 0, corpTax = 0, transfer = 0, nonOperatingIncome = 0, nonOperatingExpenses = 0, other = 0;
 
-    bankTxns.forEach(tx => {
-      const cat = getResolvedCategory(tx).toLowerCase();
-      let inVal = parseAmount(tx.inAmount || tx.inAmt);
-      let outVal = parseAmount(tx.outAmount || tx.outAmt);
-      if (inVal === 0 && outVal === 0 && tx.amount !== undefined && tx.amount !== "") {
-        const rawAmt = parseAmount(tx.amount);
-        const isNeg = tx.isNegative !== undefined ? tx.isNegative : (rawAmt < 0);
-        if (isNeg) outVal = Math.abs(rawAmt);
-        else inVal = Math.abs(rawAmt);
-      }
-      const netVal = inVal - outVal; // Positive for inflows, negative for outflows
-
+    const addSigned_ = (rawCat, netVal) => {
+      const cat = String(rawCat || "").trim().toLowerCase();
       if (cat.includes("non-operating income")) nonOperatingIncome += netVal;
       else if (cat.includes("non-operating expense")) nonOperatingExpenses += netVal;
       else if (cat === "revenue") revenue += netVal;
@@ -1357,6 +1357,25 @@ export default function CashflowWorkbenchView({
       else if (cat === "corp tax" || cat === "corporation tax" || cat.includes("corp")) corpTax += netVal;
       else if (cat === "transfer" || cat.includes("transfer")) transfer += netVal;
       else if (cat === "other" || cat.includes("other")) other += netVal;
+    };
+
+    bankTxns.forEach(tx => {
+      if (Array.isArray(tx?.splits) && tx.splits.length > 0) {
+        tx.splits.forEach(leg => {
+          addSigned_(leg?.cash_category || leg?.cashCategory, Number(leg?.gross_amount ?? leg?.grossAmount) || 0);
+        });
+        return;
+      }
+      const cat = getResolvedCategory(tx);
+      let inVal = parseAmount(tx.inAmount || tx.inAmt);
+      let outVal = parseAmount(tx.outAmount || tx.outAmt);
+      if (inVal === 0 && outVal === 0 && tx.amount !== undefined && tx.amount !== "") {
+        const rawAmt = parseAmount(tx.amount);
+        const isNeg = tx.isNegative !== undefined ? tx.isNegative : (rawAmt < 0);
+        if (isNeg) outVal = Math.abs(rawAmt);
+        else inVal = Math.abs(rawAmt);
+      }
+      addSigned_(cat, inVal - outVal); // Positive for inflows, negative for outflows
     });
 
     return {

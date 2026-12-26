@@ -3,8 +3,11 @@ import Spinner from "../../Spinner";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { toast } from "../../../utils/toastManager";
 import { formatDateDMmmYy } from "../../../utils/cashflowComparisonHelpers";
+import { detectHmrcTaxReference } from "../../../utils/bankReconRulesAndLearningEngine";
+import ReconSplitTransactionModal from "./ReconSplitTransactionModal";
 import {
   VALID_RECON_CATEGORIES,
+  isSplitTx,
   formatSignedReconGBP,
   getTxSignedAmount,
   getResolvedTxCategory,
@@ -166,6 +169,9 @@ export default function ReconStep2TransactionsTable({
   unreconItems,
   isAdmin = false,
   isReadOnly = false,
+  canViewSalaries = true,
+  onReconRefresh,
+  onOpenRulesDrawer,
   onTxnsUpdated,
   onBack,
   onContinue,
@@ -203,6 +209,18 @@ export default function ReconStep2TransactionsTable({
       combinedRows.filter((r) => {
         const cat = getResolvedTxCategory(r);
         if (r.isNew) return true;
+        if (typeof r.confidence === "number" && r.confidence > 0 && r.confidence < 0.80) return true;
+        if (isSplitTx(r)) {
+          return (
+            r._kind === "unreconciled" &&
+            Array.isArray(r.splits) &&
+            r.splits.some(
+              (leg) =>
+                String(leg?.cash_category || leg?.cashCategory || "") === "Outgoings" &&
+                !String(leg?.pl_category || leg?.plCategory || "").trim()
+            )
+          );
+        }
         if (r._kind === "non_cash") return !String(r.plCategory || "").trim();
         if (!cat) return true;
         if (r._kind === "unreconciled" && cat === "Outgoings" && !String(r.plCategory || "").trim()) return true;
@@ -219,6 +237,7 @@ export default function ReconStep2TransactionsTable({
   const [bulkCategory, setBulkCategory] = useState("Outgoings");
   const [saving, setSaving] = useState(false);
   const [payeeSuggestion, setPayeeSuggestion] = useState(null);
+  const [splitTargetTx, setSplitTargetTx] = useState(null);
 
   useEffect(() => {
     setSelectedUids(new Set());
@@ -361,17 +380,23 @@ export default function ReconStep2TransactionsTable({
           (r) =>
             r._uid !== row._uid &&
             r._kind !== "non_cash" &&
+            !isSplitTx(r) &&
             normalizePayeeKey(r.payee) === normKey &&
             getResolvedTxCategory(r) !== nextCategory
         );
-        if (peers.length > 0) {
-          setPayeeSuggestion({
-            payeeLabel: row.payee || normKey,
-            normKey,
-            category: nextCategory,
-            count: peers.length,
-          });
-        }
+        const hmrcHint = detectHmrcTaxReference(row);
+        const signed = getTxSignedAmount(row);
+        setPayeeSuggestion({
+          payeeLabel: row.payee || normKey,
+          normKey,
+          category: nextCategory,
+          plCategory: row.plCategory || "",
+          vatApplies: row.vatApplies || "",
+          accountName: row.accountName || "",
+          direction: signed > 0 ? "inflow" : "outflow",
+          referenceMatchMode: hmrcHint ? hmrcHint.taxKind : "any",
+          count: peers.length,
+        });
       }
     } catch (err) {
       toast.error(fmtErr(err?.message, "Failed to update category."));
@@ -384,22 +409,61 @@ export default function ReconStep2TransactionsTable({
     if (!payeeSuggestion || isReadOnly) return;
     setSaving(true);
     try {
-      const { normKey, category, payeeLabel } = payeeSuggestion;
-      const nextBank = (bankTxns || []).map((t) =>
-        normalizePayeeKey(t.payee) === normKey
-          ? { ...t, category, cashflowCategory: category }
-          : t
-      );
-      const nextUnrecon = (unreconItems || []).map((u) =>
-        !u?.isNonCash && normalizePayeeKey(u?.payee) === normKey
-          ? applyCashflowCategoryToUnrecon(u, category)
-          : u
-      );
-      await persistLists(nextBank, nextUnrecon, { learnPayeeRule: true });
+      const {
+        normKey,
+        category,
+        payeeLabel,
+        plCategory,
+        vatApplies,
+        direction,
+        referenceMatchMode,
+        count,
+      } = payeeSuggestion;
+      if (count > 0) {
+        const nextBank = (bankTxns || []).map((t) =>
+          !isSplitTx(t) && normalizePayeeKey(t.payee) === normKey
+            ? { ...t, category, cashflowCategory: category }
+            : t
+        );
+        const nextUnrecon = (unreconItems || []).map((u) =>
+          !u?.isNonCash && !isSplitTx(u) && normalizePayeeKey(u?.payee) === normKey
+            ? applyCashflowCategoryToUnrecon(u, category)
+            : u
+        );
+        await persistLists(nextBank, nextUnrecon, { learnPayeeRule: true });
+      }
+      if (clientId) {
+        await fetch("/api/pma/bank-recon-rules-and-splits", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_rule",
+            clientId,
+            clientName,
+            rule: {
+              rule_name: `${String(payeeLabel).slice(0, 48)} → ${category}`,
+              priority: 80,
+              direction: direction || "any",
+              payee_match_mode: "contains",
+              payee_pattern: payeeLabel,
+              reference_match_mode: referenceMatchMode || "any",
+              action_mode: "single",
+              target_cash_category: category,
+              target_pl_category: category === "Outgoings" ? plCategory || "" : "",
+              target_vat_applies: vatApplies || "",
+            },
+          }),
+        }).catch(() => {});
+      }
       setPayeeSuggestion(null);
-      toast.success(`Applied "${category}" to all ${payeeLabel} transactions and updated learned rules.`);
+      toast.success(
+        count > 0
+          ? `Applied "${category}" to ${count + 1} ${payeeLabel} transaction${count === 0 ? "" : "s"} and saved rule.`
+          : `Saved rule for ${payeeLabel} → "${category}".`
+      );
+      await onReconRefresh?.();
     } catch (err) {
-      toast.error(fmtErr(err?.message, "Failed to apply payee rule."));
+      toast.error(fmtErr(err?.message, "Failed to save payee rule."));
     } finally {
       setSaving(false);
     }
@@ -635,9 +699,19 @@ export default function ReconStep2TransactionsTable({
             color: "#1e3a8a",
           }}>
             <span>
-              Found {payeeSuggestion.count} other transaction{payeeSuggestion.count === 1 ? "" : "s"} from <strong>{payeeSuggestion.payeeLabel}</strong> with a different category.
+              {payeeSuggestion.count > 0 ? (
+                <>
+                  Found {payeeSuggestion.count} other transaction{payeeSuggestion.count === 1 ? "" : "s"} from{" "}
+                  <strong>{payeeSuggestion.payeeLabel}</strong> with a different category.
+                </>
+              ) : (
+                <>
+                  Always categorise <strong>{payeeSuggestion.payeeLabel}</strong> as{" "}
+                  <strong>{payeeSuggestion.category}</strong>?
+                </>
+              )}
             </span>
-            <div style={{ display: "flex", gap: "8px" }}>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
               <button
                 type="button"
                 onClick={() => setPayeeSuggestion(null)}
@@ -645,13 +719,39 @@ export default function ReconStep2TransactionsTable({
               >
                 Dismiss
               </button>
+              {onOpenRulesDrawer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenRulesDrawer({
+                      rule_name: `${String(payeeSuggestion.payeeLabel).slice(0, 48)} → ${payeeSuggestion.category}`,
+                      priority: 80,
+                      direction: payeeSuggestion.direction || "any",
+                      account_name_match: payeeSuggestion.accountName || "",
+                      payee_match_mode: "contains",
+                      payee_pattern: payeeSuggestion.payeeLabel,
+                      reference_match_mode: payeeSuggestion.referenceMatchMode || "any",
+                      action_mode: "single",
+                      target_cash_category: payeeSuggestion.category,
+                      target_pl_category: payeeSuggestion.category === "Outgoings" ? payeeSuggestion.plCategory || "" : "",
+                      target_vat_applies: payeeSuggestion.vatApplies || "",
+                    });
+                    setPayeeSuggestion(null);
+                  }}
+                  style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #93c5fd", background: "#ffffff", color: "#1d4ed8", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                >
+                  Customise rule...
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleApplyPayeeRule}
                 style={{ padding: "4px 11px", borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
               >
-                Apply &ldquo;{payeeSuggestion.category}&rdquo; to all &amp; remember rule
+                {payeeSuggestion.count > 0
+                  ? `Apply to ${payeeSuggestion.count} matching & save rule`
+                  : `Save rule for ${payeeSuggestion.payeeLabel}`}
               </button>
             </div>
           </div>
@@ -812,14 +912,71 @@ export default function ReconStep2TransactionsTable({
                       <td style={{ padding: "8px 10px" }}>
                         {row._kind === "non_cash" ? (
                           <span style={{ fontSize: "12px", color: "#475569" }}>Non-cash P&amp;L</span>
+                        ) : isSplitTx(row) ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                              <span style={{ padding: "2px 7px", borderRadius: "999px", background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe", fontSize: "11px", fontWeight: "700" }}>
+                                Split ({(row.splits || []).length})
+                              </span>
+                              {!isReadOnly && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSplitTargetTx(row)}
+                                  style={{ padding: "1px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "10.5px", fontWeight: "600", cursor: "pointer" }}
+                                >
+                                  Edit split
+                                </button>
+                              )}
+                            </div>
+                            <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                              {(row.splits || []).map((leg, li) => (
+                                <span key={leg.id || `${row._uid}_s_${li}`} style={{ padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#334155", fontSize: "10px" }}>
+                                  {leg.isRestricted ? "Restricted" : (leg.cash_category || leg.cashCategory)} {formatSignedReconGBP(Number(leg.gross_amount ?? leg.grossAmount) || 0)}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
                         ) : (
-                          <SearchableOptionSelect
-                            value={cat}
-                            options={VALID_RECON_CATEGORIES}
-                            placeholder="Choose category..."
-                            disabled={isReadOnly || saving}
-                            onChange={(nextCat) => handleUpdateSingleCategory(row, nextCat)}
-                          />
+                          <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                            <SearchableOptionSelect
+                              value={cat}
+                              options={VALID_RECON_CATEGORIES}
+                              placeholder="Choose category..."
+                              disabled={isReadOnly || saving}
+                              onChange={(nextCat) => handleUpdateSingleCategory(row, nextCat)}
+                            />
+                            {row.reason && (
+                              <span
+                                style={{
+                                  alignSelf: "flex-start",
+                                  padding: "1px 6px",
+                                  borderRadius: "999px",
+                                  fontSize: "10px",
+                                  fontWeight: "600",
+                                  background:
+                                    row.provenance === "rule" || row.provenance === "rule_split"
+                                      ? "#eef2ff"
+                                      : row.provenance === "hmrc_ref"
+                                        ? "#ecfdf5"
+                                        : typeof row.confidence === "number" && row.confidence < 0.80
+                                          ? "#fffbeb"
+                                          : "#f1f5f9",
+                                  color:
+                                    row.provenance === "rule" || row.provenance === "rule_split"
+                                      ? "#3730a3"
+                                      : row.provenance === "hmrc_ref"
+                                        ? "#047857"
+                                        : typeof row.confidence === "number" && row.confidence < 0.80
+                                          ? "#92400e"
+                                          : "#475569",
+                                }}
+                              >
+                                {typeof row.confidence === "number" && row.confidence < 0.80
+                                  ? `Review (${Math.round(row.confidence * 100)}%)`
+                                  : row.reason}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td style={{ padding: "8px 10px" }}>
@@ -872,27 +1029,49 @@ export default function ReconStep2TransactionsTable({
                       }}>
                         {formatSignedReconGBP(amt)}
                       </td>
-                      <td style={{ padding: "8px 6px", textAlign: "center" }}>
-                        {isUnrec && !isReadOnly && (
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => handleDeleteUnrecon(row._origIdx)}
-                            title="Remove unreconciled statement line"
-                            style={{
-                              padding: "3px 6px",
-                              borderRadius: "5px",
-                              border: "1px solid #fecaca",
-                              background: "#fef2f2",
-                              color: "#b91c1c",
-                              fontSize: "11px",
-                              fontWeight: "600",
-                              cursor: "pointer",
-                            }}
-                          >
-                            Remove
-                          </button>
-                        )}
+                      <td style={{ padding: "8px 6px", textAlign: "center", whiteSpace: "nowrap" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          {row._kind !== "non_cash" && !isReadOnly && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => setSplitTargetTx(row)}
+                              title="Split transaction across multiple categories"
+                              style={{
+                                padding: "3px 7px",
+                                borderRadius: "5px",
+                                border: "1px solid #c7d2fe",
+                                background: isSplitTx(row) ? "#eef2ff" : "#ffffff",
+                                color: "#3730a3",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {isSplitTx(row) ? "Edit" : "Split"}
+                            </button>
+                          )}
+                          {isUnrec && !isReadOnly && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleDeleteUnrecon(row._origIdx)}
+                              title="Remove unreconciled statement line"
+                              style={{
+                                padding: "3px 6px",
+                                borderRadius: "5px",
+                                border: "1px solid #fecaca",
+                                background: "#fef2f2",
+                                color: "#b91c1c",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -940,6 +1119,21 @@ export default function ReconStep2TransactionsTable({
           </button>
         </div>
       </div>
+      <ReconSplitTransactionModal
+        isOpen={Boolean(splitTargetTx)}
+        tx={splitTargetTx}
+        clientId={clientId}
+        clientName={clientName}
+        monthKey={tabName}
+        plOptions={plOptions}
+        canViewSalaries={canViewSalaries}
+        isAdmin={isAdmin}
+        isReadOnly={isReadOnly}
+        onClose={() => setSplitTargetTx(null)}
+        onSaved={async () => {
+          await onReconRefresh?.();
+        }}
+      />
     </div>
   );
 }

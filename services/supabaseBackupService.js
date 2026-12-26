@@ -227,6 +227,8 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   // Recon domain
   { table: "bank_recon_periods", domain: "recon" },
   { table: "bank_recon_items", domain: "recon" },
+  { table: "pulse_bank_recon_rules", domain: "recon", optionalTable: true },
+  { table: "pulse_bank_recon_item_splits", domain: "recon", optionalTable: true },
   { table: "pulse_bank_recon_breakdowns", domain: "recon", optionalTable: true },
   { table: "pulse_pl_adjustments", domain: "recon", optionalTable: true },
   { table: "bank_recon_learning_map", domain: "recon" },
@@ -1461,6 +1463,7 @@ export async function restoreClientSnapshot({
     // 2. Insert restored rows in forward topological order (parents before children)
     const nowIsoV2 = new Date().toISOString();
     const restoredParentIds = {
+      bank_recon_items: new Set(),
       pulse_jobs: new Set(),
       pulse_retainer_rate_tiers: new Set(),
       pulse_retainer_periods: new Set(),
@@ -1513,6 +1516,9 @@ export async function restoreClientSnapshot({
           clean.employee_id = null;
         }
         if (table === "pulse_director_dividend_items" && (!clean.schedule_id || !restoredParentIds.pulse_director_dividend_schedules.has(clean.schedule_id))) {
+          return null;
+        }
+        if (table === "pulse_bank_recon_item_splits" && (!clean.bank_recon_item_id || !restoredParentIds.bank_recon_items.has(clean.bank_recon_item_id))) {
           return null;
         }
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);

@@ -33,6 +33,17 @@ import {
 import { compactGrid2D, pickTypedOverRawValue, ymdToSerial } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { checkStage4SchemaStatus } from "./stage4SchemaStatus.js";
+import { checkBankReconRulesAndSplitsSchemaStatus } from "./bankReconRulesAndSplitsSchemaStatus.js";
+import {
+  listBankReconRules,
+  listBankReconSplitsForClient,
+  reconcileMonthBankReconSplitsAfterItemSync,
+} from "./bankReconRulesAndSplitsService.js";
+import {
+  buildContextualLearningRows,
+  indexLearningRowsIntoMap,
+  isSplitReconCategory,
+} from "../utils/bankReconRulesAndLearningEngine.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
@@ -688,7 +699,8 @@ export function projectReconPeriodToGrid(period, items = []) {
 
 /**
  * Mirrors buildLearningMapFromReconSheet (services/bankTransactionsService.js:1145-1204)
- * 100% verbatim using the latest 6 YYMM tabs and rows up to row 150 (A3:Q150).
+ * 100% verbatim using the latest 6 YYMM tabs for single-word tokens, plus optional
+ * Phase 6 contextual phrase + P&L/VAT learning across up to 12 completed months.
  */
 export function computeReconLearningMapFromItems({
   clientId,
@@ -696,13 +708,15 @@ export function computeReconLearningMapFromItems({
   periodMonthKeys = [],
   completedMonthKeys = null,
   reconciledItems = [],
+  unreconciledItems = [],
+  includeContextual = false,
 }) {
   const candidateMonthKeys = Array.isArray(completedMonthKeys)
     ? completedMonthKeys
     : periodMonthKeys;
-  const latest6Tabs = [...new Set((candidateMonthKeys || []).filter((t) => isHistoricalReconMonthTab(t)))]
-    .sort((a, b) => String(b).localeCompare(String(a)))
-    .slice(0, 6);
+  const sortedValidMonths = [...new Set((candidateMonthKeys || []).filter((t) => isHistoricalReconMonthTab(t)))]
+    .sort((a, b) => String(b).localeCompare(String(a)));
+  const latest6Tabs = sortedValidMonths.slice(0, 6);
   const latestSet = new Set(latest6Tabs);
 
   const wordCategoryCounts = new Map();
@@ -721,7 +735,7 @@ export function computeReconLearningMapFromItems({
         rawVal: r.length > 16 ? r[16] : "",
       }) || ""
     ).trim();
-    if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) continue;
+    if (!cat || isSplitReconCategory(cat) || !VALID_RECON_CATEGORIES.includes(cat)) continue;
 
     const rawOut = r.length > 8 && r[8] !== "" && r[8] !== undefined ? parseFloat(r[8]) || 0 : 0;
     const rawIn = r.length > 9 && r[9] !== "" && r[9] !== undefined ? parseFloat(r[9]) || 0 : 0;
@@ -781,8 +795,30 @@ export function computeReconLearningMapFromItems({
         total_occurrences: totalCount,
         probability: Math.round(probability * 10000) / 10000,
         updated_at: nowIso,
+        ...(includeContextual
+          ? {
+              pattern_kind: "token",
+              direction: "any",
+              account_name: "",
+              pl_category: "",
+              vat_applies: "",
+            }
+          : {}),
       });
     }
+  }
+
+  if (includeContextual) {
+    const ctxRows = buildContextualLearningRows({
+      clientId,
+      clientName,
+      completedMonthKeys: sortedValidMonths.slice(0, 12),
+      reconciledItems,
+      unreconciledItems,
+      validCategories: VALID_RECON_CATEGORIES,
+      nowIso,
+    });
+    rows.push(...ctxRows);
   }
 
   return rows;
@@ -798,12 +834,17 @@ export async function loadRelationalLearningMap(ctxOrClientName, { source = "db"
 
   const supabase = getSupabaseAdmin();
   if (!supabase) return map;
-  const rows = await fetchAllSelectByClientId_(
-    supabase,
-    "bank_recon_learning_map",
-    "match_pattern, category, probability",
-    ctx.clientId
-  );
+  const p6Schema = await checkBankReconRulesAndSplitsSchemaStatus({ supabase });
+  const learnCols = p6Schema.learningExtendedColsReady
+    ? "pattern_kind, direction, account_name, match_pattern, category, pl_category, vat_applies, probability, total_occurrences"
+    : "match_pattern, category, probability";
+  const [rows, rules] = await Promise.all([
+    fetchAllSelectByClientId_(supabase, "bank_recon_learning_map", learnCols, ctx.clientId),
+    p6Schema.rulesTableReady ? listBankReconRules(supabase, ctx.clientId) : Promise.resolve([]),
+  ]);
+  if (p6Schema.learningExtendedColsReady || rules.length > 0) {
+    return indexLearningRowsIntoMap(rows, rules);
+  }
   for (const r of rows) {
     map.set(r.match_pattern, { category: r.category, probability: Number(r.probability) || 1 });
   }
@@ -1545,27 +1586,42 @@ export async function refreshClientReconLearningMap(ctxOrClientName, { invalidat
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const allPeriodsDb = await fetchAllSelectByClientId_(
-    supabase,
-    "bank_recon_periods",
-    "month_key, is_complete, raw_cr2",
-    ctx.clientId
-  );
+  const [allPeriodsDb, p6Schema] = await Promise.all([
+    fetchAllSelectByClientId_(
+      supabase,
+      "bank_recon_periods",
+      "month_key, is_complete, raw_cr2",
+      ctx.clientId
+    ),
+    checkBankReconRulesAndSplitsSchemaStatus({ supabase }),
+  ]);
   const completedMonthKeysDb = allPeriodsDb.filter(isReconPeriodComplete).map((p) => p.month_key);
-  const latest6 = [...new Set(completedMonthKeysDb.filter((t) => isHistoricalReconMonthTab(t)))]
+  const useCtx = Boolean(p6Schema.learningExtendedColsReady);
+  const latestWindow = [...new Set(completedMonthKeysDb.filter((t) => isHistoricalReconMonthTab(t)))]
     .sort((a, b) => String(b).localeCompare(String(a)))
-    .slice(0, 6);
+    .slice(0, useCtx ? 12 : 6);
 
-  const latestReconciledItems =
-    latest6.length > 0
-      ? await fetchAllSelectByClientId_(
-        supabase,
-        "bank_recon_items",
-        "month_key, item_type, row_index, category, out_amount, in_amount, txn_date, payee, particulars, reference, raw_row",
-        ctx.clientId,
-        { month_key: latest6, item_type: "reconciled" }
-      )
-      : [];
+  const [latestReconciledItems, latestUnreconItems] =
+    latestWindow.length > 0
+      ? await Promise.all([
+          fetchAllSelectByClientId_(
+            supabase,
+            "bank_recon_items",
+            "month_key, item_type, row_index, account_name, category, out_amount, in_amount, txn_date, payee, particulars, reference, raw_row",
+            ctx.clientId,
+            { month_key: latestWindow, item_type: "reconciled" }
+          ),
+          useCtx
+            ? fetchAllSelectByClientId_(
+                supabase,
+                "bank_recon_items",
+                "month_key, item_type, row_index, account_name, category, vat_applies, out_amount, in_amount, txn_date, payee, particulars, raw_row",
+                ctx.clientId,
+                { month_key: latestWindow, item_type: "unreconciled" }
+              )
+            : Promise.resolve([]),
+        ])
+      : [[], []];
 
   const learningRows = computeReconLearningMapFromItems({
     clientId: ctx.clientId,
@@ -1573,24 +1629,28 @@ export async function refreshClientReconLearningMap(ctxOrClientName, { invalidat
     periodMonthKeys: completedMonthKeysDb,
     completedMonthKeys: completedMonthKeysDb,
     reconciledItems: latestReconciledItems,
+    unreconciledItems: latestUnreconItems,
+    includeContextual: useCtx,
   });
 
-  await upsertInChunks_(
-    supabase,
-    "bank_recon_learning_map",
-    learningRows,
-    "client_id,match_pattern"
-  );
+  const learnConflict = useCtx
+    ? "client_id,pattern_kind,direction,account_name,match_pattern"
+    : "client_id,match_pattern";
+  await upsertInChunks_(supabase, "bank_recon_learning_map", learningRows, learnConflict);
 
-  const keepPatterns = new Set(learningRows.map((r) => r.match_pattern));
+  const learnKeyOf_ = (r) =>
+    useCtx
+      ? `${r.pattern_kind || "token"}::${r.direction || "any"}::${r.account_name || ""}::${r.match_pattern}`
+      : r.match_pattern;
+  const keepPatterns = new Set(learningRows.map(learnKeyOf_));
   const existingLearn = await fetchAllSelectByClientId_(
     supabase,
     "bank_recon_learning_map",
-    "id, match_pattern",
+    useCtx ? "id, pattern_kind, direction, account_name, match_pattern" : "id, match_pattern",
     ctx.clientId
   );
   const staleLearnIds = existingLearn
-    .filter((r) => !keepPatterns.has(r.match_pattern))
+    .filter((r) => !keepPatterns.has(learnKeyOf_(r)))
     .map((r) => r.id);
   for (let i = 0; i < staleLearnIds.length; i += 200) {
     const { error: delErr } = await supabase
@@ -1606,7 +1666,7 @@ export async function refreshClientReconLearningMap(ctxOrClientName, { invalidat
 
   return {
     clientName: ctx.clientName,
-    completedMonthsUsed: latest6,
+    completedMonthsUsed: latestWindow,
     learningRulesCount: learningRows.length,
   };
 }
@@ -1840,7 +1900,21 @@ export async function preloadClientRelationalReconBundle(
         },
       };
 
-  const s4Status = periodsAndItemsOnly ? null : await checkStage4SchemaStatus({ supabase });
+  const [s4Status, p6Schema] = await Promise.all([
+    periodsAndItemsOnly ? Promise.resolve(null) : checkStage4SchemaStatus({ supabase }),
+    checkBankReconRulesAndSplitsSchemaStatus({ supabase }),
+  ]);
+
+  const [splitsBundle, reconRules] = await Promise.all([
+    p6Schema.splitsTableReady
+      ? listBankReconSplitsForClient(supabase, ctx.clientId, {
+          monthKeys: isScoped ? cleanTargets : null,
+        })
+      : Promise.resolve({ rows: [], byItemId: new Map(), byMonth: new Map() }),
+    !periodsAndItemsOnly && p6Schema.rulesTableReady
+      ? listBankReconRules(supabase, ctx.clientId)
+      : Promise.resolve([]),
+  ]);
 
   const loadPaginatedBreakdowns = async () => {
     if (!s4Status?.reconNormalizedReady) return [];
@@ -1928,8 +2002,11 @@ export async function preloadClientRelationalReconBundle(
   }
   const itemsByMonth = new Map();
   for (const it of items) {
-    if (!itemsByMonth.has(it.month_key)) itemsByMonth.set(it.month_key, []);
-    itemsByMonth.get(it.month_key).push(it);
+    const withSplits = splitsBundle.byItemId.has(it.id)
+      ? { ...it, splits: splitsBundle.byItemId.get(it.id) }
+      : it;
+    if (!itemsByMonth.has(withSplits.month_key)) itemsByMonth.set(withSplits.month_key, []);
+    itemsByMonth.get(withSplits.month_key).push(withSplits);
   }
 
   const bundle = {
@@ -1944,6 +2021,10 @@ export async function preloadClientRelationalReconBundle(
     plAdjustmentsByMonth,
     plAdjustments: plAdjustmentRows || [],
     learningRows,
+    splitsByItemId: splitsBundle.byItemId,
+    splitsByMonth: splitsBundle.byMonth,
+    rules: reconRules,
+    rulesSchemaReady: p6Schema.schemaReady,
     reconstructedTabCache: new Map(),
   };
 
@@ -2220,22 +2301,31 @@ export async function verifyRelationalReconParity({
           }
         }
       }
-      const reconciledFromBundle = [...(bundle?.itemsByMonth?.values() || [])]
-        .flat()
-        .filter((i) => i.item_type === "reconciled");
+      const allBundleItems = [...(bundle?.itemsByMonth?.values() || [])].flat();
+      const reconciledFromBundle = allBundleItems.filter((i) => i.item_type === "reconciled");
+      const unreconciledFromBundle = allBundleItems.filter((i) => i.item_type === "unreconciled");
+      const hasCtxDbRows = (bundle?.learningRows || []).some(
+        (r) => r?.pattern_kind && r.pattern_kind !== "token"
+      );
       const expectedLearningRows = computeReconLearningMapFromItems({
         clientId: cl.id,
         clientName: cl.client_name,
         periodMonthKeys: periodKeys,
         completedMonthKeys: (bundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
         reconciledItems: reconciledFromBundle,
+        unreconciledItems: unreconciledFromBundle,
+        includeContextual: hasCtxDbRows,
       });
+      const learnKey_ = (r) =>
+        hasCtxDbRows
+          ? `${r.pattern_kind || "token"}::${r.direction || "any"}::${r.account_name || ""}::${r.match_pattern}`
+          : r.match_pattern;
       const expectedMap = new Map(
-        expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
+        expectedLearningRows.map((r) => [learnKey_(r), { category: r.category, probability: r.probability }])
       );
       const actualMap = new Map(
         (bundle?.learningRows || []).map((r) => [
-          r.match_pattern,
+          learnKey_(r),
           { category: r.category, probability: Number(r.probability) || 1 },
         ])
       );
@@ -2323,9 +2413,8 @@ export async function verifyRelationalReconReadParity({
           }
         }
       }
-      const reconciledFromBundle = [...(relBundle?.itemsByMonth?.values() || [])]
-        .flat()
-        .filter((i) => i.item_type === "reconciled");
+      const allBundleItemsRead = [...(relBundle?.itemsByMonth?.values() || [])].flat();
+      const reconciledFromBundle = allBundleItemsRead.filter((i) => i.item_type === "reconciled");
       const expectedLearningRows = computeReconLearningMapFromItems({
         clientId: cl.id,
         clientName: cl.client_name,
@@ -2336,7 +2425,12 @@ export async function verifyRelationalReconReadParity({
       const expectedMap = new Map(
         expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
       );
-      const learnCmp = compareLearningMaps_(expectedMap, actualLearning, 4);
+      const actualTokenOnly = new Map();
+      for (const [k, v] of actualLearning.entries()) {
+        if (String(k).startsWith("__ctx__::")) continue;
+        actualTokenOnly.set(k, v);
+      }
+      const learnCmp = compareLearningMaps_(expectedMap, actualTokenOnly, 4);
       mismatchCount += learnCmp.mismatchCount;
       if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
 
@@ -2907,10 +3001,23 @@ export function recomputeReconPeriodSummaryFromItems_({
     setSparse_(1, 95, isComplete);
   }
 
-  // 1. Reconciled totals -> actuals_summary + U3:X17 sparse cells
+  // 1. Reconciled totals -> actuals_summary + U3:X17 sparse cells (split-aware)
   const categoryTotals = new Map();
   for (const it of items || []) {
     if (it?.item_type !== "reconciled") continue;
+    const splitLegs = Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
+    if (splitLegs) {
+      for (const leg of splitLegs) {
+        const legCat = String(leg?.cash_category || "").trim().toLowerCase();
+        if (!legCat) continue;
+        const gross = Number(leg?.gross_amount) || 0;
+        const cur = categoryTotals.get(legCat) || { out: 0, in: 0 };
+        if (gross < 0) cur.out += Math.abs(gross);
+        else if (gross > 0) cur.in += gross;
+        categoryTotals.set(legCat, cur);
+      }
+      continue;
+    }
     const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
     const cat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[16] }) || "").trim().toLowerCase();
     if (!cat) continue;
@@ -2975,12 +3082,35 @@ export function recomputeReconPeriodSummaryFromItems_({
     setSparse_(16, 23, Math.round(totalNet * 100) / 100);
   }
 
-  // 2. Unreconciled cp_flag_value + CZ:DA P&L Adds (uncapped beyond row 120)
+  // 2. Unreconciled cp_flag_value + CZ:DA P&L Adds (uncapped beyond row 120, split-aware)
   const plCategorySums = new Map();
   const origCatNameByLower = new Map();
   const updatedUnreconItems = [];
   for (const it of items || []) {
     if (it?.item_type !== "unreconciled") continue;
+    const splitLegs = Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
+    if (splitLegs) {
+      let totalCp = 0;
+      for (const leg of splitLegs) {
+        const gross = Number(leg?.gross_amount) || 0;
+        const signedAmt = isQb ? -gross : gross;
+        const legVat = String(leg?.vat_applies || "No").trim().toLowerCase();
+        const legCp = Math.round(-(legVat === "yes" ? signedAmt / 1.2 : signedAmt) * 100) / 100;
+        totalCp = Math.round((totalCp + legCp) * 100) / 100;
+        const legPl = String(leg?.pl_category || "").trim();
+        if (legPl) {
+          const plLower = legPl.toLowerCase();
+          if (!origCatNameByLower.has(plLower)) origCatNameByLower.set(plLower, legPl);
+          plCategorySums.set(plLower, (plCategorySums.get(plLower) || 0) + legCp);
+        }
+      }
+      const r0 = (Number(it.row_index) || 0) - 1;
+      if (r0 >= 3) setSparse_(r0, 93, totalCp);
+      if (String(it.cp_flag_value ?? "") !== String(totalCp)) {
+        updatedUnreconItems.push({ ...it, cp_flag_value: String(totalCp), raw_cp: { value: totalCp } });
+      }
+      continue;
+    }
     const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
     const origCat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[9] }) || "").trim();
     const catLower = origCat.toLowerCase();
@@ -3128,7 +3258,7 @@ export async function updateReconTransactionCategoryDirect({
   const safeCat = sanitizeFormulaInput(category || "");
 
   return runSerializedDirectReconWrite_(ctx.clientId, async () => {
-    const [periodRes, existingItems] = await Promise.all([
+    const [periodRes, existingItems, monthSplits] = await Promise.all([
       supabase
         .from("bank_recon_periods")
         .select("*")
@@ -3138,6 +3268,7 @@ export async function updateReconTransactionCategoryDirect({
       fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, {
         month_key: cleanTab,
       }),
+      listBankReconSplitsForClient(supabase, ctx.clientId, { monthKeys: [cleanTab] }),
     ]);
     if (periodRes?.error) {
       throw new Error(`bank_recon_periods read failed: ${periodRes.error.message}`);
@@ -3186,8 +3317,23 @@ export async function updateReconTransactionCategoryDirect({
 
     const nowIso = new Date().toISOString();
     const targetItem = recItems.find((it) => Number(it.row_index) === resolvedRowNum) || null;
-    let nextItems = existingItems || [];
+    let nextItems = (existingItems || []).map((it) =>
+      monthSplits?.byItemId?.has(it.id)
+        ? { ...it, splits: monthSplits.byItemId.get(it.id) }
+        : it
+    );
     if (targetItem) {
+      if (isSplitReconCategory(targetItem.category) && !isSplitReconCategory(safeCat)) {
+        const p6Schema = await checkBankReconRulesAndSplitsSchemaStatus({ supabase });
+        if (p6Schema.splitsTableReady) {
+          const { error: delSpErr } = await supabase
+            .from("pulse_bank_recon_item_splits")
+            .delete()
+            .eq("client_id", ctx.clientId)
+            .eq("bank_recon_item_id", targetItem.id);
+          if (delSpErr) throw new Error(`pulse_bank_recon_item_splits delete failed: ${delSpErr.message}`);
+        }
+      }
       const nextRaw = Array.isArray(targetItem.raw_row) && targetItem.raw_row.length > 0
         ? [...targetItem.raw_row]
         : null;
@@ -3198,6 +3344,7 @@ export async function updateReconTransactionCategoryDirect({
       const updatedItem = {
         ...targetItem,
         category: safeCat,
+        splits: isSplitReconCategory(safeCat) ? (monthSplits?.byItemId?.get(targetItem.id) || []) : [],
         ...(nextRaw ? { raw_row: nextRaw } : {}),
         updated_at: nowIso,
       };
@@ -3276,6 +3423,21 @@ export async function syncReconBankTransactionsDirect({
   const bankOnlyTxns = (transactions || []).filter(
     (tx) => tx.isReconciled !== false && !tx.unreconRowNum && tx.source !== "unreconciled_pasted"
   );
+
+  const supabaseForSplits = getSupabaseAdmin();
+  let previousItemsWithSplits = [];
+  if (supabaseForSplits) {
+    const prevSplits = await listBankReconSplitsForClient(supabaseForSplits, ctx.clientId, { monthKeys: [cleanTab] }).catch(() => null);
+    if (prevSplits?.rows?.length > 0) {
+      const prevItems = await fetchAllSelectByClientId_(supabaseForSplits, "bank_recon_items", "*", ctx.clientId, {
+        month_key: cleanTab,
+        item_type: "reconciled",
+      }).catch(() => []);
+      previousItemsWithSplits = prevItems
+        .filter((it) => prevSplits.byItemId.has(it.id))
+        .map((it) => ({ ...it, splits: prevSplits.byItemId.get(it.id) }));
+    }
+  }
 
   await mutateReconPeriodGridDirect_(
     ctx,
@@ -3407,6 +3569,15 @@ export async function syncReconBankTransactionsDirect({
     }
   );
 
+  if (supabaseForSplits && (previousItemsWithSplits.length > 0 || bankOnlyTxns.some((t) => Array.isArray(t?.splits) && t.splits.length >= 2))) {
+    await reconcileMonthBankReconSplitsAfterItemSync(supabaseForSplits, ctx, {
+      monthKey: cleanTab,
+      itemType: "reconciled",
+      incomingPayloads: bankOnlyTxns,
+      previousItemsWithSplits,
+    }).catch(() => {});
+  }
+
   return {
     handled: true,
     success: true,
@@ -3429,6 +3600,21 @@ export async function syncReconUnreconciledItemsDirect({
   if (!ctx) return { handled: false };
 
   const cleanTab = String(tabName || "").trim();
+  const supabaseForUnrecSplits = getSupabaseAdmin();
+  let previousUnrecSplits = [];
+  if (supabaseForUnrecSplits) {
+    const prevSplits = await listBankReconSplitsForClient(supabaseForUnrecSplits, ctx.clientId, { monthKeys: [cleanTab] }).catch(() => null);
+    if (prevSplits?.rows?.length > 0) {
+      const prevItems = await fetchAllSelectByClientId_(supabaseForUnrecSplits, "bank_recon_items", "*", ctx.clientId, {
+        month_key: cleanTab,
+        item_type: "unreconciled",
+      }).catch(() => []);
+      previousUnrecSplits = prevItems
+        .filter((it) => prevSplits.byItemId.has(it.id))
+        .map((it) => ({ ...it, splits: prevSplits.byItemId.get(it.id) }));
+    }
+  }
+
   await mutateReconPeriodGridDirect_(
     ctx,
     cleanTab,
@@ -3554,6 +3740,15 @@ export async function syncReconUnreconciledItemsDirect({
     }
   );
 
+  if (supabaseForUnrecSplits && (previousUnrecSplits.length > 0 || unreconciledItems.some((t) => Array.isArray(t?.splits) && t.splits.length >= 2))) {
+    await reconcileMonthBankReconSplitsAfterItemSync(supabaseForUnrecSplits, ctx, {
+      monthKey: cleanTab,
+      itemType: "unreconciled",
+      incomingPayloads: unreconciledItems,
+      previousItemsWithSplits: previousUnrecSplits,
+    }).catch(() => {});
+  }
+
   return {
     handled: true,
     success: true,
@@ -3585,7 +3780,7 @@ export async function setReconDa1PlatformDirect({
   if (!supabase) throw new Error("Supabase client unavailable.");
 
   return runSerializedDirectReconWrite_(ctx.clientId, async () => {
-    const [periodRes, existingItems] = await Promise.all([
+    const [periodRes, existingItems, monthSplits] = await Promise.all([
       supabase
         .from("bank_recon_periods")
         .select("*")
@@ -3595,15 +3790,21 @@ export async function setReconDa1PlatformDirect({
       fetchAllSelectByClientId_(supabase, "bank_recon_items", "*", ctx.clientId, {
         month_key: cleanTab,
       }),
+      listBankReconSplitsForClient(supabase, ctx.clientId, { monthKeys: [cleanTab] }),
     ]);
     if (periodRes?.error) throw new Error(`bank_recon_periods read failed: ${periodRes.error.message}`);
     const period = periodRes?.data;
     if (!period) throw new Error(`Reconciliation period '${cleanTab}' not found`);
 
+    const itemsWithSplits = (existingItems || []).map((it) =>
+      monthSplits?.byItemId?.has(it.id)
+        ? { ...it, splits: monthSplits.byItemId.get(it.id) }
+        : it
+    );
     const { periodRow: nextPeriod, updatedUnreconItems, plAdjustmentRows } =
       recomputeReconPeriodSummaryFromItems_({
         period,
-        items: existingItems || [],
+        items: itemsWithSplits,
         accountingPlatformOverride: cleanPlatform,
       });
     const nowIso = new Date().toISOString();

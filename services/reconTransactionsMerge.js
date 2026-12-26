@@ -33,6 +33,10 @@ const VALID_RECON_CAT_MAP = new Map(
   VALID_RECON_CATEGORIES.map((cat) => [cat.toLowerCase(), cat])
 );
 
+function isSplitCat_(rawCat) {
+  return String(rawCat || "").trim().toLowerCase() === "[split]";
+}
+
 export function normalizeValidReconCategory(rawCat) {
   const s = String(rawCat || "").trim().toLowerCase();
   return VALID_RECON_CAT_MAP.get(s) || "";
@@ -789,13 +793,24 @@ export function performTransactionsUpdate({
     }
 
     // Keep existing Column Q category already sitting against the transaction in Column Q
-    // Must strictly be an approved U3:U16 category (e.g. Contractors, Salaries, Outgoings, Revenue)
-    // NEVER a specific P&L overhead category like Advertising or IT Software and Consumables!
+    // Preserve "[Split]" allocations when the transaction amount has not changed.
     const isCredit = parseAmount(apiTx.inAmount || apiTx.inAmt) > 0;
     const defaultCat = isCredit ? "Revenue" : "Outgoings";
+    const exOutNum = parseAmount(exTx?.outAmount);
+    const apiOutNum = parseAmount(apiTx.outAmount);
+    const exInNum = parseAmount(exTx?.inAmount);
+    const apiInNum = parseAmount(apiTx.inAmount);
+    const amountsUnchanged = Math.abs((exInNum - exOutNum) - (apiInNum - apiOutNum)) <= 0.01;
+    const exIsSplit = isSplitCat_(exTx?.category) && amountsUnchanged;
+    const apiIsSplit = isSplitCat_(apiTx.category) && Array.isArray(apiTx.splits) && apiTx.splits.length >= 2;
     const existingValidCat = normalizeValidReconCategory(exTx?.category || exTx?.suggestedCategory);
     const apiValidCat = normalizeValidReconCategory(apiTx.category || apiTx.suggestedCategory);
-    const assignedCategory = existingValidCat || apiValidCat || defaultCat;
+    const assignedCategory = exIsSplit
+      ? "[Split]"
+      : existingValidCat || (apiIsSplit ? "[Split]" : apiValidCat || defaultCat);
+    const preservedSplits = exIsSplit
+      ? (Array.isArray(exTx?.splits) ? exTx.splits : undefined)
+      : (assignedCategory === "[Split]" && apiIsSplit ? apiTx.splits : undefined);
 
     if (exTx) {
       const exOut = parseAmount(exTx.outAmount);
@@ -831,6 +846,7 @@ export function performTransactionsUpdate({
       rowNum: exTx?.rowNum || apiTx.rowNum,
       category: assignedCategory,
       suggestedCategory: assignedCategory,
+      ...(preservedSplits ? { splits: preservedSplits } : {}),
       accountName: apiTx.accountName || exTx?.accountName || defaultAccount,
       isReconciled: true,
       isNew: effectiveIsNew, // Shaded green if newly reconciled or unreviewed
@@ -853,17 +869,25 @@ export function performTransactionsUpdate({
 
     const isCredit = parseAmount(apiTx.inAmount || apiTx.inAmt) > 0;
     const defaultCat = isCredit ? "Revenue" : "Outgoings";
-    // Only inherit matchedUn.category if it is an approved cashflow category (CD4:CN Col CM can hold P&L overhead categories)
+    // Only inherit matchedUn.category if it is an approved cashflow category or "[Split]"
+    const unreconIsSplit = Boolean(matchedUn && isSplitCat_(matchedUn.category) && Array.isArray(matchedUn.splits) && matchedUn.splits.length >= 2);
+    const apiIsSplit = Boolean(isSplitCat_(apiTx.category) && Array.isArray(apiTx.splits) && apiTx.splits.length >= 2);
     const unreconValidCat = normalizeValidReconCategory(matchedUn?.category);
     const apiValidCat = normalizeValidReconCategory(apiTx.category || apiTx.suggestedCategory);
-    const assignedCategory = (unreconValidCat && unreconValidCat !== "Outgoings")
-      ? unreconValidCat
-      : (apiValidCat || defaultCat);
+    const assignedCategory = unreconIsSplit
+      ? "[Split]"
+      : (unreconValidCat && unreconValidCat !== "Outgoings")
+        ? unreconValidCat
+        : (apiIsSplit ? "[Split]" : apiValidCat || defaultCat);
+    const preservedSplits = unreconIsSplit
+      ? matchedUn.splits
+      : (assignedCategory === "[Split]" && apiIsSplit ? apiTx.splits : undefined);
 
     const newTx = {
       ...apiTx,
       category: assignedCategory,
       suggestedCategory: assignedCategory,
+      ...(preservedSplits ? { splits: preservedSplits } : {}),
       accountName: apiTx.accountName || defaultAccount,
       isReconciled: true,
       isNew: Boolean(matchedUn), // Shaded green if it was recovered from unreconciled list

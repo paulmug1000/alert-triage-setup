@@ -30,6 +30,12 @@ import {
   matchAndRemoveFromUnreconPool,
   performTransactionsUpdate
 } from "./reconTransactionsMerge.js";
+import {
+  evaluateBankReconRules,
+  detectHmrcTaxReference,
+  lookupContextualLearningMatch,
+  isSplitReconCategory,
+} from "../utils/bankReconRulesAndLearningEngine.js";
 
 export {
   VALID_RECON_CATEGORIES,
@@ -729,7 +735,12 @@ export async function fetchClientReconciledBankTransactions({
       category: prediction.category,
       suggestedCategory: prediction.category,
       confidence: prediction.confidence,
-      reason: prediction.reason
+      reason: prediction.reason,
+      ...(prediction.provenance ? { provenance: prediction.provenance } : {}),
+      ...(prediction.plCategory ? { plCategory: prediction.plCategory } : {}),
+      ...(prediction.vatApplies ? { vatApplies: prediction.vatApplies } : {}),
+      ...(prediction.ruleId ? { ruleId: prediction.ruleId, ruleName: prediction.ruleName } : {}),
+      ...(Array.isArray(prediction.splits) ? { splits: prediction.splits } : {}),
     };
   });
 
@@ -741,7 +752,12 @@ export async function fetchClientReconciledBankTransactions({
       category: prediction.category,
       suggestedCategory: prediction.category,
       confidence: prediction.confidence,
-      reason: prediction.reason
+      reason: prediction.reason,
+      ...(prediction.provenance ? { provenance: prediction.provenance } : {}),
+      ...(prediction.plCategory ? { plCategory: prediction.plCategory } : {}),
+      ...(prediction.vatApplies ? { vatApplies: prediction.vatApplies } : {}),
+      ...(prediction.ruleId ? { ruleId: prediction.ruleId, ruleName: prediction.ruleName } : {}),
+      ...(Array.isArray(prediction.splits) ? { splits: prediction.splits } : {}),
     };
   });
 
@@ -1766,19 +1782,23 @@ export function parseUnreconciledItems({
 }
 
 /**
- * Intelligent categorization algorithm mirroring recon-script TF-IDF word frequency
- * and hardcoded rules.
+ * 4-tier categorization cascade:
+ *   1. Accounting GL certainty (sales invoice receipt, transfer, QB tax payment/refund)
+ *   2. Explicit priority rules (`pulse_bank_recon_rules`, single or split)
+ *   3. Built-in UK HMRC reference disambiguator (PAYE AO ref / CT600 UTR / 9-digit VRN)
+ *   4. Contextual phrase learning (payee+account+dir > payee+ref+dir > payee+dir)
+ *      falling back to single-word token probabilities, keyword heuristics, and direction.
  */
-export function autoCategorizeTransaction(tx, learningMap = new Map()) {
+export function autoCategorizeTransaction(tx, learningMap = new Map(), options = {}) {
   const combinedText = `${tx.payee || ""} ${tx.particulars || ""} ${tx.reference || ""}`.toLowerCase();
   const outAmount = parseFloat(tx.outAmount) || 0;
   const inAmount = parseFloat(tx.inAmount) || 0;
   const isOutflow = outAmount > 0 && inAmount === 0;
   const isInflow = inAmount > 0 && outAmount === 0;
 
-  // If already tagged with high confidence (e.g. Sales invoice payment, Transfer, TaxPayment, or explicit supplier refund), verify direction safety
+  // Tier 1: Accounting GL certainty
   if (tx.sourceType === "qb_tax_payment" || tx.sourceType === "qb_tax_refund") {
-    return { category: "VAT", confidence: 1.0, reason: "GL Mapped" };
+    return { category: "VAT", confidence: 1.0, reason: "GL Mapped", provenance: "gl" };
   }
 
   if (
@@ -1794,11 +1814,61 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
     )
   ) {
     if (!(isOutflow && tx.suggestedCategory === "Revenue")) {
-      return { category: tx.suggestedCategory, confidence: 1.0, reason: "GL Mapped" };
+      return { category: tx.suggestedCategory, confidence: 1.0, reason: "GL Mapped", provenance: "gl" };
     }
   }
 
-  // 1. Learned Word Probability Match first (matching recon-script/Code.gs:186-213, strictly respecting cash direction)
+  // Tier 2: Explicit priority multi-condition rules
+  const isMap = learningMap instanceof Map;
+  const learnExtra = isMap ? /** @type {any} */ (Object.getOwnPropertyDescriptor(learningMap, "__explicitRules")?.value) : null;
+  const explicitRules =
+    Array.isArray(options?.rules) && options.rules.length > 0
+      ? options.rules
+      : (Array.isArray(learnExtra) ? learnExtra : []);
+  if (explicitRules.length > 0) {
+    const ruleHit = evaluateBankReconRules(tx, explicitRules);
+    if (ruleHit?.matched) {
+      return {
+        category: ruleHit.category,
+        plCategory: ruleHit.plCategory || "",
+        vatApplies: ruleHit.vatApplies || "",
+        splits: ruleHit.splits || null,
+        confidence: 1.0,
+        reason: ruleHit.reason,
+        provenance: ruleHit.provenance,
+        ruleId: ruleHit.ruleId || null,
+        ruleName: ruleHit.ruleName || "",
+      };
+    }
+  }
+
+  // Tier 3: Built-in HMRC UK tax reference disambiguator (before generic token/payee history)
+  const hmrcHit = detectHmrcTaxReference(tx);
+  if (hmrcHit && (!isInflow || (hmrcHit.taxKind === "hmrc_vat" && hmrcHit.isRefundLike))) {
+    return {
+      category: hmrcHit.category,
+      confidence: hmrcHit.confidence,
+      reason: hmrcHit.reason,
+      provenance: hmrcHit.provenance,
+    };
+  }
+
+  // Tier 4A: Contextual phrase learning (payee+account+dir > payee+ref+dir > payee+dir)
+  if (isMap && Boolean(Object.getOwnPropertyDescriptor(learningMap, "__hasContextual")?.value)) {
+    const ctxHit = lookupContextualLearningMatch(tx, learningMap);
+    if (ctxHit) {
+      return {
+        category: ctxHit.category,
+        plCategory: ctxHit.plCategory || "",
+        vatApplies: ctxHit.vatApplies || "",
+        confidence: ctxHit.confidence,
+        reason: ctxHit.reason,
+        provenance: ctxHit.provenance,
+      };
+    }
+  }
+
+  // Tier 4B: Learned Word Probability Match (strictly respecting cash direction)
   const tokens = tokenizeText(combinedText);
   let bestLearnedCat = null;
   let highestProb = 0;
@@ -1816,40 +1886,45 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
   });
 
   if (bestLearnedCat && highestProb >= 0.65) {
-    return { category: bestLearnedCat, confidence: highestProb, reason: `Learned (${Math.round(highestProb * 100)}%)` };
+    return {
+      category: bestLearnedCat,
+      confidence: highestProb,
+      reason: `Learned (${Math.round(highestProb * 100)}%)`,
+      provenance: "learned_token",
+    };
   }
 
-  // 2. Fallback hardcoded regex rules (only for outflows/transfers)
+  // Tier 4C: Fallback hardcoded keyword rules (only for outflows/transfers)
   if (!isInflow) {
     if (/\b(sdds|hmrc paye|paye|hmrc Cumbernauld)\b/i.test(combinedText)) {
-      return { category: "PAYE", confidence: 0.99, reason: "Rule: PAYE/SDDS" };
+      return { category: "PAYE", confidence: 0.99, reason: "Rule: PAYE/SDDS", provenance: "keyword_rule" };
     }
     if (/\b(dividend|dividends)\b/i.test(combinedText)) {
-      return { category: "Dividends", confidence: 0.99, reason: "Rule: Dividend" };
+      return { category: "Dividends", confidence: 0.99, reason: "Rule: Dividend", provenance: "keyword_rule" };
     }
     if (/\b(salary|salaries|payroll|wage|wages)\b/i.test(combinedText)) {
-      return { category: "Salaries", confidence: 0.98, reason: "Rule: Salary" };
+      return { category: "Salaries", confidence: 0.98, reason: "Rule: Salary", provenance: "keyword_rule" };
     }
     if (/\b(nest|nest pension|pension|peoples pension)\b/i.test(combinedText)) {
-      return { category: "Pension", confidence: 0.98, reason: "Rule: Pension" };
+      return { category: "Pension", confidence: 0.98, reason: "Rule: Pension", provenance: "keyword_rule" };
     }
     if (/\b(vat|hmrc vat)\b/i.test(combinedText)) {
-      return { category: "VAT", confidence: 0.98, reason: "Rule: VAT" };
+      return { category: "VAT", confidence: 0.98, reason: "Rule: VAT", provenance: "keyword_rule" };
     }
     if (/\b(corp tax|corporation tax|hmrc ct)\b/i.test(combinedText)) {
-      return { category: "Corp tax", confidence: 0.98, reason: "Rule: Corp Tax" };
+      return { category: "Corp tax", confidence: 0.98, reason: "Rule: Corp Tax", provenance: "keyword_rule" };
     }
   }
 
-  // 3. Fallback based on cash direction
+  // Direction fallback
   if (inAmount > 0) {
-    return { category: "Revenue", confidence: 0.60, reason: "Direction: Inflow" };
+    return { category: "Revenue", confidence: 0.60, reason: "Direction: Inflow", provenance: "direction" };
   }
   if (outAmount > 0) {
-    return { category: "Outgoings", confidence: 0.60, reason: "Direction: Outflow" };
+    return { category: "Outgoings", confidence: 0.60, reason: "Direction: Outflow", provenance: "direction" };
   }
 
-  return { category: "Outgoings", confidence: 0.50, reason: "Default" };
+  return { category: "Outgoings", confidence: 0.50, reason: "Default", provenance: "direction" };
 }
 
 /**
@@ -1999,7 +2074,12 @@ export async function recategoriseTransactions({
       category: prediction.category,
       suggestedCategory: prediction.category,
       confidence: prediction.confidence,
-      reason: prediction.reason
+      reason: prediction.reason,
+      ...(prediction.provenance ? { provenance: prediction.provenance } : {}),
+      ...(prediction.plCategory ? { plCategory: prediction.plCategory } : {}),
+      ...(prediction.vatApplies ? { vatApplies: prediction.vatApplies } : {}),
+      ...(prediction.ruleId ? { ruleId: prediction.ruleId, ruleName: prediction.ruleName } : {}),
+      ...(Array.isArray(prediction.splits) ? { splits: prediction.splits } : {}),
     };
   });
 
@@ -2174,8 +2254,9 @@ export async function enrichUnreconciledItemPredictions({
     }
   }
 
-  // 2. Fetch last 6 monthly tabs from Recon (A3:Q150 + CD4:CN60) and Client Outgoings Row 300 in parallel
+  // 2. Fetch last 6-12 monthly tabs from Recon + Client Outgoings Row 300 + Phase 6 rules/contextual learning
   const tasks = [];
+  let relationalLearningMap = null;
 
   if (cleanReconId && cleanReconId !== "__INVALID_WS_TOKEN__") {
     if (useRelRecon) {
@@ -2188,15 +2269,20 @@ export async function enrichUnreconciledItemPredictions({
             isHistoricalReconMonthTab,
             isReconPeriodComplete,
             sliceReconTabValues,
+            loadRelationalLearningMap,
           } = await import("./relationalReconService.js");
-          const reconBundle = await preloadClientRelationalReconBundle(sbCtx, { source: "db" });
+          const [reconBundle, loadedLearnMap] = await Promise.all([
+            preloadClientRelationalReconBundle(sbCtx, { source: "db" }),
+            loadRelationalLearningMap(sbCtx, { source: "db" }).catch(() => null),
+          ]);
+          if (loadedLearnMap instanceof Map) relationalLearningMap = loadedLearnMap;
           if (!reconBundle) return;
           const candidateTabs = sortReconMonthTabsNewestFirst_(
             getAvailableReconTabsFromBundle(reconBundle).filter(t => isHistoricalReconMonthTab(t))
           );
           const validTabs = candidateTabs
             .filter(t => isReconPeriodComplete(reconBundle.periodByMonth?.get(t)))
-            .slice(0, 6);
+            .slice(0, 12);
           for (const t of validTabs) {
             const monthItems = [...(reconBundle.itemsByMonth?.get(t) || [])].sort(
               (a, b) => (Number(a?.row_index) || 0) - (Number(b?.row_index) || 0)
@@ -2205,7 +2291,7 @@ export async function enrichUnreconciledItemPredictions({
               const r = Array.isArray(it?.raw_row) ? it.raw_row : [];
               if (it?.item_type === "reconciled") {
                 const cat = String(it.category || (r.length > 16 ? r[16] : "") || "").trim();
-                if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) continue;
+                if (!cat || isSplitReconCategory(cat) || !VALID_RECON_CATEGORIES.includes(cat)) continue;
                 const outVal = it.out_amount !== undefined && it.out_amount !== null && Number(it.out_amount) !== 0
                   ? Number(it.out_amount)
                   : parseFloat(r[8]) || 0;
@@ -2411,9 +2497,10 @@ export async function enrichUnreconciledItemPredictions({
     return id;
   }
 
-  // Build word learningMap compatible with autoCategorizeTransaction
-  const learningMap = new Map();
+  // Build word learningMap compatible with autoCategorizeTransaction (preserving Phase 6 rules & contextual map)
+  const learningMap = relationalLearningMap ? /** @type {Map<string, any>} */ (relationalLearningMap) : new Map();
   for (const [word, totalCount] of wordPrimaryTotals.entries()) {
+    if (learningMap.has(word)) continue;
     if (totalCount < 2) continue;
     const catMap = wordPrimaryCounts.get(word);
     let bestCat = null;
@@ -2435,8 +2522,10 @@ export async function enrichUnreconciledItemPredictions({
     const isOutflow = (parseFloat(it.outAmount) || 0) > 0 || Boolean(it.isNegative);
     const isInflow = (parseFloat(it.inAmount) || 0) > 0 && !isOutflow;
 
-    // 1. Check high-confidence regex rules & token learningMap via autoCategorizeTransaction
+    // 1. Check GL certainty, explicit rules, HMRC ref disambiguator, contextual learning & tokens
     const evalTx = {
+      accountName: it.accountName || "",
+      date: it.date || "",
       payee: it.payee,
       particulars: it.particulars,
       reference: it.reference,
@@ -2445,8 +2534,37 @@ export async function enrichUnreconciledItemPredictions({
       suggestedCategory: ""
     };
     const ruleOrWordPred = autoCategorizeTransaction(evalTx, learningMap);
-    if (ruleOrWordPred.reason && ruleOrWordPred.reason.startsWith("Rule:")) {
-      return { category: ruleOrWordPred.category, confidence: ruleOrWordPred.confidence, reason: ruleOrWordPred.reason, isSuggested: true };
+    if (
+      ruleOrWordPred.provenance === "rule" ||
+      ruleOrWordPred.provenance === "rule_split" ||
+      ruleOrWordPred.provenance === "hmrc_ref" ||
+      (ruleOrWordPred.reason && ruleOrWordPred.reason.startsWith("Rule:"))
+    ) {
+      return {
+        category: ruleOrWordPred.category,
+        plCategory: ruleOrWordPred.plCategory || "",
+        vatApplies: ruleOrWordPred.vatApplies || "",
+        splits: ruleOrWordPred.splits || null,
+        confidence: ruleOrWordPred.confidence,
+        reason: ruleOrWordPred.reason,
+        provenance: ruleOrWordPred.provenance || "",
+        isSuggested: true,
+      };
+    }
+    if (
+      ruleOrWordPred.provenance === "learned_payee_account" ||
+      ruleOrWordPred.provenance === "learned_payee_ref" ||
+      ruleOrWordPred.provenance === "learned_payee"
+    ) {
+      return {
+        category: ruleOrWordPred.category,
+        plCategory: ruleOrWordPred.plCategory || "",
+        vatApplies: ruleOrWordPred.vatApplies || "",
+        confidence: ruleOrWordPred.confidence,
+        reason: ruleOrWordPred.reason,
+        provenance: ruleOrWordPred.provenance,
+        isSuggested: true,
+      };
     }
 
     // 2. Check exact or substring Payee match in payeePrimaryCounts
@@ -2627,7 +2745,15 @@ export async function enrichUnreconciledItemPredictions({
     const primary = predictPrimary(it);
     const assignedCat = primary.category;
 
-    if (assignedCat === "Outgoings") {
+    if (primary.plCategory && !plCategory) {
+      plCategory = resolveCanonicalPlCategory(primary.plCategory) || primary.plCategory;
+      isPlSuggested = true;
+    }
+    if (!it.hasExplicitVat && primary.vatApplies) {
+      vatApplies = primary.vatApplies;
+    }
+
+    if (assignedCat === "Outgoings" && !plCategory) {
       const plPred = predictPlAndVat(it);
       if (plPred.plCategory) {
         plCategory = plPred.plCategory;
@@ -2642,6 +2768,8 @@ export async function enrichUnreconciledItemPredictions({
       ...it,
       category: assignedCat,
       suggestedCategory: assignedCat,
+      ...(primary.provenance ? { provenance: primary.provenance } : {}),
+      ...(Array.isArray(primary.splits) ? { splits: primary.splits } : {}),
       isCategorySuggested: Boolean(primary.isSuggested),
       categoryReason: primary.reason || "",
       plCategory,

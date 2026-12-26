@@ -921,6 +921,7 @@ export async function getCashflowReconData({
                 jobsBundle: prefetchedJobsBundle,
                 inputsBundle: prefetchedInputsBundle,
                 tenantKeyInfo: finPrefetch?.kiCtx?.tki || null,
+                periodItems: reconBundle.itemsByMonth?.get(reconTabName) || [],
                 outMeta: reconHydrationMeta,
               });
             } catch (hydrateErr) {
@@ -1141,6 +1142,15 @@ export async function getCashflowReconData({
           }
         }
 
+        const sqlRecItemByRow = new Map();
+        const sqlUnrecItemByRow = new Map();
+        if (useSqlReconData) {
+          for (const it of reconBundle.itemsByMonth?.get(reconTabName) || []) {
+            const rn = Number(it?.row_index) || 0;
+            if (it?.item_type === "reconciled") sqlRecItemByRow.set(rn, it);
+            else if (it?.item_type === "unreconciled") sqlUnrecItemByRow.set(rn, it);
+          }
+        }
         // Parse [1] Bank Transactions A3:Q200
         bankTransactions = rawTxRows.map((r, i) => {
           const date = r[1] || r[0] || "";
@@ -1181,8 +1191,11 @@ export async function getCashflowReconData({
             return null;
           }
 
+          const sqlRecIt = sqlRecItemByRow.get(i + 3) || null;
           return {
             rowNum: i + 3,
+            ...(sqlRecIt?.id ? { bankReconItemId: sqlRecIt.id } : {}),
+            ...(Array.isArray(sqlRecIt?.splits) && sqlRecIt.splits.length > 0 ? { splits: sqlRecIt.splits } : {}),
             date,
             accountName,
             payee,
@@ -1468,8 +1481,11 @@ export async function getCashflowReconData({
           // In Xero mode (DA1="Xero"), outflows in CI are negative (< 0).
           // In QuickBooks mode (DA1="Quickbooks"), outflows in CI are positive (> 0).
           const isNegative = isQbDa1 ? numAmt > 0 : numAmt < 0;
+          const sqlUnrecIt = sqlUnrecItemByRow.get(i + 4) || null;
           return {
             rowNum: i + 4,
+            ...(sqlUnrecIt?.id ? { bankReconItemId: sqlUnrecIt.id } : {}),
+            ...(Array.isArray(sqlUnrecIt?.splits) && sqlUnrecIt.splits.length > 0 ? { splits: sqlUnrecIt.splits } : {}),
             date,
             accountName,
             isNonCash,
@@ -1729,6 +1745,8 @@ export async function getCashflowReconData({
     plAccountOptions: plAccountOptions || [],
     trackedBankAccounts: trackedBankAccounts || [],
     trackedNonCashBankAccounts: trackedNonCashBankAccounts || [],
+    bankReconRulesCount: Array.isArray(reconBundle?.rules) ? reconBundle.rules.length : 0,
+    bankReconRulesSchemaReady: Boolean(reconBundle?.rulesSchemaReady),
     da1Platform,
     accountingPlatform: da1Platform
   };

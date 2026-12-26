@@ -607,11 +607,67 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
           ? period.raw_cr2.value
           : Boolean(period.is_complete));
     }
+    let maxUnrecR0 = 3;
+    for (const it of items) {
+      if (it?.item_type === "unreconciled") {
+        const rn = Number(it.row_index) - 1;
+        if (rn > maxUnrecR0) maxUnrecR0 = rn;
+      }
+    }
+    const writeUnrecSlice_ = (destR0, typedArr, raw = [], cpVal = undefined) => {
+      while (grid.length <= destR0) grid.push([]);
+      for (let c = 0; c <= 10; c++) {
+        const destC = 81 + c;
+        while (grid[destR0].length <= destC) grid[destR0].push("");
+        const hasRawCol = raw.length > c;
+        grid[destR0][destC] = pickTypedOverRawValue({
+          typedVal: typedArr[c],
+          rawVal: hasRawCol ? raw[c] : undefined,
+          hasRaw: hasRawCol && raw[c] !== "" && raw[c] !== null && raw[c] !== undefined,
+          isDateCol: c === 2,
+          suppressZeroWithoutRaw: c === 5,
+        });
+      }
+      if (cpVal !== undefined && cpVal !== null && cpVal !== "") {
+        while (grid[destR0].length <= 93) grid[destR0].push("");
+        grid[destR0][93] = cpVal;
+      }
+    };
     for (const it of items) {
       if (it?.item_type !== "unreconciled") continue;
       const r0 = Number(it.row_index) - 1;
       if (!Number.isInteger(r0) || r0 < 3) continue;
       const raw = Array.isArray(it.raw_row) && it.raw_row.length > 0 ? [...it.raw_row] : [];
+      const splitLegs = Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
+      if (splitLegs) {
+        const plLegs = splitLegs.filter((leg) => String(leg?.pl_category || "").trim());
+        plLegs.forEach((leg, legIdx) => {
+          const destR0 = legIdx === 0 ? r0 : ++maxUnrecR0;
+          const gross = Number(leg.gross_amount) || 0;
+          const signedForPlatform = isQbPlatform ? -gross : gross;
+          const legVat = String(leg.vat_applies || "No").trim() || "No";
+          const legCp = Math.round(-(legVat.toLowerCase() === "yes" ? signedForPlatform / 1.2 : signedForPlatform) * 100) / 100;
+          writeUnrecSlice_(
+            destR0,
+            [
+              it.account_name || "",
+              it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
+              it.txn_date || "",
+              it.payee || "",
+              leg.note ? `${it.particulars || ""} (${leg.note})`.trim() : (it.particulars || ""),
+              signedForPlatform,
+              "",
+              "",
+              "",
+              String(leg.pl_category || "").trim(),
+              legVat,
+            ],
+            [],
+            legCp
+          );
+        });
+        continue;
+      }
       const typedArr = [
         it.account_name || "",
         it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
@@ -627,27 +683,11 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
         it.category || "",
         it.vat_applies || "No",
       ];
-      while (grid.length <= r0) grid.push([]);
-      for (let c = 0; c <= 10; c++) {
-        const destC = 81 + c;
-        while (grid[r0].length <= destC) grid[r0].push("");
-        const hasRawCol = raw.length > c;
-        grid[r0][destC] = pickTypedOverRawValue({
-          typedVal: typedArr[c],
-          rawVal: hasRawCol ? raw[c] : undefined,
-          hasRaw: hasRawCol && raw[c] !== "" && raw[c] !== null && raw[c] !== undefined,
-          isDateCol: c === 2,
-          suppressZeroWithoutRaw: c === 5,
-        });
-      }
       const cpFlag =
         it.cp_flag_value ??
         it.raw_cp?.value ??
         (Array.isArray(it.raw_row) && it.raw_row.length > 12 ? it.raw_row[12] : undefined);
-      if (cpFlag !== undefined && cpFlag !== null && cpFlag !== "") {
-        while (grid[r0].length <= 93) grid[r0].push("");
-        grid[r0][93] = cpFlag;
-      }
+      writeUnrecSlice_(r0, typedArr, raw, cpFlag);
     }
     reconTabsMap[mTab] = grid;
   }

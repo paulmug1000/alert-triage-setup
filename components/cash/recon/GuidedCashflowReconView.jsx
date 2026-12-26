@@ -9,6 +9,7 @@ import ReconStep2TransactionsTable from "./ReconStep2TransactionsTable";
 import ReconStep3CategoryReconciliation from "./ReconStep3CategoryReconciliation";
 import ReconStep4CloseAndPush from "./ReconStep4CloseAndPush";
 import ReconTimingShiftDrawer from "./ReconTimingShiftDrawer";
+import ReconManageRulesDrawer from "./ReconManageRulesDrawer";
 import { useAuth } from "../../../hooks/useAuth";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { buildCombinedTaxBreakdown, summarizeSettlementVariances, buildAlignedComparison } from "../../../utils/cashflowComparisonHelpers";
@@ -60,6 +61,8 @@ export default function GuidedCashflowReconView({
   const [bankReconModalOpen, setBankReconModalOpen] = useState(false);
   const [forecastAccuracyOpen, setForecastAccuracyOpen] = useState(false);
   const [timingDrawerEl, setTimingDrawerEl] = useState(null);
+  const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false);
+  const [prefillRule, setPrefillRule] = useState(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [resettingMonth, setResettingMonth] = useState(false);
 
@@ -567,6 +570,33 @@ export default function GuidedCashflowReconView({
             </button>
             <button
               type="button"
+              onClick={() => {
+                setPrefillRule(null);
+                setRulesDrawerOpen(true);
+              }}
+              style={{
+                padding: "6px 11px",
+                borderRadius: "7px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#334155",
+                fontSize: "12px",
+                fontWeight: "600",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+              }}
+            >
+              <span>Rules</span>
+              {Number(reconData?.bankReconRulesCount || 0) > 0 && (
+                <span style={{ padding: "0 5px", borderRadius: "999px", background: "#e2e8f0", fontSize: "10.5px" }}>
+                  {reconData.bankReconRulesCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setForecastAccuracyOpen(true)}
               style={{
                 padding: "6px 11px",
@@ -795,6 +825,12 @@ export default function GuidedCashflowReconView({
                   unreconItems={unreconItems}
                   isAdmin={isAdmin}
                   isReadOnly={isReadOnly}
+                  canViewSalaries={canViewSalaries}
+                  onReconRefresh={() => loadRecon(selectedClient, { silent: true })}
+                  onOpenRulesDrawer={(draftRule) => {
+                    setPrefillRule(draftRule || null);
+                    setRulesDrawerOpen(true);
+                  }}
                   onTxnsUpdated={(nextBank, nextUnrec) => {
                     setBankTxns(nextBank);
                     setUnreconItems(nextUnrec);
@@ -870,6 +906,28 @@ export default function GuidedCashflowReconView({
         result={bankReconStatus}
         loading={bankReconLoading}
         onRefresh={() => loadBankReconStatus({ forceRefresh: true })}
+      />
+
+      <ReconManageRulesDrawer
+        isOpen={rulesDrawerOpen}
+        clientId={currentClientInfo?.clientId || ""}
+        clientName={selectedClient}
+        monthKey={reconData?.reconTabName || effectiveMonthKey || ""}
+        trackedBankAccounts={reconData?.trackedBankAccounts || []}
+        plOptions={reconData?.plAccountOptions || []}
+        prefillRule={prefillRule}
+        canViewSalaries={canViewSalaries}
+        isAdmin={isAdmin}
+        isReadOnly={isReadOnly}
+        onClose={() => {
+          setRulesDrawerOpen(false);
+          setPrefillRule(null);
+        }}
+        onRulesChanged={async (didApply) => {
+          if (didApply || rulesDrawerOpen) {
+            await loadRecon(selectedClient, { silent: true });
+          }
+        }}
       />
 
       <CashForecastAccuracyDrawer

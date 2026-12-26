@@ -223,16 +223,21 @@ export interface BankReconItemsRow {
 }
 
 export interface BankReconLearningMapRow {
+  account_name: string;
   category: string;
   client_id: string;
   client_name: string;
   confidence_count: number;
   created_at: string;
+  direction: string;
   id: string;
   match_pattern: string;
+  pattern_kind: string;
+  pl_category: string;
   probability: number;
   total_occurrences: number;
   updated_at: string;
+  vat_applies: string;
 }
 
 export interface BankReconPeriodsRow {
@@ -475,6 +480,56 @@ export interface PulseBankReconBreakdownsRow {
   month_key: string;
   period_id: string | null;
   source_row_num: number | null;
+  updated_at: string;
+}
+
+export interface PulseBankReconItemSplitsRow {
+  bank_recon_item_id: string;
+  cash_category: string;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  gross_amount: number;
+  id: string;
+  matched_entity_id: string | null;
+  matched_entity_type: string | null;
+  month_key: string;
+  net_amount: number;
+  note: string;
+  pl_category: string;
+  split_index: number;
+  updated_at: string;
+  vat_amount: number;
+  vat_applies: string;
+}
+
+export interface PulseBankReconRulesRow {
+  account_name_match: string;
+  action_mode: string;
+  amount_max: number | null;
+  amount_min: number | null;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  created_by: string;
+  day_of_month_max: number | null;
+  day_of_month_min: number | null;
+  direction: string;
+  id: string;
+  is_active: boolean;
+  last_matched_at: string | null;
+  particulars_pattern: string;
+  payee_match_mode: string;
+  payee_pattern: string;
+  priority: number;
+  reference_match_mode: string;
+  reference_pattern: string;
+  rule_name: string;
+  split_template: any;
+  target_cash_category: string;
+  target_pl_category: string;
+  target_vat_applies: string;
+  times_matched: number;
   updated_at: string;
 }
 
@@ -1942,6 +1997,8 @@ export interface DatabaseTables {
   "pulse_alerts": PulseAlertsRow;
   "pulse_automation_logs": PulseAutomationLogsRow;
   "pulse_bank_recon_breakdowns": PulseBankReconBreakdownsRow;
+  "pulse_bank_recon_item_splits": PulseBankReconItemSplitsRow;
+  "pulse_bank_recon_rules": PulseBankReconRulesRow;
   "pulse_budget_items": PulseBudgetItemsRow;
   "pulse_calc_dag_states": PulseCalcDagStatesRow;
   "pulse_cash_adjustment_items": PulseCashAdjustmentItemsRow;

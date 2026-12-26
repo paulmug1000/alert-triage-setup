@@ -451,3 +451,76 @@ export interface PulseDirectorDividendItem {
   created_at?: string;
   updated_at?: string;
 }
+
+export type BankReconRuleDirection = "any" | "outflow" | "inflow";
+export type BankReconPayeeMatchMode = "any" | "exact" | "contains" | "prefix";
+export type BankReconRefMatchMode =
+  | "any"
+  | "exact"
+  | "contains"
+  | "prefix"
+  | "hmrc_vat"
+  | "hmrc_paye"
+  | "hmrc_corp_tax";
+export type BankReconRuleActionMode = "single" | "split";
+
+export interface PulseBankReconSplitTemplateLeg {
+  allocationMode: "fixed" | "percent" | "remainder";
+  value?: number | string;
+  direction?: "outflow" | "inflow" | "";
+  cashCategory: string;
+  plCategory?: string;
+  vatApplies?: "Yes" | "No" | string;
+  label?: string;
+  note?: string;
+}
+
+export interface PulseBankReconRule {
+  id?: string;
+  client_id?: string;
+  client_name?: string;
+  rule_name: string;
+  priority?: number;
+  is_active?: boolean;
+  direction?: BankReconRuleDirection | string;
+  account_name_match?: string;
+  payee_match_mode?: BankReconPayeeMatchMode | string;
+  payee_pattern?: string;
+  reference_match_mode?: BankReconRefMatchMode | string;
+  reference_pattern?: string;
+  particulars_pattern?: string;
+  amount_min?: number | string | null;
+  amount_max?: number | string | null;
+  day_of_month_min?: number | string | null;
+  day_of_month_max?: number | string | null;
+  action_mode?: BankReconRuleActionMode | string;
+  target_cash_category?: string;
+  target_pl_category?: string;
+  target_vat_applies?: string;
+  split_template?: PulseBankReconSplitTemplateLeg[];
+  times_matched?: number;
+  last_matched_at?: string | null;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PulseBankReconItemSplit {
+  id?: string;
+  client_id?: string;
+  client_name?: string;
+  bank_recon_item_id?: string;
+  month_key?: string;
+  split_index: number;
+  cash_category: string;
+  pl_category?: string;
+  vat_applies?: "Yes" | "No" | string;
+  net_amount: number | string;
+  vat_amount?: number | string;
+  gross_amount: number | string;
+  matched_entity_type?: string | null;
+  matched_entity_id?: string | null;
+  note?: string;
+  created_at?: string;
+  updated_at?: string;
+}

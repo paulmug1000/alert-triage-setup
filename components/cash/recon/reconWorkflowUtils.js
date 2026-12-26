@@ -1,5 +1,15 @@
 import { cashRowNumToKey } from "../../../utils/cashRowKeys.js";
 
+export const SPLIT_RECON_CATEGORY = "[Split]";
+
+export function isSplitTx(tx) {
+  return Boolean(
+    tx &&
+      (String(tx.category || "").trim().toLowerCase() === "[split]" ||
+        (Array.isArray(tx.splits) && tx.splits.length >= 2))
+  );
+}
+
 export const VALID_RECON_CATEGORIES = [
   "Revenue",
   "Outgoings",
@@ -133,59 +143,72 @@ export function isNonCashAccountName(accName, nonCashList = []) {
   );
 }
 
+function addSignedToActuals_(buckets, rawCat, netVal) {
+  const cat = String(rawCat || "").trim().toLowerCase();
+  if (cat.includes("non-operating income")) buckets.nonOperatingIncome += netVal;
+  else if (cat.includes("non-operating expense")) buckets.nonOperatingExpenses += netVal;
+  else if (cat === "revenue") buckets.revenue += netVal;
+  else if (
+    cat === "salaries" ||
+    cat === "salary" ||
+    cat === "paye" ||
+    cat === "pension" ||
+    cat === "payroll" ||
+    cat === "wages"
+  ) {
+    buckets.salaries += netVal;
+  } else if (cat === "dividends" || cat === "dividend") buckets.dividends += netVal;
+  else if (cat === "contractors" || cat === "contractor") buckets.contractors += netVal;
+  else if (cat === "direct costs" || cat === "direct cost") buckets.directCosts += netVal;
+  else if (cat === "outgoings" || cat === "outgoing") buckets.outgoings += netVal;
+  else if (cat === "vat" || cat.includes("vat")) buckets.vat += netVal;
+  else if (cat === "corp tax" || cat === "corporation tax" || cat.includes("corp")) buckets.corpTax += netVal;
+  else if (cat === "transfer" || cat.includes("transfer")) buckets.transfer += netVal;
+  else if (cat === "other" || cat.includes("other")) buckets.other += netVal;
+}
+
 export function computeLiveSignedCategoryActuals(bankTxns = []) {
-  let revenue = 0;
-  let salaries = 0;
-  let dividends = 0;
-  let contractors = 0;
-  let directCosts = 0;
-  let outgoings = 0;
-  let vat = 0;
-  let corpTax = 0;
-  let transfer = 0;
-  let nonOperatingIncome = 0;
-  let nonOperatingExpenses = 0;
-  let other = 0;
+  const buckets = {
+    revenue: 0,
+    salaries: 0,
+    dividends: 0,
+    contractors: 0,
+    directCosts: 0,
+    outgoings: 0,
+    vat: 0,
+    corpTax: 0,
+    transfer: 0,
+    nonOperatingIncome: 0,
+    nonOperatingExpenses: 0,
+    other: 0,
+  };
 
   for (const tx of bankTxns || []) {
     if (!tx || tx.isNonCash) continue;
-    const cat = getResolvedTxCategory(tx).toLowerCase();
+    if (Array.isArray(tx.splits) && tx.splits.length > 0) {
+      for (const leg of tx.splits) {
+        addSignedToActuals_(buckets, leg?.cash_category || leg?.cashCategory, Number(leg?.gross_amount ?? leg?.grossAmount) || 0);
+      }
+      continue;
+    }
+    const cat = getResolvedTxCategory(tx);
     const netVal = getTxSignedAmount(tx);
-    if (cat.includes("non-operating income")) nonOperatingIncome += netVal;
-    else if (cat.includes("non-operating expense")) nonOperatingExpenses += netVal;
-    else if (cat === "revenue") revenue += netVal;
-    else if (
-      cat === "salaries" ||
-      cat === "salary" ||
-      cat === "paye" ||
-      cat === "pension" ||
-      cat === "payroll" ||
-      cat === "wages"
-    ) {
-      salaries += netVal;
-    } else if (cat === "dividends" || cat === "dividend") dividends += netVal;
-    else if (cat === "contractors" || cat === "contractor") contractors += netVal;
-    else if (cat === "direct costs" || cat === "direct cost") directCosts += netVal;
-    else if (cat === "outgoings" || cat === "outgoing") outgoings += netVal;
-    else if (cat === "vat" || cat.includes("vat")) vat += netVal;
-    else if (cat === "corp tax" || cat === "corporation tax" || cat.includes("corp")) corpTax += netVal;
-    else if (cat === "transfer" || cat.includes("transfer")) transfer += netVal;
-    else if (cat === "other" || cat.includes("other")) other += netVal;
+    addSignedToActuals_(buckets, cat, netVal);
   }
 
   return {
-    revenue: round2(revenue),
-    salaries: round2(salaries),
-    dividends: round2(dividends),
-    contractors: round2(contractors),
-    directCosts: round2(directCosts),
-    outgoings: round2(outgoings),
-    vat: round2(vat),
-    corpTax: round2(corpTax),
-    transfer: round2(transfer),
-    nonOperatingIncome: round2(nonOperatingIncome),
-    nonOperatingExpenses: round2(nonOperatingExpenses),
-    other: round2(other),
+    revenue: round2(buckets.revenue),
+    salaries: round2(buckets.salaries),
+    dividends: round2(buckets.dividends),
+    contractors: round2(buckets.contractors),
+    directCosts: round2(buckets.directCosts),
+    outgoings: round2(buckets.outgoings),
+    vat: round2(buckets.vat),
+    corpTax: round2(buckets.corpTax),
+    transfer: round2(buckets.transfer),
+    nonOperatingIncome: round2(buckets.nonOperatingIncome),
+    nonOperatingExpenses: round2(buckets.nonOperatingExpenses),
+    other: round2(buckets.other),
   };
 }
 
@@ -268,9 +291,8 @@ export function parseReconNoteParts(rawNote = "") {
   return { internalNote: cleanLines.join("\n"), clientNote: "" };
 }
 
-export function txMatchesMappedType(tx, mappedItemType) {
-  if (!tx || tx.isNonCash) return false;
-  const cat = getResolvedTxCategory(tx).toLowerCase();
+function rawCatMatchesMappedType_(rawCat, mappedItemType) {
+  const cat = String(rawCat || "").trim().toLowerCase();
   switch (mappedItemType) {
     case "confirmed_cash":
       return cat === "revenue";
@@ -299,6 +321,16 @@ export function txMatchesMappedType(tx, mappedItemType) {
     default:
       return false;
   }
+}
+
+export function txMatchesMappedType(tx, mappedItemType) {
+  if (!tx || tx.isNonCash) return false;
+  if (Array.isArray(tx.splits) && tx.splits.length > 0) {
+    return tx.splits.some((leg) =>
+      rawCatMatchesMappedType_(leg?.cash_category || leg?.cashCategory, mappedItemType)
+    );
+  }
+  return rawCatMatchesMappedType_(getResolvedTxCategory(tx), mappedItemType);
 }
 
 export function isReconPinActiveForCategory(adjCell, compEntry) {
@@ -330,6 +362,13 @@ export function assignReconciledRowNums(txns = []) {
 export function getUnassignedOutgoingsCount(cashTxns = [], nonCashItems = []) {
   const cashCount = (cashTxns || []).filter((t) => {
     if (!t || t.isReconciled !== false) return false;
+    if (Array.isArray(t.splits) && t.splits.length > 0) {
+      return t.splits.some(
+        (leg) =>
+          String(leg?.cash_category || leg?.cashCategory || "").trim() === "Outgoings" &&
+          !String(leg?.pl_category || leg?.plCategory || "").trim()
+      );
+    }
     const cat = getResolvedTxCategory(t) || (parseReconMoney(t.outAmount) > 0 ? "Outgoings" : "Revenue");
     return cat === "Outgoings" && !String(t.plCategory || "").trim();
   }).length;
@@ -516,6 +555,10 @@ export function normalizeLoadedUnreconItems(
         (rawCat && lowerRaw !== "outgoings" && lowerRaw !== "revenue" ? rawCat : "");
       cashflowCategory = "";
       category = plCategory || rawCat;
+    } else if (isSplitTx(u)) {
+      cashflowCategory = SPLIT_RECON_CATEGORY;
+      category = SPLIT_RECON_CATEGORY;
+      plCategory = "";
     } else {
       const canonicalNonOutgoing = VALID_RECON_CATEGORIES.find(
         (c) => c.toLowerCase() === rawCat.toLowerCase() && c.toLowerCase() !== "outgoings"
@@ -555,6 +598,12 @@ export function serializeUnreconItemsForSave(items = []) {
   if (!Array.isArray(items)) return [];
   return items.map((u) => {
     if (!u || typeof u !== "object") return u;
+    if (isSplitTx(u)) {
+      return {
+        ...u,
+        category: SPLIT_RECON_CATEGORY,
+      };
+    }
     const isNonCash = Boolean(u.isNonCash);
     const cfCat = String(u.cashflowCategory || u.category || "").trim();
     const plCat = String(u.plCategory || "").trim();

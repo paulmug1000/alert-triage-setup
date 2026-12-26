@@ -426,6 +426,7 @@ export function hydrateLiveReconPeriodGrid({
   jobsBundle = null,
   inputsBundle = null,
   tenantKeyInfo = null,
+  periodItems = [],
   outMeta = null,
 } = {}) {
   const rangeInfo = parseReconMonthKeyToDateRange(monthKey);
@@ -564,9 +565,35 @@ export function hydrateLiveReconPeriodGrid({
   const revBankRows = [];
   const contrBankRows = [];
   const dcBankRows = [];
+  const splitLegsByRow0 = new Map();
+  for (const it of Array.isArray(periodItems) ? periodItems : []) {
+    if (it?.item_type !== "reconciled" || !Array.isArray(it?.splits) || it.splits.length === 0) continue;
+    const r0 = (Number(it.row_index) || 0) - 1;
+    if (r0 >= 2) splitLegsByRow0.set(r0, it.splits);
+  }
   for (let r0 = 2; r0 < valuesGrid.length; r0++) {
     const row = valuesGrid[r0];
     if (!Array.isArray(row)) continue;
+    const splitLegs = splitLegsByRow0.get(r0);
+    if (splitLegs) {
+      for (const leg of splitLegs) {
+        const legCatLower = str_(leg?.cash_category).toLowerCase();
+        if (!legCatLower) continue;
+        const gross = Number(leg?.gross_amount) || 0;
+        const legTx = {
+          date: row[1] || row[0] || "",
+          payee: row[3] || row[4] || "",
+          particulars: leg?.note ? `${row[4] || ""} (${leg.note})`.trim() : (row[4] ?? ""),
+          reference: row[6] || row[5] || "",
+          outAmt: gross < 0 ? Math.abs(gross) : "",
+          inAmt: gross > 0 ? gross : "",
+        };
+        if (legCatLower === "revenue") revBankRows.push(legTx);
+        else if (legCatLower === "contractors") contrBankRows.push(legTx);
+        else if (legCatLower === "direct costs") dcBankRows.push(legTx);
+      }
+      continue;
+    }
     const catLower = str_(row[16]).toLowerCase();
     if (!catLower) continue;
     const txObj = {

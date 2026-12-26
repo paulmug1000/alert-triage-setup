@@ -956,7 +956,7 @@ export function compileWeeklyCashflowModel({
         overrideStatus: mOffset === 0 ? expTimingMeta?.overrideStatus || "" : "",
         todayYmd: startYmd,
         stalePushDays,
-        rollPastDueToFuture: true,
+        rollPastDueToFuture: !isRecurringPipeTemplate,
         existingDaysToPay: dtp,
         storedPaymentDateSource: mOffset === 0 ? expTimingMeta?.paymentDateSource || "" : "",
         hasAttachedSlot: true,

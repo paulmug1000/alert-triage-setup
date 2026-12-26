@@ -12,6 +12,8 @@ import MonthlyContractorCostsGrid from "../inbox/MonthlyContractorCostsGrid";
 import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
+import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimingSection";
+import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
@@ -1666,6 +1668,40 @@ export default function PortalDirectCostDetailModal({
               </div>
             </div>
           </div>
+
+          <DirectCostPaymentTimingSection
+            clientId={clientId}
+            clientName={clientName}
+            accountingDirectCostId={item.accountingDirectCostId || null}
+            expenseUuid={item.primaryExpenseUuid || null}
+            externalAppId={item.appId || ""}
+            status={item.status || ""}
+            termsDueDate={item.termsDueDate || item.dueDate || ""}
+            effectivePaymentDate={item.paymentDate || ""}
+            overridePaymentDate={item.overridePaymentDate || ""}
+            overrideNote={item.overrideNote || ""}
+            overrideStatus={item.overrideStatus || ""}
+            paymentDateSource={item.paymentDateSource || ""}
+            isReadOnly={isReadOnly}
+            onMutated={onMutated}
+          />
+
+          {canAssignCosts && !item.isPlaceholder && (item.accountingDirectCostId || item.hasAccountingMatch) && (
+            <BillLineSplitterPanel
+              clientId={clientId}
+              clientName={clientName}
+              accountingDirectCostId={item.accountingDirectCostId || null}
+              externalAppId={item.appId || ""}
+              billNetAmount={item.netAmount}
+              billVatApplicable={Number(item.vatAmount || 0) > 0.005 ? "Yes" : "No"}
+              billLines={Array.isArray(item.billLines) ? item.billLines : []}
+              jobsList={Object.values(jobsById || {})}
+              currencySymbol={currencySymbol}
+              isReadOnly={isReadOnly}
+              canAssign={canAssignCosts}
+              onMutated={onMutated}
+            />
+          )}
 
           {/* Focused Days to Pay Edit Box */}
           {isEditingDaysToPay && (

@@ -2281,11 +2281,19 @@ export function computeOutgoingsRollups({
     if (winStart >= winEnd) return 0;
     return sumRange36(profitShareReleaseTotal, winStart, winEnd);
   });
+  const bridgeOff = String(tenantKeyInfo.sheet_bridge_mode || "live").trim().toLowerCase() === "off";
   const effectiveFyPsPay = (fyIdx) => {
     const accrued = fyPsTotals[fyIdx] || 0;
-    if (accrued <= 0) return 0;
-    const released = Math.max(0, releasedBySourceFy[fyIdx] || 0);
-    return Math.max(0, accrued - released);
+    const released = releasedBySourceFy[fyIdx] || 0;
+    if (bridgeOff) {
+      if (accrued <= 0) return 0;
+      return Math.max(0, accrued - Math.max(0, released));
+    }
+    // Verbatim live Google Sheet Bridge parity (Outgoings!R8):
+    // =IF($AI$234>0, MAX(0,$AI$234-$AX$238), IF($AX$238>0, 0, $AI$234))
+    if (Math.abs(released) <= 1e-9) return accrued;
+    if (accrued > 0) return Math.max(0, accrued - released);
+    return released > 0 ? 0 : accrued;
   };
   const isPsMonthly = psMode === "monthly";
   const psYearlyMatch = /^yearly\s*m\s*(\d{1,2})$/i.exec(psMode);

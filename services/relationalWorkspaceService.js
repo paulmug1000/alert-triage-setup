@@ -7,3 +7,4 @@ export * from "./relationalWorkspaceInputsService.js";
 export * from "./relationalWorkspaceCashService.js";
 export * from "./relationalWorkspaceJobsCoreService.js";
 export * from "./relationalWorkspaceCatalogService.js";
+export * from "./relationalWorkspaceWriteParityService.js";

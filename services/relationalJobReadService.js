@@ -16,6 +16,7 @@
 
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { computeUnallocatedInvoiceRemainder, groupOtherPlacementsByJob } from "./invoiceLineAllocationsSchemaStatus.js";
+import { computeUnallocatedDirectCostRemainder } from "./apTimingAndAllocationsSchemaStatus.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import {
   preloadClientRelationalJobsBundle,
@@ -3095,6 +3096,18 @@ export async function loadAccountingCatalogDirect({
               projectCode: otherJob.projectCode,
               isRetainer: otherJob.isRetainer,
             },
+          });
+        }
+        const dcRemInfo = computeUnallocatedDirectCostRemainder(item.amount, otherJobPlacements, []);
+        if (dcRemInfo.hasRemainder) {
+          unassigned.push({
+            ...item,
+            amount: dcRemInfo.remainingAmount,
+            isPartiallyAllocatedRemainder: true,
+            alreadyAllocatedAmount: dcRemInfo.placedSum,
+            unallocatedLineIds: dcRemInfo.unallocatedLineIds,
+            matchScore: score,
+            isLikelyMatch,
           });
         }
       } else if (outgoingsMatches.length > 0) {

@@ -19,6 +19,7 @@ import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientR
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
 import { loadAccountingCatalogDirect } from "./relationalJobReadService.js";
 import { computeUnallocatedInvoiceRemainder, groupOtherPlacementsByJob } from "./invoiceLineAllocationsSchemaStatus.js";
+import { computeUnallocatedDirectCostRemainder } from "./apTimingAndAllocationsSchemaStatus.js";
 import { runNativeMasterAmdAction } from "./masterSyncEngine.js";
 import {
   probeExternalAccountingFingerprint,
@@ -1146,6 +1147,18 @@ export async function getAccountingCatalog({
               projectCode: otherJob.projectCode,
               isRetainer: otherJob.isRetainer,
             },
+          });
+        }
+        const dcRemInfo = computeUnallocatedDirectCostRemainder(item.amount, otherJobPlacements, []);
+        if (dcRemInfo.hasRemainder) {
+          unassigned.push({
+            ...item,
+            amount: dcRemInfo.remainingAmount,
+            isPartiallyAllocatedRemainder: true,
+            alreadyAllocatedAmount: dcRemInfo.placedSum,
+            unallocatedLineIds: dcRemInfo.unallocatedLineIds,
+            matchScore: score,
+            isLikelyMatch,
           });
         }
       } else if (outgoingsMatches.length > 0) {

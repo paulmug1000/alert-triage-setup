@@ -22,6 +22,7 @@ import {
   normalizeDirectCostAppIdKey,
   resolveDateWindowBounds,
 } from "../../utils/portalDirectCostsHelpers";
+import { formatExpensePaymentDateSourceShortLabel } from "../../utils/expensePaymentDateEngine";
 import {
   buildJobExpenseNoteKey,
   buildJobExpenseNoteLabel,
@@ -2064,8 +2065,8 @@ export default function PortalDirectCostsView({
                           {formatInvoiceDateDdMmmYy(it.paymentDate)}
                         </div>
                         {it.paymentDate && it.paymentDateKind === "due" && (
-                          <div style={{ fontSize: "10px", color: it.isOverdue ? "#b91c1c" : "#94a3b8" }}>
-                            Expected
+                          <div style={{ fontSize: "10px", color: it.hasLapsedOverride || it.isOverdue ? "#b91c1c" : it.hasActiveOverride ? "#1d4ed8" : "#94a3b8" }}>
+                            {formatExpensePaymentDateSourceShortLabel(it.paymentDateSource) || "Expected"}
                           </div>
                         )}
                       </td>

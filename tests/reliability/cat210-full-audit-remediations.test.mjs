@@ -176,13 +176,14 @@ test("Cat210.5 (H-4/H-5/M-1/L-1): Standardized Profit Share across FYs, Monthly,
   assert.ok(monthly.profitShareCashByMonth[0] > 0, "Monthly profit share must pay out in Cash!R8 every month");
   assert.equal(Math.round(monthly.profitShareCashByMonth[0] * 100), Math.round(Number(monthly.R234[0]) * 100));
 
-  // Net-loss FY floors payout at 0 (L-1)
+  // Net-loss FY floors payout at 0 when sheet_bridge_mode="off" (L-1), while preserving live Google Sheet parity when bridged (Rule 14)
   const lossOut = computeOutgoingsRollups({
     calcsRollups: makeCalcs(-5000),
     salariesResult: salZero,
     tenantKeyInfo: {
       fy_start_date: "2024-04-01",
       fy_count: 3,
+      sheet_bridge_mode: "off",
       profit_share_pct: 0.1,
       profit_share_accrual: "Monthly",
       profit_share_payment: "YearlyM13",
@@ -190,7 +191,23 @@ test("Cat210.5 (H-4/H-5/M-1/L-1): Standardized Profit Share across FYs, Monthly,
     },
     fyCalendar: computeFyCalendar("2024-04-01", { fyCount: 3 }),
   });
-  assert.equal(lossOut.profitShareCashByMonth[12], 0, "Net-loss FY must floor profit share payout at 0");
+  assert.equal(lossOut.profitShareCashByMonth[12], 0, "Net-loss FY must floor profit share payout at 0 when sheet_bridge_mode='off'");
+
+  const lossLive = computeOutgoingsRollups({
+    calcsRollups: makeCalcs(-5000),
+    salariesResult: salZero,
+    tenantKeyInfo: {
+      fy_start_date: "2024-04-01",
+      fy_count: 3,
+      sheet_bridge_mode: "live",
+      profit_share_pct: 0.1,
+      profit_share_accrual: "Monthly",
+      profit_share_payment: "YearlyM13",
+      use_gross_profit_method: "No",
+    },
+    fyCalendar: computeFyCalendar("2024-04-01", { fyCount: 3 }),
+  });
+  assert.ok(lossLive.profitShareCashByMonth[12] < 0, "Bridged sheet must preserve verbatim Outgoings!R8 formula parity when released=0");
 
   // profitShareContextHelper matches uniformly & uses fyPsTotals fallback (H-5)
   const ctx = buildClientProfitShareContext({
@@ -288,7 +305,7 @@ test("Cat210.6 (M-2/M-3/M-4/M-5/M-14/L-2/L-3/L-4): Scenario VAT-exempt DC, vatLa
   const kd = {
     jobs: {
       pipeline: [
-        { id: "p-novat", parentId: 1, client: "NoVatCo", name: "Exempt", revenue: 10000, directCosts: 5000, vat: "No", likelihood: "0%", startDate: "2026-04-01", endDate: "2026-04-30", projectRetainer: "Project" },
+        { id: "p-novat", parentId: 1, status: "pipeline", type: "Pipeline", client: "NoVatCo", name: "Exempt", revenue: 10000, directCosts: 5000, vat: "No", likelihood: "0%", startDate: "2026-04-01", endDate: "2026-04-30", projectRetainer: "Project" },
       ],
     },
     taxMeta: { vatRate: 0.2, vatPaymentScheme: "Accrual", vatQuarters: "Apr-Jun, Jul-Sep, Oct-Dec, Jan-Mar", taxPaymentMethod: "Standard" },
@@ -316,6 +333,30 @@ test("Cat210.6 (M-2/M-3/M-4/M-5/M-14/L-2/L-3/L-4): Scenario VAT-exempt DC, vatLa
   assert.equal(runway.months[0].expCashOutDelta, 5000, "VAT-exempt pipeline DC must NOT include VAT in cash outflow");
   assert.equal(runway.months[4].vatCashDelta, 0, "VAT-exempt pipeline revenue & DC must settle 0 VAT at qEnd + default vatLagMonths=2 (Aug)");
 
+  // L-2: VAT-able pipeline job settles net VAT at Apr-Jun qEnd (Jun, mIdx=2) + default vatLagMonths=2 -> Aug (mIdx=4)
+  const kdVat = {
+    ...kd,
+    jobs: {
+      pipeline: [
+        { id: "p-vat", parentId: 2, status: "pipeline", type: "Pipeline", client: "VatCo", name: "Taxable", revenue: 10000, directCosts: 5000, vat: "Yes", likelihood: "0%", startDate: "2026-04-01", endDate: "2026-04-30", projectRetainer: "Project" },
+      ],
+    },
+  };
+  const cfgVat = { ...cfg, confirmedJobs: new Set([2]), jobs: kdVat.jobs.pipeline };
+  const mutYrVat = mutateFYDataForScenarios(yr, cfgVat);
+  const runwayVat = computeScenarioCashRunway({
+    years: [yr],
+    mutatedYearsByIdx: { 0: mutYrVat },
+    effectiveAdjsByYear: { 0: cfgVat.adjs },
+    keyData: kdVat,
+    revCashLagMonths: 0,
+    confirmedJobs: cfgVat.confirmedJobs,
+    disabledJobs: cfgVat.disabledJobs,
+    jobs: kdVat.jobs.pipeline,
+  });
+  assert.equal(runwayVat.months[0].expCashOutDelta, 6000, "VAT-able pipeline DC must include 20% VAT in cash outflow");
+  assert.equal(runwayVat.months[4].vatCashDelta, -1000, "VAT-able pipeline revenue & DC must settle net £1,000 VAT at qEnd + default vatLagMonths=2 (Aug)");
+
   // M-2 Deep-Dive Scenario rounding adjustment triggers above 0.02
   const dd = buildDeepDiveData({
     ddType: "confRev",
@@ -327,7 +368,7 @@ test("Cat210.6 (M-2/M-3/M-4/M-5/M-14/L-2/L-3/L-4): Scenario VAT-exempt DC, vatLa
     isScenarioView: true,
     scenariosConfig: { scenarioMeta: { adjRev: Array(12).fill(0) } },
   });
-  assert.equal(Number(dd.total), 100.73, "Scenario Deep-Dive popover must reconcile within <= 0.02 of parent cell");
+  assert.equal(dd.total, "£100.73", "Scenario Deep-Dive popover must reconcile within <= 0.02 of parent cell");
 
   // M-5 & M-3 static checks
   const scSrc = readRel("services/calcEngine/statementsCalc.js");

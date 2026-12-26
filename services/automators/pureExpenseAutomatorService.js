@@ -496,8 +496,8 @@ export function auditAllOutgoingsGapsOnRepo(
           !note.includes("{App ID: MANUAL-GAP") &&
           !note.includes("{App ID: PLACE-COMM")
         ) {
-          const manualMatches = note.match(/\{App ID: (?:PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
-          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
+          const manualMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMMIT|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
+          const realMatches = note.match(/\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/g);
           if (manualMatches && manualMatches.length === 1 && (!realMatches || realMatches.length === 0)) {
             const amtMatch = note.match(/\{Amt:\s*(.*?)\}/);
             if (amtMatch && amtMatch[1]) {
@@ -564,13 +564,13 @@ export function auditAllOutgoingsGapsOnRepo(
         // Step 5: Gap Calculation (UNRECON-GAP)
         if (!note || !note.includes("{App ID:")) continue;
         let sumRealApps = 0;
-        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const amtRegex = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         let match;
         while ((match = amtRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
         }
-        const manRegex = /\{App ID: (?:PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
+        const manRegex = /\{App ID: (?:PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}.*?\{Amt:\s*(.*?)\}/g;
         while ((match = manRegex.exec(note)) !== null) {
           const val = parseFloat(match[1]);
           if (!Number.isNaN(val)) sumRealApps += val;
@@ -1568,6 +1568,7 @@ function updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid = [], nowDa
         !note ||
         (!note.includes("{App ID:") &&
           !note.includes("PLACE-EXP") &&
+          !note.includes("PLACE-COMMIT") &&
           !note.includes("PLACE-COMM") &&
           !note.includes("MANUAL-EXP") &&
           !note.includes("MANUAL-ENTRY") &&
@@ -1617,6 +1618,7 @@ function updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid = [], nowDa
         if (/\{App ID:\s*PLACE-COMM-/i.test(block)) continue;
         const isPlaceholder =
           block.includes("PLACE-EXP") ||
+          block.includes("PLACE-COMMIT") ||
           block.includes("PLACE-COMM") ||
           block.includes("MANUAL-EXP") ||
           block.includes("MANUAL-ENTRY") ||
@@ -2738,7 +2740,7 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
       if (note.includes(`{App ID: ${appData.id}}`)) continue;
 
       let candDiff = null;
-      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
+      const manMatches = note.match(/\{App ID: (?:PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY|PLACE-GAP|MANUAL-GAP|UNRECON-GAP).*?\}.*?\{Amt:\s*(.*?)\}/gs);
       if (manMatches) {
         for (const blk of manMatches) {
           const m = blk.match(/\{Amt:\s*(.*?)\}/);
@@ -2751,7 +2753,7 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
       const rawVal = readOutgoingAmount_(repo, item, c);
       const parsedVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? parseMoneyLocal_(rawVal) : 0;
       const sheetAmtCent = Number.isFinite(parsedVal) ? Math.round(parsedVal * 100) : 0;
-      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
+      const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|PLACE-COMMIT|PLACE-COMM|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
       const rawDiff = Math.abs(sheetAmtCent - appAmt);
       if (!hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500 && (candDiff === null || rawDiff < candDiff)) candDiff = rawDiff;
 

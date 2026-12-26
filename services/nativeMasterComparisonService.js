@@ -581,6 +581,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
       bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || {},
       outgoingItems: inputsBundle?.outgoingItems || [],
       contractorEntries: inputsBundle?.contractorEntries || [],
+      directCostOverheadAllocations: inputsBundle?.directCostOverheadAllocations || [],
       outgoingsRollups: inputsBundle?.rollups?._outgoingsRollups || null,
       tenantKeyInfo: effectiveTki || {},
       fyCalendar,

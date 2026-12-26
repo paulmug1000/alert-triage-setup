@@ -1,0 +1,379 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  normalizeApPaymentRunConfig,
+  computeScheduledApRunDateYmd,
+  resolveExpensePaymentDates,
+  formatExpensePaymentDateSourceShortLabel,
+} from "../../utils/expensePaymentDateEngine.js";
+import {
+  buildJobExpenseTimingPatch,
+  extractJobExpenseTimingMeta,
+  computeUnallocatedDirectCostRemainder,
+  resolvePartialDirectCostAssignmentWrite,
+  buildDirectCostLineIdsDbPatch,
+  extractDirectCostLineIds,
+} from "../../services/apTimingAndAllocationsSchemaStatus.js";
+import {
+  computeCommitmentMonthlyAmount,
+  buildCommitmentPlaceholderAppId,
+  materializeContractorCommitmentEntries,
+} from "../../services/contractorCommitmentsService.js";
+import { evaluateRelationalDirDomain } from "../../services/relationalComparisonEngine.js";
+import { isPlaceholderExpenseId_ } from "../../services/nativeExpenseAutomatorService.js";
+import { compileWeeklyCashflowModel } from "../../services/weeklyCashflowEngine.js";
+import { createInMemorySupabase } from "./helpers/in-memory-supabase.mjs";
+
+test("Cat200.1: resolveExpensePaymentDates precedence, weekend grace, lapsed override & payment runs", () => {
+  // 1. Weekly Friday payment run snaps Tuesday due date forward to Friday
+  const weeklyCfg = normalizeApPaymentRunConfig({ mode: "weekly_weekday", weekday: 5 });
+  assert.equal(computeScheduledApRunDateYmd("2026-12-08", weeklyCfg), "2026-12-11"); // Tue -> Fri
+  assert.equal(computeScheduledApRunDateYmd("2026-12-11", weeklyCfg), "2026-12-11"); // Fri stays Fri
+
+  // 2. Monthly payment run clamps 31st to end-of-month in February
+  const monthlyCfg = normalizeApPaymentRunConfig({ mode: "monthly_days", monthDays: [15, 31] });
+  assert.equal(computeScheduledApRunDateYmd("2027-02-20", monthlyCfg), "2027-02-28");
+  assert.equal(computeScheduledApRunDateYmd("2027-02-10", monthlyCfg), "2027-02-15");
+
+  // 3. Actual paid wins over everything and clears overdue
+  const paidRes = resolveExpensePaymentDates({
+    status: "Paid",
+    receivedDateYmd: "2026-11-01",
+    acctDueDateYmd: "2026-12-01",
+    acctPaidDateYmd: "2026-12-05",
+    overridePaymentDateYmd: "2026-12-20",
+    overrideNote: "Was rescheduled",
+    todayYmd: "2026-12-15",
+  });
+  assert.equal(paidRes.paymentDateSource, "actual");
+  assert.equal(paidRes.effectivePaymentDateYmd, "2026-12-05");
+  assert.equal(paidRes.isOverdue, false);
+
+  // 4. Active Friday override inside Mon grace window clamps to todayYmd without lapsing
+  const graceRes = resolveExpensePaymentDates({
+    status: "Received",
+    receivedDateYmd: "2026-11-01",
+    acctDueDateYmd: "2026-12-01",
+    overridePaymentDateYmd: "2026-12-11", // Friday
+    overrideNote: "Agreed run",
+    todayYmd: "2026-12-14", // Monday (within Fri+3 grace)
+  });
+  assert.equal(graceRes.overrideStatus, "active");
+  assert.equal(graceRes.hasActiveOverride, true);
+  assert.equal(graceRes.paymentDateSource, "override");
+  assert.equal(graceRes.effectivePaymentDateYmd, "2026-12-14");
+  assert.equal(graceRes.isOverdue, true); // Strictly vs terms due 2026-12-01
+
+  // 5. Override past grace window lapses while preserving note/date and rolls forward
+  const lapsedRes = resolveExpensePaymentDates({
+    status: "Received",
+    receivedDateYmd: "2026-11-01",
+    acctDueDateYmd: "2026-12-01",
+    overridePaymentDateYmd: "2026-12-11", // Friday (grace deadline 2026-12-14)
+    overrideNote: "Deferred to Fri",
+    todayYmd: "2026-12-15", // Tuesday -> lapsed!
+    stalePushDays: 7,
+  });
+  assert.equal(lapsedRes.overrideStatus, "lapsed");
+  assert.equal(lapsedRes.hasLapsedOverride, true);
+  assert.equal(lapsedRes.paymentDateSource, "lapsed_override_rolled");
+  assert.equal(lapsedRes.overridePaymentDateYmd, "2026-12-11");
+  assert.equal(lapsedRes.overrideNote, "Deferred to Fri");
+  assert.equal(lapsedRes.effectivePaymentDateYmd, "2026-12-22");
+  assert.equal(formatExpensePaymentDateSourceShortLabel("lapsed_override_rolled"), "Missed plan");
+  assert.equal(formatExpensePaymentDateSourceShortLabel("scheduled_run"), "Payment run");
+  assert.equal(formatExpensePaymentDateSourceShortLabel("override"), "Custom");
+});
+
+test("Cat200.2: pre-0073 JSONB fallbacks vs typed 0073 patches", () => {
+  const meta = {
+    termsDueDate: "2026-12-31",
+    termsDaysToPay: 30,
+    overridePaymentDate: "2027-01-10",
+    overrideNote: "Next run",
+    overrideStatus: "active",
+    overrideSetBy: "ops@example.com",
+    overrideSetAt: "2026-12-20T10:00:00.000Z",
+    paymentDateSource: "override",
+  };
+  const fallbackPatch = buildJobExpenseTimingPatch(meta, { typedReady: false, existingFieldNotes: { foo: "bar" } });
+  assert.ok(fallbackPatch.field_notes?._paymentTiming);
+  assert.equal(fallbackPatch.field_notes.foo, "bar");
+  const extractedFb = extractJobExpenseTimingMeta({ field_notes: fallbackPatch.field_notes });
+  assert.equal(extractedFb.overridePaymentDate, "2027-01-10");
+  assert.equal(extractedFb.paymentDateSource, "override");
+
+  const typedPatch = buildJobExpenseTimingPatch(meta, { typedReady: true });
+  assert.equal(typedPatch.override_payment_date, "2027-01-10");
+  assert.equal(typedPatch.terms_days_to_pay, 30);
+
+  const linePatchFb = buildDirectCostLineIdsDbPatch(
+    { accounting_line_ids: ["L1", "L2", "L1"] },
+    { typedReady: false, existingFieldNotes: {} }
+  );
+  assert.deepEqual(extractDirectCostLineIds({ field_notes: linePatchFb.field_notes }), ["L1", "L2"]);
+  const linePatchTyped = buildDirectCostLineIdsDbPatch(
+    { accounting_line_ids: ["L1", "L2"] },
+    { typedReady: true, existingFieldNotes: linePatchFb.field_notes }
+  );
+  assert.deepEqual(linePatchTyped.accounting_line_ids, ["L1", "L2"]);
+  assert.equal(linePatchTyped.field_notes._lineAllocations, undefined);
+});
+
+test("Cat200.3: multi-target bill split remainder and DirComp £0.00 parity", () => {
+  const billLines = [
+    { lineId: "L1", amountGbp: 1000 },
+    { lineId: "L2", amountGbp: 1200 },
+    { lineId: "L3", amountGbp: 800 },
+  ];
+  const initialPlacements = [{ amount: 1000, accounting_line_ids: ["L1"] }];
+  const rem = computeUnallocatedDirectCostRemainder(3000, initialPlacements, billLines);
+  assert.equal(rem.hasRemainder, true);
+  assert.equal(rem.placedSum, 1000);
+  assert.equal(rem.remainingAmount, 2000);
+  assert.deepEqual(rem.unallocatedLineIds, ["L2", "L3"]);
+
+  const partial = resolvePartialDirectCostAssignmentWrite({
+    authItem: { amount: 3000, billLines },
+    reqItem: { amount: 1200, lineIds: ["L2"] },
+    allPlacements: initialPlacements,
+  });
+  assert.equal(partial.allowed, true);
+  assert.equal(partial.amount, 1200);
+  assert.deepEqual(partial.lineIds, ["L2"]);
+
+  // DirComp reconciles 1 canonical bill split across Job A (£1000) + Job B (£1200) + Overhead (£800) with 0 discrepancy
+  const canonicalId = "bill-split-001";
+  const dirRes = evaluateRelationalDirDomain({
+    clientId: "c1",
+    clientName: "Demo Co",
+    masterBundle: {
+      tenantKeyInfo: {
+        fy_start_date: "2026-04-01",
+        vat_rate: 0.2,
+        direct_costs_mode: "Contractors",
+        contractor_categories: ["Contractors"],
+        passthrough_categories: ["Direct Costs"],
+        accounting_tool: "Xero",
+      },
+      config: { jnl_headers: [] },
+      accountingDirectCosts: [
+        {
+          id: "adc-1",
+          external_id: canonicalId,
+          txn_date: "2026-10-15",
+          supplier_name: "Multi Supplier",
+          description: "Split bill",
+          net_amount: 3000,
+          vat_amount: 600,
+          gross_amount: 3600,
+          account_name: "Direct Costs",
+          status: "AUTHORISED",
+          sort_order: 1,
+        },
+      ],
+    },
+    dirCompSeed: [
+      [],
+      ["All", "", "", "", true, "Xero conv"],
+      [],
+      [],
+      [],
+    ],
+    entityInputs: {
+      preferEntityInputs: true,
+      tenantKeyInfo: {
+        fy_start_date: "2026-04-01",
+        vat_rate: 0.2,
+        direct_costs_mode: "Contractors",
+        contractor_categories: ["Contractors"],
+        passthrough_categories: ["Direct Costs"],
+        accounting_tool: "Xero",
+      },
+      confirmedJobs: [
+        { id: "j1", customer_name: "Client A", job_name: "Job 1", project_code: "J1", sheet_row_num: 2 },
+        { id: "j2", customer_name: "Client B", job_name: "Job 2", project_code: "J2", sheet_row_num: 3 },
+      ],
+      expensesByJobId: new Map([
+        ["j1", [{ id: "e1", job_id: "j1", description: "Line 1", amount: 1000, vat_applicable: "Yes", received_date: "2026-10-15", days_to_pay: 30, status: "Received", external_app_id: canonicalId, row_offset: 0, slot_index: 0 }]],
+        ["j2", [{ id: "e2", job_id: "j2", description: "Line 2", amount: 1200, vat_applicable: "Yes", received_date: "2026-10-15", days_to_pay: 30, status: "Received", external_app_id: canonicalId, row_offset: 0, slot_index: 0 }]],
+      ]),
+      outgoingItems: [],
+      contractorEntries: [],
+      directCostOverheadAllocations: [
+        {
+          target_domain: "outgoing_overhead",
+          external_app_id: canonicalId,
+          outgoing_item_name: "Software",
+          description: "Line 3 overhead",
+          net_amount: 800,
+          vat_amount: 160,
+          gross_amount: 960,
+          period_ym: "2026-10",
+          received_date: "2026-10-15",
+          status: "Received",
+        },
+      ],
+    },
+  });
+  assert.equal(dirRes.rightBaseRows.length, 3, "Job A + Job B + Overhead legs must all enter DirComp right side");
+  assert.equal(dirRes.leftEvalRows.length, 1);
+  const [xAppId, , , , abGross, acNet, adVat] = dirRes.leftEvalRows[0].compareCells;
+  const [aoMissing, apSplit, , arNetMis, asVatMis, atRecMis, auPayMis, avStatusMis] = dirRes.leftEvalRows[0].flagCells;
+  assert.equal(xAppId, canonicalId);
+  assert.equal(abGross, 3600);
+  assert.equal(acNet, 3000);
+  assert.equal(adVat, 600);
+  assert.equal(aoMissing, "", "no missing flag");
+  assert.equal(apSplit, 1, "split indicator flags multi-row bill for audit while summing all legs");
+  assert.equal(arNetMis, "", "net sums exactly to £3,000.00 (£0.00 discrepancy)");
+  assert.equal(asVatMis, "", "VAT sums exactly to £600.00 (£0.00 discrepancy)");
+  assert.equal(atRecMis, "", "received date matches");
+  assert.equal(auPayMis, "", "unpaid overhead leg does not fabricate a paid date mismatch");
+  assert.equal(avStatusMis, "", "status matches");
+});
+
+test("Cat200.4: contractor commitments materialize open months only & respect real bills", async () => {
+  assert.equal(computeCommitmentMonthlyAmount({ commitment_type: "day_rate", day_rate: 500, days_per_month: 8 }), 4000);
+  assert.equal(computeCommitmentMonthlyAmount({ commitment_type: "fixed_monthly", monthly_amount: 3250 }), 3250);
+  assert.equal(isPlaceholderExpenseId_(buildCommitmentPlaceholderAppId("abcdef12-3456", "2027-01")), true);
+
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const outgId = "22222222-2222-4222-8222-222222222222";
+  const sb = createInMemorySupabase(
+    {
+      clients: [{ id: clientId, client_name: "Demo Co", normalized_key: "demo_co", status: "Active" }],
+      pulse_outgoing_items: [{
+        id: outgId,
+        client_id: clientId,
+        client_name: "Demo Co",
+        section: "contractor",
+        name: "Jane Freelancer",
+        sheet_row_num: 13,
+        vat_applicable: "Yes",
+        invoice_timing: "Curr",
+        payment_timing: "Next",
+        monthly_ym_amounts: {},
+        metadata: {},
+      }],
+      pulse_contractor_commitments: [{
+        id: "33333333-3333-4333-8333-333333333333",
+        client_id: clientId,
+        client_name: "Demo Co",
+        outgoing_item_id: outgId,
+        supplier_match_name: "Jane",
+        title: "Jane retainer",
+        commitment_type: "day_rate",
+        day_rate: 400,
+        days_per_month: 5,
+        monthly_amount: 2000,
+        vat_applicable: "Yes",
+        invoice_timing: "Curr",
+        payment_lag_days: 30,
+        start_ym: "2026-11",
+        end_ym: "2027-02",
+        is_active: true,
+        notes: "",
+      }],
+      pulse_contractor_entries: [
+        // Real bill already covers 2027-01 completely
+        {
+          id: "44444444-4444-4444-8444-444444444444",
+          client_id: clientId,
+          client_name: "Demo Co",
+          outgoing_item_id: outgId,
+          entry_type: "bill",
+          period_ym: "2027-01",
+          block_order: 0,
+          external_app_id: "xero-bill-999",
+          amount: 2000,
+          status: "Received",
+          received_date: "31-Jan-27",
+          payment_date: "02-Mar-27",
+          description: "Jane invoice Jan",
+          is_placeholder: false,
+          raw_block: "{App ID: xero-bill-999}{Amt: 2000.00}{Status: Received}{Rec date: 31-Jan-27}{Pay date: 02-Mar-27}{Description: Jane invoice Jan}",
+        },
+      ],
+    },
+    { strictSchema: true }
+  );
+
+  const res = await materializeContractorCommitmentEntries({
+    supabase: sb,
+    clientId,
+    clientName: "Demo Co",
+    outgoingItemId: outgId,
+    reconciledThroughYm: "2026-11", // Nov closed -> untouched; Jan covered by real bill -> only Dec & Feb get placeholders!
+    fyCalendar: {
+      months: [
+        { ym: "2026-11" },
+        { ym: "2026-12" },
+        { ym: "2027-01" },
+        { ym: "2027-02" },
+      ],
+    },
+  });
+
+  assert.equal(res.placeholdersCreated, 2);
+  assert.deepEqual(res.touchedMonths, ["2026-12", "2027-02"]);
+  const { data: rows } = await sb
+    .from("pulse_contractor_entries")
+    .select("period_ym, amount, external_app_id, is_placeholder, raw_block")
+    .eq("client_id", clientId)
+    .order("period_ym", { ascending: true });
+  const byYm = new Map(rows.map((r) => [r.period_ym, r]));
+  assert.equal(byYm.has("2026-11"), false); // Closed month never touched
+  assert.equal(byYm.get("2026-12").amount, 2000);
+  assert.match(byYm.get("2026-12").external_app_id, /^PLACE-COMMIT-/);
+  assert.match(byYm.get("2026-12").raw_block, /\{Amt: 2000\.00\}/);
+  assert.equal(byYm.get("2027-01").external_app_id, "xero-bill-999"); // Real bill untouched
+  assert.equal(byYm.get("2027-02").amount, 2000);
+});
+
+test("Cat200.5: compileWeeklyCashflowModel honours AP payment-date override and payment run", () => {
+  const model = compileWeeklyCashflowModel({
+    todayYmd: "2026-12-01",
+    openingBalance: 50000,
+    vatRate: 0.2,
+    defaultDaysToPay: 30,
+    apPaymentRunConfig: { mode: "weekly_weekday", weekday: 5 }, // Fridays
+    jobs: [{ id: "j1", tab_type: "confirmed", customer_name: "Acme", job_name: "Build" }],
+    jobExpenses: [
+      {
+        id: "e1",
+        job_id: "j1",
+        description: "Custom date supplier",
+        amount: 1000,
+        vat_applicable: "Yes",
+        received_date: "2026-11-10",
+        days_to_pay: 30,
+        status: "Received",
+        override_payment_date: "2026-12-18",
+        override_note: "Agreed",
+        override_status: "active",
+      },
+      {
+        id: "e2",
+        job_id: "j1",
+        description: "Run snapped supplier",
+        amount: 500,
+        vat_applicable: "No",
+        received_date: "2026-11-08", // +30d = 2026-12-08 (Tue) -> snaps to 2026-12-11 (Fri)
+        days_to_pay: 30,
+        status: "Received",
+      },
+    ],
+  });
+
+  const allEvents = model.weeks.flatMap((w) => w.items || []);
+  const customEvt = allEvents.find((e) => e.id === "jexp_e1");
+  const snappedEvt = allEvents.find((e) => e.id === "jexp_e2");
+  assert.ok(customEvt);
+  assert.equal(customEvt.dateYmd, "2026-12-18");
+  assert.equal(customEvt.paymentDateSource, "override");
+  assert.ok(snappedEvt);
+  assert.equal(snappedEvt.dateYmd, "2026-12-11");
+  assert.equal(snappedEvt.paymentDateSource, "scheduled_run");
+});

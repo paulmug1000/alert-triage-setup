@@ -339,7 +339,6 @@ export async function updateExpensePaymentTiming({
     const reconSummary = await reconcileClientUnpaidExpensesTiming({
       supabase,
       clientId: cid,
-      clientName: sbCtx.clientName || clientName,
       apPaymentRunConfig: nextCfg,
       stalePushDays,
       defaultDaysToPay,

@@ -1,0 +1,237 @@
+import React, { useState, useEffect } from "react";
+import DateInput from "../../DateInput";
+import Spinner from "../../Spinner";
+import { toast } from "../../../utils/toastManager";
+import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
+import {
+  formatExpensePaymentDateSourceLongLabel,
+  normalizePaymentDateYmd,
+} from "../../../utils/expensePaymentDateEngine";
+
+export default function DirectCostPaymentTimingSection({
+  clientId,
+  clientName,
+  accountingDirectCostId = null,
+  expenseUuid = null,
+  contractorEntryId = null,
+  externalAppId = "",
+  status = "",
+  termsDueDate = "",
+  effectivePaymentDate = "",
+  overridePaymentDate = "",
+  overrideNote = "",
+  overrideStatus = "",
+  paymentDateSource = "",
+  isReadOnly = false,
+  onMutated,
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [draftDate, setDraftDate] = useState("");
+  const [draftNote, setDraftNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const isPaid = String(status || "").trim().toLowerCase() === "paid";
+  const hasOverride = Boolean(normalizePaymentDateYmd(overridePaymentDate));
+  const isLapsed = String(overrideStatus || "").trim().toLowerCase() === "lapsed";
+
+  useEffect(() => {
+    setDraftDate(normalizePaymentDateYmd(overridePaymentDate || effectivePaymentDate || termsDueDate || ""));
+    setDraftNote(String(overrideNote || ""));
+    setErrorMsg("");
+  }, [overridePaymentDate, effectivePaymentDate, termsDueDate, overrideNote, expenseUuid, contractorEntryId, accountingDirectCostId]);
+
+  if (isPaid) return null;
+  if (!accountingDirectCostId && !expenseUuid && !contractorEntryId && !externalAppId) return null;
+
+  const sourceLabel = formatExpensePaymentDateSourceLongLabel(paymentDateSource || (hasOverride ? (isLapsed ? "lapsed_override_rolled" : "override") : "terms"));
+
+  const handleSave = async (mode) => {
+    if (busy || isReadOnly) return;
+    setErrorMsg("");
+    setBusy(true);
+    try {
+      const resp = await fetch("/api/portal/expense-payment-date", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: clientId || "",
+          clientName: clientName || "",
+          accountingDirectCostId: accountingDirectCostId || null,
+          expenseUuid: expenseUuid || null,
+          contractorEntryId: contractorEntryId || null,
+          externalAppId: externalAppId || "",
+          mode,
+          overridePaymentDate: mode === "override" ? draftDate : "",
+          overrideNote: mode === "override" ? draftNote : "",
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.success) {
+        throw new Error(json?.error || "Could not update expected payment date.");
+      }
+      toast.success(mode === "reset" ? "Payment date reset to default." : "Expected payment date saved.");
+      setExpanded(false);
+      if (typeof onMutated === "function") await onMutated(json);
+    } catch (err) {
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Could not update expected payment date."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      style={{
+        border: "1px solid #e2e8f0",
+        borderRadius: "8px",
+        padding: "10px 12px",
+        background: "#f8fafc",
+        marginTop: "10px",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+          <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>
+            Expected payment date
+          </span>
+          <span
+            style={{
+              fontSize: "11px",
+              fontWeight: 600,
+              padding: "2px 7px",
+              borderRadius: "999px",
+              background: isLapsed ? "#fef2f2" : hasOverride ? "#eff6ff" : "#e2e8f0",
+              color: isLapsed ? "#b91c1c" : hasOverride ? "#1d4ed8" : "#334155",
+            }}
+          >
+            {isLapsed ? "Missed plan" : sourceLabel}
+          </span>
+          {termsDueDate && (
+            <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+              Terms due: {termsDueDate}
+            </span>
+          )}
+        </div>
+        {!isReadOnly && (
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            style={{
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#0f172a",
+              borderRadius: "6px",
+              padding: "3px 9px",
+              fontSize: "12px",
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            {expanded ? "Cancel" : hasOverride ? "Edit custom date" : "Set custom date"}
+          </button>
+        )}
+      </div>
+
+      {hasOverride && !expanded && (
+        <div style={{ marginTop: "6px", fontSize: "12px", color: "#475569" }}>
+          Planned date: <strong>{overridePaymentDate}</strong>
+          {overrideNote ? ` — ${overrideNote}` : ""}
+        </div>
+      )}
+
+      {expanded && (
+        <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+            <label style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
+              Custom payment date
+              <DateInput
+                value={draftDate}
+                onChange={(val) => setDraftDate(val)}
+                style={{
+                  fontSize: "12.5px",
+                  padding: "5px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                }}
+              />
+            </label>
+            <label style={{ fontSize: "12px", color: "#475569", flex: "1 1 200px", display: "flex", flexDirection: "column", gap: "3px" }}>
+              Note (optional)
+              <input
+                type="text"
+                value={draftNote}
+                maxLength={240}
+                onChange={(e) => setDraftNote(e.target.value)}
+                placeholder="e.g. Agreed in Friday payment run"
+                style={{
+                  fontSize: "12.5px",
+                  padding: "5px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                }}
+              />
+            </label>
+          </div>
+
+          {errorMsg && (
+            <div style={{ fontSize: "12px", color: "#b91c1c" }}>{errorMsg}</div>
+          )}
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+            <button
+              type="button"
+              disabled={busy || !draftDate}
+              onClick={() => handleSave("override")}
+              style={{
+                border: "none",
+                background: "#2563eb",
+                color: "#ffffff",
+                borderRadius: "6px",
+                padding: "5px 12px",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: busy ? "not-allowed" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              {busy ? <Spinner size={12} /> : null}
+              Save date
+            </button>
+            {hasOverride && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSave("reset")}
+                style={{
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#475569",
+                  borderRadius: "6px",
+                  padding: "5px 12px",
+                  fontSize: "12px",
+                  fontWeight: 500,
+                  cursor: busy ? "not-allowed" : "pointer",
+                }}
+              >
+                Reset to default
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

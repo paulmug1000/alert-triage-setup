@@ -2339,7 +2339,10 @@ export function evaluateRelationalDirDomain({
   // DirComp right base first
   const gwHeaders = (dirDashListSeed[1] || []).slice(204, 218);
   const rightHeaders = (dirCompSeed[4] || []).slice(110, 121);
-  const rightColMap = rightHeaders.map((h) => matchInRow0(h, gwHeaders));
+  const rawRightColMap = rightHeaders.map((h) => matchInRow0(h, gwHeaders));
+  const rightColMap = rawRightColMap.some((i) => i >= 0)
+    ? rawRightColMap
+    : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
   const rightBaseObjs = [];
   const confirmedSlotAppIds = new Set();
@@ -2370,6 +2373,42 @@ export function evaluateRelationalDirDomain({
       if (dpKey) confirmedSlotAppIds.add(dpKey);
       if (hcDate < contractorCutoff) hasPreStartConfirmedSlot = true;
     }
+  }
+
+  // Include cross-domain overhead allocation legs (`outgoing_overhead`) so DirComp reconciles Job + Contractor + Overhead splits to £0.00
+  const overheadAllocs = Array.isArray(entityInputs?.directCostOverheadAllocations)
+    ? entityInputs.directCostOverheadAllocations
+    : Array.isArray(tki?.key_info_extra?.directCostOverheadAllocations)
+      ? tki.key_info_extra.directCostOverheadAllocations
+      : [];
+  for (const oh of overheadAllocs) {
+    if (!oh || String(oh.target_domain || "outgoing_overhead") !== "outgoing_overhead") continue;
+    const ohExtId = String(oh.external_app_id || "").trim();
+    const ohNet = toNumOrNull(oh.net_amount);
+    if (!ohExtId || ohNet === null || Math.abs(ohNet) < 0.005) continue;
+    const ohVat = toNumOrNull(oh.vat_amount) ?? 0;
+    const ohGross = toNumOrNull(oh.gross_amount) ?? gsRound(ohNet + ohVat, 2);
+    const ohRecDate = toSerialOrNull(oh.received_date || (oh.period_ym ? `${oh.period_ym}-01` : ""));
+    const ohPayDate = oh.paid_date ? toSerialOrNull(oh.paid_date) : null;
+    const ohKey = ohExtId.toLowerCase();
+    confirmedSlotAppIds.add(ohKey);
+    rightBaseObjs.push({
+      mapped: [
+        "",
+        oh.outgoing_item_name || "Overhead",
+        oh.description || "Overhead allocation",
+        ohGross,
+        ohNet,
+        ohVat,
+        ohRecDate ?? "",
+        ohPayDate ?? "",
+        oh.status || "Received",
+        ohExtId,
+        "OH-Alloc",
+      ],
+      jobId: null,
+      isOverheadAllocation: true,
+    });
   }
 
   const d2Effective =

@@ -33,6 +33,7 @@ import {
   resolveContractorCategoryName,
 } from "../utils/contractorCategoriesHelpers.js";
 import { extractOutgoingFyVisibility } from "../utils/outgoingFyVisibilityHelpers.js";
+import { extractApPaymentRunConfig } from "./apTimingAndAllocationsSchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -204,6 +205,17 @@ function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurren
     nativeGrossAmount,
     lineSummary,
     lineCount: bdLines.length,
+    billLines: bdLines.map((li) => ({
+      lineId: String(li?.lineId || li?.LineItemID || li?.Id || "").trim(),
+      description: String(li?.description || "").trim(),
+      accountCode: String(li?.accountCode || "").trim(),
+      accountName: String(li?.accountName || "").trim(),
+      amountGbp: isQuickBooks ? toGbp(parseNum(li?.amount ?? li?.amountGbp, 0)) : round2(parseNum(li?.amountGbp ?? li?.amount, 0)),
+      taxAmountGbp: isQuickBooks ? toGbp(parseNum(li?.taxAmount ?? li?.taxAmountGbp, 0)) : round2(parseNum(li?.taxAmountGbp ?? li?.taxAmount, 0)),
+    })),
+    overridePaymentDate: String(rec?.override_payment_date || "").trim(),
+    overrideNote: String(rec?.override_note || "").trim(),
+    overrideStatus: String(rec?.override_status || "").trim(),
     hasAttachment: Boolean(
       bd.hasAttachment ||
       (Array.isArray(bd.attachments) && bd.attachments.length > 0)
@@ -806,6 +818,7 @@ export async function buildPortalDirectCostsPayload({
     todayYmd,
     pulseStartYmd,
     ignoredDirectCosts,
+    apPaymentRunConfig: extractApPaymentRunConfig(tki),
   });
 
   const jobsById = Object.create(null);

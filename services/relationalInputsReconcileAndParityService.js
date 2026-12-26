@@ -17,6 +17,7 @@ import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSch
 import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
 import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
+import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
 import { MONTHLY_48_COLS, PROTOTYPE_KEYS, UUID_REGEX, YEAR_MONTH_BANDS, YM_SCOPED_JSON_FIELDS_, _inFlightInputReconcileByClient, _pendingInputReconcileByClient, checkPhase3RelationalSchemaStatus, compareGridsStrict_, extractBudgetRollups_, extractOutgoingsRollups_, extractSalariesRollups_, fetchAllRowsForClient_, fetchPaginatedInputTable_, hasRecordChanged_, normalizeTextKey_, parseBankBreakdownsToRelational, parseBudgetTabToItems, parseCashTabToAdjustments, parseNbToFindTabToRecord, parseOutgNotesTabToContractorEntries, parseOutgoingsTabToItems, parseSalariesTabToEmployees, preserveOutOfWindowSemMap_, preserveOutOfWindowYmKeys_, projectBudgetItemsToGrid, projectCashAdjustmentsToGrid, projectContractorEntriesToOutgNotesGrid, projectEmployeesToSalariesGrid, projectNbToFindRecordToGrid, projectOutgoingItemsToGrid, stableJson_, syncNormalizedOutgoingsPeriodActualsFromGrid_, syncPulseNotesInputIdsForClient_ } from "./relationalInputsService.js";
 
 if (typeof window !== "undefined") {
@@ -2011,7 +2012,7 @@ export async function preloadClientRelationalInputsBundle(
 
   const needNbRollups = includeSalaries || includeOutgoings || includeNbToFind || includeBudget;
   const needAdjustments = includeSalaries || includeBudget;
-  const [stage3Status, adjStatus] = await Promise.all([
+  const [stage3Status, adjStatus, apStatus] = await Promise.all([
     includeOutgoings
       ? checkStage3SchemaStatus({ supabase }).catch(() => ({
           periodActualsReady: false,
@@ -2022,6 +2023,9 @@ export async function preloadClientRelationalInputsBundle(
     needAdjustments
       ? checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }))
       : Promise.resolve({ schemaReady: false }),
+    (includeOutgoings || includeOutgNotes)
+      ? checkApPhase1SchemaStatus({ supabase }).catch(() => ({ allocationsTableReady: false }))
+      : Promise.resolve({ allocationsTableReady: false }),
   ]);
   const [
     employees,
@@ -2034,6 +2038,7 @@ export async function preloadClientRelationalInputsBundle(
     bankBalances,
     vatPeriodActuals,
     outgoingPeriodTransactions,
+    directCostOverheadAllocations,
   ] =
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
@@ -2061,7 +2066,26 @@ export async function preloadClientRelationalInputsBundle(
       includeOutgoings && stage3Status.periodActualsReady
         ? fetchAllRowsForClient_(supabase, "pulse_outgoing_period_transactions", ctx.clientId)
         : Promise.resolve([]),
+      (includeOutgoings || includeOutgNotes) && apStatus.allocationsTableReady
+        ? fetchPaginatedInputTable_(
+            supabase,
+            "pulse_direct_cost_allocations",
+            "id, accounting_direct_cost_id, external_app_id, target_domain, outgoing_item_id, period_ym, net_amount, vat_amount, gross_amount, vat_applicable, description, notes",
+            ctx.clientId
+          )
+            .then((rows) => (Array.isArray(rows) ? rows.filter((r) => r.target_domain === "outgoing_overhead") : []))
+            .catch((err) => (isMissingApPhase1SchemaError(err) ? [] : []))
+        : Promise.resolve([]),
     ]);
+
+  const outgNameByIdForAlloc = new Map();
+  for (const it of outgoingItems || []) {
+    if (it?.id) outgNameByIdForAlloc.set(it.id, it.name || "Overhead");
+  }
+  const hydratedOverheadAllocations = (directCostOverheadAllocations || []).map((a) => ({
+    ...a,
+    outgoing_item_name: a.outgoing_item_name || outgNameByIdForAlloc.get(a.outgoing_item_id) || "Overhead",
+  }));
 
   const nbRecord = nbResp?.data || null;
   const baseRollups = nbRecord?.reconciled_rollups && typeof nbRecord.reconciled_rollups === "object"
@@ -2085,6 +2109,7 @@ export async function preloadClientRelationalInputsBundle(
     employeeAdjustments,
     outgoingItems,
     contractorEntries,
+    directCostOverheadAllocations: hydratedOverheadAllocations,
     nbRecord,
     budgetItems,
     cashAdjustments,

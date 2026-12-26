@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -2882,6 +2883,18 @@ export default function OutgoingsDetailModal({
                     </div>
                   )}
                 </div>
+              )}
+              {outgoingItemUuid && (
+                <ContractorCommitmentsPanel
+                  clientId={resolvedClientInfo?.clientId || ""}
+                  clientName={resolvedClientInfo?.clientName || ""}
+                  outgoingItemId={outgoingItemUuid}
+                  contractorName={String(target?.contractor || matchedContractorObj?.name || "").trim()}
+                  currencySymbol={currencySymbol || "£"}
+                  isReadOnly={false}
+                  canManage={Boolean(canEditActiveMonth)}
+                  onMutated={onSaved}
+                />
               )}
             </div>
           )}

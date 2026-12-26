@@ -10,6 +10,7 @@ import {
 } from "./helpers.js";
 import { isContractorCategoryHeader } from "./contractorCategoriesHelpers.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "./ignoredAccountingItemsHelpers.js";
+import { resolveExpensePaymentDates, normalizeApPaymentRunConfig } from "./expensePaymentDateEngine.js";
 import { parseMoney, extractDirectCostVendorInfo } from "../services/deepDiveHelper.js";
 import {
   parseInvoiceDateToYmd,
@@ -357,7 +358,9 @@ export function assembleUnifiedPortalDirectCosts({
   todayYmd = getTodayLocalIsoDate(),
   pulseStartYmd = "",
   ignoredDirectCosts = [],
+  apPaymentRunConfig = null,
 } = {}) {
+  const normalizedApRunCfg = normalizeApPaymentRunConfig(apPaymentRunConfig);
   const cleanToday = parseInvoiceDateToYmd(todayYmd) || getTodayLocalIsoDate();
   const cleanPulseStart = parseInvoiceDateToYmd(pulseStartYmd);
   const baseCurrency = String(tenantCurrencyCode || "GBP").trim().toUpperCase() || "GBP";
@@ -417,6 +420,10 @@ export function assembleUnifiedPortalDirectCosts({
       nativeGrossAmount: Number(rawAcct.nativeGrossAmount ?? rawAcct.gross_amount ?? 0) || 0,
       lineSummary: String(rawAcct.lineSummary || "").trim(),
       lineCount: Number(rawAcct.lineCount || 0),
+      billLines: Array.isArray(rawAcct.billLines) ? rawAcct.billLines : [],
+      overridePaymentDate: String(rawAcct.overridePaymentDate ?? rawAcct.override_payment_date ?? "").trim(),
+      overrideNote: String(rawAcct.overrideNote ?? rawAcct.override_note ?? "").trim(),
+      overrideStatus: String(rawAcct.overrideStatus ?? rawAcct.override_status ?? "").trim(),
       isCreditNote: Boolean(rawAcct.isCreditNote),
     };
 
@@ -1213,9 +1220,49 @@ export function assembleUnifiedPortalDirectCosts({
       }
     }
 
+    const termsDueDate = acctDueYmd || (recDate ? addDaysToYmd(recDate, effectiveTermsDays) : "");
+    const slotOverrideDate = String(matchedAcct?.overridePaymentDate || "").trim();
+    const slotOverrideNote = String(matchedAcct?.overrideNote || "").trim();
+    const slotOverrideStatus = String(matchedAcct?.overrideStatus || "").trim();
+    let paymentDateSource = status === "Paid" ? "actual" : "terms";
+    let hasActiveOverride = false;
+    let hasLapsedOverride = false;
+    let overrideStatusOut = slotOverrideStatus;
     let isOverdue = false;
     let overdueDays = 0;
-    if (!isCreditNote && (status === "Received" || status === "Part-paid") && paymentDate && paymentDate < cleanToday) {
+
+    const shouldApplyApTiming =
+      status !== "Paid" &&
+      (Boolean(slotOverrideDate) || normalizedApRunCfg.mode !== "terms");
+
+    if (shouldApplyApTiming) {
+      const resolvedAp = resolveExpensePaymentDates({
+        status,
+        isCreditNote,
+        receivedDateYmd: recDate,
+        termsDueDateYmd: termsDueDate,
+        termsDays: effectiveTermsDays,
+        acctDueDateYmd: acctDueYmd,
+        acctPaidDateYmd: acctPaidYmd,
+        defaultDaysToPay: effectiveTermsDays,
+        apPaymentRunConfig: normalizedApRunCfg,
+        overridePaymentDateYmd: slotOverrideDate,
+        overrideNote: slotOverrideNote,
+        overrideStatus: slotOverrideStatus,
+        todayYmd: cleanToday,
+        rollPastDueToFuture: true,
+        existingDaysToPay: effectiveTermsDays,
+        hasAttachedSlot: attachedJobs.length > 0,
+      });
+      paymentDate = resolvedAp.effectivePaymentDateYmd || paymentDate;
+      daysToPay = resolvedAp.effectiveDaysToPay;
+      paymentDateSource = resolvedAp.paymentDateSource;
+      overrideStatusOut = resolvedAp.overrideStatus;
+      hasActiveOverride = resolvedAp.hasActiveOverride;
+      hasLapsedOverride = resolvedAp.hasLapsedOverride;
+      isOverdue = resolvedAp.isOverdue;
+      overdueDays = resolvedAp.overdueDays;
+    } else if (!isCreditNote && (status === "Received" || status === "Part-paid") && paymentDate && paymentDate < cleanToday) {
       const diff = diffDaysBetweenYmd(paymentDate, cleanToday);
       if (diff !== null && diff > 0) {
         isOverdue = true;
@@ -1288,6 +1335,7 @@ export function assembleUnifiedPortalDirectCosts({
       reference: labelParts.reference,
       lineSummary: labelParts.lineSummary,
       lineCount: Number(matchedAcct?.lineCount || 0),
+      billLines: Array.isArray(matchedAcct?.billLines) ? matchedAcct.billLines : [],
       accountName: labelParts.accountName,
       accountingStatus: String(matchedAcct?.status || "").trim(),
       netAmount,
@@ -1310,6 +1358,13 @@ export function assembleUnifiedPortalDirectCosts({
       termsDays: effectiveTermsDays,
       paymentDate,
       paymentDateKind,
+      paymentDateSource,
+      termsDueDate,
+      overridePaymentDate: slotOverrideDate,
+      overrideNote: slotOverrideNote,
+      overrideStatus: overrideStatusOut,
+      hasActiveOverride,
+      hasLapsedOverride,
       dueDate: acctDueYmd,
       paidDate: acctPaidYmd,
       isOverdue,

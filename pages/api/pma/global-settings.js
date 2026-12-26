@@ -11,6 +11,7 @@
  * ============================================================================
  */
 
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
@@ -26,6 +27,7 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Active session required." });
   }
 
+  installSheetIdBoundary(req, res, sessionUser);
   if (!sessionUser.isAdmin) {
     return res.status(403).json({
       success: false,

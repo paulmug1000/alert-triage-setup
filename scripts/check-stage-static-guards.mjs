@@ -1137,9 +1137,12 @@ export function scanStage7bPortalBoundaries(appRoot, { fileCache = null, dirCach
   const violations = [];
   const portalFiles = [
     path.join(appRoot, "pages", "portal", "index.jsx"),
+    path.join(appRoot, "pages", "pulse", "index.jsx"),
     ...walkFilesCached(path.join(appRoot, "components", "portal"), [".js", ".jsx"], dirCache),
     path.join(appRoot, "contexts", "PulseNotesContext.jsx"),
     path.join(appRoot, "contexts", "PulseCompareContext.jsx"),
+    path.join(appRoot, "contexts", "PortalHelpContext.jsx"),
+    path.join(appRoot, "contexts", "PortalJobModalContext.jsx"),
   ].filter((absPath) => fs.existsSync(absPath));
 
   for (const absPath of portalFiles) {
@@ -1405,6 +1408,7 @@ const BARE_SHEET_ROW_KEY_RE =
 export function scanEntityUuidReactKeys(appRoot, { fileCache = null, dirCache = null } = {}) {
   const uiDirs = [
     ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "contexts"), [".js", ".jsx"], dirCache),
     ...walkFilesCached(path.join(appRoot, "pages"), [".js", ".jsx"], dirCache).filter(
       (f) => !path.relative(appRoot, f).replace(/\\/g, "/").startsWith("pages/api/")
     ),
@@ -1629,6 +1633,7 @@ export function runStaticStageGuards() {
   const clientFiles = [
     ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache),
     ...walkFilesCached(path.join(appRoot, "hooks"), [".js", ".jsx"], dirCache),
+    ...walkFilesCached(path.join(appRoot, "contexts"), [".js", ".jsx"], dirCache),
   ];
 
   const violations = [];

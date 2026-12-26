@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { formatCurrency } from "../../utils/helpers";
@@ -11,6 +12,7 @@ export default function MatchCrmPipelineModal({
   onApplied,
   isAdmin = false,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [loading, setLoading] = useState(true);
   const [pulling, setPulling] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -175,6 +177,8 @@ export default function MatchCrmPipelineModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         top: 0,
         left: 0,
         right: 0,
@@ -241,7 +245,7 @@ export default function MatchCrmPipelineModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "20px 24px", overflowY: "auto", flex: 1 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "20px 24px", overflowY: "auto", flex: 1 }}>
           {loading ? (
             <div style={{ padding: "50px 0", textAlign: "center" }}>
               <Spinner size={32} color="#023f98" />

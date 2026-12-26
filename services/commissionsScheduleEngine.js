@@ -1263,6 +1263,13 @@ export function generateCommissionInstalments({
   todayYmd = "",
 } = {}) {
   if (!agreement || !agreement.id) return [];
+  if (clientConfig && clientConfig.enabled === false) {
+    const lockedOnly = [...(existingInstalments || [])]
+      .filter((inst) => LOCKED_INSTALMENT_STATUSES.has(String(inst?.status || "").toLowerCase()))
+      .sort((a, b) => (Number(a?.instalment_index) || 0) - (Number(b?.instalment_index) || 0))
+      .map((inst) => ({ ...inst, is_locked: true }));
+    return lockedOnly;
+  }
 
   const refToday = toIsoYmdFromAny(todayYmd) || getTodayLondonYmd();
   const isPipeline = String(job?.tab_type || retainerSeries?.tab_type || agreement.tab_type || "confirmed").toLowerCase() === "pipeline";

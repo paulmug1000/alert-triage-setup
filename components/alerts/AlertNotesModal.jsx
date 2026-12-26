@@ -4,6 +4,7 @@ import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import {
   formatAlertNoteDate,
   getReadableAlertTypeLabel,
@@ -14,6 +15,7 @@ import {
 import { styles } from "../../utils/styles";
 
 export default function AlertNotesModal() {
+  const mobileViewport = useMobileVisualViewport(true);
   const {
     notesModalTarget,
     setNotesModalTarget,
@@ -131,8 +133,8 @@ export default function AlertNotesModal() {
   };
 
   return (
-    <div style={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget && !submitting) setNotesModalTarget(null); }}>
-      <div style={{ ...styles.modalCard, maxWidth: "560px" }}>
+    <div style={{ ...styles.modalOverlay, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), overscrollBehavior: "contain" }} onClick={(e) => { if (e.target === e.currentTarget && !submitting) setNotesModalTarget(null); }}>
+      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxWidth: "560px", maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : "90vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", marginBottom: "10px" }}>
           <div>
             <h3 style={{ ...styles.modalTitle, marginBottom: "4px" }}>Alert notes</h3>

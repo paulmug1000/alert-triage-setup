@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -96,6 +97,7 @@ export default function TemporaryAdjustmentsModal({
   initialEmployeeId = "",
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const isBudgetMode = mode === "budget";
   const isPortalSurface = surface === "portal";
   const cleanClientId = getClientIdFromSelected(selectedClient);
@@ -667,6 +669,8 @@ export default function TemporaryAdjustmentsModal({
       onClick={() => !saving && onClose?.()}
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         background: "rgba(15, 23, 42, 0.58)",
         display: "flex",
@@ -773,7 +777,7 @@ export default function TemporaryAdjustmentsModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
           {!schemaReady && (
             <div
               style={{

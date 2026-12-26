@@ -73,6 +73,8 @@ export function sanitizeSpreadsheetTerms(text) {
   if (!text || typeof text !== "string") return text || "";
   return stripRowInfo(text)
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.iam\.gserviceaccount\.com/gi, "system service")
+    .replace(/\blinked\s+Google\s+Sheets?\s+cells?\b/gi, "linked data source")
+    .replace(/\bGoogle\s+Sheets?\s+cells?\b/gi, "linked data source")
     .replace(/\bMaster\s+Sheet\s+bridge\b/gi, "Pulse data sync")
     .replace(/\bstatic\s+(?:spreadsheet|sheet|workbook)s?\b/gi, "cloud snapshot")
     .replace(/\b(?:Master|Client|Recon|Backup)\s+(?:spreadsheet|sheet|workbook|tab)s?\b/gi, "Pulse")

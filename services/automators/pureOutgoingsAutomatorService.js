@@ -1445,6 +1445,14 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     if (!Array.isArray(releasedQuarantineCategoriesOverride) && pendingReleasedCategories.length > 0 && ctx?.clientName) {
       await acknowledgeReleasedQuarantineCategories(ctx.clientName, pendingReleasedCategories).catch(() => {});
     }
+    if (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId) {
+      const { invalidatePmaClientCache } = await import("../cacheService.js");
+      await invalidatePmaClientCache(
+        ctx?.clientSheetId || ctx?.clientId || null,
+        ctx?.masterSheetId || null,
+        ["jobs", "outgoings", "salaries", "commissions", "cash", "views", "vat"]
+      ).catch(() => {});
+    }
   }
 
   const prevMetaForExtract = repo.masterBundle?.config?.pl_comp_meta || {};

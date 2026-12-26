@@ -1011,7 +1011,7 @@ export default function SettingsView({
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <span style={{ fontSize: "16px" }}>🛡️</span>
+                          
                           <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                             <span>Platform access & security log</span>
                             <HelpTooltip helpKey="system.securityLog" isAdmin={effectiveIsAdmin} />

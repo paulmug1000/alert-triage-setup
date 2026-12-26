@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, sanitizeJobSlice, escapeJobSliceTextColsForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -53,6 +54,7 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
 
+  installSheetIdBoundary(req, res, sessionUser);
   if (isReadOnlySession(sessionUser)) {
     return res.status(403).json({
       success: false,

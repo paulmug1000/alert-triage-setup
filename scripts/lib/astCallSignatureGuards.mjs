@@ -23,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
-const DEFAULT_SCAN_DIRS = ["pages", "services", "utils", "components", "lib", "hooks", "config", "scripts"];
+const DEFAULT_SCAN_DIRS = ["pages", "services", "utils", "components", "lib", "hooks", "contexts", "config", "scripts"];
 const SCAN_EXTS = new Set([".js", ".jsx", ".mjs"]);
 
 const SCALAR_PARAM_EXACT_RE = /^(?:clientid|clientname|mastersheetid|clientsheetid|reconsheetid|spreadsheetid|tabname|tabtype|email|filename|url|token|key|path)$/i;

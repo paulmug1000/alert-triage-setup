@@ -738,7 +738,7 @@ export default function IntegrationsView({
       } else {
         setFeedback({
           type: "error",
-          message: `⚠️ Live verification complete: ${passed} healthy, ${failed.length} failed (${failed.join(", ")}). Re-authorization required.`
+          message: `Live verification complete: ${passed} healthy, ${failed.length} failed (${failed.join(", ")}). Re-authorization required.`
         });
       }
     } catch (err) {
@@ -840,7 +840,7 @@ export default function IntegrationsView({
               boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
             }}
           >
-            <span>{verifyingAll ? "⏳" : "⚡"}</span>
+            <span>{verifyingAll ? "..." : "↻"}</span>
             <span>{verifyingAll ? "Verifying all..." : "Verify all active"}</span>
           </button>
           <button
@@ -862,7 +862,7 @@ export default function IntegrationsView({
               boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
             }}
           >
-            <span>{loading ? "⏳" : "🔄"}</span>
+            <span>{loading ? "..." : "↻"}</span>
             <span>{loading ? "Refreshing..." : "Refresh all"}</span>
           </button>
         </div>
@@ -885,7 +885,7 @@ export default function IntegrationsView({
           </div>
           {metrics.attentionCount > 0 ? (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", fontSize: "12px" }}>
-              <span style={{ color: "#991b1b", fontWeight: "700" }}>⚠️ Attention required:</span>
+              <span style={{ color: "#991b1b", fontWeight: "700" }}>Attention required:</span>
               <span style={{ fontWeight: "700", color: "#dc2626" }}>{metrics.attentionCount}</span>
             </div>
           ) : (
@@ -1033,7 +1033,7 @@ export default function IntegrationsView({
               {redirectingKey === "advisor_xero" ? (
                 <><Spinner size={12} color="#fff" /><span>Redirecting...</span></>
               ) : (
-                <><span>🔗</span><span>{sharedXero?.connected ? "Re-authorise advisor Xero" : "Connect advisor Xero"}</span></>
+                <><span>{sharedXero?.connected ? "Re-authorise advisor Xero" : "Connect advisor Xero"}</span></>
               )}
             </button>
           </div>
@@ -1058,7 +1058,7 @@ export default function IntegrationsView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1, minWidth: "260px" }}>
-            <span style={{ fontSize: "15px" }}>🔍</span>
+            
             <DeferredSearchInput
               type="text"
               placeholder={isAdmin ? "Search clients by name, accounting tool, CRM, or sheet ID..." : "Search clients by name, accounting tool, or CRM..."}
@@ -1118,7 +1118,7 @@ export default function IntegrationsView({
               <option value="" disabled>Select client ({clientsData.length})...</option>
               {clientsData.map((c) => (
                 <option key={c.clientName} value={c.clientName}>
-                  {c.clientName} {c.isSetupMode ? "🛠️" : ""}
+                  {c.clientName} {c.isSetupMode ? "(setup)" : ""}
                 </option>
               ))}
             </select>
@@ -1129,7 +1129,7 @@ export default function IntegrationsView({
       {/* ── CLIENTS STREAM (ORDERED DOWN THE PAGE) ───────────────────────────── */}
       {filteredClients.length === 0 ? (
         <div style={{ padding: "40px 20px", textAlign: "center", background: "#f8fafc", borderRadius: "12px", border: "1px dashed #cbd5e1", color: "#64748b" }}>
-          <span style={{ fontSize: "24px", display: "block", marginBottom: "8px" }}>🔍</span>
+          
           <p style={{ margin: 0, fontWeight: "600" }}>No clients matched &quot;{searchTerm}&quot;.</p>
         </div>
       ) : (
@@ -1197,7 +1197,7 @@ export default function IntegrationsView({
                             border: "1px solid #fde68a"
                           }}
                         >
-                          🛠️ Setup mode
+                          Setup mode
                         </span>
                       ) : (
                         <span
@@ -1275,7 +1275,7 @@ export default function IntegrationsView({
                   {/* ── COLUMN 1: ACCOUNTING TOOL BOX ─────────────────────────── */}
                   <div>
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
-                      <span>📊</span>
+                      
                       <span>Accounting tool</span>
                       <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>({formatAccountingToolDisplay(client.accountingTool, "None")})</span>
                     </div>
@@ -1324,7 +1324,7 @@ export default function IntegrationsView({
                   {/* ── COLUMN 2: CRM TOOL BOX ─────────────────────────────────── */}
                   <div>
                     <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
-                      <span>👥</span>
+                      
                       <span>CRM tool</span>
                       <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>
                         ({String(client.crmTool || "").toLowerCase().includes("sheet")
@@ -1652,7 +1652,7 @@ function XeroCard({
         {!isConnected && sharedXero?.connected && (
           <div style={{ background: "#f0f9ff", borderRadius: "10px", padding: "10px 12px", border: "1px solid #bae6fd", marginBottom: "14px", fontSize: "12px" }}>
             <div style={{ fontWeight: "700", color: "#0369a1", marginBottom: "4px", display: "flex", alignItems: "center", gap: "5px" }}>
-              <span>ℹ️</span> Central advisor account active
+              Central advisor account active
             </div>
             <p style={{ margin: "0 0 6px 0", color: "#0c4a6e", lineHeight: "1.3" }}>
               To link <strong>{client.clientName}</strong>, click below to authorise this organisation in Xero.

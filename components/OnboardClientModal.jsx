@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -5,6 +6,7 @@ import { toSafeExternalHref, buildConnectionEmailContent } from "../utils/helper
 import { useModalEscape } from "../hooks/useModalEscape";
 
 export default function OnboardClientModal({ isOpen, onClose, onClientCreated, onGoToChecklist }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [clientName, setClientName] = useState("");
   const [createClientGoogleSheet, setCreateClientGoogleSheet] = useState(true);
   const [accountingTool, setAccountingTool] = useState("None");
@@ -327,6 +329,8 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         top: 0,
         left: 0,
         right: 0,
@@ -400,7 +404,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
         </div>
 
         {/* Content */}
-        <div style={{ padding: "24px", overflowY: "auto" }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "24px", overflowY: "auto" }}>
           {error && (
             <div
               style={{
@@ -955,7 +959,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
 
                       {/* Folder Picker List */}
                       <div
-                        style={{
+                        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{
                           maxHeight: "170px",
                           overflowY: "auto",
                           background: "#FFFFFF",

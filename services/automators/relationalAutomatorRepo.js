@@ -2063,6 +2063,12 @@ export async function loadPureAutomatorRepo(
           }
           invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
           invalidateClientNativeMasterCompCache(clientName);
+          const { invalidatePmaClientCache } = await import("../cacheService.js");
+          await invalidatePmaClientCache(
+            ctx?.clientSheetId || clientId,
+            ctx?.masterSheetId || null,
+            ["jobs", "invoices", "retainers", "outgoings", "salaries", "commissions", "cash", "views"]
+          ).catch(() => {});
         }
 
         if (!effectiveBridgeOff && !skipRecompute && bridgeTabsSet.size > 0) {

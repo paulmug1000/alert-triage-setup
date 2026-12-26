@@ -24,13 +24,13 @@ import { toast, dismissToast } from "../utils/toastManager";
 import DepreciationTreatmentPanel from "./expenses/DepreciationTreatmentPanel";
 
 const SECTIONS = [
-  { id: "main", label: "Main", icon: "🏢", adminOnly: true },
-  { id: "customisation", label: "Customisation", icon: "🎨" },
-  { id: "accounting", label: "Accounting", icon: "📊" },
-  { id: "crm", label: "CRM", icon: "👥" },
-  { id: "jobs", label: "Jobs", icon: "📁" },
-  { id: "automation", label: "Automations", icon: "⚡", adminOnly: true },
-  { id: "pulse", label: "Pulse portal", icon: "📱", adminOnly: true }
+  { id: "main", label: "Main", icon: "", adminOnly: true },
+  { id: "customisation", label: "Customisation", icon: "" },
+  { id: "accounting", label: "Accounting", icon: "" },
+  { id: "crm", label: "CRM", icon: "" },
+  { id: "jobs", label: "Jobs", icon: "" },
+  { id: "automation", label: "Automations", icon: "", adminOnly: true },
+  { id: "pulse", label: "Pulse portal", icon: "", adminOnly: true }
 ];
 
 // Exact options matching Google Sheets data validation
@@ -2910,7 +2910,7 @@ export default function ClientSettingsView({
                 fontSize: "22px",
                 flexShrink: 0
               }}>
-                ⚠️
+                !
               </div>
               <div>
                 <h3 style={{ margin: "0 0 6px", fontSize: "17px", fontWeight: "700", color: "#0F172A" }}>
@@ -3228,9 +3228,17 @@ export default function ClientSettingsView({
             </div>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "240px minmax(0, 1fr)", gap: "20px", alignItems: "start" }}>
+          <style>{`
+            @media (max-width: 768px) {
+              .client-settings-two-col-grid {
+                grid-template-columns: minmax(0, 1fr) !important;
+              }
+            }
+          `}</style>
+          <div className="client-settings-two-col-grid" style={{ display: "grid", gridTemplateColumns: "240px minmax(0, 1fr)", gap: "20px", alignItems: "start" }}>
             {/* Left Navigation Sidebar */}
             <div style={{
+              minWidth: 0,
               background: "#FFFFFF",
               borderRadius: "10px",
               border: "1px solid #E2E8F0",
@@ -3275,7 +3283,7 @@ export default function ClientSettingsView({
                     }}
                   >
                     <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span>{s.icon}</span>
+                      {s.icon ? <span>{s.icon}</span> : null}
                       <span>{s.label}</span>
                     </span>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>

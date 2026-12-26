@@ -3162,8 +3162,8 @@ export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun =
       dryRun,
     });
     if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3179,8 +3179,8 @@ export async function runPureAuditAllOutgoingsGapsDirect(ctx, { sheets = null, d
   dca.setCell("BD2", res.strictCount || 0);
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["dir"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3196,8 +3196,8 @@ export async function runPureUpdatePartPaidExpensesDirect(ctx, { sheets = null, 
     await repo.commit({ comparisonDomains: ["dir"], dryRun });
     const commRes = await reconcileCommissionsAfterExpenseRun_(ctx, { dryRun });
     if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3211,8 +3211,8 @@ export async function runPureRollForwardStaleConfirmedExpensesDirect(ctx, { shee
   const res = updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["dir"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3226,8 +3226,8 @@ export async function runPureRollForwardOverdueOutgoingsExpensesDirect(ctx, { sh
   const res = updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid, nowDate });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["dir"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3607,7 +3607,7 @@ export async function runPureExpenseSequenceDirect(
     }
 
     if (!dryRun) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "outgoings", "salaries", "cash", "views"]).catch(() => {});
       if (processedExpenseIds.length > 0) {
         await resolveAssignedAlertsInMemoryAndCache(null, {
           clientName: ctx.clientName,

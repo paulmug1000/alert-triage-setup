@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
-import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 export const EOM_SIGNOFF_REASON_TAGS = [
@@ -310,7 +310,7 @@ export default function EomCrossCheckDetailModal({
           </button>
         </div>
 
-        <div ref={bodyRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 20px", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}>
+        <div ref={bodyRef} onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current || e.currentTarget)} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 20px", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}>
           {detail.kind === "overhead_category" && detail.category && (() => {
             const cat = detail.category;
             return (

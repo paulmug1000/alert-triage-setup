@@ -467,9 +467,9 @@ describe("Cat66 — Phase 7–10 Forensic Audit Wave A (Calc Engine, DAG, Semant
       fyCalendar: dual4.pulseFyCalendar,
       windowOffsetMonths: 12,
     });
-    // m=27 is bm=15 (Sheet FY2 Month 4, Col Y -> DOES have YearlyM16 for winFy1 = FY1); m=39 is bm=27 (Sheet FY3 Month 4 -> lacks YearlyM16!)
+    // Standardized uniform YearlyM16 payout across all FYs (M-1 / H-4): m=27 (FY1->FY2 M4) and m=39 (FY2->FY3 M4) both pay out
     assert.ok(outg.R8[27] > 0);
-    assert.equal(outg.R8[39], 0);
+    assert.ok(outg.R8[39] > 0);
 
     // M03: end_date < start_date never active & never negative; same-row monthly salary col L overrides evaluate cleanly
     const aprMonth = fyCalendar.months[0];

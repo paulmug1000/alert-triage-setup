@@ -2358,7 +2358,9 @@ export async function handleAnalyzeAlert(req, res, sheets) {
       }
 
       if (matchedJob) {
-        const matchedJobUuid = await relLoader.getJobUuidForRow("Confirmed", matchedParentRowNum || matchedRowNum).catch(() => null);
+        const matchedJobUuid =
+          chosenMatchedMeta?.jobUuid ||
+          (await relLoader.getJobUuidForRow("Confirmed", matchedParentRowNum || matchedRowNum).catch(() => null));
         const parseAmt = (v) => parseFloat(String(v || "0").replace(/[£$€,\s]/g, "")) || 0;
         const jobClient = String(matchedJob[0] || matchedParentJob?.[0] || "").trim();  // A
         const jobName = String(matchedJob[1] || matchedParentJob?.[1] || "").trim();  // B
@@ -3408,6 +3410,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           slotMatches.push({
             rowNum: slot.sheetRow,
             parentRowNum: job.parentRowNum,
+            ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             jobRowNums: job.jobRows
               .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
               .map(jr => jr.sheetRow),
@@ -3449,6 +3452,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               slotMatches.push({
                 rowNum: firstSlot.sheetRow,
                 parentRowNum: job.parentRowNum,
+                ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
                 jobRowNums: job.jobRows
                   .filter(jr => jr.isParent || String(jr.row?.[0] || "").trim() !== "")
                   .map(jr => jr.sheetRow),
@@ -3806,12 +3810,15 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       }
 
       const isExactTier1Amt = Math.abs(Math.round((m.slotAmt || 0) * 100) - Math.round(invoiceAmtForMatch * 100)) <= 5;
+      const tier1JobUuid =
+        m.jobUuid || (await relLoader.getJobUuidForRow("Confirmed", parentRow).catch(() => null));
       const tier1Option = {
         optionId: 1,
         title: `Place ${docLabel} in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
         actionButtonText: isCn ? "Place credit note in job" : "Place invoice in job",
         matchType: "existing_job",
         jobRow: parentRow,
+        ...(tier1JobUuid ? { jobUuid: tier1JobUuid } : {}),
         jobName: m.jobName,
         jobRevenue: m.revenue,
         targetRowNum: rowNum,
@@ -3827,6 +3834,7 @@ INSTRUCTIONS FOR USING THESE MATCHES:
           startDate: m.startDate,
           endDate: m.endDate,
           rowNum: parentRow,
+          ...(tier1JobUuid ? { jobUuid: tier1JobUuid } : {}),
         },
         matchAnalysis: {
           matchConfidence: "High",
@@ -3838,10 +3846,12 @@ INSTRUCTIONS FOR USING THESE MATCHES:
         slotBreakdown: { lines: [`${m.jobName}: ${invoiceRef} ${fmtGbp(invoiceAmtForMatch)} ← this ${docLabel}`], correctedTotal: fmtGbp(invoiceAmtForMatch), currentRevenue: `£${m.revenue || 0}` },
       };
 
+      await attachSemanticActionsToOptions_([tier1Option], { defaultTabName: "Confirmed", relLoader });
       tier1Option.jobRowsData = await fetchJobRowsForDisplay(
         sheets, alert.clientId, "Confirmed", parentRow,
         { type: "invoice", rowNum, slotNum },
-        sharedData
+        sharedData,
+        { jobUuid: tier1JobUuid || null, clientName: alert.clientName || "" }
       );
 
       const tier1Summary = `${DocLabel} ${invoiceRef} ${m.client} - ${m.jobName}`;

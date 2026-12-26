@@ -524,7 +524,7 @@ export default function PushOutgoingsTab({
                   transition: "all 0.15s ease"
                 }}
               >
-                {pullingPl ? <Spinner size={14} color="#0284c7" /> : <span>🔄</span>}
+                {pullingPl ? <Spinner size={14} color="#0284c7" /> : <span>↻</span>}
                 <span>{pullingPl ? "Pulling P&L..." : "Pull fresh P&L"}</span>
               </button>
 
@@ -617,7 +617,7 @@ export default function PushOutgoingsTab({
           padding: "32px 24px",
           textAlign: "center"
         }}>
-          <div style={{ fontSize: "28px", color: "#dc2626", marginBottom: "8px" }}>⚠️</div>
+          <div style={{ fontSize: "22px", fontWeight: 700, color: "#dc2626", marginBottom: "8px" }}>!</div>
           <h4 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", color: "#991b1b" }}>
             {isAdmin ? "Failed to load PLComp" : "Failed to load P&L data"}
           </h4>
@@ -647,7 +647,7 @@ export default function PushOutgoingsTab({
           padding: "40px 20px",
           textAlign: "center"
         }}>
-          <div style={{ fontSize: "28px", marginBottom: "8px" }}>ℹ️</div>
+          <div style={{ fontSize: "22px", fontWeight: 700, marginBottom: "8px" }}>i</div>
           <h4 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", color: "#1e293b" }}>
             {isAdmin ? "No expense sections found in PLComp" : "No expense sections found"}
           </h4>

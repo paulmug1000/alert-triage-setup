@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
@@ -77,6 +78,7 @@ export default function StarterPlModal({
   onClose,
   onCompleted,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -1196,6 +1198,8 @@ export default function StarterPlModal({
       aria-label={isAdmin ? "Run StarterPL setup" : "Run opening P&L setup"}
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 1000,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
@@ -2863,6 +2867,8 @@ export default function StarterPlModal({
             onClick={() => setHistoryVendorId("")}
             style={{
               position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
               inset: 0,
               zIndex: 1100,
               backgroundColor: "rgba(15, 23, 42, 0.45)",
@@ -2920,7 +2926,7 @@ export default function StarterPlModal({
                 </button>
               </div>
 
-              <div style={{ padding: "14px 20px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
+              <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "14px 20px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                   <thead>
                     <tr style={{ backgroundColor: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569" }}>

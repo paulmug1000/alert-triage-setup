@@ -695,7 +695,7 @@ export default function ToolsViewSurfaceSection({
                           boxShadow: hasNotelet ? "0 2px 4px rgba(0,0,0,0.15)" : "none",
                           transition: "all 0.2s"
                         }}>
-                        {hasNotelet ? "💬" : "🗨️"}
+                        {hasNotelet ? "Note" : "+"}
                       </button>
                       <div style={{ display: "flex", gap: "4px" }}>
                         {options.map(([val, label, color]) => (
@@ -1433,7 +1433,7 @@ export default function ToolsViewSurfaceSection({
                   boxShadow: hasNotelet ? "0 2px 4px rgba(0,0,0,0.15)" : "none",
                   transition: "all 0.2s"
                 }}>
-                {hasNotelet ? "💬" : "🗨️"}
+                {hasNotelet ? "Note" : "+"}
               </button>
               <div style={{ display: "flex", gap: "4px" }}>
                 {options.map(([val, label, color]) => (
@@ -1757,7 +1757,7 @@ export default function ToolsViewSurfaceSection({
                     onClick={() => handleApplyDefaultTasksToClient(eomDetailClient)}
                     style={{ padding: "6px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
                   >
-                    📋 Apply default EoM tasks
+                    Apply default EoM tasks
                   </button>
                 </div>
               )}
@@ -1937,7 +1937,7 @@ export default function ToolsViewSurfaceSection({
                   )}
                   {f.detectStatus === "ambiguous" && f.processStatus === "pending" && (
                     <div style={{ fontSize: "13px", color: "#b45309", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "6px 10px", marginBottom: "8px" }}>
-                      ⚠️ Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
+                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
                       {f.ambiguousInfo?.candidateScores?.length > 0 && (
                         <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
                           Closest guesses: {f.ambiguousInfo.candidateScores.map(s => `${s.clientName} (${s.overlap} matching name${s.overlap !== 1 ? "s" : ""})`).join(", ")}
@@ -2558,7 +2558,7 @@ export default function ToolsViewSurfaceSection({
                                           color: matches ? "#166534" : "#dc2626",
                                           background: matches ? "#f0fdf4" : "#fef2f2"
                                         }}>
-                                          {matches ? "✓ £0.00" : `⚠️ ${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
+                                          {matches ? "✓ £0.00" : `${diffVal > 0 ? "+" : ""}${fmtCurrency(diffVal)}`}
                                         </td>
                                       );
                                     })
@@ -2603,13 +2603,13 @@ export default function ToolsViewSurfaceSection({
 
                         {f.result.newStarters?.length > 0 && (
                           <div style={{ marginBottom: "8px" }}>
-                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>🔴 {isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>{isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
                             {f.result.newStarters.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                           </div>
                         )}
                         {f.result.unmatched?.length > 0 && (
                           <div style={{ marginBottom: "8px" }}>
-                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>⚠️ Unmatched:</div>
+                            <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>Unmatched:</div>
                             {f.result.unmatched.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                           </div>
                         )}
@@ -2741,7 +2741,7 @@ export default function ToolsViewSurfaceSection({
                   )}
                   {f.detectStatus === "ambiguous" && f.processStatus === "pending" && (
                     <div style={{ fontSize: "13px", color: "#b45309", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "6px 10px", marginBottom: "8px" }}>
-                      ⚠️ Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
+                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
                       {f.ambiguousInfo?.candidateScores?.length > 0 && (
                         <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
                           Closest guesses: {f.ambiguousInfo.candidateScores.map(s => `${s.clientName} (${s.overlap} matching name${s.overlap !== 1 ? "s" : ""})`).join(", ")}
@@ -2797,19 +2797,19 @@ export default function ToolsViewSurfaceSection({
 
                       {f.result.newStarters?.length > 0 && (
                         <div style={{ marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>🔴 {isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
+                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#dc2626", marginBottom: "4px" }}>{isAdmin ? "In document, not in sheet:" : "In document, not in Pulse:"}</div>
                           {f.result.newStarters.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                         </div>
                       )}
                       {f.result.unmatched?.length > 0 && (
                         <div style={{ marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>⚠️ Unmatched:</div>
+                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#b45309", marginBottom: "4px" }}>Unmatched:</div>
                           {f.result.unmatched.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                         </div>
                       )}
                       {f.result.missingFromDoc?.length > 0 && (
                         <div>
-                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#888", marginBottom: "4px" }}>⚪ In Pulse, missing from document:</div>
+                          <div style={{ fontSize: "12px", fontWeight: "700", color: "#888", marginBottom: "4px" }}>In Pulse, missing from document:</div>
                           {f.result.missingFromDoc.map((n, i) => <div key={i} style={{ fontSize: "12px", color: "#555" }}>{n}</div>)}
                         </div>
                       )}

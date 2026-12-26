@@ -78,6 +78,9 @@ export async function buildPortalScenarioCommissionsModel({
   const schema = await checkCommissionsSchemaStatus(sb);
   if (!schema.schemaReady) return null;
 
+  const commCfg = normalizeClientCommissionsConfig(tenantKeyInfo?.key_info_extra?.commissions);
+  if (commCfg.enabled === false) return null;
+
   const activePortalPipeJobs = portalPipelineJobs.filter((j) => {
     if (!j || typeof j !== "object") return false;
     if (isCopiedToConfirmedFlag(j.copiedToConfirmed || j.copiedToConf)) return false;
@@ -879,6 +882,9 @@ export async function buildPortalCommissionExpenseBreakdown({
 
   const schema = await checkCommissionsSchemaStatus(sb);
   if (!schema.schemaReady) return null;
+
+  const commCfg = normalizeClientCommissionsConfig(tenantKeyInfo?.key_info_extra?.commissions);
+  if (commCfg.enabled === false) return null;
 
   const { data: agrRows, error: agrErr } = await fetchAllPagedRows((from, to) =>
     sb

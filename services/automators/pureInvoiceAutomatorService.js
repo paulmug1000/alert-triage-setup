@@ -3733,8 +3733,8 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
     });
     const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
     if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return { count: res.count, processedInvoices: res.processedInvoices, logs: res.logs };
@@ -3750,8 +3750,8 @@ export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, 
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
     const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
     if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3765,8 +3765,8 @@ export async function runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets 
   const res = updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: stalePushDays });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3780,8 +3780,8 @@ export async function runPureRollForwardOverdueInvoicesDirect(ctx, { sheets = nu
   const res = updateOverdueInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays, enforceGate: false });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3905,8 +3905,8 @@ export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = 
   const res = auditRetainerInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -3934,8 +3934,8 @@ export async function runPureAuditInvoiceGapsDirect(ctx, { sheets = null, dryRun
   const res = auditInvoiceGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
   if (!repoOverride) {
     await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
-    if (!dryRun && ctx?.clientSheetId) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
+    if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
     }
   }
   return res;
@@ -4287,7 +4287,7 @@ export async function runPureInvoiceSequenceDirect(
     }
 
     if (!dryRun) {
-      await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
+      await invalidatePmaClientCache(ctx.clientSheetId || ctx.clientId || null, ctx.masterSheetId, ["jobs", "invoices", "retainers", "salaries", "outgoings", "cash", "views"]).catch(() => {});
       const processedArr = Array.from(processedAll);
       if (processedArr.length > 0) {
         await resolveAssignedAlertsInMemoryAndCache(null, {

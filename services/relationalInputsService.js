@@ -1154,6 +1154,11 @@ export function parseOutgoingsTabToItems({
       }
     }
 
+    const isSysOutRow = rowNum === 111 || rowNum === 225 || rowNum === 226 || rowNum === 238;
+    const rawVatStr = String(vRow[1] ?? "").trim();
+    const rawInvTimStr = String(vRow[2] ?? "").trim();
+    const rawPayTimStr = String(vRow[3] ?? "").trim();
+
     items.push({
       client_id: clientId,
       client_name: clientName,
@@ -1163,12 +1168,12 @@ export function parseOutgoingsTabToItems({
       sort_order: items.length,
       sheet_row_num: rowNum,
       name,
-      vat_applicable: String(vRow[1] ?? "").trim() || "No",
-      invoice_timing: String(vRow[2] ?? "").trim() || "Curr",
-      payment_timing: String(vRow[3] ?? "").trim() || "Curr",
+      vat_applicable: isSysOutRow ? rawVatStr : (rawVatStr || "No"),
+      invoice_timing: isSysOutRow ? rawInvTimStr : (rawInvTimStr || "Curr"),
+      payment_timing: isSysOutRow ? rawPayTimStr : (rawPayTimStr || "Curr"),
       delivery_pct: parseDeliveryFraction_(vRow[4], section === "contractor" ? 1 : 0),
       is_hidden: name.toLowerCase() === "hide",
-      is_system_row: rowNum === 111 || rowNum === 225 || rowNum === 226 || rowNum === 238,
+      is_system_row: isSysOutRow,
       monthly_amounts: monthlyAmounts,
       fy_totals: fyTotals,
       raw_scalars: rawScalars,

@@ -13,7 +13,7 @@ import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "./AddContractorModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
-import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -1449,6 +1449,7 @@ export default function PortalDirectCostDetailModal({
         {/* Body */}
         <div
           ref={modalBodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, modalBodyRef.current || e.currentTarget)}
           style={{
             flex: "0 1 auto",
             minHeight: 0,

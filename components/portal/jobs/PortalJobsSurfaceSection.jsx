@@ -1534,7 +1534,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               (job.isVariableRetainerSeries && (job.varSeriesMonths || []).some((m) => m.externalSheetLinks?.revenue?.linked || m.externalSheetLinks?.directCosts?.linked))
                             ) && (
                               <span
-                                title="Synced with Google Sheet"
+                                title="Synced with linked source"
                                 style={{
                                   display: "inline-flex",
                                   alignItems: "center",
@@ -2513,7 +2513,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         )}
                         {hasExternalSheetLink && (
                           <span
-                            title="Synced with Google Sheet"
+                            title="Synced with linked source"
                             style={{
                               display: "inline-flex",
                               alignItems: "center",

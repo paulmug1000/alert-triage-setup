@@ -72,6 +72,18 @@ export function retParseSheetDate(val) {
     return new Date(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10) - 1, parseInt(isoMatch[3], 10));
   }
 
+  const ukSlashMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (ukSlashMatch) {
+    const day = parseInt(ukSlashMatch[1], 10);
+    const month0 = parseInt(ukSlashMatch[2], 10) - 1;
+    let yr = parseInt(ukSlashMatch[3], 10);
+    if (ukSlashMatch[3].length === 2) yr = (yr <= 69 ? 2000 : 1900) + yr;
+    if (month0 < 0 || month0 > 11 || day < 1 || day > 31) return null;
+    const dt = new Date(yr, month0, day);
+    if (dt.getFullYear() !== yr || dt.getMonth() !== month0 || dt.getDate() !== day) return null;
+    return dt;
+  }
+
   const m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
   if (m) {
     const mi = RET_MONTHS_MAP[m[2].toLowerCase()];

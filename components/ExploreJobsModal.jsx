@@ -404,8 +404,11 @@ export default function ExploreJobsModal({
             </div>
           )}
           <div style={{ position: "relative" }}>
-            <span style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", fontSize: "14px", color: "#94a3b8" }}>
-              🔍
+            <span style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", display: "inline-flex", color: "#94a3b8", pointerEvents: "none" }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
             </span>
             <DeferredSearchInput
               bare
@@ -504,7 +507,7 @@ export default function ExploreJobsModal({
 
           {error && !loading && (
             <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
-              ⚠️ {error}
+              {error}
             </div>
           )}
 

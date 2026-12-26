@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
@@ -70,6 +71,7 @@ export default function GoogleSheetLinkModal({
   connectedAccount = "",
   autoOpenPicker = false
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const resolvedClientId = client?.clientId || clientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
 
@@ -513,6 +515,8 @@ export default function GoogleSheetLinkModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         backdropFilter: "blur(4px)",
@@ -634,7 +638,7 @@ export default function GoogleSheetLinkModal({
         </div>
 
         {/* Content Body */}
-        <div style={{ padding: "24px", overflowY: "auto", flex: 1 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "24px", overflowY: "auto", flex: 1 }}>
           {(error || isReconnectRequired) && (
             <div
               style={{

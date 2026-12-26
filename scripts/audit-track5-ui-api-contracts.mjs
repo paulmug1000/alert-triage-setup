@@ -567,7 +567,12 @@ function run() {
     }
 
     // 5.5: Check Portal components (`components/portal/` & `pages/portal/`) for unguarded Rule 13 spreadsheet terms
-    if (rel.startsWith("components/portal/") || rel.startsWith("pages/portal/")) {
+    if (
+      rel.startsWith("components/portal/") ||
+      rel.startsWith("pages/portal/") ||
+      rel.startsWith("pages/pulse/") ||
+      /^contexts\/(Portal|Pulse)/.test(rel)
+    ) {
       const stripped = src
         .replace(/\/\*[\s\S]*?\*\//g, (cm) => cm.replace(/[^\n]/g, " "))
         .replace(/\/\/[^\n]*/g, "");

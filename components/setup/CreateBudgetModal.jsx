@@ -1,3 +1,4 @@
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
@@ -37,6 +38,7 @@ export default function CreateBudgetModal({
   onClose,
   onCompleted,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -503,6 +505,8 @@ export default function CreateBudgetModal({
       aria-label="Create budget"
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 1000,
         backgroundColor: "rgba(15, 23, 42, 0.55)",

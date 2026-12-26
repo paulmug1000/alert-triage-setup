@@ -153,7 +153,7 @@ export default function CompanyChooser({
                 color: "#64748b"
               }}
             >
-              <div style={{ fontSize: "36px", marginBottom: "0.75rem" }}>🏢</div>
+              
               <h3 style={{ margin: "0 0 0.5rem 0", color: "#1e293b", fontSize: "1.1rem" }}>
                 No companies assigned
               </h3>

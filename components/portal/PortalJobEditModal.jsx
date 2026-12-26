@@ -941,7 +941,7 @@ export default function PortalJobEditModal({ ctx }) {
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
                     const jcRevDisabled = Boolean(isEditFieldLocked("revenue") || jcRevExtLinked);
-                    const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
+                    const jcRevLockedTitle = jcRevExtLinked ? "Synced with linked source" : getFieldLockTitle("revenue");
                     const isRetainerRow3 = String(editingJob.projectRetainer || "").toLowerCase() === "retainer";
                     const isVarRetainerRow3 = Boolean(
                       editingJob.isVariableRetainerSeries ||
@@ -1002,7 +1002,7 @@ export default function PortalJobEditModal({ ctx }) {
                             {jcRevExtLinked ? (
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                                 <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
-                                <span>Synced with Google Sheet</span>
+                                <span>Synced with linked source</span>
                               </div>
                             ) : isVarRetainerRow3 ? (
                               <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
@@ -1212,8 +1212,8 @@ export default function PortalJobEditModal({ ctx }) {
                     const stdDcExtLinked = Boolean(!editingJob.isVariableRetainerSeries && editingJob?.externalSheetLinks?.directCosts?.linked);
                     const stdRevDisabled = Boolean(isEditFieldLocked("revenue") || stdRevExtLinked);
                     const stdDcDisabled = Boolean(isEditFieldLocked("directCosts") || stdDcExtLinked);
-                    const stdRevTitle = stdRevExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("revenue");
-                    const stdDcTitle = stdDcExtLinked ? "Synced with Google Sheet" : getFieldLockTitle("directCosts");
+                    const stdRevTitle = stdRevExtLinked ? "Synced with linked source" : getFieldLockTitle("revenue");
+                    const stdDcTitle = stdDcExtLinked ? "Synced with linked source" : getFieldLockTitle("directCosts");
                     const isRetainerRow3 = String(editingJob.projectRetainer || "").toLowerCase() === "retainer";
                     const isVarRetainerRow3 = Boolean(
                       editingJob.isVariableRetainerSeries ||
@@ -1273,7 +1273,7 @@ export default function PortalJobEditModal({ ctx }) {
                         {stdRevExtLinked ? (
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
-                            <span>Synced with Google Sheet</span>
+                            <span>Synced with linked source</span>
                           </div>
                         ) : isVarRetainerRow3 ? (
                           <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
@@ -1623,7 +1623,7 @@ export default function PortalJobEditModal({ ctx }) {
                         {stdDcExtLinked && (
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
-                            <span>Synced with Google Sheet</span>
+                            <span>Synced with linked source</span>
                           </div>
                         )}
                         {editingJobCostMatchInfo?.isConfirmed && !editingJobCostMatchInfo.isRetainer && !editingJobCostMatchInfo.isVariableRetainer && editingJobCostMatchInfo.directCostsMatchTarget && !stdDcDisabled && (
@@ -1997,7 +1997,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                   step="0.01"
                                                   disabled={isReadOnly || isRevExtLinked}
                                                   readOnly={isRevExtLinked}
-                                                  title={isRevExtLinked ? "Synced with Google Sheet" : undefined}
+                                                  title={isRevExtLinked ? "Synced with linked source" : undefined}
                                                   value={mf.revenue}
                                                   onChange={(e) => {
                                                     if (isRevExtLinked) return;
@@ -2047,7 +2047,7 @@ export default function PortalJobEditModal({ ctx }) {
                                               {isRevExtLinked && (
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                                                   <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
-                                                  <span>Synced with Google Sheet</span>
+                                                  <span>Synced with linked source</span>
                                                 </div>
                                               )}
                                             </div>
@@ -2137,7 +2137,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                   step="0.01"
                                                   disabled={isReadOnly || isDcExtLinked || isVarJc}
                                                   readOnly={isDcExtLinked || isVarJc}
-                                                  title={isDcExtLinked ? "Synced with Google Sheet" : isVarJc ? "Computed from Contractor + External costs" : undefined}
+                                                  title={isDcExtLinked ? "Synced with linked source" : isVarJc ? "Computed from Contractor + External costs" : undefined}
                                                   value={mf.directCosts}
                                                   onChange={(e) => {
                                                     if (isDcExtLinked || isVarJc) return;
@@ -2180,7 +2180,7 @@ export default function PortalJobEditModal({ ctx }) {
                                               {isDcExtLinked && (
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                                                   <CrmSyncIcon size={9} color="#0369a1" strokeWidth={2.2} />
-                                                  <span>Synced with Google Sheet</span>
+                                                  <span>Synced with linked source</span>
                                                 </div>
                                               )}
                                             </div>
@@ -2236,7 +2236,7 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                     const isSplitLocked = isEditFieldLocked("revenue") || hasExternalSheetLinks;
                     const splitTooltip = hasExternalSheetLinks
-                      ? "External Google Sheet linking cannot be combined with an uneven revenue split"
+                      ? "External source linking cannot be combined with an uneven revenue split"
                       : getFieldLockTitle("revenue");
                     return (
                     <div

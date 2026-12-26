@@ -20,6 +20,24 @@ export default function PMAAlertsPage({
 }
 
 export async function getServerSideProps(context) {
+  // Redirect direct uppercase /PMA/alerts requests to canonical /pma/alerts without looping rewrites (Rule 10)
+  try {
+    const metaSym = Reflect.ownKeys(context.req || {}).find(
+      (k) => typeof k === "symbol" && /Next(?:Internal)?RequestMeta/.test(String(k))
+    );
+    const initURL = metaSym ? context.req[metaSym]?.initURL : "";
+    if (initURL) {
+      const parsed = new URL(String(initURL), "http://localhost");
+      if (/^\/PMA(?=[/?#]|$)/.test(parsed.pathname)) {
+        return {
+          redirect: {
+            destination: `${parsed.pathname.replace(/^\/PMA/, "/pma")}${parsed.search}`,
+            permanent: false,
+          },
+        };
+      }
+    }
+  } catch { }
   const rawTab = Array.isArray(context.query?.tab) ? context.query.tab[0] : context.query?.tab;
   if (rawTab === "overdue" || rawTab === "stale") {
     const rawClient = Array.isArray(context.query?.client) ? context.query.client[0] : context.query?.client;

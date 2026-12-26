@@ -550,8 +550,9 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
   let resolvedClientUuid = cleanClientId && isUuidString(cleanClientId) ? cleanClientId : null;
   let resolvedClientName = null;
 
-  if (cleanClientId && isSupabaseConfigured()) {
-    const cachedMeta = _sheetIdClientMetaCache.get(cleanClientId);
+  if ((cleanClientId || cleanMasterId) && isSupabaseConfigured()) {
+    const lookupKey = cleanClientId || `master:${cleanMasterId}`;
+    const cachedMeta = _sheetIdClientMetaCache.get(lookupKey);
     if (cachedMeta && Date.now() < cachedMeta.expiresAt) {
       resolvedClientUuid = cachedMeta.id || resolvedClientUuid;
       resolvedClientName = cachedMeta.client_name || resolvedClientName;
@@ -569,7 +570,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
               .eq("id", resolvedClientUuid)
               .maybeSingle();
             cRow = res?.data || null;
-          } else if (cleanClientId.startsWith("sb-client-")) {
+          } else if (cleanClientId && cleanClientId.startsWith("sb-client-")) {
             const normKey = cleanClientId.slice("sb-client-".length);
             const res = await sb
               .from("clients")
@@ -585,13 +586,29 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
                 .maybeSingle();
               cRow = fb?.data || null;
             }
-          } else {
+          } else if (cleanClientId) {
             const res = await sb
               .from("clients")
               .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
               .eq("client_sheet_id", cleanClientId)
               .maybeSingle();
             cRow = res?.data || null;
+            if (!cRow) {
+              const byName = await sb
+                .from("clients")
+                .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
+                .ilike("client_name", cleanClientId)
+                .maybeSingle();
+              cRow = byName?.data || null;
+            }
+          }
+          if (!cRow && cleanMasterId) {
+            const byMaster = await sb
+              .from("clients")
+              .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id")
+              .eq("master_sheet_id", cleanMasterId)
+              .maybeSingle();
+            cRow = byMaster?.data || null;
           }
           if (cRow) {
             if (_sheetIdClientMetaCache.size > 500) {
@@ -610,7 +627,8 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
               master_sheet_id: cRow.master_sheet_id || null,
               expiresAt: Date.now() + SHEET_META_CACHE_TTL_MS,
             };
-            _sheetIdClientMetaCache.set(cleanClientId, metaEntry);
+            if (cleanClientId) _sheetIdClientMetaCache.set(cleanClientId, metaEntry);
+            _sheetIdClientMetaCache.set(lookupKey, metaEntry);
             if (cRow.id) _sheetIdClientMetaCache.set(cRow.id, metaEntry);
             if (synthClientId) _sheetIdClientMetaCache.set(synthClientId, metaEntry);
             resolvedClientUuid = cRow.id || resolvedClientUuid;
@@ -691,6 +709,18 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
       }
     }
   };
+
+  if (resolvedClientName && hasAnyScope("settings", "commissions", "setup", "views", "outgoings", "salaries", "jobs")) {
+    const nameKeyLower = String(resolvedClientName).trim().toLowerCase();
+    if (nameKeyLower) {
+      exactKeys.add(`pulse:client_settings:${nameKeyLower}`);
+      exactKeys.add(`pulse:client_settings_crm:${nameKeyLower}`);
+      l1Patterns.push(`pulse:client_settings:${nameKeyLower}`, `pulse:client_settings_crm:${nameKeyLower}`);
+    }
+  }
+  if (!cleanClientId && resolvedClientUuid) {
+    cleanClientId = resolvedClientUuid;
+  }
 
   if (cleanClientId) {
     l1Patterns.push(`pulse:pma:shared_jobs_raw:${cleanClientId}*`);

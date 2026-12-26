@@ -136,7 +136,7 @@ export function buildDeepDiveData({
       items.push({ name: "Manual scenario adjustment", amount: manualRevAdj });
     }
     let drift = Math.round((parseMoney(cellValue, ccySep) - (totalJobs + manualRevAdj)) * 100) / 100;
-    const hasDriftAdj = Math.abs(drift) > 2;
+    const hasDriftAdj = isScenarioView ? Math.abs(drift) > 0.02 : Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({
         name: isScenarioView && !scenariosConfig?.scenarioMeta ? "Manual scenario adjustment" : "Rounding adjustment",
@@ -174,7 +174,7 @@ export function buildDeepDiveData({
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
     const drift = Math.round((parseMoney(cellValue, ccySep) - totalJobs) * 100) / 100;
-    const hasDriftAdj = Math.abs(drift) > 1;
+    const hasDriftAdj = isScenarioView ? Math.abs(drift) > 0.02 : Math.abs(drift) > 1;
     if (isScenarioView && hasDriftAdj) {
       items.push({ name: "Scenario adjustment", amount: drift });
     } else if (!isScenarioView && hasDriftAdj) {
@@ -372,7 +372,7 @@ export function buildDeepDiveData({
               salaries[eaIdx].amount = nextEa;
               salaries[eaIdx].totalCost = Math.round(((salaries[eaIdx].totalCost ?? nextEa - eaCommDelta) + eaCommDelta) * 100) / 100;
             }
-          } else if (Math.abs(eaCommDelta) > 2) {
+          } else {
             salaries.push({
               name: "Employment allowance",
               role: "",
@@ -740,7 +740,7 @@ export function buildDeepDiveData({
     let hasStaffDriftAdj = isRestricted;
     if (!isRestricted) {
       let drift = Math.round((targetCellVal - calculatedTotal) * 100) / 100;
-      hasStaffDriftAdj = Math.abs(drift) > 2;
+      hasStaffDriftAdj = isScenarioView ? Math.abs(drift) > 0.02 : Math.abs(drift) > 2;
 
       if (isScenarioView && hasStaffDriftAdj) {
         sections.push({
@@ -839,7 +839,7 @@ export function buildDeepDiveData({
 
     const totalJobs = items.reduce((s, i) => s + i.amount, 0);
     let drift = Math.round((parseMoney(cellValue, ccySep) - totalJobs) * 100) / 100;
-    const hasDriftAdj = Math.abs(drift) > 2;
+    const hasDriftAdj = isScenarioView ? Math.abs(drift) > 0.02 : Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({ name: "Rounding adjustment", amount: drift });
     }
@@ -1492,7 +1492,7 @@ export function buildDeepDiveData({
       items.push({ name: "Manual scenario adjustment", amount: manualExpAdj });
     }
     let drift = Math.round((parseMoney(cellValue, ccySep) - (totalExp + manualExpAdj)) * 100) / 100;
-    const hasDriftAdj = Math.abs(drift) > 2;
+    const hasDriftAdj = isScenarioView ? Math.abs(drift) > 0.02 : Math.abs(drift) > 2;
     if (hasDriftAdj) {
       items.push({
         name: isScenarioView && !scenariosConfig?.scenarioMeta ? "Manual scenario adjustment" : "Rounding adjustment",
@@ -2735,6 +2735,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     cashConfirmedJobsGrossDC: new Array(12).fill(0),
     cashConfirmedJobsWeightedDC: new Array(12).fill(0),
     cashDisabledJobsWeightedDC: new Array(12).fill(0),
+    cashConfirmedJobsVatDC: new Array(12).fill(0),
+    cashConfirmedJobsWeightedVatDC: new Array(12).fill(0),
+    cashDisabledJobsWeightedVatDC: new Array(12).fill(0),
     cashBaseNbGrossRev: new Array(12).fill(0),
     cashActiveNbGrossRev: new Array(12).fill(0),
     cashBaseNbDC: new Array(12).fill(0),
@@ -2797,6 +2800,7 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       let cashConfirmedPipeGrossRev = 0, cashConfirmedPipeWeightedRev = 0, cashDisabledPipeWeightedRev = 0;
       let cashConfirmedPipeVatRev = 0, cashConfirmedPipeWeightedVatRev = 0, cashDisabledPipeWeightedVatRev = 0;
       let cashConfirmedPipeGrossDC = 0, cashConfirmedPipeWeightedDC = 0, cashDisabledPipeWeightedDC = 0;
+      let cashConfirmedPipeVatDC = 0, cashConfirmedPipeWeightedVatDC = 0, cashDisabledPipeWeightedVatDC = 0;
       let hasActivePipeJobs = false;
 
       jobsList.forEach((job) => {
@@ -2840,6 +2844,10 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
           cashConfirmedPipeGrossDC += grossDcMonth;
           cashConfirmedPipeWeightedDC += rawGrossDcWeighted;
+          if (jobVatYes) {
+            cashConfirmedPipeVatDC += grossDcMonth;
+            cashConfirmedPipeWeightedVatDC += rawGrossDcWeighted;
+          }
           if (isRevMode) {
             exactAssumedConfDCAdd += grossDcMonth - jobDcMonthWeighted;
             exactConfirmedPipeGrossDC += grossDcMonth;
@@ -2852,6 +2860,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
             cashDisabledPipeWeightedVatRev += rawGrossRevWeighted;
           }
           cashDisabledPipeWeightedDC += rawGrossDcWeighted;
+          if (jobVatYes) {
+            cashDisabledPipeWeightedVatDC += rawGrossDcWeighted;
+          }
           if (isRevMode) exactDCDeduction += jobDcMonthWeighted;
         }
       });
@@ -2893,6 +2904,9 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       scenarioMeta.cashConfirmedJobsGrossDC[m] = cashConfirmedPipeGrossDC;
       scenarioMeta.cashConfirmedJobsWeightedDC[m] = cashConfirmedPipeWeightedDC;
       scenarioMeta.cashDisabledJobsWeightedDC[m] = cashDisabledPipeWeightedDC;
+      scenarioMeta.cashConfirmedJobsVatDC[m] = cashConfirmedPipeVatDC;
+      scenarioMeta.cashConfirmedJobsWeightedVatDC[m] = cashConfirmedPipeWeightedVatDC;
+      scenarioMeta.cashDisabledJobsWeightedVatDC[m] = cashDisabledPipeWeightedVatDC;
       const nbGrossRevM = isRevMode ? exactOldNB : (exactOldNB + baseNbDCArr[m]);
       scenarioMeta.cashBaseNbGrossRev[m] = nbGrossRevM;
       scenarioMeta.cashActiveNbGrossRev[m] = adjs.nbChecked[m] ? nbGrossRevM : 0;
@@ -3071,15 +3085,15 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
           }
         }
 
-        scenarioMeta.mCos[m] = Math.round(M);
-        scenarioMeta.mCosDel[m] = Math.round(M);
+        scenarioMeta.mCos[m] = Math.round(M * 100) / 100;
+        scenarioMeta.mCosDel[m] = Math.round(M * 100) / 100;
         scenarioMeta.mCosNonDel[m] = 0;
-        scenarioMeta.psDel[m] = Math.round(B_del);
-        scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
+        scenarioMeta.psDel[m] = Math.round(B_del * 100) / 100;
+        scenarioMeta.psNonDel[m] = Math.round(B_nonDel * 100) / 100;
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
-        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp);
-        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp);
+        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp * 100) / 100;
+        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp * 100) / 100;
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
         scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
         scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;
@@ -3186,15 +3200,15 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
 
         const mDel = M * del111;
         const mNonDel = M * (1 - del111);
-        scenarioMeta.mCos[m] = Math.round(M);
-        scenarioMeta.mCosDel[m] = Math.round(mDel);
-        scenarioMeta.mCosNonDel[m] = Math.round(mNonDel);
-        scenarioMeta.psDel[m] = Math.round(B_del);
-        scenarioMeta.psNonDel[m] = Math.round(B_nonDel);
+        scenarioMeta.mCos[m] = Math.round(M * 100) / 100;
+        scenarioMeta.mCosDel[m] = Math.round(mDel * 100) / 100;
+        scenarioMeta.mCosNonDel[m] = Math.round(mNonDel * 100) / 100;
+        scenarioMeta.psDel[m] = Math.round(B_del * 100) / 100;
+        scenarioMeta.psNonDel[m] = Math.round(B_nonDel * 100) / 100;
         scenarioMeta.adjDelStaff[m] = adjDelStaffRaw;
         scenarioMeta.adjNonDelStaff[m] = adjNonDelStaffRaw;
-        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp);
-        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp);
+        scenarioMeta.adjDelExp[m] = Math.round(exactAdjDelExp * 100) / 100;
+        scenarioMeta.adjNonDelExp[m] = Math.round(exactAdjNonDelExp * 100) / 100;
         scenarioMeta.adjRev[m] = adjs.rev[m] || 0;
         scenarioMeta.exactAdjDelExp[m] = exactAdjDelExp;
         scenarioMeta.exactAdjNonDelExp[m] = exactAdjNonDelExp;

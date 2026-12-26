@@ -1734,12 +1734,28 @@ export async function saveClientCommissionsSettings({
   clearPortalFeatureFlagsMemoryCache(clientId);
   if (sbCtx?.clientSheetId) clearPortalFeatureFlagsMemoryCache(sbCtx.clientSheetId);
 
+  const effClientName = clientName || existingTki.client_name || "";
   await reconcileClientCrmCommissions({
     clientId,
-    clientName: clientName || existingTki.client_name || "",
+    clientName: effClientName,
     supabase,
   }).catch(() => null);
-  const syncRes = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName });
+  const syncRes = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName: effClientName });
+  try {
+    const { del2TierCache, invalidatePmaClientCache } = await import("./cacheService.js");
+    const nameKeyLower = String(effClientName).trim().toLowerCase();
+    if (nameKeyLower) {
+      await Promise.all([
+        del2TierCache(`pulse:client_settings:${nameKeyLower}`).catch(() => {}),
+        del2TierCache(`pulse:client_settings_crm:${nameKeyLower}`).catch(() => {}),
+      ]);
+    }
+    await invalidatePmaClientCache(
+      sbCtx?.clientSheetId || clientId,
+      sbCtx?.masterSheetId || null,
+      ["commissions", "salaries", "outgoings", "cash", "views", "jobs", "retainers", "settings"]
+    ).catch(() => {});
+  } catch { }
   return { success: true, settings: normalized, syncRes };
 }
 

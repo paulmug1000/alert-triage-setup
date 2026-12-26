@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, unwrapSheetId } from "../../../services/userPermissions.js";
@@ -733,6 +734,7 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
 
+  installSheetIdBoundary(req, res, sessionUser);
   const rl = await checkRateLimit("portal-cash", sessionUser.email || getTrustedClientIp(req), 120, 60);
   if (!rl.allowed) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });

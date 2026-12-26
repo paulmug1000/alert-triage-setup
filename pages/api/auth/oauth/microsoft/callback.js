@@ -70,7 +70,7 @@ export default async function handler(req, res) {
   }
 
   if (!code) {
-    res.redirect("/pma?auth_error=missing_code");
+    res.redirect(`${authBasePath}?auth_error=missing_code`);
     return;
   }
 
@@ -78,7 +78,7 @@ export default async function handler(req, res) {
   const clientSecret = process.env.AZURE_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
     console.error("❌ Missing AZURE_CLIENT_ID or AZURE_CLIENT_SECRET in environment");
-    res.redirect("/pma?auth_error=server_configuration_error");
+    res.redirect(`${authBasePath}?auth_error=server_configuration_error`);
     return;
   }
 
@@ -102,7 +102,7 @@ export default async function handler(req, res) {
       redirect: "manual",
     });
     if (tokenRes.status >= 300 && tokenRes.status < 400) {
-      res.redirect("/pma?auth_error=token_exchange_failed");
+      res.redirect(`${authBasePath}?auth_error=token_exchange_failed`);
       return;
     }
 
@@ -113,13 +113,13 @@ export default async function handler(req, res) {
         error: tokenData?.error,
         error_description: tokenData?.error_description
       });
-      res.redirect("/pma?auth_error=token_exchange_failed");
+      res.redirect(`${authBasePath}?auth_error=token_exchange_failed`);
       return;
     }
 
     if (!tokenData.id_token) {
       console.error("❌ Microsoft token response missing id_token");
-      res.redirect("/pma?auth_error=missing_identity_token");
+      res.redirect(`${authBasePath}?auth_error=missing_identity_token`);
       return;
     }
 
@@ -145,7 +145,7 @@ export default async function handler(req, res) {
       idClaims.iss !== `https://login.microsoftonline.com/${idClaims.tid.trim()}/v2.0` ||
       !safeCompareSecret(String(idClaims.nonce || ""), String(cookieNonce))
     ) {
-      res.redirect("/pma?auth_error=invalid_identity_token");
+      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
       return;
     }
 
@@ -158,7 +158,7 @@ export default async function handler(req, res) {
 
     if (explicitlyUnverified) {
       console.error("❌ Explicitly unverified Microsoft email domain claim:", { tid: idClaims.tid, xms_edov: idClaims.xms_edov });
-      res.redirect("/pma?auth_error=unverified_email_domain");
+      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
       return;
     }
 
@@ -173,14 +173,14 @@ export default async function handler(req, res) {
       redirect: "manual",
     });
     if (graphRes.status >= 300 && graphRes.status < 400) {
-      res.redirect("/pma?auth_error=failed_to_fetch_user_profile");
+      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
     const graphUser = await graphRes.json();
     if (!graphRes.ok) {
       console.error("❌ Failed to fetch Microsoft Graph user:", { status: graphRes.status });
-      res.redirect("/pma?auth_error=failed_to_fetch_user_profile");
+      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
@@ -190,7 +190,7 @@ export default async function handler(req, res) {
       String(idClaims.oid).trim().toLowerCase() !== String(graphUser.id).trim().toLowerCase()
     ) {
       console.error("❌ Microsoft identity mismatch between id_token oid and Graph user id");
-      res.redirect("/pma?auth_error=invalid_identity_token");
+      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
       return;
     }
 
@@ -202,7 +202,7 @@ export default async function handler(req, res) {
     // Always block B2B Guest / external UPNs even if preferred_username shadows a victim domain
     if (graphUserType === "guest" || graphUpn.includes("#ext#") || preferredUsername.includes("#ext#")) {
       console.error("❌ Blocked external or B2B guest Microsoft identity:", { tid: idClaims.tid, userType: graphUserType });
-      res.redirect("/pma?auth_error=unverified_email_domain");
+      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
       return;
     }
 
@@ -228,7 +228,7 @@ export default async function handler(req, res) {
 
     if (!email || !email.includes("@")) {
       console.error("❌ Unverified or missing email in Microsoft profile:", { tid: idClaims.tid, xms_edov: idClaims.xms_edov });
-      res.redirect("/pma?auth_error=unverified_email_domain");
+      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
       return;
     }
 

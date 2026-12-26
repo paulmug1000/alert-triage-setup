@@ -325,7 +325,7 @@ export default function SetupHoldingGate({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "16px" }}>👁️</span>
+              
               <span style={{ fontWeight: 600 }}>
                 Setup Mode Preview — Viewing as {user?.role || "Staff"} for {clientName}
               </span>
@@ -797,7 +797,7 @@ export default function SetupHoldingGate({
               >
                 <div style={{ display: "flex", alignItems: "flex-start", gap: "10px" }}>
                   <span style={{ fontSize: "15px", lineHeight: "1.2" }}>
-                    {localFeedback.type === "success" ? "✓" : "⚠️"}
+                    {localFeedback.type === "success" ? "✓" : "!"}
                   </span>
                   <span style={{ lineHeight: "1.4" }}>{localFeedback.message}</span>
                 </div>

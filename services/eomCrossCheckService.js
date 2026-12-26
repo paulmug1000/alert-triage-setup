@@ -1140,7 +1140,7 @@ export async function evaluateEomSingleMonthCrossCheck(
       if (String(r?.period_ym || "").trim() !== cleanMonthKey) continue;
       const job = jobsById[r.job_id];
       const sales = round2_(toNum_(r.recognised_revenue));
-      if (!job || sales <= 0) continue;
+      if (!job || Math.abs(sales) <= 0.005) continue;
       targetPulseItems.push({
         id: `pulse-${pIdx++}`,
         jobUuid: job.id,

@@ -736,15 +736,13 @@ export async function addBudgetExpenseCategory({
   const targetRow = chosenSlot ? chosenSlot.rowNum : null;
   const existing = chosenSlot ? chosenSlot.existing : null;
   const effRowForWrite = targetRow ?? 150;
-  const overflowSortOrder =
-    targetRow === null
-      ? Math.max(
-          252,
-          ...existingRows
-            .filter((r) => r && r.section === "expense")
-            .map((r) => Number(r.sort_order) || 0)
-        ) + 1
-      : targetRow;
+  const maxExistingSortOrder = Math.max(
+    251,
+    ...(scopedRows.length > 0 ? scopedRows : existingRows)
+      .filter((r) => r && r.section === "expense")
+      .map((r) => Math.max(Number(r.sort_order) || 0, Number(r.sheet_row_num) || 0))
+  );
+  const overflowSortOrder = maxExistingSortOrder + 1;
 
   const delFrac = parseDeliveryFraction_(deliveryPct, 0);
   const delPctNum = round2(delFrac * 100);

@@ -474,7 +474,7 @@ export default function SetupView({
                   boxShadow: "0 2px 4px rgba(2, 63, 152, 0.2)"
                 }}
               >
-                <span>➕</span>
+                <span>+</span>
                 <span>Onboard new client</span>
               </button>
             </div>
@@ -857,7 +857,7 @@ export default function SetupView({
                   cursor: "pointer"
                 }}
               >
-                <span>➕</span>
+                <span>+</span>
                 <span>New client</span>
               </button>
             </div>
@@ -1209,7 +1209,7 @@ export default function SetupView({
                         {config.requiredOAuthTools.map((t) => (
                           <div key={t.tool} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                             <span style={{ fontSize: "13px", fontWeight: "600", color: "#334155" }}>
-                              {t.type === "accounting" ? "📘 Accounting:" : "👥 CRM:"} {t.name}
+                              {t.type === "accounting" ? "Accounting:" : "CRM:"} {t.name}
                             </span>
                             <span style={{
                               fontSize: "12px",
@@ -1323,7 +1323,7 @@ export default function SetupView({
                   >
                     <div>
                       <h3 style={{ margin: "0 0 2px", fontSize: "14px", fontWeight: "700", color: "#0F172A", textAlign: "left" }}>
-                        📋 Onboarding checklist history & setup tasks
+                        Onboarding checklist history & setup tasks
                       </h3>
                       <p style={{ margin: 0, fontSize: "12px", color: "#64748B", textAlign: "left" }}>
                         {isUserAdmin ? "View completed onboarding items, recorded Script IDs, and Master KeyInfo settings." : "View completed onboarding items and financial setup settings."}

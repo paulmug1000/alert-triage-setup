@@ -570,7 +570,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
       {/* Messages / Alerts */}
       {error && (
         <div style={{ padding: "10px 14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#b91c1c", fontSize: "13px", marginBottom: "14px" }}>
-          ⚠️ {error}
+          {error}
         </div>
       )}
       {reconData && quarantinedCategories.length > 0 && (
@@ -938,7 +938,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                             boxShadow: "0 1px 2px rgba(0,0,0,0.06)"
                           }}
                         >
-                          {matchingActuals ? <Spinner size={12} /> : "⚡"} Match actuals
+                          {matchingActuals ? <Spinner size={12} /> : null} Match actuals
                         </button>
                         <span style={{ fontSize: "12px", color: "#64748b" }}>
                           Applies bank recon figures and resolves all target month cash items
@@ -2860,7 +2860,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)"
           }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "10px" }}>
-              <span style={{ fontSize: "22px" }}>⚠️</span>
+              <span style={{ fontSize: "16px", fontWeight: 700 }}>!</span>
               <h4 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#991b1b" }}>
                 Confirm overwrite of existing adjustment
               </h4>
@@ -2998,7 +2998,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)"
           }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
-              <span style={{ fontSize: "24px" }}>⚡</span>
+              
               <h4 style={{ margin: 0, fontSize: "17px", fontWeight: "700", color: "#0f172a" }}>
                 Match all actuals for {reconData?.targetMonthLabel || "target month"}
               </h4>
@@ -3080,7 +3080,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                   gap: "6px"
                 }}
               >
-                {matchingActuals ? <Spinner size={14} /> : "⚡"}
+                {matchingActuals ? <Spinner size={14} /> : null}
                 {matchingActuals ? "Applying actuals..." : "Match all actuals"}
               </button>
             </div>

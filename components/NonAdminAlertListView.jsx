@@ -855,7 +855,7 @@ export default function NonAdminAlertListView({
                                 onClick={() => analyzeNoActionFlag(na)}
                                 style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px" }}
                               >
-                                🔍 Analyse
+                                Analyse
                               </button>
                             )}
                             {isRichFlag && isLoading && (
@@ -1237,7 +1237,7 @@ export default function NonAdminAlertListView({
                                         style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
                                         title="View and edit job details in pop-up"
                                       >
-                                        🔍 View job
+                                        View job
                                       </button>
                                     );
                                   })()}
@@ -2286,7 +2286,7 @@ export default function NonAdminAlertListView({
                               {md.fieldName && <div style={{ marginBottom: "2px" }}><strong>Conflicting field:</strong> {md.fieldName}</div>}
                               {md.suggestion && (
                                 <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>
-                                  💡 {md.suggestion}
+                                  {md.suggestion}
                                 </div>
                               )}
                             </div>
@@ -2582,7 +2582,7 @@ export default function NonAdminAlertListView({
                               <div><strong>Source reference:</strong> {m.externalSheetName || alert.externalSheetName}!{m.externalCellRef || alert.externalCellRef}</div>
                             )}
                             <div style={{ marginTop: "2px", padding: "6px 9px", backgroundColor: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#991b1b", lineHeight: "1.4" }}>
-                              {sanitizeSpreadsheetTerms(m.lastError || alert.detail || "Failed to read linked Google Sheet cell.")}
+                              {sanitizeSpreadsheetTerms(m.lastError || alert.detail || "Failed to read linked external value.")}
                             </div>
                           </div>
                         )}
@@ -2806,7 +2806,7 @@ export default function NonAdminAlertListView({
                                       style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                       title={jobTarget.isOutgoings ? "View overhead expense details" : "View and edit job details in pop-up"}
                                     >
-                                      {jobTarget.isOutgoings ? "🔍 View expense" : "🔍 View job"}
+                                      {jobTarget.isOutgoings ? "View expense" : "View job"}
                                     </button>
                                   )}
                                   {alert.alertType === "deleted_invoice" && onDeleteInvoice && (() => {

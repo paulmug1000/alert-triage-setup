@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pulseNotesKeys";
-import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
 
@@ -1200,6 +1200,7 @@ export default function PulseNotesDrawer({
         {/* Body */}
         <div
           className="pulse-notes-body"
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
           style={{
             flex: 1,
             overflowY: "auto",

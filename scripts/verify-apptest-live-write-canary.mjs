@@ -329,19 +329,31 @@ async function main() {
       const budgetBefore = await fetchPaged(
         supabase,
         "pulse_budget_items",
-        "id, section, name, sheet_row_num, sort_order",
+        "id, section, name, sheet_row_num, sort_order, fy_start_ym",
         client.id
       );
+      const itemA0 = budgetBefore.find((r) => r.name === "__CANARY_BUDGET_A__");
+      const itemB0 = budgetBefore.find((r) => r.name === "__CANARY_BUDGET_B__");
+      assert.ok(itemA0?.id && itemB0?.id, "Both canary budget expense items must exist in pulse_budget_items");
+      const targetFyStartYm = String(itemA0.fy_start_ym || "").trim();
       const expenseRows = budgetBefore
         .filter((r) => {
           const rn = Number(r.sheet_row_num);
-          return r.section === "expense" || (Number.isInteger(rn) && rn >= 149 && rn <= 251);
+          const isExp = r.section === "expense" || (Number.isInteger(rn) && rn >= 149 && rn <= 251);
+          if (!isExp) return false;
+          if (targetFyStartYm && String(r.fy_start_ym || "").trim() !== targetFyStartYm) return false;
+          return true;
         })
-        .sort((a, b) => (Number(a.sort_order ?? a.sheet_row_num ?? 0) - Number(b.sort_order ?? b.sheet_row_num ?? 0)));
+        .sort((a, b) => {
+          const ra = Number.isInteger(Number(a.sheet_row_num)) ? Number(a.sheet_row_num) : Number.MAX_SAFE_INTEGER;
+          const rb = Number.isInteger(Number(b.sheet_row_num)) ? Number(b.sheet_row_num) : Number.MAX_SAFE_INTEGER;
+          if (ra !== rb) return ra - rb;
+          return Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0);
+        });
 
-      const itemA = expenseRows.find((r) => r.name === "__CANARY_BUDGET_A__");
-      const itemB = expenseRows.find((r) => r.name === "__CANARY_BUDGET_B__");
-      assert.ok(itemA?.id && itemB?.id, "Both canary budget expense items must exist in pulse_budget_items");
+      const itemA = expenseRows.find((r) => r.id === itemA0.id);
+      const itemB = expenseRows.find((r) => r.id === itemB0.id);
+      assert.ok(itemA?.id && itemB?.id, "Both canary budget expense items must exist in active FY budget");
       budgetUuidA = itemA.id;
       budgetUuidB = itemB.id;
       const origRowA = Number(itemA.sheet_row_num);

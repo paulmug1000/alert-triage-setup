@@ -298,7 +298,7 @@ export default function IgnoredAlertsView({
             style={{ ...styles.buttonSecondary, fontSize: "13px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isFixingHashes ? 0.7 : 1 }}
             title="Fix ignored alerts that reappeared after a system update"
           >
-            {isFixingHashes ? <><Spinner size={12} /> Fixing hashes...</> : "🔧 Fix stale hashes"}
+            {isFixingHashes ? <><Spinner size={12} /> Fixing hashes...</> : "Fix stale hashes"}
           </button>
         </div>
       </div>

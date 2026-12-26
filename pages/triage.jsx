@@ -175,7 +175,7 @@ function TriageSystemContent({
 
   const [screen, setScreen] = useState("initial");
   const [activeNav, setActiveNav] = useState(() => {
-    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "retainers" ? "jobs" : n === "contractors" ? "outgoings" : n === "client-tasks" ? "clientTasks" : n === "demo-clients" ? "demoClients" : n);
+    const normalizeNav = (n) => (n === "vat" ? "taxes" : n === "tasks" ? "alerts" : n === "retainers" ? "jobs" : n === "contractors" ? "outgoings" : n === "client-tasks" ? "clientTasks" : n === "demo-clients" ? "demoClients" : n === "clientSettings" ? "settings" : n);
     if (initialNav) {
       if (initialNav === "alerts" && typeof window !== "undefined") {
         const t = new URLSearchParams(window.location.search).get("tab") || "";
@@ -1596,6 +1596,10 @@ function TriageSystemContent({
   // Rule: Canonical URL for PMA is ALWAYS /pma (never bare root /)
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (/^\/PMA(?=[/?#]|$)/.test(window.location.pathname)) {
+      const normalizedPath = window.location.pathname.replace(/^\/PMA/, "/pma");
+      window.history.replaceState(window.history.state, "", `${normalizedPath}${window.location.search}${window.location.hash}`);
+    }
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
     const normalizedNav = activeNav === "vat" ? "taxes" : activeNav === "contractors" ? "outgoings" : activeNav;
     const managedName = managedClient?.clientName || "";
@@ -1847,7 +1851,7 @@ function TriageSystemContent({
         setActiveNav("alerts");
         setAlertsTab(filterParam === "resolved" ? "actioned" : "snoozed");
       } else if (navParam) {
-        setActiveNav(navParam === "vat" ? "taxes" : navParam === "client-tasks" ? "clientTasks" : navParam === "demo-clients" ? "demoClients" : navParam);
+        setActiveNav(navParam === "vat" ? "taxes" : navParam === "client-tasks" ? "clientTasks" : navParam === "clientSettings" ? "settings" : navParam === "demo-clients" ? "demoClients" : navParam);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

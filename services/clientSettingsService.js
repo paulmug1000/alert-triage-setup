@@ -1963,10 +1963,13 @@ export async function invalidateClientSettingsCaches_({
   for (const id of portalTargetIds) {
     clearPortalFeatureFlagsMemoryCache(id);
   }
-  if (clientSheetId) {
-    invalidationOps.push(del2TierCache(`pma_expenses_${cleanClientId}`).catch(() => { }));
+  const cacheTargetId = cleanClientId || clientSheetId || "";
+  if (cacheTargetId || masterSheetId) {
+    if (cacheTargetId) {
+      invalidationOps.push(del2TierCache(`pma_expenses_${cacheTargetId}`).catch(() => { }));
+    }
     invalidationOps.push(
-      invalidatePmaClientCache(cleanClientId || clientSheetId, masterSheetId, ["outgoings", "views", "cash", "jobs", "setup"]).catch(() => { })
+      invalidatePmaClientCache(cacheTargetId || null, masterSheetId, ["outgoings", "views", "cash", "jobs", "setup", "commissions", "salaries", "settings"]).catch(() => { })
     );
   }
   if (redisClient?.isOpen && (settings?.customisation || settings?.crm || settings?.accounting)) {
@@ -2773,6 +2776,17 @@ async function saveClientSettingsRelational_({
   }
 
   const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+  const prevExpectedPaymentDateMode = resolveExpectedPaymentDateMode(tki);
+  const hasExpectedPaymentModeUpdate = settings.automation?.invoices?.expectedPaymentDateMode !== undefined;
+  const nextExpectedPaymentDateMode = hasExpectedPaymentModeUpdate
+    ? (String(settings.automation.invoices.expectedPaymentDateMode).trim().toLowerCase() === "terms" ? "terms" : "predicted")
+    : prevExpectedPaymentDateMode;
+  let tenantKeyInfoExpectedModeColReady = false;
+  if (hasExpectedPaymentModeUpdate) {
+    const timingSchema = await checkInvoiceTimingSchemaStatus({ supabase: sb });
+    tenantKeyInfoExpectedModeColReady = Boolean(timingSchema?.tenantKeyInfoModeReady);
+  }
+  const hasDepreciationTreatmentUpdate = settings.accounting?.depreciationTreatment !== undefined;
   const nextTki = {
     ...tki,
     client_id: sbCtx.clientId,
@@ -2832,6 +2846,9 @@ async function saveClientSettingsRelational_({
     automation_config: automationConfig,
     portal_feature_flags: portalFeatureFlags,
     start_month_pattern: derived.start_month_pattern,
+    ...(hasExpectedPaymentModeUpdate && tenantKeyInfoExpectedModeColReady
+      ? { expected_payment_date_mode: nextExpectedPaymentDateMode }
+      : {}),
     key_info_extra: {
       ...existingExtra,
       fyStartSerial: derived.fyStartSerial,
@@ -2843,12 +2860,30 @@ async function saveClientSettingsRelational_({
       employmentAllowanceOpeningBalance,
       smallEmployersReliefEligible,
       defaultMaternityPolicy,
+      ...(hasExpectedPaymentModeUpdate
+        ? {
+            expectedPaymentDateMode: nextExpectedPaymentDateMode,
+            useHistoricalCustomerDaysOnPlaceholders: nextExpectedPaymentDateMode === "predicted",
+          }
+        : {}),
       ...(hasTaxReserveUpdate ? { trackedTaxReserveAccounts: nextTaxReserveAccounts } : {}),
       ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
     },
   };
 
   await upsertTenantKeyInfo(sbCtx, nextTki, { supabase: sb });
+  if (hasExpectedPaymentModeUpdate && prevExpectedPaymentDateMode !== nextExpectedPaymentDateMode && sbCtx?.clientId) {
+    try {
+      const { reconcileClientUnpaidInvoiceEffectiveDates } = await import("./invoicePaymentDateService.js");
+      await reconcileClientUnpaidInvoiceEffectiveDates({
+        clientId: sbCtx.clientId,
+        clientName: resolvedName,
+        supabase: sb,
+      });
+    } catch (err) {
+      console.warn("⚠️ Failed reconciling unpaid invoice payment dates after mode change:", err?.message || err);
+    }
+  }
   if (fyStartChanged) {
     const newDual = computeDualFyCalendars(nextTki);
     if (prevDual?.bridgeFyCalendar && newDual?.bridgeFyCalendar) {
@@ -3156,6 +3191,9 @@ async function saveClientSettingsRelational_({
     settings.main ||
     hasNonKpiCustomisation ||
     settings.accounting?.rechargedExpensesDeliveryPct !== undefined ||
+    hasDepreciationTreatmentUpdate ||
+    (hasExpectedPaymentModeUpdate && prevExpectedPaymentDateMode !== nextExpectedPaymentDateMode) ||
+    Boolean(nextCommissionsConfig) ||
     hasJobsNonMappings
   );
 
@@ -3219,7 +3257,7 @@ async function saveClientSettingsRelational_({
 
   if (sbCtx.sheetBridgeMode === "live") {
     const dirtyTabs = new Set(["KeyInfo"]);
-    if (hasMakingUpCos) dirtyTabs.add("Outgoings");
+    if (hasMakingUpCos || hasDepreciationTreatmentUpdate) dirtyTabs.add("Outgoings");
     if (didPureRelRecalc || fyStartChanged || settings.main || hasNonKpiCustomisation) {
       for (const t of [
         "Salaries",

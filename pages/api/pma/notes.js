@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import {
@@ -31,6 +32,7 @@ export default async function handler(req, res) {
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
+  installSheetIdBoundary(req, res, sessionUser);
   if (!canAccessPma(sessionUser)) {
     return res.status(403).json({ success: false, error: "Access denied: PMA staff role required" });
   }

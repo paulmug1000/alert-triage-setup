@@ -1163,9 +1163,19 @@ export default function ReportingTab({
     }
   };
 
-  const handleToggleOverheadRow = (sheetRow) => {
+  const getOverheadRowKey_ = (item) =>
+    item?.outgoingItemUuid ||
+    item?.id ||
+    (item?.sheetRow !== null && item?.sheetRow !== undefined
+      ? `row:${item.sheetRow}`
+      : `cat:${String(item?.category || "").trim().toLowerCase()}`);
+
+  const handleToggleOverheadRow = (rowOrKey) => {
+    const targetKey = typeof rowOrKey === "object" && rowOrKey !== null
+      ? getOverheadRowKey_(rowOrKey)
+      : rowOrKey;
     const nextLeftRows = (overheadData.leftRows || []).map(r => {
-      if (r.sheetRow === sheetRow && !r.isTotalRow) {
+      if (!r.isTotalRow && (getOverheadRowKey_(r) === targetKey || (typeof targetKey === "number" && r.sheetRow === targetKey))) {
         return { ...r, checked: !r.checked };
       }
       return r;
@@ -1176,11 +1186,11 @@ export default function ReportingTab({
   const handleApplySuggestedOverheadItems = () => {
     const analysis = overheadData.analysis;
     if (!analysis || !Array.isArray(analysis.suggestedItems) || analysis.suggestedItems.length === 0) return;
-    const targetSheetRows = new Set(analysis.suggestedItems.map(item => item.sheetRow));
+    const targetKeys = new Set(analysis.suggestedItems.map(item => getOverheadRowKey_(item)));
     const shouldCheck = analysis.suggestionDirection !== "uncheck";
 
     const nextLeftRows = (overheadData.leftRows || []).map(r => {
-      if (targetSheetRows.has(r.sheetRow) && !r.isTotalRow) {
+      if (targetKeys.has(getOverheadRowKey_(r)) && !r.isTotalRow) {
         return { ...r, checked: shouldCheck };
       }
       return r;

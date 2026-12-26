@@ -1052,7 +1052,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {["HubSpot", "Pipedrive", "Close", "Capsule"].includes(settings.crm.toolInUse) && (
                           <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
                             <p style={{ margin: "0 0 6px" }}>
-                              🔒 <strong>{settings.crm.toolInUse}</strong> connects via secure centralized OAuth tokens stored in the Pulse Vault.
+                              <strong>{settings.crm.toolInUse}</strong> connects via secure centralized OAuth tokens stored in the Pulse Vault.
                             </p>
                             <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
                               OAuth handshakes, status monitoring, and tenant credentials are automatically maintained via the central token broker.
@@ -1429,7 +1429,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                     {/* Feedback alerts */}
                     {bankAccountsError && (
                       <div style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: "6px", padding: "10px 12px", fontSize: "12px", color: "#B91C1C", marginBottom: "14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span>⚠️ {bankAccountsError}</span>
+                        <span>{bankAccountsError}</span>
                         <button type="button" onClick={() => setBankAccountsError("")} style={{ background: "none", border: "none", color: "#B91C1C", cursor: "pointer", fontWeight: "bold" }}>✕</button>
                       </div>
                     )}
@@ -1476,7 +1476,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                               </>
                             ) : (
                               <>
-                                <span>🏦</span>
+                                
                                 <span>Show accounts in {settings.accounting?.toolInUse && settings.accounting?.toolInUse !== "None" ? settings.accounting?.toolInUse : "accounting tool"}</span>
                               </>
                             )}
@@ -1942,7 +1942,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                               </>
                             ) : (
                               <>
-                                <span>💳</span>
+                                
                                 <span>Show accounts in {settings.accounting?.toolInUse && settings.accounting?.toolInUse !== "None" ? settings.accounting?.toolInUse : "accounting tool"}</span>
                               </>
                             )}
@@ -1972,7 +1972,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                   <span style={{ fontSize: "11px", fontWeight: "700", color: "#6B7280", minWidth: effectiveIsAdmin ? "55px" : "28px" }}>
                                     {effectiveIsAdmin ? `H${cellRow}:` : `#${idx + 1}`}
                                   </span>
-                                  <span style={{ fontSize: "14px" }}>💳</span>
+                                  
                                   {matchDetail?.id && (
                                     <span style={{ fontSize: "10px", color: "#64748B", background: "#E2E8F0", padding: "2px 6px", borderRadius: "4px", maxWidth: "160px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={`Tool ID: ${matchDetail.id}`}>
                                       ID: {matchDetail.id}
@@ -2324,7 +2324,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </>
                         ) : (
                           <>
-                            <span>🔄</span>
+                            <span>↻</span>
                             <span>Fetch updated chart of accounts</span>
                           </>
                         )}
@@ -2408,7 +2408,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </>
                         ) : (
                           <>
-                            <span>📥</span>
+                            
                             <span>Pull updated P&amp;L</span>
                           </>
                         )}
@@ -2660,7 +2660,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </>
                         ) : (
                           <>
-                            <span>⚡</span>
+                            
                             <span>Apply &amp; test mappings</span>
                           </>
                         )}
@@ -3155,7 +3155,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </>
                         ) : (
                           <>
-                            <span>⚡</span>
+                            
                             <span>Apply &amp; test definitions</span>
                           </>
                         )}
@@ -3509,7 +3509,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </>
                         ) : (
                           <>
-                            <span>🔍</span>
+                            
                             <span>Check CRM data for statuses</span>
                           </>
                         )}
@@ -3878,7 +3878,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                               </>
                             ) : (
                               <>
-                                <span>🔍</span>
+                                
                                 <span>Check CRM data for product lines</span>
                               </>
                             )}
@@ -4052,7 +4052,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                               </>
                             ) : (
                               <>
-                                <span>🔍</span>
+                                
                                 <span>Check CRM data for lead sources</span>
                               </>
                             )}

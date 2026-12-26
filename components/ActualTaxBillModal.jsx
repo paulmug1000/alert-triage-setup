@@ -1,3 +1,4 @@
+import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
@@ -30,6 +31,7 @@ export default function ActualTaxBillModal({
   horizonMonths = [],
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const isTransfersMode = String(taxPaymentMethod || "").toLowerCase().startsWith("transfer");
 
   const [direction, setDirection] = useState("payable"); // payable | refund | nil
@@ -434,6 +436,8 @@ export default function ActualTaxBillModal({
       aria-label={titleText}
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 1100,
         backgroundColor: "rgba(15, 23, 42, 0.55)",

@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
@@ -101,6 +102,7 @@ export default function OneOffBonusesModal({
   isSysAdmin = false,
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const fileInputRef = useRef(null);
   const [activeTab, setActiveTab] = useState("add"); // "add" | "existing"
   const [inputMode, setInputMode] = useState("import"); // "import" | "manual"
@@ -969,6 +971,8 @@ export default function OneOffBonusesModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 1100,
         background: "rgba(15, 23, 42, 0.55)",
@@ -1119,7 +1123,7 @@ export default function OneOffBonusesModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
           {!schemaReady && (
             <div
               style={{
@@ -1486,7 +1490,7 @@ export default function OneOffBonusesModal({
                           Zero amounts are skipped automatically. Employer cost includes ER NI and ER pension.
                         </span>
                       </div>
-                      <div style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
+                      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
                         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                           <thead>
                             <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", textAlign: "left" }}>
@@ -1698,7 +1702,7 @@ export default function OneOffBonusesModal({
                   </div>
 
                   <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
-                    <div style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
+                    <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
                       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                         <thead>
                           <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", textAlign: "left" }}>

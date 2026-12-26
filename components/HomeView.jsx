@@ -1425,7 +1425,7 @@ export default function HomeView({
                       </span>
                       {isSetupMode && (
                         <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 6px", borderRadius: "4px", fontSize: "10px", fontWeight: "700" }}>
-                          🛠️ Setup mode
+                          Setup mode
                         </span>
                       )}
                     </div>
@@ -1592,7 +1592,7 @@ export default function HomeView({
                               border: "1px solid #FCD34D",
                             }}
                           >
-                            🛠️ Setup mode
+                            Setup mode
                           </span>
                         ) : (
                           <span

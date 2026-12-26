@@ -36,6 +36,24 @@ export default function PMAPage({
 }
 
 export async function getServerSideProps(context) {
+  // Redirect direct uppercase /PMA requests to canonical /pma without looping /pma -> /PMA rewrites (Rule 10)
+  try {
+    const metaSym = Reflect.ownKeys(context.req || {}).find(
+      (k) => typeof k === "symbol" && /Next(?:Internal)?RequestMeta/.test(String(k))
+    );
+    const initURL = metaSym ? context.req[metaSym]?.initURL : "";
+    if (initURL) {
+      const parsed = new URL(String(initURL), "http://localhost");
+      if (/^\/PMA(?=[/?#]|$)/.test(parsed.pathname)) {
+        return {
+          redirect: {
+            destination: `${parsed.pathname.replace(/^\/PMA/, "/pma")}${parsed.search}`,
+            permanent: false,
+          },
+        };
+      }
+    }
+  } catch { }
   const rawNav = Array.isArray(context.query?.nav) ? context.query.nav[0] : context.query?.nav;
   const rawTab = Array.isArray(context.query?.tab) ? context.query.tab[0] : context.query?.tab;
   if (rawNav === "alerts" && (rawTab === "overdue" || rawTab === "stale")) {

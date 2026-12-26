@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -224,6 +225,7 @@ export default async function handler(req, res) {
       error: "Active session required.",
     });
   }
+  if (sessionUser) installSheetIdBoundary(req, res, sessionUser);
   if (!isCronAuth && (!sessionUser.isAdmin || sessionUser.isReadOnly)) {
     return res.status(403).json({
       success: false,

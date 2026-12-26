@@ -2283,56 +2283,30 @@ export function computeOutgoingsRollups({
   });
   const effectiveFyPsPay = (fyIdx) => {
     const accrued = fyPsTotals[fyIdx] || 0;
-    const released = releasedBySourceFy[fyIdx] || 0;
-    if (Math.abs(released) <= 1e-9) return accrued;
-    if (accrued > 0) return Math.max(0, accrued - released);
-    return released > 0 ? 0 : accrued;
+    if (accrued <= 0) return 0;
+    const released = Math.max(0, releasedBySourceFy[fyIdx] || 0);
+    return Math.max(0, accrued - released);
   };
-  const bridgeOff = String(tenantKeyInfo.sheet_bridge_mode || "live").trim().toLowerCase() === "off";
-  const winOff = bridgeOff ? 0 : Math.max(0, Math.trunc(Number(windowOffsetMonths) || 0));
-  const winFyOff = Math.floor(winOff / 12);
-  const winFy1PsPay = effectiveFyPsPay(winFyOff);
-  const winFy2PsPay = winFyOff + 1 < fyCount ? effectiveFyPsPay(winFyOff + 1) : 0;
-  const winFy3PsPay = winFyOff + 2 < fyCount ? effectiveFyPsPay(winFyOff + 2) : 0;
+  const isPsMonthly = psMode === "monthly";
+  const psYearlyMatch = /^yearly\s*m\s*(\d{1,2})$/i.exec(psMode);
+  const psUnifiedOffset = psYearlyMatch
+    ? (() => {
+        const n = Number(psYearlyMatch[1]);
+        return n >= 12 && n <= 24 ? n - 12 : -1;
+      })()
+    : psModeOffset;
   for (let m = 0; m < totalMonths; m++) {
     const baseSalCash = toNumOrZero(salRollups[m]?.totalSalariesCash);
-    const bm = m - winOff;
     let psPay = 0;
-    if (bm >= 0 && bm < 36) {
-      if (
-        (bm === 11 && psMode === "yearlym12") ||
-        (bm === 12 && psMode === "yearlym13") ||
-        (bm === 13 && psMode === "yearlym14") ||
-        (bm === 14 && psMode === "yearlym15") ||
-        (bm === 15 && psMode === "yearlym16") ||
-        (bm === 16 && psMode === "yearlym17") ||
-        (bm === 17 && psMode === "yearlym18")
-      ) {
-        psPay += winFy1PsPay;
-      }
-      if (
-        (bm === 23 && psMode === "yearlym12") ||
-        (bm === 24 && psMode === "yearlym13") ||
-        (bm === 25 && psMode === "yearlym14") ||
-        (bm === 26 && psMode === "yearlym15") ||
-        (bm === 27 && psMode === "yearlym17") ||
-        (bm === 28 && psMode === "yearlym18")
-      ) {
-        psPay += winFy2PsPay;
-      }
-      if (bm === 35 && psMode === "yearlym12") {
-        psPay += winFy3PsPay;
-      }
-    } else if (psModeOffset >= 0) {
-      if (bm < 0) {
-        for (let fy = 0; fy < winFyOff; fy++) {
-          if (m === fy * 12 + 11 + psModeOffset) {
-            psPay += effectiveFyPsPay(fy);
-          }
-        }
-      } else {
-        for (let fy = winFyOff + 2; fy < fyCount; fy++) {
-          if (m === fy * 12 + 11 + psModeOffset) {
+    if (!profitShareNone && profitSharePct > 0) {
+      if (isPsMonthly) {
+        const relM = Math.max(0, toNumOrZero(profitShareReleaseTotal[m]));
+        psPay = Math.max(0, toNumOrZero(R234[m]) - relM);
+      } else if (psUnifiedOffset >= 0) {
+        // Standardized uniform payout schedule across all FYs & rolling horizons (M-1 / H-4):
+        // FY fy pays in month fy * 12 + 11 + psUnifiedOffset (YearlyM12..YearlyM24).
+        for (let fy = 0; fy < fyCount; fy++) {
+          if (m === fy * 12 + 11 + psUnifiedOffset) {
             psPay += effectiveFyPsPay(fy);
           }
         }

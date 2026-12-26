@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { assertSetupClientSheetBinding, canAccessPma, unwrapSheetId } from "../../../services/userPermissions.js";
@@ -21,6 +22,7 @@ export default async function handler(req, res) {
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
+  installSheetIdBoundary(req, res, sessionUser);
   if (!canAccessPma(sessionUser)) {
     return res.status(403).json({ success: false, error: "Forbidden: Access restricted to PMA." });
   }

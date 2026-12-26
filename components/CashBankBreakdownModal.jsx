@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
@@ -38,6 +39,7 @@ export default function CashBankBreakdownModal({
   onClear,
   onClose,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [rows, setRows] = useState([]);
   const [localError, setLocalError] = useState(null);
   const baselineRowsRef = useRef("");
@@ -241,6 +243,8 @@ export default function CashBankBreakdownModal({
       aria-label={`Actual closing balance breakdown for ${monthLabel || monthKey}`}
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         background: "rgba(15, 23, 42, 0.48)",
         backdropFilter: "blur(2px)",
@@ -334,7 +338,7 @@ export default function CashBankBreakdownModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "16px 18px", maxHeight: "65vh", overflowY: "auto" }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "16px 18px", maxHeight: "65vh", overflowY: "auto" }}>
           {initialBreakdown?.labelsInferred && (
             <div
               style={{

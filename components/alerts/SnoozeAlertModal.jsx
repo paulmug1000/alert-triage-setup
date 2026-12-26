@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
@@ -19,6 +20,7 @@ import { formatSnoozeFeedback } from "../../utils/alertExitAnimation";
 import { toast } from "../../utils/toastManager";
 
 export default function SnoozeAlertModal({ onSnoozeUpdated }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const {
     setSnoozedTaskCount,
     showTaskModal, setShowTaskModal, taskModalAlert,
@@ -436,8 +438,8 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const quickPresets = getAlertSnoozePresets();
 
   return (
-    <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
-      <div style={styles.modalCard}>
+    <div style={{ ...styles.modalOverlay, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), overscrollBehavior: "contain" }} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
+      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : "90vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
         <h3 style={styles.modalTitle}>{isEditingExisting ? "Update snooze" : "Snooze alert"}</h3>
         <p style={styles.modalSubtitle}>
           {isEditingExisting

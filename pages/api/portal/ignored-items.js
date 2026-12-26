@@ -1,3 +1,4 @@
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import {
   resolveLiveSessionUser,
   checkRateLimit,
@@ -32,6 +33,7 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
 
+  installSheetIdBoundary(req, res, sessionUser);
   const isAdmin = Boolean(sessionUser.isAdmin || sessionUser.role === "Admin");
   const isAllowedRole = Boolean(isAdmin || sessionUser.role === "ClientManager");
   if (!isAllowedRole) {

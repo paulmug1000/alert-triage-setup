@@ -1788,7 +1788,7 @@ export function computeCash({
         const entry = adjMap.get(`${rn}:${m}`);
         if (!entry) continue;
         const f = String(entry.formula || "").trim();
-        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
+        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn, { monthIdx: m, isTransfers })) continue;
         const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(primDefMap, rn) ? primDefMap[rn] : 0);
         rowArrays.get(rn)[m] = nextVal;
         if (rn === 4 && isWindowStartR4) r4 = nextVal;
@@ -1926,7 +1926,7 @@ export function computeCash({
         const entry = adjMap.get(`${rn}:${m}`);
         if (!entry) continue;
         const f = String(entry.formula || "").trim();
-        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn)) continue;
+        if (!f.startsWith("=") || isCanonicalCashBlueprintFormula(f, rn, { monthIdx: m, isTransfers })) continue;
         const nextVal = resolveOverride(rn, m, Object.prototype.hasOwnProperty.call(secDefMap, rn) ? secDefMap[rn] : 0);
         rowArrays.get(rn)[m] = nextVal;
         if (rn === 45 && isWindowStartR45) r45 = nextVal;

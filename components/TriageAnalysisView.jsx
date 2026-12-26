@@ -1035,7 +1035,7 @@ export default function TriageAnalysisView({
             {alert.clientName || alert.type || "Financial Alert"}
             {isAdmin && fromCache && (
               <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <span style={styles.cacheBadge}>⚡ Cached</span>
+                <span style={styles.cacheBadge}>Cached</span>
                 <button className="triage-btn" disabled={isRefreshingCache} onClick={async () => {
                   setIsRefreshingCache(true);
                   try {
@@ -1118,7 +1118,7 @@ export default function TriageAnalysisView({
             borderLeft: `4px solid ${alert.type === "expense" ? "#d97706" : "#2563eb"}`
           }}>
             <h3 className="pma-alert-detail-title" style={{ fontSize: "17px", fontWeight: "700", marginBottom: "8px", color: alert.type === "expense" ? "#92400e" : "#1e40af" }}>
-              ⚠ {alert.type === "expense" ? (() => {
+              {alert.type === "expense" ? (() => {
                 const expFlags = alert.data?.flags || [];
                 const isMissing = String(expFlags[0] || "").trim() === "1";
                 if (isMissing) return "Expense in accounting system, missing from Pulse";
@@ -1810,7 +1810,7 @@ export default function TriageAnalysisView({
           <div>
             {previousIgnoreReason && (
               <div style={{ marginBottom: "12px", padding: "10px 14px", backgroundColor: "#fff8e1", borderLeft: "4px solid #f59e0b", borderRadius: "4px", fontSize: "13px", color: "#78350f" }}>
-                <div><strong>⚠ Previously ignored:</strong> {previousIgnoreReason.ignoreReason}</div>
+                <div><strong>Previously ignored:</strong> {previousIgnoreReason.ignoreReason}</div>
                 {previousIgnoreReason.changeReason && (
                   <div style={{ marginTop: "6px", color: "#92400e", fontStyle: "italic" }}>
                     <strong>Resurfaced because:</strong> {previousIgnoreReason.changeReason}
@@ -1953,7 +1953,7 @@ export default function TriageAnalysisView({
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
                     <div>
                       <div style={{ fontSize: "17px", fontWeight: "700", color: "#5b21b6", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <span>⚠ {subHeader}</span>
+                        <span>{subHeader}</span>
                         {!isMissingInCrm && (
                           <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "4px", backgroundColor: "#7c3aed", color: "#ffffff" }}>
                             Details in CRM
@@ -1994,7 +1994,7 @@ export default function TriageAnalysisView({
                       }}
                       title="View and edit job details in pop-up"
                     >
-                      🔍 View job
+                      View job
                     </button>
                   </div>
                   <div style={{ fontSize: "16px", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", wordBreak: "break-word" }}>
@@ -2089,7 +2089,7 @@ export default function TriageAnalysisView({
                         <div style={{ background: "#ffffff", border: "1.5px solid #7c3aed", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                              <span style={{ fontSize: "16px" }}>➕</span>
+                              <span style={{ fontSize: "16px" }}>+</span>
                               <strong style={{ color: "#6d28d9", fontSize: "14px" }}>Create job in Pulse</strong>
                             </div>
                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -2129,7 +2129,7 @@ export default function TriageAnalysisView({
                               gap: "6px"
                             }}
                           >
-                            ➕ Create job in Pulse
+                            + Create job in Pulse
                           </button>
                         </div>
 
@@ -2137,7 +2137,7 @@ export default function TriageAnalysisView({
                         <div style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                              <span style={{ fontSize: "16px" }}>🔍</span>
+                              
                               <strong style={{ color: "#0284c7", fontSize: "14px" }}>View job in Pulse</strong>
                             </div>
                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -2171,7 +2171,7 @@ export default function TriageAnalysisView({
                               gap: "6px"
                             }}
                           >
-                            🔍 View job
+                            View job
                           </button>
                         </div>
 
@@ -2179,7 +2179,7 @@ export default function TriageAnalysisView({
                         <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                              <span style={{ fontSize: "16px" }}>🚫</span>
+                              
                               <strong style={{ color: "#475569", fontSize: "14px" }}>Ignore deal</strong>
                             </div>
                             <p style={{ fontSize: "12px", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -2204,7 +2204,7 @@ export default function TriageAnalysisView({
                               gap: "6px"
                             }}
                           >
-                            🚫 Ignore deal
+                            Ignore deal
                           </button>
                         </div>
                       </div>
@@ -2746,7 +2746,7 @@ export default function TriageAnalysisView({
                                         }}
                                         title="View and edit job details in pop-up"
                                       >
-                                        🔍 View job
+                                        View job
                                       </button>
                                     )}
                                     {canViewExpense && (
@@ -2780,7 +2780,7 @@ export default function TriageAnalysisView({
                                         }}
                                         title="View overhead expense details"
                                       >
-                                        🔍 View expense
+                                        View expense
                                       </button>
                                     )}
                                     {isDeleteAction && (
@@ -2952,7 +2952,7 @@ export default function TriageAnalysisView({
                                         <div style={{ background: "#ffffff", border: "1px solid #fdba74", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                              <span style={{ fontSize: "16px" }}>🔍</span>
+                                              
                                               <strong style={{ color: "#c2410c", fontSize: "14px" }}>Search all confirmed jobs</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -2978,7 +2978,7 @@ export default function TriageAnalysisView({
                                               gap: "6px"
                                             }}
                                           >
-                                            🔍 Search confirmed jobs
+                                            Search confirmed jobs
                                           </button>
                                         </div>
                                       )}
@@ -2988,7 +2988,7 @@ export default function TriageAnalysisView({
                                         <div style={{ background: "#ffffff", border: "1px solid #93c5fd", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                              <span style={{ fontSize: "16px" }}>➕</span>
+                                              <span style={{ fontSize: "16px" }}>+</span>
                                               <strong style={{ color: "#1d4ed8", fontSize: "14px" }}>Create new job</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -3014,7 +3014,7 @@ export default function TriageAnalysisView({
                                               gap: "6px"
                                             }}
                                           >
-                                            ➕ Create new job
+                                            + Create new job
                                           </button>
                                         </div>
                                       )}
@@ -3024,7 +3024,7 @@ export default function TriageAnalysisView({
                                         <div style={{ background: "#ffffff", border: "1px solid #6ee7b7", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                              <span style={{ fontSize: "16px" }}>👷</span>
+                                              
                                               <strong style={{ color: "#047857", fontSize: "14px" }}>Place against contractor</strong>
                                             </div>
                                             <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -3050,7 +3050,7 @@ export default function TriageAnalysisView({
                                               gap: "6px"
                                             }}
                                           >
-                                            👷 Select contractor
+                                            Select contractor
                                           </button>
                                         </div>
                                       )}
@@ -3775,7 +3775,7 @@ export default function TriageAnalysisView({
             <div style={{ ...styles.modalCard, maxWidth: "520px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
                 <span style={{ fontSize: "24px" }}>
-                  {placementPrompt.type === "invoice" ? "📄" : placementPrompt.type === "expense_contractor" ? "👷" : "📦"}
+                  {placementPrompt.type === "invoice" ? "INV" : placementPrompt.type === "expense_contractor" ? "CON" : "EXP"}
                 </span>
                 <div>
                   <h3 style={{ ...styles.modalTitle, margin: 0 }}>Confirm placement</h3>
@@ -4099,7 +4099,7 @@ export default function TriageAnalysisView({
           >
             <div style={{ ...styles.modalCard, maxWidth: "520px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
-                <span style={{ fontSize: "24px" }}>➕</span>
+                <span style={{ fontSize: "24px" }}>+</span>
                 <div>
                   <h3 style={{ ...styles.modalTitle, margin: 0 }}>Confirm job creation</h3>
                   <p style={{ ...styles.modalSubtitle, margin: 0 }}>

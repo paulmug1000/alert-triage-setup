@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { calculateUkTieredCorpTax } from "../../utils/helpers";
@@ -33,6 +34,7 @@ export default function InitialTaxPaymentsModal({
   onClose,
   onCompleted,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -205,6 +207,8 @@ export default function InitialTaxPaymentsModal({
       aria-label="Update initial tax payment amounts"
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 1000,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
@@ -301,7 +305,7 @@ export default function InitialTaxPaymentsModal({
         )}
 
         {/* Scrollable Body */}
-        <div style={{ padding: "18px 24px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "18px 24px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
             {loading && !data ? (
               <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "56px 0", gap: "12px" }}>

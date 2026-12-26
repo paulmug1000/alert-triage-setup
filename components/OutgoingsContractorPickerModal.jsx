@@ -296,7 +296,6 @@ export default function OutgoingsContractorPickerModal({
           <div style={{ flex: 1, maxWidth: "480px", display: "flex", gap: "8px", alignItems: "center" }}>
             <div style={{ flex: 1, position: "relative" }}>
               <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", fontSize: "13px", color: "#94a3b8" }}>
-                🔍
               </span>
               <DeferredSearchInput
                 bare
@@ -438,7 +437,7 @@ export default function OutgoingsContractorPickerModal({
 
           {error && !loading && (
             <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
-              ⚠️ {error}
+              {error}
             </div>
           )}
 
@@ -768,7 +767,7 @@ export default function OutgoingsContractorPickerModal({
                                       color: isLikelyCell ? "#ffffff" : "#047857"
                                     }}
                                   >
-                                    {isLikelyCell ? "⚡ Place Here" : "+ Place"}
+                                    {isLikelyCell ? "Place Here" : "+ Place"}
                                   </button>
                                 </div>
                               </td>

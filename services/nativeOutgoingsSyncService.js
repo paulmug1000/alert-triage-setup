@@ -2014,10 +2014,19 @@ export async function computeExpenseTransactionBreakdownEdits_({
   // Fresh monthly fingerprints
   const freshFingerprints = {};
   const freshCatBuckets = {};
+  const matchesContractorCode_ = (rawAcc) => {
+    const parts = rawAcc.split(" - ");
+    const c = parts[0].trim();
+    const nm = parts.slice(1).join(" - ").trim();
+    return (
+      contractorCodes.includes(c) ||
+      contractorCodes.includes(rawAcc) ||
+      (nm !== "" && contractorCodes.includes(nm))
+    );
+  };
   for (const row of expenseRows || []) {
     const rawAccount = String(row[6] || "").trim();
-    const code = rawAccount.split(" - ")[0].trim();
-    if (contractorCodes.includes(code)) continue;
+    if (matchesContractorCode_(rawAccount)) continue;
     const invDate = parseDateSafe_(row[0]);
     if (!invDate) continue;
     const mKey = monthKeyFromDate_(invDate);
@@ -2128,8 +2137,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
 
     for (const row of expenseRows || []) {
       const rawAccount = String(row[6] || "").trim();
-      const code = rawAccount.split(" - ")[0].trim();
-      if (contractorCodes.includes(code)) continue;
+      if (matchesContractorCode_(rawAccount)) continue;
 
       const invDate = parseDateSafe_(row[0]);
       const desc = String(row[1] || "").trim();

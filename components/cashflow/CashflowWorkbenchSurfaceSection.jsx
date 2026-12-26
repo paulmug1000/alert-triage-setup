@@ -165,7 +165,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           gap: "12px"
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#166534", fontWeight: "600" }}>
-            <span>✦</span>
+            
             <span>{newTxnsCount} new bank transaction{newTxnsCount !== 1 ? "s" : ""} imported</span>
           </div>
           <button
@@ -238,7 +238,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           {/* Messages */}
           {tabError && (
             <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "12px", color: "#991b1b", marginBottom: "10px" }}>
-              ⚠️ {tabError}
+              {tabError}
             </div>
           )}
 
@@ -851,7 +851,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           opacity: hasNote ? 1 : 0.45
                         }}
                       >
-                        {hasNote ? "📝" : "💬"}
+                        {hasNote ? "Note" : "+"}
                       </button>
                     );
                   };
@@ -1935,7 +1935,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           boxShadow: uploadMode === "file" ? "0 1px 2px rgba(0,0,0,0.06)" : "none"
                         }}
                       >
-                        📁 Upload Excel / CSV (.xlsx, .csv)
+                        Upload Excel / CSV (.xlsx, .csv)
                       </button>
                       <button
                         type="button"
@@ -1952,7 +1952,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           boxShadow: uploadMode === "paste" ? "0 1px 2px rgba(0,0,0,0.06)" : "none"
                         }}
                       >
-                        ✍️ Copy & paste text
+                        Copy & paste text
                       </button>
                     </div>
 
@@ -2042,7 +2042,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                         onChange={handleFileUpload}
                         style={{ display: "none" }}
                       />
-                      <div style={{ fontSize: "36px", marginBottom: "8px" }}>📊</div>
+                      
                       <div style={{ fontSize: "14px", fontWeight: "700", color: "#1e293b", marginBottom: "4px" }}>
                         Click to select or drag & drop your reconciliation file
                       </div>
@@ -2369,7 +2369,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                       }}
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span>🔍 Diagnostic details: filtered rows & headings</span>
+                        <span>Diagnostic details: filtered rows & headings</span>
                         <span style={{ padding: "1px 6px", background: "#e2e8f0", borderRadius: "10px", fontSize: "11px", fontWeight: "700" }}>
                           {parsedPreview.skippedLines?.length || 0}
                         </span>
@@ -2523,7 +2523,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
             }}>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                 <span style={{ fontSize: "18px" }}>
-                  {customModal.type === "error" ? "⚠️" : customModal.type === "success" ? "✓" : "ℹ️"}
+                  {customModal.type === "error" ? "!" : customModal.type === "success" ? "✓" : "i"}
                 </span>
                 <h4 style={{
                   margin: 0,
@@ -3092,7 +3092,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                     alignItems: "flex-start",
                     gap: "10px"
                   }}>
-                    <span style={{ fontSize: "18px" }}>⚠️</span>
+                    <span style={{ fontSize: "15px", fontWeight: 700 }}>!</span>
                     <div>
                       <h5 style={{ margin: "0 0 3px", fontSize: "13px", fontWeight: "700", color: "#92400e" }}>
                         Important verification notice
@@ -3614,7 +3614,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                       alignItems: "center",
                       gap: "8px"
                     }}>
-                      <span>⚠️</span>
+                      <span style={{ fontWeight: 700 }}>!</span>
                       <span>
                         Please select a P&amp;L category for each unassigned unreconciled item ({unassignedOutgoingsCount} remaining) and then confirm.
                       </span>

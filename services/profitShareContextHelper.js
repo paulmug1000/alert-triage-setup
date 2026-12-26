@@ -45,38 +45,13 @@ function formatShortFyLabel_(fyMonths = [], fallbackIdx = 0) {
 
 function matchesScheduledPayoutMonth_(m, psMode, psModeOffset) {
   if (!psMode || psMode === "none") return { matched: false, sourceFyIdx: -1 };
-  if (m < 36) {
-    if (
-      (m === 11 && psMode === "yearlym12") ||
-      (m === 12 && psMode === "yearlym13") ||
-      (m === 13 && psMode === "yearlym14") ||
-      (m === 14 && psMode === "yearlym15") ||
-      (m === 15 && psMode === "yearlym16") ||
-      (m === 16 && psMode === "yearlym17") ||
-      (m === 17 && psMode === "yearlym18")
-    ) {
-      return { matched: true, sourceFyIdx: 0 };
-    }
-    if (
-      (m === 23 && psMode === "yearlym12") ||
-      (m === 24 && psMode === "yearlym13") ||
-      (m === 25 && psMode === "yearlym14") ||
-      (m === 26 && psMode === "yearlym15") ||
-      (m === 27 && psMode === "yearlym17") ||
-      (m === 28 && psMode === "yearlym18")
-    ) {
-      return { matched: true, sourceFyIdx: 1 };
-    }
-    if (m === 35 && psMode === "yearlym12") {
-      return { matched: true, sourceFyIdx: 2 };
-    }
-    return { matched: false, sourceFyIdx: -1 };
+  if (psMode === "monthly") {
+    return { matched: m >= 0, sourceFyIdx: Math.floor(Math.max(0, m) / 12) };
   }
   if (psModeOffset >= 0) {
-    for (let fy = 2; fy < 15; fy++) {
-      if (m === fy * 12 + 11 + psModeOffset) {
-        return { matched: true, sourceFyIdx: fy };
-      }
+    const rel = m - (11 + psModeOffset);
+    if (rel >= 0 && rel % 12 === 0) {
+      return { matched: true, sourceFyIdx: rel / 12 };
     }
   }
   return { matched: false, sourceFyIdx: -1 };
@@ -177,6 +152,10 @@ export function buildClientProfitShareContext({
   const fyAccruedTot = Array.from({ length: fyCount }, (_, fy) => {
     let s = 0;
     for (let m = fy * 12; m < Math.min(totalMonths, (fy + 1) * 12); m++) s += r234Vec[m];
+    const preRollup = Number(outgoingsRollups?.fyPsTotals?.[fy] ?? outgoingsRollups?._fyPsTotals?.[fy]);
+    if (Math.abs(s) <= 1e-9 && Number.isFinite(preRollup) && Math.abs(preRollup) > 1e-9) {
+      return round2_(preRollup);
+    }
     return round2_(s);
   });
   const fyAccruedDel = Array.from({ length: fyCount }, (_, fy) => {
@@ -196,8 +175,13 @@ export function buildClientProfitShareContext({
     return round2_(s);
   });
 
-  const psModeMonthMatch = /^yearlym(1[2-8])$/.exec(psMode);
-  const psModeOffset = psModeMonthMatch ? Number(psModeMonthMatch[1]) - 12 : -1;
+  const psModeMonthMatch = /^yearly\s*m\s*(\d{1,2})$/i.exec(psMode);
+  const psModeOffset = psModeMonthMatch
+    ? (() => {
+        const n = Number(psModeMonthMatch[1]);
+        return n >= 12 && n <= 24 ? n - 12 : -1;
+      })()
+    : -1;
 
   const byMonth = {};
   for (let m = 0; m < totalMonths; m++) {
@@ -227,12 +211,12 @@ export function buildClientProfitShareContext({
     if (outgoingsResult && Array.isArray(outgoingsResult.profitShareCashByMonth)) {
       forecastCashAddition = round2_(toNumOrZero(outgoingsResult.profitShareCashByMonth[m]));
     } else if (sched.matched) {
-      if (Math.abs(totalReleasedForFy) <= 1e-9) {
-        forecastCashAddition = accruedTot;
-      } else if (accruedTot > 0) {
-        forecastCashAddition = round2_(Math.max(0, accruedTot - totalReleasedForFy));
+      if (psMode === "monthly") {
+        forecastCashAddition = round2_(Math.max(0, toNumOrZero(r234Vec[m]) - Math.max(0, releasedInMonth)));
+      } else if (accruedTot <= 0) {
+        forecastCashAddition = 0;
       } else {
-        forecastCashAddition = totalReleasedForFy > 0 ? 0 : accruedTot;
+        forecastCashAddition = round2_(Math.max(0, accruedTot - Math.max(0, totalReleasedForFy)));
       }
     }
 

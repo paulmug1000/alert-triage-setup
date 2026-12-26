@@ -1534,7 +1534,13 @@ export default function ReportingTabSurfaceSection({
       {/* ── OVERHEAD EXPENSES MODAL ───────────────────────────────────────────── */}
       {overheadModalClient && (() => {
         const analysis = overheadData.analysis;
-        const suggestedSheetRows = new Set((analysis?.suggestedItems || []).map(item => item.sheetRow));
+        const getOhRowKey_ = (item) =>
+          item?.outgoingItemUuid ||
+          item?.id ||
+          (item?.sheetRow !== null && item?.sheetRow !== undefined
+            ? `row:${item.sheetRow}`
+            : `cat:${String(item?.category || "").trim().toLowerCase()}`);
+        const suggestedRowKeys = new Set((analysis?.suggestedItems || []).map(item => getOhRowKey_(item)));
         const divZeroCategories = analysis?.divZeroCategories || [];
         const unsavedChangesCount = (overheadData.leftRows || []).filter(r => !r.isTotalRow && Boolean(r.checked) !== Boolean(r.sheetChecked)).length;
 
@@ -1709,8 +1715,8 @@ export default function ReportingTabSurfaceSection({
                             </span>
                             {analysis.suggestedItems.map((item) => (
                               <span
-                                key={item.outgoingItemUuid || item.id || item.sheetRow}
-                                onClick={() => handleToggleOverheadRow(item.sheetRow)}
+                                key={getOhRowKey_(item)}
+                                onClick={() => handleToggleOverheadRow(item)}
                                 title="Click to toggle this item"
                                 style={{
                                   display: "inline-flex",
@@ -1737,8 +1743,8 @@ export default function ReportingTabSurfaceSection({
                             <span style={{ fontWeight: 600 }}>Unchecked non-delivery items with actual amounts:</span>
                             {analysis.fallbackCandidates.map((item) => (
                               <span
-                                key={item.outgoingItemUuid || item.id || item.sheetRow}
-                                onClick={() => handleToggleOverheadRow(item.sheetRow)}
+                                key={getOhRowKey_(item)}
+                                onClick={() => handleToggleOverheadRow(item)}
                                 title="Click to toggle this item"
                                 style={{
                                   display: "inline-flex",
@@ -1818,7 +1824,7 @@ export default function ReportingTabSurfaceSection({
                         gap: "10px"
                       }}>
                         <div>
-                          <strong>{divZeroCategories.length} checked category(s)</strong> have a <code style={{ background: "#fee2e2", padding: "1px 5px", borderRadius: "4px" }}>#DIV/0!</code> error in the % column because they have no budget row in <code style={{ background: "#fee2e2", padding: "1px 5px", borderRadius: "4px" }}>Budget!A150:A250</code>:{" "}
+                          <strong>{divZeroCategories.length} checked category(s)</strong> have a <code style={{ background: "#fee2e2", padding: "1px 5px", borderRadius: "4px" }}>#DIV/0!</code> error in the % column because they have no matching budget category:{" "}
                           <span style={{ fontWeight: 600 }}>{divZeroCategories.join(", ")}</span>.
                         </div>
                         {divZeroCategories.length > 1 && (
@@ -1960,13 +1966,13 @@ export default function ReportingTabSurfaceSection({
                                         </tr>
                                       ) : (
                                         sectionRows.map((row) => {
-                                          const isSuggested = suggestedSheetRows.has(row.sheetRow);
+                                          const isSuggested = suggestedRowKeys.has(getOhRowKey_(row));
                                           const isModified = !row.isTotalRow && Boolean(row.checked) !== Boolean(row.sheetChecked);
 
                                           return (
                                             <tr
-                                              key={row.outgoingItemUuid || row.id || row.sheetRow}
-                                              onClick={() => !row.isTotalRow && handleToggleOverheadRow(row.sheetRow)}
+                                              key={getOhRowKey_(row)}
+                                              onClick={() => !row.isTotalRow && handleToggleOverheadRow(row)}
                                               style={{
                                                 borderBottom: "1px solid #f1f5f9",
                                                 borderTop: row.isTotalRow ? "2px solid #cbd5e1" : "none",

@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
@@ -14,6 +15,7 @@ export default function ExcelLinkModal({
   initialError = null,
   initialUrl = ""
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const resolvedPulseClientId = client?.clientId || pulseClientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
   const pendingUrlStorageScope = String(
@@ -449,6 +451,8 @@ export default function ExcelLinkModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         backgroundColor: "rgba(15, 23, 42, 0.6)",
         backdropFilter: "blur(4px)",
@@ -531,7 +535,7 @@ export default function ExcelLinkModal({
         </div>
 
         {/* Content Body */}
-        <div style={{ padding: "20px 24px", overflowY: "auto", flex: 1 }}>
+        <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ padding: "20px 24px", overflowY: "auto", flex: 1 }}>
           {/* Informational badge for PMA admin view only */}
           {!isClientView && (
             <div

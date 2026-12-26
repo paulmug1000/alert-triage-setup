@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -29,6 +30,7 @@ export default function InitialInvoiceSetupModal({
   onClose,
   onCompleted,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [step, setStep] = useState("import"); // "import" | "retainers" | "remaining" | "done"
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -331,6 +333,8 @@ export default function InitialInvoiceSetupModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 9999,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
@@ -448,7 +452,7 @@ export default function InitialInvoiceSetupModal({
 
         {/* Body */}
         <div
-          style={{
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{
             padding: "18px 22px",
             overflowY: "auto",
             flex: "1 1 auto",

@@ -87,9 +87,9 @@ test("Cat22.1 (A1-H1): computeOutgoings R8 supports YearlyM12..YearlyM18 and FY3
     { opt: "YearlyM13", hitMonths: [12, 24] },
     { opt: "YearlyM14", hitMonths: [13, 25] },
     { opt: "YearlyM15", hitMonths: [14, 26] },
-    { opt: "YearlyM16", hitMonths: [15] },
-    { opt: "YearlyM17", hitMonths: [16, 27] },
-    { opt: "YearlyM18", hitMonths: [17, 28] },
+    { opt: "YearlyM16", hitMonths: [15, 27] },
+    { opt: "YearlyM17", hitMonths: [16, 28] },
+    { opt: "YearlyM18", hitMonths: [17, 29] },
   ];
 
   for (const { opt, hitMonths } of cases) {

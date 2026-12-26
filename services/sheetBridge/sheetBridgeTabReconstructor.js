@@ -404,14 +404,17 @@ export function reconstructBridgeInputsTabFromBundle(
         4: it.delivery_pct ?? "",
       };
       const isDivRow = it.section === "dividend" || rowNum === 118 || rowNum === 119;
+      const isSysOutRow = rowNum === 225 || rowNum === 226 || rowNum === 238;
       for (let c = 0; c <= 5; c++) {
         const k = String(c);
         const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
         const isExplicitBlankZeroCol4 =
           c === 4 && hasRaw && rawScalars[k] === "" && Number(scalarFallback[4] || 0) === 0;
+        const isBlankSysTiming = isSysOutRow && c >= 2 && c <= 3 && (!hasRaw || rawScalars[k] === "");
         const val =
           (isDivRow && c >= 1 && c <= 3 && (!hasRaw || rawScalars[k] === "")) ||
           (isDivRow && c === 4 && !hasRaw && Number(scalarFallback[4] || 0) === 0) ||
+          isBlankSysTiming ||
           isExplicitBlankZeroCol4
             ? ""
             : pickTypedOverRawValue({

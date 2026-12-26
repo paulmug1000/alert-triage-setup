@@ -126,10 +126,17 @@ export function computeNbToFindCashflowSeries({
   const nb23Vec = new Array(totalMonths).fill(0);
   let hasAnyNb = false;
   for (let m = 0; m < totalMonths; m++) {
-    const rawR18 = nbToFindResult?.R18?.[m] ?? performanceResult?.rows?.R7?.[m];
-    const rawR23 = nbToFindResult?.R23?.[m] ?? performanceResult?.rows?.R15?.[m];
+    const rawR15 = nbToFindResult?.R23?.[m] ?? performanceResult?.rows?.R15?.[m];
+    const d = Math.abs(toNumOrZero(rawR15));
+    const hasPerfR7 = performanceResult?.rows?.R7?.[m] !== undefined && performanceResult?.rows?.R7?.[m] !== null && performanceResult?.rows?.R7?.[m] !== "";
+    const rawR18 =
+      nbToFindResult?.R18?.[m] ??
+      (hasPerfR7
+        ? performanceResult.rows.R7[m]
+        : isIncome && performanceResult?.rows?.R23?.[m] !== undefined
+          ? toNumOrZero(performanceResult.rows.R23[m]) + d
+          : undefined);
     const r = toNumOrZero(rawR18);
-    const d = Math.abs(toNumOrZero(rawR23));
     nb18Vec[m] = r;
     nb23Vec[m] = d;
     if (Math.abs(r) > 0.005 || Math.abs(d) > 0.005) hasAnyNb = true;

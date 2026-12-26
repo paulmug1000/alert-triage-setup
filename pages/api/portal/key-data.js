@@ -1,6 +1,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl, getSheetTitles } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant, isPulseOnlyUser } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, isPulseOnlyUser, isSysAdminUser } from "../../../services/userPermissions.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache, memoryCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -160,6 +161,7 @@ export default async function handler(req, res) {
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
+  installSheetIdBoundary(req, res, sessionUser);
 
   const rl = await checkRateLimit("portal-key-data", sessionUser.email || getTrustedClientIp(req), 120, 60);
   if (!rl.allowed) {
@@ -377,9 +379,11 @@ export default async function handler(req, res) {
 
   const hydrateStaffView = (data) => {
     if (!data || typeof data !== "object") return data;
-    if (isPulseOnlyUser(sessionUser)) {
+    if (!isSysAdminUser(sessionUser)) {
       if (
         !Object.prototype.hasOwnProperty.call(data, "_staffCrmOverridesByCode") &&
+        !Object.prototype.hasOwnProperty.call(data, "_staffClientMode") &&
+        !Object.prototype.hasOwnProperty.call(data, "clientMode") &&
         !(data.jobs && (data.jobs.confirmed || []).some((j) => j && j._staffExternalSheetLinks))
       ) {
         return data;
@@ -388,8 +392,10 @@ export default async function handler(req, res) {
         _staffCrmOverridesByCode: _sc,
         _staffExistingClients: _ec,
         _staffClientMode: _cm,
+        clientMode: _dropClientMode,
         ...rest
       } = data;
+      const isCm = !isPulseOnlyUser(sessionUser);
       if (rest.jobs) {
         const stripStaffLinks = (arr) =>
           Array.isArray(arr)
@@ -408,7 +414,13 @@ export default async function handler(req, res) {
           all: [...(cleanConf || []), ...(cleanPipe || [])],
         };
       }
-      return rest;
+      return isCm
+        ? {
+            ...rest,
+            existingClients: Array.isArray(_ec) ? _ec : rest.existingClients,
+            crmOverridesByCode: _sc !== undefined ? _sc : rest.crmOverridesByCode,
+          }
+        : rest;
     }
 
     const {
@@ -525,8 +537,9 @@ export default async function handler(req, res) {
         return Object.keys(fullLinks).length > 0 ? { ...j, externalSheetLinks: fullLinks } : { ...j };
       };
 
-      const enrichedConf = (outData.jobs.confirmed || []).map((j) => enrichJobWithFullExtLinks(j, "Confirmed"));
-      const enrichedPipe = (outData.jobs.pipeline || []).map((j) => enrichJobWithFullExtLinks(j, "Pipeline"));
+      const isAdminEnrich = isSysAdminUser(sessionUser);
+      const enrichedConf = (outData.jobs.confirmed || []).map((j) => (isAdminEnrich ? enrichJobWithFullExtLinks(j, "Confirmed") : { ...j }));
+      const enrichedPipe = (outData.jobs.pipeline || []).map((j) => (isAdminEnrich ? enrichJobWithFullExtLinks(j, "Pipeline") : { ...j }));
       const existingClients = Array.from(
         new Set(
           [...enrichedConf, ...enrichedPipe]
@@ -535,12 +548,13 @@ export default async function handler(req, res) {
         )
       ).sort((a, b) => a.localeCompare(b));
 
+      const { clientMode: _dropCm, ...outWithoutCm } = outData;
       outData = {
-        ...outData,
-        clientMode: sbCtxEnrich?.clientMode || outData.clientMode || "sheet",
+        ...outWithoutCm,
+        ...(isAdminEnrich ? { clientMode: sbCtxEnrich?.clientMode || outData.clientMode || "sheet" } : {}),
         externalSheetLinkingEnabled: Boolean(extLinkingEnabled),
         existingClients,
-        crmOverridesByCode: serializeCrmOverridesForClient(rawOverridesMap, { isPortal: false }),
+        crmOverridesByCode: serializeCrmOverridesForClient(rawOverridesMap, { isPortal: !isAdminEnrich }),
         jobs: {
           ...outData.jobs,
           confirmed: enrichedConf,

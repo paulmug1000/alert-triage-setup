@@ -2830,6 +2830,12 @@ async function executeRecalculateClientPureRelational_({
     invalidateClientMetricSeriesCache(clientId);
     invalidateClientMetricSeriesCache(resolvedName);
     invalidateClientYmLookupsCache(clientId);
+    const { invalidatePmaClientCache } = await import("../cacheService.js");
+    await invalidatePmaClientCache(
+      inputs?.client?.client_sheet_id || clientId,
+      inputs?.client?.master_sheet_id || null,
+      ["outgoings", "salaries", "commissions", "budget", "nbtofind", "cash", "vat", "views", "jobs", "invoices", "retainers"]
+    ).catch(() => {});
   } catch { }
 
   return {

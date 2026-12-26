@@ -560,7 +560,7 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
           const job = confJobsById.get(rec.job_id);
           const client = String(job?.customer_name || "").trim();
           const sales = Number(rec?.recognised_revenue) || 0;
-          if (client && sales > 0) {
+          if (client && Math.abs(sales) > 0.005) {
             pulseItems.push({
               id: `pulse-${idx}`,
               clientName: client,

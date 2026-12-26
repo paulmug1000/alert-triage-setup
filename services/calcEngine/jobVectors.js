@@ -659,12 +659,19 @@ export function computeJobVectors({
     const hasKeyInfoRates =
       tenantKeyInfo &&
       (tenantKeyInfo.standard_charge_out_rate !== undefined || tenantKeyInfo.contractor_day_rate !== undefined);
-    const revenue = hasKeyInfoRates
+    const primaryCurrency = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase();
+    const jobCurrency = String(job.currency_code || job.raw_scalars?.currencyCode || job.raw_scalars?.currency || "").trim().toUpperCase();
+    const rawJobFx = Number(job.fx_rate ?? job.exchange_rate ?? job.currency_rate ?? job.raw_scalars?.exchangeRate ?? job.raw_scalars?.fxRate);
+    const fxMult =
+      jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0
+        ? rawJobFx
+        : 1;
+    const revenue = (hasKeyInfoRates
       ? resolveJobCostingScalarSemantic_(job, "revenue", tenantKeyInfo, baseRevenue)
-      : baseRevenue;
-    const directCosts = hasKeyInfoRates
+      : baseRevenue) * fxMult;
+    const directCosts = (hasKeyInfoRates
       ? resolveJobCostingScalarSemantic_(job, "direct_costs", tenantKeyInfo, baseDirectCosts)
-      : baseDirectCosts;
+      : baseDirectCosts) * fxMult;
     const income = revenue - directCosts;
     const rowVatYes = isYes_(job.vat_applicable);
     const likelihoodPct = normalizeLikelihoodPct_(job.likelihood_pct, isPipeline ? "pipeline" : "confirmed");

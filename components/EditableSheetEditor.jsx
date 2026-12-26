@@ -64,6 +64,7 @@ export default function EditableSheetEditor({
   initialTab = "budget",
   onClose,
   isAdmin = true,
+  isSysAdmin = false,
 }) {
   const [activeTab] = useState("budget");
   const [cache, setCache] = useState({});
@@ -331,7 +332,7 @@ export default function EditableSheetEditor({
                 gap: "5px",
               }}
             >
-              <span>🔄</span>
+              <span>↻</span>
               <span>{loading ? "Refreshing..." : "Refresh"}</span>
             </button>
 
@@ -380,6 +381,7 @@ export default function EditableSheetEditor({
               fyIdx={budgetFyIdx}
               onFyChange={setBudgetFyIdx}
               isAdmin={isAdmin}
+              isSysAdmin={isSysAdmin}
               onUpdateCell={(sheetRow, colIdx, val) => handleUpdateCell("budget", sheetRow, colIdx, val)}
               onEditStateChange={setTableEditState}
             />
@@ -392,6 +394,7 @@ export default function EditableSheetEditor({
         conflicts={formulaOverridePrompt?.conflicts || []}
         message={formulaOverridePrompt?.message || ""}
         isAdmin={Boolean(isAdmin)}
+        isSysAdmin={Boolean(isSysAdmin)}
         onCancel={() => {
           const cancelFn = formulaOverridePrompt?.onCancelAction;
           setFormulaOverridePrompt(null);
@@ -410,7 +413,7 @@ export default function EditableSheetEditor({
 // ─────────────────────────────────────────────────────────────────────────────
 // BUDGET TABLE COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
-function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = false, onEditStateChange }) {
+function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = false, isSysAdmin = false, onEditStateChange }) {
   const [selectedCell, setSelectedCell] = useState(null);
   const [editingCell, setEditingCell] = useState(null);
   const [savingKey, setSavingKey] = useState(null);
@@ -667,7 +670,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
         <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px", fontFamily: "monospace" }}>
           <thead>
             <tr style={{ background: THEME_HEADER_BG, color: "#ffffff" }}>
-              {isAdmin && <th style={{ padding: "8px 6px", border: "1px solid #312e81", width: "40px" }}>Row</th>}
+              {isSysAdmin && <th style={{ padding: "8px 6px", border: "1px solid #312e81", width: "40px" }}>Row</th>}
               <th style={{ padding: "8px 8px", border: "1px solid #312e81", textAlign: "left", minWidth: "220px" }}>
                 {headerRow0?.[0]?.v || "Description"}
               </th>
@@ -692,14 +695,14 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
               const isSectionHeader = sheetRow === 4 || sheetRow === 12 || sheetRow === 19 || sheetRow === 58 || sheetRow === 118 || sheetRow === 126 || sheetRow === 149;
               return (
                 <tr
-                  key={sheetRow}
+                  key={row?.[0]?.entityUuid || row?.[0]?.id || sheetRow}
                   style={{
                     borderBottom: "1px solid #f1f5f9",
                     background: isSectionHeader ? "#e0e7ff" : "#ffffff",
                     fontWeight: isSectionHeader ? "700" : "normal",
                   }}
                 >
-                  {isAdmin && <td style={{ padding: "4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>{sheetRow}</td>}
+                  {isSysAdmin && <td style={{ padding: "4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc", borderRight: "1px solid #e2e8f0" }}>{sheetRow}</td>}
                   <td style={{ padding: "4px 8px", borderRight: "1px solid #f1f5f9", color: isSectionHeader ? "#1e1b4b" : "inherit" }}>
                     {row?.[0]?.v || ""}
                   </td>

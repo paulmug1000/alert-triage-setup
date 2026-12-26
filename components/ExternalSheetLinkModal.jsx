@@ -1,3 +1,4 @@
+import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
 import { CrmSyncIcon } from "./CrmSyncBadge";
 import { useModalEscape } from "../hooks/useModalEscape";
@@ -51,6 +52,7 @@ export default function ExternalSheetLinkModal({
   isAdmin = false,
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState("");
   const [sheetName, setSheetName] = useState("");
   const [cellRef, setCellRef] = useState("");
@@ -343,6 +345,8 @@ export default function ExternalSheetLinkModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         inset: 0,
         zIndex: 10050,
         backgroundColor: "rgba(15, 23, 42, 0.55)",

@@ -2193,11 +2193,49 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
             Array.isArray(bundle.config?.crm_raw_headers) &&
             bundle.config.crm_raw_headers.length > 0;
           usedFallbackHeaders = !hasStoredHeaders;
-          const hdrs = hasStoredHeaders ? bundle.config.crm_raw_headers : [];
+          let hdrs = hasStoredHeaders ? bundle.config.crm_raw_headers : [];
+          if (!hasStoredHeaders && Array.isArray(bundle.crmDeals) && bundle.crmDeals.length > 0) {
+            const derivedHeaderSet = new Set();
+            for (const rec of bundle.crmDeals) {
+              if (rec?.raw_payload && typeof rec.raw_payload === "object") {
+                for (const k of Object.keys(rec.raw_payload)) {
+                  const cleanK = String(k || "").trim();
+                  if (cleanK && !/^Col_\d+$/i.test(cleanK)) derivedHeaderSet.add(cleanK);
+                }
+              }
+            }
+            const hasExtIds = bundle.crmDeals.some(
+              (rec) => String(rec?.external_id || "").trim() && !/^crm_row_\d+$/i.test(String(rec.external_id).trim())
+            );
+            if (hasExtIds) derivedHeaderSet.add("System ID (Do Not Edit)");
+            hdrs = [...derivedHeaderSet];
+          }
           existingGrid = projectCrmDealsToDataFromCrmGrid({
             headers: hdrs,
             records: bundle.crmDeals || [],
           });
+          if (
+            !hasStoredHeaders &&
+            (tool === "googlesheet" || tool === "excel") &&
+            existingGrid.length > 1 &&
+            Array.isArray(bundle.crmDeals) &&
+            bundle.crmDeals.length > 0
+          ) {
+            const gHdrs = Array.isArray(existingGrid[0]) ? existingGrid[0] : [];
+            const idIdx = gHdrs.findIndex((h) => String(h || "").trim() === "System ID (Do Not Edit)");
+            if (idIdx !== -1) {
+              for (let ri = 1; ri < existingGrid.length && ri - 1 < bundle.crmDeals.length; ri++) {
+                const row = existingGrid[ri];
+                const rec = bundle.crmDeals[ri - 1];
+                if (Array.isArray(row) && !String(row[idIdx] ?? "").trim()) {
+                  const extVal = String(rec?.raw_payload?.["System ID (Do Not Edit)"] ?? rec?.external_id ?? "").trim();
+                  if (extVal && !/^crm_row_\d+$/i.test(extVal)) {
+                    row[idIdx] = extVal;
+                  }
+                }
+              }
+            }
+          }
         }
       }
     } catch (err) {

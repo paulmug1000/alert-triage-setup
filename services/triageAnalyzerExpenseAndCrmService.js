@@ -338,6 +338,10 @@ export async function analyzeExpenseDiscrepancyBranch({
             ? ` on "${targetJobLabel}"`
             : " in confirmed jobs";
 
+          const resolvedBranch1JobUuid =
+            confirmedRow !== -1 && relLoader?.getJobUuidForRow
+              ? await relLoader.getJobUuidForRow("Confirmed", confirmedRow).catch(() => null)
+              : null;
           const options = [
             {
               optionId: 1,
@@ -345,6 +349,7 @@ export async function analyzeExpenseDiscrepancyBranch({
               actionButtonText: `Update Pulse`,
               matchType: "existing_job",
               jobRow: confirmedRow !== -1 ? confirmedRow : alert.rowNumber,
+              ...(resolvedBranch1JobUuid ? { jobUuid: resolvedBranch1JobUuid } : {}),
               jobName: targetJobLabel || displayName,
               explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
               matchingDetails: {
@@ -379,6 +384,7 @@ export async function analyzeExpenseDiscrepancyBranch({
               ],
             }
           ];
+          await attachSemanticActionsToOptions_(options, { defaultTabName: "Confirmed", relLoader }).catch(() => {});
 
           const expAccountingTool1 = await resolveAccountingToolLabel();
           return res.status(200).json({
@@ -1025,12 +1031,16 @@ export async function analyzeExpenseDiscrepancyBranch({
         const cols = slotColMap[emSlot.slotNum];
         const parentRow = emJob.parentRow || row;
         const expTxnId = alert.summary?.transactionId || alert.summary?.appId || "";
+        const tier1ExpJobUuid =
+          emJob.jobUuid ||
+          (relLoader?.getJobUuidForRow ? await relLoader.getJobUuidForRow("Confirmed", parentRow).catch(() => null) : null);
         console.log(`  ✅ Expense Tier 1 - placeholder match (within £5): ${emJob.parentJob} Row ${row} ExpSlot${emSlot.slotNum}`);
         const tier1ExpOption = {
           optionId: 1,
           title: `Allocate to ${emJob.parentJob} — placeholder match`,
           matchType: "job",
           jobRow: parentRow,
+          ...(tier1ExpJobUuid ? { jobUuid: tier1ExpJobUuid } : {}),
           targetRowNum: row,
           targetSlotType: "expense",
           targetSlotNum: emSlot.slotNum,
@@ -1046,6 +1056,7 @@ export async function analyzeExpenseDiscrepancyBranch({
             startDate: emJob.startDate,
             endDate: emJob.endDate,
             rowNum: parentRow,
+            ...(tier1ExpJobUuid ? { jobUuid: tier1ExpJobUuid } : {}),
           },
           matchAnalysis: {
             matchConfidence: "High",
@@ -1054,16 +1065,26 @@ export async function analyzeExpenseDiscrepancyBranch({
             reasonForChoice: `Placeholder match (£${emSlot.amtNum} vs £${expenseAmount}) with manual placeholder in ${emJob.parentJob}.`,
             discrepancies: "None",
           },
+          cellUpdates: [
+            { cell: `${cols.d}${row}`, value: String(expenseDescription ?? "") },
+            { cell: `${cols.a}${row}`, value: String(expenseAmount ?? "") },
+            { cell: `${cols.v}${row}`, value: String(vatYesNo ?? "") },
+            { cell: `${cols.dt}${row}`, value: String(expenseDate ?? "") },
+            { cell: `${cols.dp}${row}`, value: "30" },
+            { cell: `${cols.st}${row}`, value: String(alert.summary?.status || "") },
+            ...(expTxnId ? [{ cell: `${cols.id}${row}`, value: String(expTxnId) }] : []),
+          ],
           recommendedActions: [
             `Allocate expense to ${emJob.parentJob}`,
             `write ${expenseDescription} to ${cols.d}${row}, write ${expenseAmount} to ${cols.a}${row}, write ${vatYesNo} to ${cols.v}${row}, write ${expenseDate} to ${cols.dt}${row}, write 30 to ${cols.dp}${row}, write ${alert.summary?.status || ""} to ${cols.st}${row}${expTxnId ? `, write ${expTxnId} to ${cols.id}${row}` : ""}`,
           ],
         };
+        await attachSemanticActionsToOptions_([tier1ExpOption], { defaultTabName: "Confirmed", relLoader }).catch(() => {});
         tier1ExpOption.jobRowsData = await fetchJobRowsForDisplay(
           sheets, alert.clientId, "Confirmed", parentRow,
           { type: "expense", rowNum: row, slotNum: emSlot.slotNum },
           sharedData,
-          { jobUuid: tier1ExpOption.jobUuid || null, clientName: alert.clientName || "" }
+          { jobUuid: tier1ExpJobUuid || null, clientName: alert.clientName || "" }
         );
         const expSummary1 = `Expense ${expenseDescription} £${expenseAmount} - ${alert.clientName}`;
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);

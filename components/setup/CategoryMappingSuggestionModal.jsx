@@ -1,3 +1,4 @@
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -26,6 +27,7 @@ export default function CategoryMappingSuggestionModal({
   onApplied,
   isAdmin = false
 }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const [loading, setLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState("Pulling P&L report and analysing categories...");
   const [hasPulled, setHasPulled] = useState(false);
@@ -221,6 +223,8 @@ export default function CategoryMappingSuggestionModal({
     <div
       style={{
         position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain",
         top: 0,
         left: 0,
         right: 0,
@@ -344,7 +348,7 @@ export default function CategoryMappingSuggestionModal({
           <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
             {/* Sidebar Navigation for Sections */}
             <div
-              style={{
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{
                 width: "280px",
                 borderRight: "1px solid #E2E8F0",
                 background: "#F8FAFC",
@@ -474,7 +478,7 @@ export default function CategoryMappingSuggestionModal({
               )}
 
               {/* Category List */}
-              <div style={{ flex: 1, overflowY: "auto", border: "1px solid #E2E8F0", borderRadius: "8px", background: "#FFFFFF" }}>
+              <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ flex: 1, overflowY: "auto", border: "1px solid #E2E8F0", borderRadius: "8px", background: "#FFFFFF" }}>
                 {filteredList.length === 0 ? (
                   <div style={{ padding: "30px", textAlign: "center", color: "#94A3B8", fontSize: "13px" }}>
                     {searchQuery ? "No categories match your search." : "No categories mapped to this section."}

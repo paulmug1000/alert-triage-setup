@@ -369,7 +369,7 @@ export function computeScenarioCashRunway({
 
   const taxMeta = keyData?.taxMeta || {};
   const vatRate = Number.isFinite(Number(taxMeta.vatRate)) ? Number(taxMeta.vatRate) : 0.2;
-  const vatLagMonths = Math.max(0, Math.min(3, Math.round(Number(taxMeta.vatLagMonths ?? 1))));
+  const vatLagMonths = Math.max(0, Math.min(3, Math.round(Number(taxMeta.vatLagMonths ?? 2))));
   const vatQuarterEnds = parseVatQuarterEndMonths_(taxMeta.vatQuarters);
   const isCashVat = String(taxMeta.vatPaymentScheme || "Accrual").trim().toLowerCase() === "cash";
   const isTransfersTax = String(taxMeta.taxPaymentMethod || "Standard").trim().toLowerCase() === "transfers";
@@ -428,6 +428,7 @@ export function computeScenarioCashRunway({
       let deltaRevVatBase = 0;
       let deltaStaff = 0;
       let deltaExpExStaff = 0;
+      let deltaExpVatBase = 0;
       let deltaPS = 0;
       let deltaM = 0;
       let baseOp = rawBaseOp;
@@ -488,6 +489,14 @@ export function computeScenarioCashRunway({
             ? (includeNbInCash ? Number(sm.cashActiveNbDC?.[m]) || 0 : 0)
             : dcNbPnl;
           const deltaDcCash = dcPipelineToggleCash + dcNbCash;
+          const dcPipelineToggleVatBase = Array.isArray(sm.cashConfirmedJobsVatDC)
+            ? (includePipeline
+                ? (Number(sm.cashConfirmedJobsVatDC?.[m]) || 0) -
+                  (Number(sm.cashConfirmedJobsWeightedVatDC?.[m]) || 0) -
+                  (Number(sm.cashDisabledJobsWeightedVatDC?.[m]) || 0)
+                : Number(sm.cashConfirmedJobsVatDC?.[m]) || 0)
+            : dcPipelineToggleCash;
+          const deltaDcVatBase = dcPipelineToggleVatBase + dcNbCash;
 
           const manualDelStaff = Number(sm.adjDelStaff?.[m]) || 0;
           const manualNonDelStaff = Number(sm.adjNonDelStaff?.[m]) || 0;
@@ -537,6 +546,9 @@ export function computeScenarioCashRunway({
           deltaExpExStaff = hasPayoutTimedCommModel
             ? manualDelExp + manualNonDelExp + deltaDcCash
             : manualDelExp + manualNonDelExp + commDelExpPnl + commNonDelExpPnl + deltaDcCash;
+          deltaExpVatBase = hasPayoutTimedCommModel
+            ? manualDelExp + manualNonDelExp + deltaDcVatBase
+            : manualDelExp + manualNonDelExp + commDelExpPnl + commNonDelExpPnl + deltaDcVatBase;
           deltaOp = deltaRevPnl - totalPnlStaffDelta - totalPnlExpExStaffDelta;
         }
       } else {
@@ -649,6 +661,7 @@ export function computeScenarioCashRunway({
         deltaRevVatBase,
         deltaStaff,
         deltaExpExStaff,
+        deltaExpVatBase,
         deltaPS,
         deltaM,
         deltaOp,
@@ -718,9 +731,10 @@ export function computeScenarioCashRunway({
       ? Number(isCashVat ? commEval.cashExpVatByYm[e.ym] : commEval.inputVatByYm[e.ym]) || 0
       : 0;
 
+    const effExpVatBase = e.deltaExpVatBase !== undefined ? e.deltaExpVatBase : e.deltaExpExStaff;
     staffCashOutDelta[t] += e.deltaStaff + (psPayMode === "monthly" ? e.deltaPS : 0) + commCashStaff;
-    expCashOutDelta[t] += e.deltaExpExStaff * (1 + vatRate) + commCashExpGross;
-    inputVatDelta[t] += e.deltaExpExStaff * vatRate + commInputVat;
+    expCashOutDelta[t] += e.deltaExpExStaff + effExpVatBase * vatRate + commCashExpGross;
+    inputVatDelta[t] += effExpVatBase * vatRate + commInputVat;
 
     if (Math.abs(e.deltaM) > 0.0001) {
       const mCashTarget = t + mCosPayLag;

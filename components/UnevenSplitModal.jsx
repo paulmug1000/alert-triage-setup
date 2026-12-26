@@ -1,3 +1,4 @@
+import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import SplitMonthCard from "./SplitMonthCard";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
@@ -7,6 +8,7 @@ import { parseSplitString, formatSplitString } from "../services/splitHelper";
 import { parseVariableRetainerTag, sanitizeSpreadsheetTerms, formatJobEndDateDisplay } from "../utils/helpers";
 
 export default function UnevenSplitModal({ editSplit, client, tabName, allowEnableSplit, onClose, onUpdateJobsData }) {
+  const mobileViewport = useMobileVisualViewport(true);
   const auth = useAuth();
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const { jobRow } = editSplit;
@@ -285,7 +287,9 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
+    <div style={{ position: "fixed",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+        overscrollBehavior: "contain", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 600px)", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
@@ -375,7 +379,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
               })}
             </div>
             <div style={{ marginTop: "10px", fontSize: "11px", color: "#64748b", textAlign: "right", fontStyle: "italic" }}>
-              Click 🔒 Locked to unlock, or delete an amount to return that month to automatic allocation.
+              Click Locked to unlock, or delete an amount to return that month to automatic allocation.
             </div>
           </div>
         )}

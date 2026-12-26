@@ -1324,7 +1324,7 @@ export async function checkAndSyncClientSheetBridge(
               .catch(() => { });
             throw new Error(hazard.reason);
           }
-          if (tabPermit && (hazard.authorizedReorderUsed || (mr.merge.outboundCellChanges?.length || 0) > 0)) {
+          if (tabPermit && hazard.authorizedReorderUsed) {
             consumedAuthorizedRowReorders.push({
               tabName: mr.tabName,
               authorizedAt: tabPermit.authorizedAt,

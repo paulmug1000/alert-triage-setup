@@ -3072,6 +3072,10 @@ async function fetchQBCostTransactions_({
       const baseDue = Math.round(rawDue * 100) / 100;
       const basePaid = Math.round(rawPaid * 100) / 100;
 
+      const parsedLines = [];
+      let totalPositiveGross = 0;
+      let totalAbsGross = 0;
+
       for (const line of item.Line || []) {
         let acctRef = null;
         let isItemBased = false;
@@ -3153,7 +3157,16 @@ async function fetchQBCostTransactions_({
             vat = Math.round(((totalTax * creditRatio) / validLines) * 100) / 100;
           }
           const gross = Math.round((net + vat) * 100) / 100;
-          const displayAccName = isItemBased ? `[Item] ${acctRef.name}` : acctRef.name;
+          const cleanMatchedCode = String(matchedCode || "").trim();
+          const cleanAcctName = String(acctRef.name || "").trim();
+          const displayAccName = isItemBased
+            ? `[Item] ${acctRef.name}`
+            : cleanMatchedCode &&
+                cleanAcctName &&
+                cleanMatchedCode !== cleanAcctName &&
+                !cleanAcctName.startsWith(`${cleanMatchedCode} - `)
+              ? `${cleanMatchedCode} - ${cleanAcctName}`
+              : cleanAcctName || cleanMatchedCode;
           const qbCurrencyCode = item.CurrencyRef?.value || "";
           const qbCurrencyRate = parseFloat(item.ExchangeRate) || 1;
           const qbRef =
@@ -3167,67 +3180,131 @@ async function fetchQBCostTransactions_({
                   : "Deposit"
                 : item.DocNumber || "";
 
-          const rowArr = [
-            item.TxnDate,
+          if (gross > 0) totalPositiveGross += gross;
+          totalAbsGross += Math.abs(gross);
+          parsedLines.push({
+            line,
+            acctRef,
+            matchedCode,
             fullDesc,
             net,
             vat,
             gross,
             qbRef,
             displayAccName,
-            status,
-            resolveCostLineId_({
-              parentId: item.Id,
-              stableLineId: type === "Journal" ? "" : formatQBStableLineId_(item.Id, line.Id),
-              legacyParentIds,
-            }),
-            datePaid,
             qbCurrencyCode,
             qbCurrencyRate,
-            baseDue,
-            basePaid,
-            dueDateStr,
-          ];
-          if (type === "Journal") {
-            Object.defineProperty(rowArr, "_journalMeta", {
-              value: {
-                isManualJournal: true,
-                tool: "quickbooks",
-                journalId: String(item.Id || "").trim(),
-                docNumber: String(item.DocNumber || item.Id || "").trim(),
-                narration: String(item.PrivateNote || "").trim(),
-                lineDescription: String(line.Description || "").trim(),
-                lineId: String(line.Id || "").trim(),
-                postingType: String(line.JournalEntryLineDetail?.PostingType || "").trim(),
-                isAdjusting: Boolean(item.Adjustment),
-                isPlExpenseAccount: accountMap.has(String(acctRef.value)),
-                txnDate: String(item.TxnDate || "").split("T")[0],
-              },
-              enumerable: false,
-              configurable: true,
-            });
-          }
-          if (rowMetaWeakMap) {
-            const normalizedEntityType = type === "Journal" ? "JournalEntry" : type;
-            rowMetaWeakMap.set(rowArr, {
-              entityType: normalizedEntityType,
-              parentId: String(item.Id || "").trim(),
-              accountCode: String(matchedCode || "").trim(),
-              billDetails: buildQBBillDetails_({
-                item,
-                line,
-                entityType: normalizedEntityType,
-                accountMap,
-                itemExpenseAccountMap,
-                taxCodeRateMap,
-                totalLineNet,
-                totalTax,
-                creditRatio,
-              }),
-            });
-          }
-          allRows.push(rowArr);
+          });
         }
+      }
+
+      const billTotalGross = Math.round(Math.max(0, effectiveTotal) * 100) / 100;
+      const lineAllocDenom =
+        type === "Bill" && billTotalGross > 0.005
+          ? billTotalGross
+          : totalPositiveGross > 0.005
+            ? totalPositiveGross
+            : totalAbsGross;
+      const coversFullBill =
+        type === "Bill" &&
+        parsedLines.length > 0 &&
+        lineAllocDenom > 0.005 &&
+        Math.abs((totalPositiveGross > 0.005 ? totalPositiveGross : totalAbsGross) - lineAllocDenom) <= 0.05;
+      let remDue = baseDue;
+      let remPaid = basePaid;
+
+      for (let li = 0; li < parsedLines.length; li++) {
+        const pl = parsedLines[li];
+        let lineDue = baseDue;
+        let linePaid = basePaid;
+        if (type === "Bill" && parsedLines.length > 1) {
+          if (coversFullBill && li === parsedLines.length - 1) {
+            lineDue = Math.round(remDue * 100) / 100;
+            linePaid = Math.round(remPaid * 100) / 100;
+          } else if (lineAllocDenom > 0.005) {
+            const share = Math.max(0, Math.abs(pl.gross) / lineAllocDenom);
+            lineDue = Math.round(baseDue * share * 100) / 100;
+            linePaid = Math.round(basePaid * share * 100) / 100;
+            remDue -= lineDue;
+            remPaid -= linePaid;
+          } else {
+            lineDue = 0;
+            linePaid = 0;
+          }
+        }
+        const {
+          line,
+          acctRef,
+          matchedCode,
+          fullDesc,
+          net,
+          vat,
+          gross,
+          qbRef,
+          displayAccName,
+          qbCurrencyCode,
+          qbCurrencyRate,
+        } = pl;
+        const rowArr = [
+          item.TxnDate,
+          fullDesc,
+          net,
+          vat,
+          gross,
+          qbRef,
+          displayAccName,
+          status,
+          resolveCostLineId_({
+            parentId: item.Id,
+            stableLineId: type === "Journal" ? "" : formatQBStableLineId_(item.Id, line.Id),
+            legacyParentIds,
+          }),
+          datePaid,
+          qbCurrencyCode,
+          qbCurrencyRate,
+          lineDue,
+          linePaid,
+          dueDateStr,
+        ];
+        if (type === "Journal") {
+          Object.defineProperty(rowArr, "_journalMeta", {
+            value: {
+              isManualJournal: true,
+              tool: "quickbooks",
+              journalId: String(item.Id || "").trim(),
+              docNumber: String(item.DocNumber || item.Id || "").trim(),
+              narration: String(item.PrivateNote || "").trim(),
+              lineDescription: String(line.Description || "").trim(),
+              lineId: String(line.Id || "").trim(),
+              postingType: String(line.JournalEntryLineDetail?.PostingType || "").trim(),
+              isAdjusting: Boolean(item.Adjustment),
+              isPlExpenseAccount: accountMap.has(String(acctRef.value)),
+              txnDate: String(item.TxnDate || "").split("T")[0],
+            },
+            enumerable: false,
+            configurable: true,
+          });
+        }
+        if (rowMetaWeakMap) {
+          const normalizedEntityType = type === "Journal" ? "JournalEntry" : type;
+          rowMetaWeakMap.set(rowArr, {
+            entityType: normalizedEntityType,
+            parentId: String(item.Id || "").trim(),
+            accountCode: String(matchedCode || "").trim(),
+            billDetails: buildQBBillDetails_({
+              item,
+              line,
+              entityType: normalizedEntityType,
+              accountMap,
+              itemExpenseAccountMap,
+              taxCodeRateMap,
+              totalLineNet,
+              totalTax,
+              creditRatio,
+            }),
+          });
+        }
+        allRows.push(rowArr);
       }
     }
   };
@@ -3538,8 +3615,14 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     if (ref === "deposit" || ref.startsWith("deposit -")) return false;
     const rawAccount = String(row[6] || "").trim();
     if (rawAccount.startsWith("[Item]")) return true;
-    const code = rawAccount.split(" - ")[0].trim();
-    return targetCodes.includes(code);
+    const parts = rawAccount.split(" - ");
+    const code = parts[0].trim();
+    const namePart = parts.slice(1).join(" - ").trim();
+    return (
+      targetCodes.includes(code) ||
+      targetCodes.includes(rawAccount) ||
+      (namePart !== "" && targetCodes.includes(namePart))
+    );
   });
 
   const cutoffDate = new Date(
@@ -3547,7 +3630,20 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     nowDate.getMonth() - NATIVE_COST_CONFIG.HISTORY_MONTHS,
     1
   );
-  const recentData = transactionData.filter((row) => new Date(row[0]) >= cutoffDate);
+  const recentData = transactionData.filter((row) => {
+    const txnDate = new Date(row[0]);
+    if (!Number.isNaN(txnDate.getTime()) && txnDate >= cutoffDate) return true;
+    const statusLower = String(row[7] || "").trim().toLowerCase();
+    if (statusLower && statusLower !== "paid" && statusLower !== "voided" && statusLower !== "deleted") {
+      return true;
+    }
+    if (Number(row[12]) > 0.005) return true;
+    if (row[9]) {
+      const paidDt = new Date(row[9]);
+      if (!Number.isNaN(paidDt.getTime()) && paidDt >= cutoffDate) return true;
+    }
+    return false;
+  });
 
   const existingCostCount = Math.max(0, (Array.isArray(existingGrid) ? existingGrid.length : 0) - 1);
   if (recentData.length === 0 && existingCostCount === 0) {

@@ -1037,12 +1037,14 @@ async function run() {
           cmpCells(true, "Salaries", sG, rG, effRows, salEffCols);
         }
 
-        // 4. Budget (rows 5..251 A + monthly)
+        // 4. Budget (rows 5..251 A + monthly, excluding non-managed formula/subtotal rows 29, 40, 43, 115)
         if (tabProps.has("Budget")) {
           const sG = liveByTab.Budget || [];
           const rG = projected.Budget?.values_grid || [];
+          const NON_MANAGED_BUDGET_ROWS = new Set([29, 40, 43, 115]);
           const budRows = [];
           for (let r1 = 5; r1 <= 251; r1++) {
+            if (NON_MANAGED_BUDGET_ROWS.has(r1)) continue;
             const r0 = r1 - 1;
             if (!isBlank(sG[r0]?.[0]) || !isBlank(rG[r0]?.[0])) budRows.push(r1);
           }

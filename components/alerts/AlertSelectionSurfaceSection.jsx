@@ -256,7 +256,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                   ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", whiteSpace: "nowrap",
                   ...((bulkMode || infoBulkMode || proactiveBulkMode) ? { background: "#ede9fe", borderColor: "#7c3aed", color: "#5b21b6" } : {})
                 }}>
-                {(bulkMode || infoBulkMode || proactiveBulkMode) ? "✕ Cancel bulk" : "☑ Bulk actions"}
+                {(bulkMode || infoBulkMode || proactiveBulkMode) ? "✕ Cancel bulk" : "Bulk actions"}
               </button>
             )}
           </div>
@@ -596,7 +596,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     </span>
                     <button className="triage-btn" onClick={() => setShowBulkIgnoreModal(true)}
                       style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#dc2626", borderColor: "#fca5a5" }}>
-                      🚫 Ignore selected
+                      Ignore selected
                     </button>
                     <button className="triage-btn" onClick={() => setShowBulkTaskModal(true)}
                       style={{
@@ -834,7 +834,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             onClick={() => analyzeNoActionFlag(na)}
                                             style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px" }}
                                           >
-                                            🔍 Analyse
+                                            Analyse
                                           </button>
                                         )}
                                         {isRichFlag && isLoading && (
@@ -1224,7 +1224,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
                                                     title="View and edit job details in pop-up"
                                                   >
-                                                    🔍 View job
+                                                    View job
                                                   </button>
                                                 );
                                               })()}
@@ -2342,7 +2342,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           )}
                                           {md.suggestion && (
                                             <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>
-                                              💡 {md.suggestion}
+                                              {md.suggestion}
                                             </div>
                                           )}
                                           {md.rawSnippet && (
@@ -2915,7 +2915,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                                   title={jobTarget.isOutgoings ? "View Outgoings expense details" : "View and edit job details in pop-up"}
                                                 >
-                                                  {jobTarget.isOutgoings ? "🔍 View expense" : "🔍 View job"}
+                                                  {jobTarget.isOutgoings ? "View expense" : "View job"}
                                                 </button>
                                               )}
                                               {alert.alertType === "deleted_invoice" && (() => {

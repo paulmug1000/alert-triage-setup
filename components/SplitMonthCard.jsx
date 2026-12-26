@@ -102,7 +102,7 @@ export default function SplitMonthCard({
               fontWeight: 600
             }}
           >
-            <span>🔒 Locked</span>
+            <span>Locked</span>
             <span style={{ fontSize: "11px", opacity: 0.8 }}>✕</span>
           </button>
         ) : (

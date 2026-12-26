@@ -1,3 +1,4 @@
+import "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -5,10 +6,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expandSplitTemplateForSignedAmount } from "../../utils/bankReconRulesAndLearningEngine.js";
-import { performTransactionsUpdate } from "../../services/reconTransactionsMerge.js";
 import { formatInvoiceNoByRule_ } from "../../services/invoiceMatchingHelpers.js";
-import { normalizeInvoiceRef_ } from "../../services/nativeInvoiceAutomatorService.js";
-import { extractStaleAlertSlotKey_, selectEligibleStaleAutoLogAlerts_ } from "../../services/triageSweepService.js";
+import { makeSyntheticUuid } from "./fixtures/format-v2-snapshots.mjs";
+
+const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
+const { performTransactionsUpdate } = await import("../../services/reconTransactionsMerge.js");
+const { normalizeInvoiceRef_ } = await import("../../services/nativeInvoiceAutomatorService.js");
+const { extractStaleAlertSlotKey_, selectEligibleStaleAutoLogAlerts_ } = await import("../../services/triageSweepService.js");
+const { pullNativeAccountingInvoices } = await import("../../services/nativeAccountingPullService.js");
+const { verifyRelationalAlertsParity } = await import("../../services/alertsParityWatchdogService.js");
+const { reconcileClientPulseAlerts } = await import("../../services/relationalAlertsService.js");
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -118,9 +127,11 @@ test("Cat219 W2: Structural invariants for Vault bypassL1, sequence locks, cron 
   assert.match(pfSrc, /ACCRECCREDIT/);
   assert.match(pfSrc, /ACCPAYCREDIT/);
 
-  // B05b-03: Xero ACCREC excludes VOIDED/DELETED/DRAFT
+  // B05b-03 (revised v3.119): Xero ACCREC excludes VOIDED/DELETED only (retaining DRAFT for autoMatchDrafts & InvComp parity)
   const pullSrc = readSrc("services/nativeAccountingPullService.js");
-  assert.match(pullSrc, /rawStatus === "VOIDED" \|\| rawStatus === "DELETED" \|\| rawStatus === "DRAFT"/);
+  assert.match(pullSrc, /rawStatus === "VOIDED" \|\| rawStatus === "DELETED"\)/);
+  assert.doesNotMatch(pullSrc, /rawStatus === "VOIDED" \|\| rawStatus === "DELETED" \|\| rawStatus === "DRAFT"/);
+  assert.match(pullSrc, /isQuickBooksVoidedDoc_/);
   assert.match(pullSrc, /if \(rawAccount\.startsWith\("\[Item\]"\)\) return targetCodes\.length === 0;/);
 
   // B06b-HIGH-04 & B06a-05: ignored proactive alerts re-evaluated on worsening & synthetic hash delete fallback
@@ -180,4 +191,175 @@ test("Cat219 W2: selectEligibleStaleAutoLogAlerts_ preserves acked memory across
   });
   assert.equal(res.length, 1);
   assert.equal(res[0].timestamp, "2026-08-02T09:00:00Z", "acknowledged timestamp from Row 48 must be preserved after shifting to Row 52");
+});
+
+test("Cat219 W2 (v3.119): Xero retains DRAFT ACCREC (cashPaid=0) & excludes VOIDED/DELETED; QBO excludes voided zero-total, keeps unsent & pre-cutoff open/paid invoices", async () => {
+  invalidateTenantKeyInfoCache();
+  invalidateSheetContextCache();
+  const xClientId = makeSyntheticUuid(21901);
+  const qClientId = makeSyntheticUuid(21902);
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        { id: xClientId, client_name: "Draft Xero Co", master_sheet_id: "m-219x", client_sheet_id: "c-219x", connector_pull_mode: "native", status: "Active", metadata: {} },
+        { id: qClientId, client_name: "Void QBO Co", master_sheet_id: "m-219q", client_sheet_id: "c-219q", connector_pull_mode: "native", status: "Active", metadata: {} },
+      ],
+      tenant_key_info: [
+        { client_id: xClientId, client_name: "Draft Xero Co", normalized_key: "draft_xero_co", accounting_tool: "Xero", xero_tenant_id: "xt-219", invoice_method: "Whole", fy_start_date: "2026-04-01", sheet_fy_start_date: "2026-04-01", fy_count: 3, pl_categories: ["Sales"], accounting_category_mappings: { revenue: ["Sales"] } },
+        { client_id: qClientId, client_name: "Void QBO Co", normalized_key: "void_qbo_co", accounting_tool: "QuickBooks", qbo_realm_id: "9341452100009999", invoice_method: "Whole", fy_start_date: "2026-04-01", sheet_fy_start_date: "2026-04-01", fy_count: 3, pl_categories: ["Sales"], accounting_category_mappings: { revenue: ["Sales"] } },
+      ],
+      accounting_invoices: [],
+    },
+    supabaseOptions: { strictSchema: true },
+  });
+  invalidateTenantKeyInfoCache();
+  invalidateSheetContextCache();
+  const resp = (body) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("api.xero.com/api.xro/2.0/Invoices")) {
+      return resp({
+        Invoices: [
+          { InvoiceID: "x-draft", Type: "ACCREC", InvoiceNumber: "INV-DRAFT", Contact: { Name: "Acme" }, DateString: "2026-05-01T00:00:00", DueDateString: "2026-05-31T00:00:00", Status: "DRAFT", SubTotal: 1000, TotalTax: 200, Total: 1200, AmountDue: 0, AmountPaid: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+          { InvoiceID: "x-void", Type: "ACCREC", InvoiceNumber: "INV-VOID", Contact: { Name: "Acme" }, DateString: "2026-05-02T00:00:00", DueDateString: "2026-06-01T00:00:00", Status: "VOIDED", SubTotal: 500, TotalTax: 100, Total: 600, AmountDue: 0, AmountPaid: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+          { InvoiceID: "x-del", Type: "ACCREC", InvoiceNumber: "INV-DEL", Contact: { Name: "Acme" }, DateString: "2026-05-03T00:00:00", DueDateString: "2026-06-02T00:00:00", Status: "DELETED", SubTotal: 400, TotalTax: 80, Total: 480, AmountDue: 0, AmountPaid: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+          { InvoiceID: "x-old-open", Type: "ACCREC", InvoiceNumber: "INV-OLD-OPEN", Contact: { Name: "Acme" }, DateString: "2024-01-10T00:00:00", DueDateString: "2024-02-10T00:00:00", Status: "AUTHORISED", SubTotal: 300, TotalTax: 60, Total: 360, AmountDue: 360, AmountPaid: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+        ],
+      });
+    }
+    if (u.includes("api.xero.com/api.xro/2.0/CreditNotes")) {
+      return resp({
+        CreditNotes: [
+          { CreditNoteID: "cn-void", Type: "ACCRECCREDIT", CreditNoteNumber: "CN-VOID", Contact: { Name: "Acme" }, DateString: "2026-05-04T00:00:00", Status: "VOIDED", SubTotal: 100, TotalTax: 20, Total: 120, RemainingCredit: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+          { CreditNoteID: "cn-draft", Type: "ACCRECCREDIT", CreditNoteNumber: "CN-DRAFT", Contact: { Name: "Acme" }, DateString: "2026-05-05T00:00:00", Status: "DRAFT", SubTotal: 50, TotalTax: 10, Total: 60, RemainingCredit: 0, CurrencyCode: "GBP", CurrencyRate: 1 },
+        ],
+      });
+    }
+    if (u.includes("quickbooks.api.intuit.com") && u.includes("FROM%20Payment")) {
+      return resp({ QueryResponse: { Payment: [{ Id: "pay-recent", TxnDate: "2026-05-10" }, { Id: "pay-old", TxnDate: "2024-02-01" }] } });
+    }
+    if (u.includes("quickbooks.api.intuit.com") && u.includes("FROM%20Invoice")) {
+      return resp({
+        QueryResponse: {
+          Invoice: [
+            { Id: "qb-void", DocNumber: "1865", TxnDate: "2026-05-01", DueDate: "2026-05-31", CustomerRef: { name: "Beta" }, TotalAmt: 0, Balance: 0, PrivateNote: "Voided", EmailStatus: "EmailSent", CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+            { Id: "qb-zero-ok", DocNumber: "1866", TxnDate: "2026-05-02", DueDate: "2026-06-01", CustomerRef: { name: "Beta" }, TotalAmt: 0, Balance: 0, PrivateNote: "100% goodwill discount", EmailStatus: "NotSet", CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+            { Id: "qb-unsent", DocNumber: "1867", TxnDate: "2026-05-03", DueDate: "2026-06-02", CustomerRef: { name: "Beta" }, TotalAmt: 1200, Balance: 1200, EmailStatus: "NotSet", TxnTaxDetail: { TotalTax: 200 }, CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+            { Id: "qb-old-open", DocNumber: "1001", TxnDate: "2024-01-05", DueDate: "2024-02-05", CustomerRef: { name: "Beta" }, TotalAmt: 500, Balance: 500, EmailStatus: "EmailSent", CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+            { Id: "qb-old-recent-paid", DocNumber: "1002", TxnDate: "2024-01-06", DueDate: "2024-02-06", CustomerRef: { name: "Beta" }, TotalAmt: 700, Balance: 0, EmailStatus: "EmailSent", LinkedTxn: [{ TxnType: "Payment", TxnId: "pay-recent" }], CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+            { Id: "qb-old-settled", DocNumber: "1003", TxnDate: "2024-01-07", DueDate: "2024-02-07", CustomerRef: { name: "Beta" }, TotalAmt: 800, Balance: 0, EmailStatus: "EmailSent", LinkedTxn: [{ TxnType: "Payment", TxnId: "pay-old" }], CurrencyRef: { value: "GBP" }, ExchangeRate: 1 },
+          ],
+        },
+      });
+    }
+    return resp({ QueryResponse: {} });
+  };
+
+  const xRes = await pullNativeAccountingInvoices(
+    { clientId: xClientId, clientName: "Draft Xero Co", masterSheetId: "m-219x", clientSheetId: "c-219x", connectorPullMode: "native" },
+    { tokenOverride: { accessToken: "tok", tenantId: "xt-219" }, fetchImpl: mockFetch, persistToDb: true, sleepImpl: async () => {} }
+  );
+  assert.equal(xRes.success, true, xRes.lastError || JSON.stringify(xRes));
+  const xRows = supabase.__getRows("accounting_invoices").filter((r) => r.client_id === xClientId);
+  const xNums = xRows.map((r) => r.invoice_number).sort();
+  assert.deepEqual(xNums, ["CN-DRAFT", "INV-DRAFT", "INV-OLD-OPEN"], "Xero must retain DRAFT & pre-cutoff open ACCREC and drop VOIDED/DELETED");
+  const xDraft = xRows.find((r) => r.invoice_number === "INV-DRAFT");
+  assert.equal(Number(xDraft.amount_paid), 0, "Xero DRAFT must always store amount_paid=0");
+  assert.equal(Number(xDraft.amount_due), 1200, "Xero DRAFT must always store amount_due=total");
+
+  const qRes = await pullNativeAccountingInvoices(
+    { clientId: qClientId, clientName: "Void QBO Co", masterSheetId: "m-219q", clientSheetId: "c-219q", connectorPullMode: "native" },
+    { tokenOverride: { accessToken: "tok", realmId: "9341452100009999" }, fetchImpl: mockFetch, persistToDb: true, sleepImpl: async () => {} }
+  );
+  assert.equal(qRes.success, true, qRes.lastError || JSON.stringify(qRes));
+  const qRows = supabase.__getRows("accounting_invoices").filter((r) => r.client_id === qClientId);
+  const qNums = qRows.map((r) => r.invoice_number).sort();
+  assert.deepEqual(qNums, ["1001", "1002", "1866", "1867"], "QBO must drop Voided & old settled invoices while keeping zero-discount, unsent Draft, open & recently-paid");
+  const qUnsent = qRows.find((r) => r.invoice_number === "1867");
+  assert.equal(String(qUnsent.sent_to_contact), "false");
+});
+
+test("Cat219 W2 (v3.119): alertsParityWatchdog bridges orphaned acc_inv_no onto acc_inv UUID and reconcileClientPulseAlerts honors legacyCachedFingerprints", async () => {
+  const cid = makeSyntheticUuid(21910);
+  const jobId = makeSyntheticUuid(21911);
+  const periodId = makeSyntheticUuid(21912);
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        { id: cid, client_name: "Shadow Parity Co", master_sheet_id: "m-219p", client_sheet_id: "c-219p", status: "Active", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      alert_memory: [
+        {
+          id: makeSyntheticUuid(21920),
+          client_name: "Shadow Parity Co",
+          alert_type: "invoiceDashboardDiscr",
+          category: "discrepancy",
+          status: "ignored",
+          fingerprint_hash: "old-draft-fp",
+          ignore_reason: "Draft",
+          alert_summary: "Invoice 1178 • GBP4,905.00 • Acme • Draft",
+          last_seen: "2026-10-01T00:00:00Z",
+          data_snapshot: JSON.stringify({ alertType: "invoice", flagType: "invoiceDashboardDiscr", invoiceNo: "1178", status: "Draft", client: "Acme" }),
+        },
+      ],
+      pulse_alerts: [
+        {
+          id: makeSyntheticUuid(21921),
+          client_id: cid,
+          client_name: "Shadow Parity Co",
+          category: "discrepancy",
+          alert_type: "invoiceDashboardDiscr",
+          subject_key: "acc_inv:ad9da9ad-5c79-49cf-9dc1-b1ea3e4991d0",
+          legacy_fingerprint_hash: "new-rv-fp",
+          status: "ignored",
+          ignore_reason: "Draft",
+          alert_summary: "Invoice RV-1178 • GBP4,905.00 • Acme • Draft",
+          payload: { invoiceNo: "1178" },
+        },
+      ],
+    },
+  });
+
+  const parityRes = await verifyRelationalAlertsParity({ clientName: "Shadow Parity Co", supabase });
+  assert.equal(parityRes.parityReport.mismatchClientsCount, 0, JSON.stringify(parityRes.parityReport.results));
+
+  const recRes = await reconcileClientPulseAlerts(supabase, {
+    clientId: cid,
+    clientName: "Shadow Parity Co",
+    hasActiveCrm: true,
+    clientMeta: { expFreq: "1 hr", expAutoLastRunMs: Date.now() - 60 * 60 * 1000 },
+    legacyCachedFingerprints: new Set(["split-cached-fp"]),
+    sweepItems: [
+      {
+        clientName: "Shadow Parity Co",
+        alertType: "direct_costs_mismatch",
+        category: "proactive",
+        alerts: [
+          {
+            alertType: "direct_costs_mismatch",
+            jobUuid: jobId,
+            retainerPeriodId: periodId,
+            periodYm: "2026-08",
+            periodLabel: "2026-08",
+            _fingerprint: "split-cached-fp",
+            _legacyFingerprint: "split-cached-fp",
+            heading: "Direct costs mismatch",
+            detail: "Yondr test",
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(recRes.skipped, false);
+  const splitRow = supabase
+    .__getRows("pulse_alerts")
+    .find((r) => r.client_id === cid && r.alert_type === "direct_costs_mismatch");
+  assert.ok(splitRow, "split direct_costs_mismatch row should be created");
+  assert.equal(splitRow.status, "active", "newly split row matching legacy cached fingerprint must start active, not pending_automation");
 });

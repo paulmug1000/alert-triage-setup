@@ -1989,12 +1989,25 @@ export async function handleRunFlagSweep(req, res, sheets) {
               const mode = getClientAlertsExecMode(sbCtxCl);
               if (mode === "legacy") continue;
               try {
+                const targetClName = sbCtxCl.clientName || cl.clientName;
+                const legacyCachedFingerprints = new Set();
+                for (const mRow of memoryRows || []) {
+                  if (
+                    mRow &&
+                    mRow.status === "cached" &&
+                    (mRow.clientName === targetClName || mRow.clientName === cl.clientName) &&
+                    mRow.fingerprintHash
+                  ) {
+                    legacyCachedFingerprints.add(String(mRow.fingerprintHash).trim());
+                  }
+                }
                 await reconcileClientPulseAlerts(sbAlerts, {
                   clientId: sbCtxCl.clientId,
-                  clientName: sbCtxCl.clientName || cl.clientName,
+                  clientName: targetClName,
                   sweepItems: clItems,
                   hasActiveCrm: Boolean(cl._hasActiveCrm),
                   clientMeta: clientMetaMap.get(cl.clientName) || null,
+                  legacyCachedFingerprints,
                   includeUncappedAdditions: clItems.some((it) => it?.alertType === "salary_forecast_in_actual_month"),
                 });
               } catch (clShadowErr) {

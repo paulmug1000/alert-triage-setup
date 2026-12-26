@@ -333,9 +333,40 @@ function shouldReplaceCanonicalAlert_(prev, next) {
 
 function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null, pulseRows = []) {
   const pulseSubjectByTypeAndFp = new Map();
+  const explicitAccInvNoKeys = new Set();
+  const pulseSubjectByTypeAndInvNo = new Map();
+  const registerFallbackInvNo_ = (alertType, rawRef, subjectKey) => {
+    const cleanRef = String(rawRef ?? "").replace(/^'/, "").trim().toLowerCase().replace(/^#/, "");
+    if (!cleanRef) return;
+    const candidates = new Set([cleanRef]);
+    const stripped = cleanRef.replace(/^[a-z]+-/i, "");
+    if (stripped && stripped !== cleanRef) candidates.add(stripped);
+    for (const c of candidates) {
+      const k = `${alertType}|acc_inv_no:${c}`;
+      if (explicitAccInvNoKeys.has(k)) continue;
+      if (!pulseSubjectByTypeAndInvNo.has(k)) {
+        pulseSubjectByTypeAndInvNo.set(k, subjectKey);
+      } else if (pulseSubjectByTypeAndInvNo.get(k) !== subjectKey) {
+        pulseSubjectByTypeAndInvNo.set(k, null);
+      }
+    }
+  };
+  for (const p of pulseRows || []) {
+    if (p?.alert_type && p?.subject_key && String(p.subject_key).startsWith("acc_inv_no:")) {
+      explicitAccInvNoKeys.add(`${p.alert_type}|${p.subject_key}`);
+    }
+  }
   for (const p of pulseRows || []) {
     if (p?.alert_type && p?.legacy_fingerprint_hash && p?.subject_key) {
       pulseSubjectByTypeAndFp.set(`${p.alert_type}|${p.legacy_fingerprint_hash}`, p.subject_key);
+    }
+    if (p?.alert_type && p?.subject_key && String(p.subject_key).startsWith("acc_inv:")) {
+      const pl = p.payload && typeof p.payload === "object" ? p.payload : {};
+      registerFallbackInvNo_(p.alert_type, pl.invoiceNo, p.subject_key);
+      registerFallbackInvNo_(p.alert_type, pl.summary?.invoiceNo, p.subject_key);
+      registerFallbackInvNo_(p.alert_type, pl.data?.accounting?.[5], p.subject_key);
+      const sm = String(p.alert_summary || "").match(/^Invoice\s+([^\s•]+)\s+•/i);
+      if (sm) registerFallbackInvNo_(p.alert_type, sm[1], p.subject_key);
     }
   }
 
@@ -362,9 +393,12 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
         entityLookups: lookups,
       }
     );
-    const bridgedSubjectKey = r.fingerprint_hash
+    let bridgedSubjectKey = r.fingerprint_hash
       ? pulseSubjectByTypeAndFp.get(`${derived.alertType}|${r.fingerprint_hash}`)
       : null;
+    if (!bridgedSubjectKey && String(derived.subjectKey || "").startsWith("acc_inv_no:")) {
+      bridgedSubjectKey = pulseSubjectByTypeAndInvNo.get(`${derived.alertType}|${derived.subjectKey}`) || null;
+    }
     const effectiveSubjectKey = bridgedSubjectKey || derived.subjectKey;
     const key = `${derived.alertType}|${effectiveSubjectKey}`;
     const item = {
@@ -567,7 +601,7 @@ export async function verifyRelationalAlertsParity({
         sb
           .from("pulse_alerts")
           .select(
-            "id, alert_type, subject_key, legacy_fingerprint_hash, status, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, was_accepted"
+            "id, alert_type, subject_key, legacy_fingerprint_hash, status, alert_summary, payload, ignore_reason, review_after_date, snoozed_until, task_note, further_notes, beyond_legacy_grid_cap, was_accepted"
           )
           .eq("client_id", cl.id)
           .order("id", { ascending: true })

@@ -1170,6 +1170,7 @@ export async function reconcileClientPulseAlerts(
     sweepItems = [],
     hasActiveCrm = true,
     clientMeta = null,
+    legacyCachedFingerprints = null,
     failedProactiveTypes = new Set(),
     includeUncappedAdditions = true,
     nowIso = new Date().toISOString(),
@@ -1523,7 +1524,7 @@ export async function reconcileClientPulseAlerts(
       }
 
       if (!existing) {
-        const initialStatus = evaluatePulseAlertAutomationStatus_(
+        let initialStatus = evaluatePulseAlertAutomationStatus_(
           derived.alertType,
           derived.category,
           clientMeta,
@@ -1531,6 +1532,14 @@ export async function reconcileClientPulseAlerts(
           null,
           nowMs
         );
+        if (
+          initialStatus === "pending_automation" &&
+          legacyCachedFingerprints instanceof Set &&
+          derived.legacyFingerprintHash &&
+          legacyCachedFingerprints.has(String(derived.legacyFingerprintHash).trim())
+        ) {
+          initialStatus = "active";
+        }
         const newRow = buildRowFromDerived_(derived, {
           status: initialStatus,
           alert_summary: summary,
@@ -1768,7 +1777,15 @@ export async function reconcileClientPulseAlerts(
           Number.isFinite(firstSeenMs) ? firstSeenMs : null,
           nowMs
         );
-        if (evalStatus === "active") {
+        const hasLegacyCached =
+          legacyCachedFingerprints instanceof Set &&
+          Boolean(
+            (derived.legacyFingerprintHash &&
+              legacyCachedFingerprints.has(String(derived.legacyFingerprintHash).trim())) ||
+            (existing.legacy_fingerprint_hash &&
+              legacyCachedFingerprints.has(String(existing.legacy_fingerprint_hash).trim()))
+          );
+        if (evalStatus === "active" || hasLegacyCached) {
           existing.status = "active";
           wokePendingAuto = true;
         }

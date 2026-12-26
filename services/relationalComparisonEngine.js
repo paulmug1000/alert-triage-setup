@@ -240,6 +240,7 @@ function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem, 
     if (gsEq(pStr, "AUTHORISED")) return "Draft";
     return gsProper(pStr);
   }
+  if (gsEq(pStr, "VOIDED") || gsEq(pStr, "DELETED")) return gsProper(pStr);
   if (gsEq(pStr, "Paid")) return "Paid";
   if (
     (gsEq(pStr, "AWAITING_PAYMENT") || gsEq(pStr, "OVERDUE") || gsEq(pStr, "AUTHORISED")) &&

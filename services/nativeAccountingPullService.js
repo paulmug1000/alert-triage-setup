@@ -666,7 +666,7 @@ async function fetchXeroInvoicesRows_({
 
   const invoices = allInvoices.filter((inv) => {
     const rawStatus = String(inv?.Status || "").trim().toUpperCase();
-    if (rawStatus === "VOIDED" || rawStatus === "DELETED" || rawStatus === "DRAFT") return false;
+    if (rawStatus === "VOIDED" || rawStatus === "DELETED") return false;
     const invDate = new Date(inv.DateString || inv.Date);
     if (!(invDate < cutoffDate)) return true;
     const amtDue = parseFloat(inv.AmountDue) || 0;
@@ -730,16 +730,27 @@ async function fetchXeroInvoicesRows_({
 
   if (importMode === "Lines") {
     for (const inv of invoices) {
-      const isPaid = inv.Status === "PAID";
+      const invStatusUpper = String(inv.Status || "").trim().toUpperCase();
+      const isUnauthorisedDraft = invStatusUpper === "DRAFT" || invStatusUpper === "SUBMITTED";
+      const isPaid = !isUnauthorisedDraft && invStatusUpper === "PAID";
       const parentRef = inv.Reference || "";
       const eff = getEffectiveValues(inv);
       const lineEntries = buildXeroLineEntries(inv, eff, 1, String(inv.InvoiceID || "").trim());
-      const rawAmountDue =
-        inv.AmountDue !== undefined && inv.AmountDue !== null && inv.AmountDue !== ""
+      const rawAmountDue = isUnauthorisedDraft
+        ? Math.max(0, eff.total)
+        : inv.AmountDue !== undefined && inv.AmountDue !== null && inv.AmountDue !== ""
           ? Math.max(0, parseFloat(inv.AmountDue) || 0)
           : Math.max(0, Math.round((eff.total - (parseFloat(inv.AmountPaid) || 0)) * 100) / 100);
-      const settledTotal = isPaid ? eff.total : Math.max(0, Math.round((eff.total - rawAmountDue) * 100) / 100);
-      const currentBalance = isPaid ? 0 : rawAmountDue;
+      const settledTotal = isUnauthorisedDraft
+        ? 0
+        : isPaid
+          ? eff.total
+          : Math.max(0, Math.round((eff.total - rawAmountDue) * 100) / 100);
+      const currentBalance = isUnauthorisedDraft
+        ? Math.max(0, eff.total)
+        : isPaid
+          ? 0
+          : rawAmountDue;
 
       if (Array.isArray(inv.LineItems) && inv.LineItems.length > 0) {
         const type = String(inv.LineAmountTypes || "Exclusive").toUpperCase();
@@ -836,13 +847,16 @@ async function fetchXeroInvoicesRows_({
   } else {
     for (const invoice of invoices) {
       const eff = getEffectiveValues(invoice);
+      const invStatusUpper = String(invoice.Status || "").trim().toUpperCase();
+      const isUnauthorisedDraft = invStatusUpper === "DRAFT" || invStatusUpper === "SUBMITTED";
       const lineSummary = summarizeInvoiceLineBreakdown_(buildXeroLineEntries(invoice, eff, 1, String(invoice.InvoiceID || "").trim()));
-      const newBalance =
-        invoice.AmountDue !== undefined && invoice.AmountDue !== null && invoice.AmountDue !== ""
+      const newBalance = isUnauthorisedDraft
+        ? Math.max(0, eff.total)
+        : invoice.AmountDue !== undefined && invoice.AmountDue !== null && invoice.AmountDue !== ""
           ? Math.max(0, parseFloat(invoice.AmountDue) || 0)
           : Math.max(0, Math.round((eff.total - (parseFloat(invoice.AmountPaid) || 0)) * 100) / 100);
-      const cashPaid = Math.max(0, Math.round((eff.total - newBalance) * 100) / 100);
-      const invoicePaidDate = getLatestInvoicePaymentDate_(invoice);
+      const cashPaid = isUnauthorisedDraft ? 0 : Math.max(0, Math.round((eff.total - newBalance) * 100) / 100);
+      const invoicePaidDate = isUnauthorisedDraft ? "" : getLatestInvoicePaymentDate_(invoice);
 
       mappedData.push([
         invoice.InvoiceID,
@@ -919,6 +933,7 @@ async function fetchXeroInvoicesRows_({
   for (const cn of creditNotes) {
     const rawStatus = String(cn.Status || "").trim().toUpperCase();
     const isVoidOrDeleted = rawStatus === "VOIDED" || rawStatus === "DELETED";
+    if (isVoidOrDeleted) continue;
     const isPaidCn = rawStatus === "PAID";
     const sentToContactFlag = Boolean(cn.SentToContact === true || rawStatus === "AUTHORISED" || isPaidCn);
     const absTotal = Math.abs(parseFloat(cn.Total) || 0);
@@ -1133,6 +1148,14 @@ async function fetchQuickBooksPaymentDates_({ paymentIds, accessToken, realmId, 
   return dateMap;
 }
 
+function isQuickBooksVoidedDoc_(doc) {
+  if (!doc || typeof doc !== "object") return false;
+  const totalAmt = Math.abs(parseFloat(doc.TotalAmt) || 0);
+  const balAmt = Math.abs(parseFloat(doc.Balance ?? doc.RemainingCredit) || 0);
+  if (totalAmt >= 0.005 || balAmt >= 0.005) return false;
+  return /\bvoided\b/i.test(String(doc.PrivateNote || ""));
+}
+
 async function fetchQuickBooksInvoicesRows_({
   accessToken,
   realmId,
@@ -1151,30 +1174,56 @@ async function fetchQuickBooksInvoicesRows_({
     Accept: "application/json",
   };
 
-  let allInvoices = [];
-  let startPosition = 1;
   const pageSize = 500;
-  while (true) {
-    const query = encodeURIComponent(
-      `SELECT * FROM Invoice WHERE TxnDate >= '${dateStr}' STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
-    );
-    const res = await fetchQuickBooksWithRetry_(
-      `${baseUrl}/v3/company/${safeRealmId}/query?query=${query}`,
-      { headers, fetchImpl, sleepImpl: sleeper },
-      { label: "QB Invoices Query", fetchImpl, sleepImpl: sleeper }
-    );
-    if (!res.ok) {
-      throw new Error(`API request failed: ${res.text || res.status}`);
+  const queryPaginatedQbInvoices = async (whereClause, label) => {
+    const collected = [];
+    let startPosition = 1;
+    while (true) {
+      const query = encodeURIComponent(
+        `SELECT * FROM Invoice WHERE ${whereClause} STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
+      );
+      const res = await fetchQuickBooksWithRetry_(
+        `${baseUrl}/v3/company/${safeRealmId}/query?query=${query}`,
+        { headers, fetchImpl, sleepImpl: sleeper },
+        { label, fetchImpl, sleepImpl: sleeper }
+      );
+      if (!res.ok) {
+        throw new Error(`API request failed: ${res.text || res.status}`);
+      }
+      const invoicesOnPage = res.json?.QueryResponse?.Invoice;
+      if (Array.isArray(invoicesOnPage) && invoicesOnPage.length > 0) {
+        collected.push(...invoicesOnPage);
+        startPosition += invoicesOnPage.length;
+        if (invoicesOnPage.length < pageSize) break;
+      } else {
+        break;
+      }
+      await sleeper(200);
     }
-    const invoicesOnPage = res.json?.QueryResponse?.Invoice;
-    if (Array.isArray(invoicesOnPage) && invoicesOnPage.length > 0) {
-      allInvoices = allInvoices.concat(invoicesOnPage);
-      startPosition += invoicesOnPage.length;
-      if (invoicesOnPage.length < pageSize) break;
+    return collected;
+  };
+
+  const [recentInvoices, openInvoices, updatedInvoices] = await Promise.all([
+    queryPaginatedQbInvoices(`TxnDate >= '${dateStr}'`, "QB Invoices Query"),
+    queryPaginatedQbInvoices("Balance > '0'", "QB Open Invoices Query"),
+    queryPaginatedQbInvoices(`MetaData.LastUpdatedTime >= '${dateStr}'`, "QB Updated Invoices Query"),
+  ]);
+
+  const seenInvIds = new Set();
+  const seenInvObjs = new Set();
+  const allInvoices = [];
+  for (const inv of [...recentInvoices, ...openInvoices, ...updatedInvoices]) {
+    if (!inv || typeof inv !== "object") continue;
+    const invId = String(inv.Id || "").trim();
+    if (invId) {
+      if (seenInvIds.has(invId)) continue;
+      seenInvIds.add(invId);
     } else {
-      break;
+      if (seenInvObjs.has(inv)) continue;
+      seenInvObjs.add(inv);
     }
-    await sleeper(200);
+    if (isQuickBooksVoidedDoc_(inv)) continue;
+    allInvoices.push(inv);
   }
 
   let allCreditMemos = [];
@@ -1193,7 +1242,7 @@ async function fetchQuickBooksInvoicesRows_({
     }
     const cmsOnPage = cmRes.json?.QueryResponse?.CreditMemo;
     if (Array.isArray(cmsOnPage) && cmsOnPage.length > 0) {
-      allCreditMemos = allCreditMemos.concat(cmsOnPage);
+      allCreditMemos = allCreditMemos.concat(cmsOnPage.filter((cm) => !isQuickBooksVoidedDoc_(cm)));
       cmStartPosition += cmsOnPage.length;
       if (cmsOnPage.length < pageSize) break;
     } else {
@@ -1366,6 +1415,13 @@ async function fetchQuickBooksInvoicesRows_({
         }
       }
       fullyPaidDate = latestDate;
+    }
+
+    const txnYmd = String(inv.TxnDate || "").trim().slice(0, 10);
+    if (txnYmd && txnYmd < dateStr) {
+      const openBal = parseFloat(inv.Balance) || 0;
+      const paidSinceCutoff = Boolean(fullyPaidDate && String(fullyPaidDate).slice(0, 10) >= dateStr);
+      if (!(openBal > 0.005 || paidSinceCutoff)) continue;
     }
 
     const currentBalance = isPaid ? 0 : Math.max(0, parseFloat(inv.Balance) || 0);

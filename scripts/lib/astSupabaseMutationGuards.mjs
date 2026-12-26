@@ -731,9 +731,10 @@ function verifyExpressionConsumed(rawExpr, visitedVars = new Set()) {
   return false;
 }
 
-export function scanSourceForUncheckedSupabaseMutations(src, relPath) {
+export function scanSourceForUncheckedSupabaseMutations(src, relPath, sfOverride = null) {
   if (!src || (!src.includes(".from(") && !src.includes(".rpc("))) return [];
-  const sf = ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true);
+  const kind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = sfOverride || ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true, kind);
   const violations = [];
   const seenChainTops = new Set();
 
@@ -811,7 +812,9 @@ export function scanSourceForUncheckedSupabaseMutations(src, relPath) {
   return violations;
 }
 
-function walkJsFiles(dir) {
+function walkJsFiles(dir, dirCache = null) {
+  const cacheKey = `${dir}::.js`;
+  if (dirCache && dirCache.has(cacheKey)) return dirCache.get(cacheKey);
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -820,19 +823,35 @@ function walkJsFiles(dir) {
     if (ent.isDirectory()) out.push(...walkJsFiles(full));
     else if (ent.name.endsWith(".js")) out.push(full);
   }
-  return out.sort();
+  const sorted = out.sort();
+  if (dirCache) dirCache.set(cacheKey, sorted);
+  return sorted;
 }
 
-export function scanUncheckedSupabaseMutations(appRoot, { fileCache = null } = {}) {
+export function scanUncheckedSupabaseMutations(
+  appRoot,
+  { fileCache = null, astCache = null, dirCache = null } = {}
+) {
   const files = [
-    ...walkJsFiles(path.join(appRoot, "services")),
-    ...walkJsFiles(path.join(appRoot, "pages", "api")),
+    ...walkJsFiles(path.join(appRoot, "services"), dirCache),
+    ...walkJsFiles(path.join(appRoot, "pages", "api"), dirCache),
   ];
   const violations = [];
   for (const absPath of files) {
-    const src = fileCache?.get(absPath)?.src ?? fs.readFileSync(absPath, "utf8");
+    let src = fileCache?.get(absPath)?.src;
+    if (typeof src !== "string") {
+      src = fs.readFileSync(absPath, "utf8");
+      if (fileCache) fileCache.set(absPath, { src, codeOnly: null });
+    }
+    if (!src || (!src.includes(".from(") && !src.includes(".rpc("))) continue;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    violations.push(...scanSourceForUncheckedSupabaseMutations(src, relPath));
+    let sf = astCache?.get(absPath) || null;
+    if (!sf) {
+      const kind = relPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+      sf = ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true, kind);
+      if (astCache) astCache.set(absPath, sf);
+    }
+    violations.push(...scanSourceForUncheckedSupabaseMutations(src, relPath, sf));
   }
   return violations;
 }

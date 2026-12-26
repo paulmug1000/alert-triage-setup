@@ -51,9 +51,21 @@ export const DEFAULT_CHECKJS_SCAN_DIRS = Object.freeze([
 
 const SCAN_EXTS = new Set([".js", ".jsx", ".mjs"]);
 
-function hasTsCheckDirective(absPath) {
+function readSourceCached(absPath, fileCache = null) {
+  if (fileCache) {
+    const hit = fileCache.get(absPath);
+    if (hit && typeof hit.src === "string") return hit.src;
+  }
+  const src = fs.readFileSync(absPath, "utf8");
+  if (fileCache) {
+    fileCache.set(absPath, { src, codeOnly: null });
+  }
+  return src;
+}
+
+function hasTsCheckDirective(absPath, srcOverride = null, fileCache = null) {
   try {
-    const src = fs.readFileSync(absPath, "utf8");
+    const src = srcOverride !== null ? srcOverride : readSourceCached(absPath, fileCache);
     const firstLines = src.split(/\r?\n/, 5);
     return firstLines.some((line) => /^\s*\/\/\s*@ts-check\b/.test(line));
   } catch {
@@ -61,9 +73,9 @@ function hasTsCheckDirective(absPath) {
   }
 }
 
-function findForbiddenDirective(absPath) {
+function findForbiddenDirective(absPath, srcOverride = null, fileCache = null) {
   try {
-    const src = fs.readFileSync(absPath, "utf8");
+    const src = srcOverride !== null ? srcOverride : readSourceCached(absPath, fileCache);
     const lines = src.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (/^\s*\/\/\s*@ts-nocheck\b/.test(lines[i])) {
@@ -77,7 +89,7 @@ function findForbiddenDirective(absPath) {
   return null;
 }
 
-function discoverFiles(appRoot, { dirs = DEFAULT_CHECKJS_SCAN_DIRS, onlyTsCheck = true } = {}) {
+function discoverFiles(appRoot, { dirs = DEFAULT_CHECKJS_SCAN_DIRS, onlyTsCheck = true, fileCache = null } = {}) {
   const out = [];
   const walk = (relDir) => {
     const absDir = path.join(appRoot, relDir);
@@ -88,7 +100,7 @@ function discoverFiles(appRoot, { dirs = DEFAULT_CHECKJS_SCAN_DIRS, onlyTsCheck 
       const abs = path.join(appRoot, rel);
       if (ent.isDirectory()) walk(rel);
       else if (SCAN_EXTS.has(path.extname(ent.name))) {
-        if (!onlyTsCheck || hasTsCheckDirective(abs)) {
+        if (!onlyTsCheck || hasTsCheckDirective(abs, null, fileCache)) {
           out.push(rel);
         }
       }
@@ -96,6 +108,33 @@ function discoverFiles(appRoot, { dirs = DEFAULT_CHECKJS_SCAN_DIRS, onlyTsCheck 
   };
   for (const d of dirs) walk(d);
   return out;
+}
+
+/**
+ * Atomic file writer for TypeScript `.tsbuildinfo` so concurrent checks
+ * never leave a truncated cache file behind.
+ * @param {string} fileName
+ * @param {string} text
+ */
+function writeFileAtomic(fileName, text) {
+  const dir = path.dirname(fileName);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = `${fileName}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, text, "utf8");
+    fs.renameSync(tmpFile, fileName);
+  } catch {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore temp cleanup errors
+    }
+    try {
+      fs.writeFileSync(fileName, text, "utf8");
+    } catch {
+      // ignore read-only fs errors
+    }
+  }
 }
 
 export function runCheckJsTypeGuards(
@@ -106,14 +145,16 @@ export function runCheckJsTypeGuards(
     useIncremental = true,
     checkAll = true,
     dirPrefixes = [],
+    fileCache = null,
   } = {}
 ) {
   const violations = [];
-  const allSourceFiles = discoverFiles(appRoot, { onlyTsCheck: false });
+  const allSourceFiles = discoverFiles(appRoot, { onlyTsCheck: false, fileCache });
 
   // Ban `// @ts-nocheck`, `// @ts-ignore`, and `// @ts-expect-error` across the entire repository
   for (const rel of allSourceFiles) {
-    const hit = findForbiddenDirective(path.join(appRoot, rel));
+    const abs = path.join(appRoot, rel);
+    const hit = findForbiddenDirective(abs, null, fileCache);
     if (hit) {
       violations.push({
         rule: hit.rule,
@@ -127,13 +168,13 @@ export function runCheckJsTypeGuards(
   const discovered = new Set(
     checkAll
       ? [...allSourceFiles, ...extraFiles.map((f) => f.replace(/\\/g, "/"))]
-      : [...discoverFiles(appRoot, { onlyTsCheck: true }), ...extraFiles.map((f) => f.replace(/\\/g, "/"))]
+      : [...discoverFiles(appRoot, { onlyTsCheck: true, fileCache }), ...extraFiles.map((f) => f.replace(/\\/g, "/"))]
   );
 
   if (enforceBaseline && !checkAll) {
     for (const rel of CHECKJS_ENFORCED_FILES) {
       const abs = path.join(appRoot, rel);
-      if (!fs.existsSync(abs) || !hasTsCheckDirective(abs)) {
+      if (!fs.existsSync(abs) || !hasTsCheckDirective(abs, null, fileCache)) {
         violations.push({
           rule: "CHECKJS_DIRECTIVE_REMOVED",
           file: rel,
@@ -215,17 +256,16 @@ export function runCheckJsTypeGuards(
       })
     : ts.createProgram(rootAbsFiles, compilerOptions);
 
-  const innerProgram = useIncremental
-    ? /** @type {ts.EmitAndSemanticDiagnosticsBuilderProgram} */ (program).getProgram()
-    : /** @type {ts.Program} */ (program);
-
+  // Call diagnostics directly on the BuilderProgram (NOT `.getProgram()`)
+  // so TypeScript populates `semanticDiagnosticsPerFile` in `.tsbuildinfo`
+  // and warm runs reuse cached diagnostics for untouched files.
   for (const rel of filesToReport) {
     const abs = path.join(appRoot, rel);
-    const sf = innerProgram.getSourceFile(abs);
+    const sf = program.getSourceFile(abs);
     if (!sf) continue;
     const diags = [
-      ...innerProgram.getSyntacticDiagnostics(sf),
-      ...innerProgram.getSemanticDiagnostics(sf),
+      ...program.getSyntacticDiagnostics(sf),
+      ...program.getSemanticDiagnostics(sf),
     ];
     for (const d of diags) {
       const line =
@@ -242,7 +282,7 @@ export function runCheckJsTypeGuards(
   }
 
   if (useIncremental && typeof program.emit === "function") {
-    program.emit();
+    program.emit(undefined, writeFileAtomic);
   }
 
   const filteredViolations =

@@ -292,7 +292,7 @@ function isScalarParamName(name) {
 
 export function scanAstCallAndReturnShapes(
   appRoot,
-  { fileCache = null, scanDirs = DEFAULT_SCAN_DIRS } = {}
+  { fileCache = null, astCache = null, scanDirs = DEFAULT_SCAN_DIRS } = {}
 ) {
   const files = walkScanFiles(appRoot, scanDirs);
   const fileSet = new Set(files);
@@ -305,9 +305,17 @@ export function scanAstCallAndReturnShapes(
 
   for (const file of files) {
     const absPath = path.join(appRoot, file);
-    const src = fileCache?.get(absPath)?.src ?? fs.readFileSync(absPath, "utf8");
-    const kind = file.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
-    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
+    let src = fileCache?.get(absPath)?.src;
+    if (typeof src !== "string") {
+      src = fs.readFileSync(absPath, "utf8");
+      if (fileCache) fileCache.set(absPath, { src, codeOnly: null });
+    }
+    let sf = astCache?.get(absPath) || null;
+    if (!sf) {
+      const kind = file.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+      sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
+      if (astCache) astCache.set(absPath, sf);
+    }
     asts.set(file, sf);
 
     const parseDiagnostics = /** @type {any} */ (sf).parseDiagnostics;

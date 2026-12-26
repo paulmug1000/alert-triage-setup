@@ -105,6 +105,25 @@ function resolveApiRouteFile(apiUrlPath) {
 }
 
 const _parsedFileCache = new Map();
+const _resolvedImportCache = new Map();
+/** @type {Set<string> | null} */
+let _knownRepoFiles = null;
+
+function ensureKnownRepoFiles() {
+  if (_knownRepoFiles) return _knownRepoFiles;
+  const set = new Set();
+  const scanDirs = ["pages", "services", "utils", "components", "hooks", "contexts", "config"];
+  const exts = [".js", ".jsx", ".mjs", ".ts", ".tsx"];
+  for (const d of scanDirs) {
+    const abs = path.join(APP_ROOT, d);
+    for (const f of walkFiles(abs, exts)) {
+      set.add(path.resolve(f));
+    }
+  }
+  _knownRepoFiles = set;
+  return set;
+}
+
 function getParsedFile(filePath) {
   if (!_parsedFileCache.has(filePath)) {
     const rawSrc = fs.readFileSync(filePath, "utf8");
@@ -137,42 +156,74 @@ function getParsedFile(filePath) {
 }
 
 function resolveRelativeImportTarget(fromFile, spec) {
-  let target = path.resolve(path.dirname(fromFile), spec);
-  if (!fs.existsSync(target)) {
-    if (fs.existsSync(`${target}.js`)) target = `${target}.js`;
-    else if (fs.existsSync(`${target}.jsx`)) target = `${target}.jsx`;
-    else if (fs.existsSync(`${target}.mjs`)) target = `${target}.mjs`;
-    else if (fs.existsSync(path.join(target, "index.js"))) target = path.join(target, "index.js");
-    else if (fs.existsSync(path.join(target, "index.jsx"))) target = path.join(target, "index.jsx");
-    else return null;
-  } else if (fs.statSync(target).isDirectory()) {
-    const idx = path.join(target, "index.js");
-    const idxJsx = path.join(target, "index.jsx");
-    if (fs.existsSync(idx)) target = idx;
-    else if (fs.existsSync(idxJsx)) target = idxJsx;
-    else return null;
+  const cacheKey = `${path.dirname(fromFile)}\0${spec}`;
+  if (_resolvedImportCache.has(cacheKey)) {
+    return _resolvedImportCache.get(cacheKey);
   }
-  return target;
+  const known = ensureKnownRepoFiles();
+  const base = path.resolve(path.dirname(fromFile), spec);
+  let resolved = null;
+  if (known.has(base)) resolved = base;
+  else if (known.has(`${base}.js`)) resolved = `${base}.js`;
+  else if (known.has(`${base}.jsx`)) resolved = `${base}.jsx`;
+  else if (known.has(`${base}.mjs`)) resolved = `${base}.mjs`;
+  else if (known.has(path.join(base, "index.js"))) resolved = path.join(base, "index.js");
+  else if (known.has(path.join(base, "index.jsx"))) resolved = path.join(base, "index.jsx");
+  else if (fs.existsSync(base)) {
+    if (fs.statSync(base).isDirectory()) {
+      const idx = path.join(base, "index.js");
+      const idxJsx = path.join(base, "index.jsx");
+      if (fs.existsSync(idx)) resolved = idx;
+      else if (fs.existsSync(idxJsx)) resolved = idxJsx;
+    } else {
+      resolved = base;
+    }
+  } else if (fs.existsSync(`${base}.js`)) resolved = `${base}.js`;
+  else if (fs.existsSync(`${base}.jsx`)) resolved = `${base}.jsx`;
+  else if (fs.existsSync(`${base}.mjs`)) resolved = `${base}.mjs`;
+  _resolvedImportCache.set(cacheKey, resolved);
+  return resolved;
+}
+
+function createLazySetFacade(parsedFiles, propKey) {
+  /** @type {Map<string, boolean>} */
+  const memo = new Map();
+  return {
+    has(value) {
+      if (memo.has(value)) return /** @type {boolean} */ (memo.get(value));
+      for (let i = 0; i < parsedFiles.length; i++) {
+        if (parsedFiles[i][propKey].has(value)) {
+          memo.set(value, true);
+          return true;
+        }
+      }
+      memo.set(value, false);
+      return false;
+    },
+  };
 }
 
 function collectRouteContractGraph(apiFilePath) {
   if (!apiFilePath || !fs.existsSync(apiFilePath)) {
-    return { hasReqBody: false, tokens: new Set(), stringLiterals: new Set() };
+    return {
+      hasReqBody: false,
+      tokens: createLazySetFacade([], "tokens"),
+      stringLiterals: createLazySetFacade([], "stringLiterals"),
+    };
   }
   const visited = new Set([apiFilePath]);
   const queue = [{ file: apiFilePath, depth: 0 }];
-  const tokens = new Set();
-  const stringLiterals = new Set();
+  let qIdx = 0;
+  const visitedParsed = [];
   let hasReqBody = false;
   const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 800 : 500;
   const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 10 : 8;
 
-  while (queue.length > 0) {
-    const { file: cur, depth } = queue.shift();
+  while (qIdx < queue.length) {
+    const { file: cur, depth } = queue[qIdx++];
     const parsed = getParsedFile(cur);
     if (parsed.hasReqBody) hasReqBody = true;
-    for (const t of parsed.tokens) tokens.add(t);
-    for (const s of parsed.stringLiterals) stringLiterals.add(s);
+    visitedParsed.push(parsed);
 
     if (depth >= MAX_DEPTH) continue;
     for (const spec of parsed.impSpecs) {
@@ -183,7 +234,11 @@ function collectRouteContractGraph(apiFilePath) {
       }
     }
   }
-  return { hasReqBody, tokens, stringLiterals };
+  return {
+    hasReqBody,
+    tokens: createLazySetFacade(visitedParsed, "tokens"),
+    stringLiterals: createLazySetFacade(visitedParsed, "stringLiterals"),
+  };
 }
 
 function resolveHandlerSource(apiFilePath) {
@@ -310,12 +365,12 @@ const BUILTIN_RESP_PROPS = new Set([
   "success", "error", "message", "statusCode", "handled", "code", "data",
 ]);
 
-function scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract) {
+function scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract, uiSrcCache = null) {
   const mismatches = [];
   const seen = new Set();
 
   for (const f of uiFiles) {
-    const src = fs.readFileSync(f, "utf8");
+    const src = uiSrcCache?.has(f) ? uiSrcCache.get(f) : fs.readFileSync(f, "utf8");
     if (!src.includes("fetch(") || !src.includes(".json(")) continue;
     const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
     const sf = ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true);
@@ -468,10 +523,12 @@ function run() {
 
   // 5.1 & 5.2 & 5.3 & 5.4: Scan all fetch("/api/...") calls (static and template literals)
   const fetchHeadRe = /\bfetch\s*\(\s*(["'`])(\/api\/[^"'`\s]+)\1/g;
+  const uiSrcCache = new Map();
 
   for (const f of uiFiles) {
     const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
     const src = fs.readFileSync(f, "utf8");
+    uiSrcCache.set(f, src);
 
     // Check retired backupSheetUrl / backup_sheet_url / backupSheetId / backup_sheet_id
     const lines = src.split(/\r?\n/);
@@ -628,7 +685,7 @@ function run() {
     }
   }
 
-  const responseKeyMismatches = scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract);
+  const responseKeyMismatches = scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract, uiSrcCache);
 
   const out = {
     generatedAt: new Date().toISOString(),

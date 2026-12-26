@@ -1537,7 +1537,15 @@ export function validateForeignKeyCoveringIndexes(appRoot, schema) {
       .replace(/\/\*[\s\S]*?\*\//g, " ")
       .replace(/--[^\n]*/g, "");
 
-  const allSql = migFiles.map((f) => stripComments(fs.readFileSync(path.join(migDir, f), "utf8"))).join("\n");
+  const strippedList =
+    Array.isArray(schema?.strippedMigrations) && schema.strippedMigrations.length > 0
+      ? schema.strippedMigrations
+      : migFiles.map((f) => ({
+          fileName: f,
+          sql: stripComments(fs.readFileSync(path.join(migDir, f), "utf8")),
+        }));
+
+  const allSql = strippedList.map((m) => m.sql).join("\n");
   const indexedLeading = new Set();
 
   for (const m of allSql.matchAll(
@@ -1547,8 +1555,7 @@ export function validateForeignKeyCoveringIndexes(appRoot, schema) {
   }
 
   const fks = [];
-  for (const f of migFiles) {
-    const sql = stripComments(fs.readFileSync(path.join(migDir, f), "utf8"));
+  for (const { fileName: f, sql } of strippedList) {
     for (const tm of sql.matchAll(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s*\(([\s\S]*?)\);/gi)) {
       const tbl = tm[1].toLowerCase();
       const body = tm[2];
@@ -1611,7 +1618,8 @@ const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
 
-export function runStaticStageGuards() {
+export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) {
+  void quiet;
   const appRoot = resolveAppRoot();
   if (!isDirectCli && process.env.PULSE_OFFLINE_GATE_DEDUPE === "1") {
     return {
@@ -1625,6 +1633,7 @@ export function runStaticStageGuards() {
 
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
   const fileCache = new Map();
+  const astCache = new Map();
   const dirCache = new Map();
 
   const serviceAndApiFiles = [
@@ -1653,9 +1662,9 @@ export function runStaticStageGuards() {
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
   violations.push(...validateForeignKeyCoveringIndexes(appRoot, schema));
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
-  violations.push(...scanUncheckedSupabaseMutations(appRoot, { fileCache }));
-  const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache });
+  const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache, astCache });
   violations.push(...astRes.violations);
+  violations.push(...scanUncheckedSupabaseMutations(appRoot, { fileCache, astCache, dirCache }));
 
   // Verify auto-generated Supabase DB row types match migrations verbatim
   const dbTypesPath = path.join(appRoot, "types", "database.gen.d.ts");
@@ -1670,8 +1679,10 @@ export function runStaticStageGuards() {
     });
   }
 
-  const checkJsRes = runCheckJsTypeGuards(appRoot);
-  violations.push(...checkJsRes.violations);
+  if (!skipTypes) {
+    const checkJsRes = runCheckJsTypeGuards(appRoot, { fileCache });
+    violations.push(...checkJsRes.violations);
+  }
 
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;
@@ -1701,7 +1712,8 @@ export function runStaticStageGuards() {
 }
 
 if (isDirectCli) {
-  const res = runStaticStageGuards();
+  const skipTypes = process.argv.includes("--skip-types");
+  const res = runStaticStageGuards({ skipTypes });
   if (res.violations.length > 0) {
     console.error(`STATIC STAGE GUARD FAILED (${res.violations.length} violation(s) across ${res.filesScanned} files):\n`);
     for (const v of res.violations) {

@@ -219,7 +219,67 @@ function normalizeTableName(raw) {
 
 const TABLE_CONSTRAINT_PREFIX_RE = /^(constraint|primary\s+key|unique|foreign\s+key|check|exclude|like)\b/i;
 
-export function parseSupabaseMigrationsSchema(migrationsDir = null) {
+function serializeSchemaForCache(fingerprint, schema) {
+  /** @type {Record<string, string[]>} */
+  const tablesObj = {};
+  for (const [tbl, cols] of schema.tables.entries()) {
+    tablesObj[tbl] = [...cols];
+  }
+  /** @type {Record<string, Record<string, { sqlType: string, nullable: boolean }>>} */
+  const columnTypesObj = {};
+  for (const [tbl, colsMap] of schema.columnTypes.entries()) {
+    /** @type {Record<string, { sqlType: string, nullable: boolean }>} */
+    const inner = {};
+    for (const [col, meta] of colsMap.entries()) {
+      inner[col] = meta;
+    }
+    columnTypesObj[tbl] = inner;
+  }
+  return JSON.stringify({
+    v: 1,
+    fingerprint,
+    migrationCount: schema.migrationCount,
+    tables: tablesObj,
+    columnTypes: columnTypesObj,
+    views: [...schema.views],
+    strippedMigrations: schema.strippedMigrations,
+  });
+}
+
+function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
+  const parsed = JSON.parse(rawJson);
+  if (!parsed || parsed.v !== 1 || parsed.fingerprint !== expectedFingerprint) return null;
+  if (!parsed.tables || !parsed.columnTypes || !Array.isArray(parsed.views) || !Array.isArray(parsed.strippedMigrations)) {
+    return null;
+  }
+  /** @type {Map<string, Set<string>>} */
+  const tables = new Map();
+  for (const [tbl, cols] of Object.entries(parsed.tables)) {
+    tables.set(tbl, new Set(Array.isArray(cols) ? cols : []));
+  }
+  /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
+  const columnTypes = new Map();
+  for (const [tbl, colsObj] of Object.entries(parsed.columnTypes)) {
+    /** @type {Map<string, { sqlType: string, nullable: boolean }>} */
+    const inner = new Map();
+    if (colsObj && typeof colsObj === "object") {
+      for (const [col, meta] of Object.entries(colsObj)) {
+        inner.set(col, meta);
+      }
+    }
+    columnTypes.set(tbl, inner);
+  }
+  return {
+    migrationsDir: resolvedDir,
+    migrationCount: Number(parsed.migrationCount) || parsed.strippedMigrations.length,
+    tables,
+    columnTypes,
+    views: new Set(parsed.views),
+    strippedMigrations: parsed.strippedMigrations,
+  };
+}
+
+export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache = true } = {}) {
   const candidateDirs = migrationsDir
     ? [migrationsDir]
     : [
@@ -236,11 +296,38 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
     .filter((f) => f.endsWith(".sql"))
     .sort();
 
+  const isRepoMigrationsDir = fs.existsSync(path.resolve(resolvedDir, "../../package.json"));
+  const canUseDiskCache = useCache !== false && isRepoMigrationsDir;
+  const cachePath = path.resolve(resolvedDir, "../../.next/cache/parsed-migrations-schema.json");
+  let fingerprint = "";
+  if (canUseDiskCache) {
+    try {
+      fingerprint = files
+        .map((f) => {
+          const st = fs.statSync(path.join(resolvedDir, f));
+          return `${f}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+        })
+        .join("|");
+      if (fs.existsSync(cachePath)) {
+        const cached = deserializeSchemaFromCache(
+          fs.readFileSync(cachePath, "utf8"),
+          resolvedDir,
+          fingerprint
+        );
+        if (cached) return cached;
+      }
+    } catch {
+      // Cache read/parse failure falls through cleanly to cold parse.
+    }
+  }
+
   /** @type {Map<string, Set<string>>} */
   const tables = new Map();
   /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
   const columnTypes = new Map();
   const views = new Set();
+  /** @type {Array<{ fileName: string, sql: string }>} */
+  const strippedMigrations = [];
 
   const extractColDefMeta = (clauseText) => {
     const trimmed = String(clauseText || "").trim();
@@ -259,6 +346,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
   for (const fileName of files) {
     const rawSql = fs.readFileSync(path.join(resolvedDir, fileName), "utf8");
     const sql = stripSqlComments(rawSql);
+    strippedMigrations.push({ fileName, sql });
 
     // 1. CREATE TABLE [IF NOT EXISTS] [schema.]name ( ... )
     const createRe = /\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_."]+)\s*\(/gi;
@@ -374,11 +462,33 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null) {
     }
   }
 
-  return {
+  const schema = {
     migrationsDir: resolvedDir,
     migrationCount: files.length,
     tables,
     columnTypes,
     views,
+    strippedMigrations,
   };
+
+  if (canUseDiskCache && fingerprint) {
+    try {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      const tmpPath = `${cachePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpPath, serializeSchemaForCache(fingerprint, schema), "utf8");
+      try {
+        fs.renameSync(tmpPath, cachePath);
+      } catch {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } catch {
+      // Read-only filesystems skip disk cache silently.
+    }
+  }
+
+  return schema;
 }

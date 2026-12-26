@@ -45,6 +45,11 @@ export interface AccountingDirectCostsRow {
   gross_amount: number;
   id: string;
   net_amount: number;
+  override_note: string;
+  override_payment_date: string;
+  override_set_at: string | null;
+  override_set_by: string;
+  override_status: string;
   paid_date: string | null;
   raw_row: any;
   reference: string | null;
@@ -649,13 +654,39 @@ export interface PulseCommissionPayeeAliasesRow {
   updated_at: string;
 }
 
+export interface PulseContractorCommitmentsRow {
+  client_id: string;
+  client_name: string;
+  commitment_type: string;
+  created_at: string;
+  created_by: string;
+  day_rate: number;
+  days_per_month: number;
+  end_ym: string | null;
+  id: string;
+  invoice_timing: string;
+  is_active: boolean;
+  monthly_amount: number;
+  notes: string;
+  outgoing_item_id: string;
+  payment_lag_days: number;
+  start_ym: string;
+  supplier_match_name: string;
+  title: string;
+  updated_at: string;
+  updated_by: string;
+  vat_applicable: string;
+}
+
 export interface PulseContractorEntriesRow {
   accounting_direct_cost_id: string | null;
+  accounting_line_ids: any;
   amount: number;
   block_order: number;
   client_id: string;
   client_name: string;
   commission_instalment_id: string | null;
+  commitment_id: string | null;
   created_at: string;
   custom_formula: string;
   description: string;
@@ -667,13 +698,20 @@ export interface PulseContractorEntriesRow {
   managed_by_commissions: boolean;
   month_index: number;
   outgoing_item_id: string | null;
+  override_note: string;
+  override_payment_date: string;
+  override_set_at: string | null;
+  override_set_by: string;
+  override_status: string;
   payment_date: string;
+  payment_date_source: string;
   period_ym: string;
   raw_block: string;
   received_date: string;
   sheet_col_idx: number | null;
   sheet_row_num: number | null;
   status: string;
+  terms_due_date: string;
   updated_at: string;
 }
 
@@ -711,6 +749,29 @@ export interface PulseCrossCheckSignoffsRow {
   signed_off_pulse_amount: number;
   signed_off_variance: number;
   updated_at: string;
+}
+
+export interface PulseDirectCostAllocationsRow {
+  accounting_direct_cost_id: string;
+  accounting_line_ids: any;
+  client_id: string;
+  client_name: string;
+  contractor_entry_id: string | null;
+  created_at: string;
+  created_by: string;
+  description: string;
+  external_app_id: string;
+  gross_amount: number;
+  id: string;
+  job_expense_id: string | null;
+  net_amount: number;
+  notes: string;
+  outgoing_item_id: string | null;
+  period_ym: string;
+  target_domain: string;
+  updated_at: string;
+  vat_amount: number;
+  vat_applicable: string;
 }
 
 export interface PulseDiscrepanciesRow {
@@ -955,6 +1016,7 @@ export interface PulseJobCommissionsRow {
 
 export interface PulseJobExpensesRow {
   accounting_direct_cost_id: string | null;
+  accounting_line_ids: any;
   amount: number;
   cell_notes: any;
   client_id: string;
@@ -969,6 +1031,12 @@ export interface PulseJobExpensesRow {
   id: string;
   is_placeholder: boolean;
   job_id: string;
+  override_note: string;
+  override_payment_date: string;
+  override_set_at: string | null;
+  override_set_by: string;
+  override_status: string;
+  payment_date_source: string;
   raw_cells: any;
   received_date: string;
   retainer_period_id: string | null;
@@ -977,6 +1045,8 @@ export interface PulseJobExpensesRow {
   slot_index: number | null;
   slot_order: number;
   status: string;
+  terms_days_to_pay: number | null;
+  terms_due_date: string;
   updated_at: string;
   vat_applicable: string;
 }
@@ -1596,6 +1666,7 @@ export interface TenantKeyInfoRow {
   accounting_category_mappings: any;
   accounting_coa_categories: any;
   accounting_tool: string | null;
+  ap_payment_run_config: any;
   automation_config: any;
   bank_account_details: any;
   cashflow_contractors_method: string;
@@ -1749,9 +1820,11 @@ export interface DatabaseTables {
   "pulse_cashflow_lines": PulseCashflowLinesRow;
   "pulse_cashflow_snapshots": PulseCashflowSnapshotsRow;
   "pulse_commission_payee_aliases": PulseCommissionPayeeAliasesRow;
+  "pulse_contractor_commitments": PulseContractorCommitmentsRow;
   "pulse_contractor_entries": PulseContractorEntriesRow;
   "pulse_crm_overrides": PulseCrmOverridesRow;
   "pulse_cross_check_signoffs": PulseCrossCheckSignoffsRow;
+  "pulse_direct_cost_allocations": PulseDirectCostAllocationsRow;
   "pulse_discrepancies": PulseDiscrepanciesRow;
   "pulse_employee_adjustments": PulseEmployeeAdjustmentsRow;
   "pulse_employee_bonuses": PulseEmployeeBonusesRow;

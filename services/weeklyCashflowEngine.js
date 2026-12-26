@@ -36,6 +36,16 @@ import {
   isMissingInvoiceTimingColumnError,
 } from "./invoiceTimingSchemaStatus.js";
 import {
+  extractApPaymentRunConfig,
+  extractContractorEntryTimingMeta,
+  extractJobExpenseTimingMeta,
+  getFallbackContractorEntryOverridesMap,
+  isMissingApPhase1SchemaError,
+} from "./apTimingAndAllocationsSchemaStatus.js";
+import {
+  resolveExpensePaymentDates,
+} from "../utils/expensePaymentDateEngine.js";
+import {
   lookupCustomerPaymentStatPure,
   resolveExpectedPaymentDateMode,
   resolveInvoicePaymentDates,
@@ -651,6 +661,8 @@ export function compileWeeklyCashflowModel({
   customerPaymentStats = null,
   accountingInvoicesById = null,
   fallbackAcctOverrides = null,
+  apPaymentRunConfig = null,
+  fallbackContractorOverrides = null,
   paymentDayProfile = {},
   jobs = [],
   invoices = [],
@@ -930,8 +942,27 @@ export function compileWeeklyCashflowModel({
       const occRecMs = parseYmdUtcMs(occRecYmd);
       if (!Number.isFinite(occRecMs)) continue;
       if (isRecurringPipeTemplate && occRecMs > endMs) break;
-      const payMs = occRecMs + dtp * MS_PER_DAY;
-      if (payMs < startMs || payMs > endMs) continue;
+      const expTimingMeta = mOffset === 0 ? extractJobExpenseTimingMeta(exp) : null;
+      const resolvedExpTiming = resolveExpensePaymentDates({
+        status: exp.status || "Received",
+        isCreditNote: amt < -0.005,
+        receivedDateYmd: occRecYmd,
+        termsDueDateYmd: mOffset === 0 ? expTimingMeta?.termsDueDate || "" : "",
+        termsDays: mOffset === 0 ? expTimingMeta?.termsDaysToPay : null,
+        defaultDaysToPay: dtp,
+        apPaymentRunConfig,
+        overridePaymentDateYmd: mOffset === 0 ? expTimingMeta?.overridePaymentDate || "" : "",
+        overrideNote: mOffset === 0 ? expTimingMeta?.overrideNote || "" : "",
+        overrideStatus: mOffset === 0 ? expTimingMeta?.overrideStatus || "" : "",
+        todayYmd: startYmd,
+        stalePushDays,
+        rollPastDueToFuture: true,
+        existingDaysToPay: dtp,
+        storedPaymentDateSource: mOffset === 0 ? expTimingMeta?.paymentDateSource || "" : "",
+        hasAttachedSlot: true,
+      });
+      const payMs = parseYmdUtcMs(resolvedExpTiming.effectivePaymentDateYmd || msToYmd(occRecMs + dtp * MS_PER_DAY));
+      if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
       const expJobTarget = buildWeeklyJobTarget(j);
       const expNetOut = -round2(amt * expWeight);
       const expVatOut = vatMult > 1 ? round2(grossOut - expNetOut) : 0;
@@ -948,7 +979,10 @@ export function compileWeeklyCashflowModel({
         jobName: j?.job_name || "",
         description: String(exp.description || "").trim(),
         receivedDateYmd: occRecYmd,
-        assumedDaysToPay: dtp,
+        assumedDaysToPay: resolvedExpTiming.effectiveDaysToPay,
+        paymentDateSource: resolvedExpTiming.paymentDateSource,
+        ...(resolvedExpTiming.termsDueDateYmd ? { termsDueDateYmd: resolvedExpTiming.termsDueDateYmd } : {}),
+        ...(resolvedExpTiming.overrideNote ? { overrideNote: resolvedExpTiming.overrideNote } : {}),
         ...(exp.status ? { status: String(exp.status).trim() } : {}),
         netAmount: expNetOut,
         vatAmount: expVatOut,
@@ -969,7 +1003,25 @@ export function compileWeeklyCashflowModel({
     if (isSettledOrInactiveSlotStatus(ce.status)) continue;
     const amt = Number(ce.amount) || 0;
     if (Math.abs(amt) <= 0.01) continue;
-    const payMs = parseYmdUtcMs(ce.payment_date || ce.received_date);
+    const ceMeta = extractContractorEntryTimingMeta(ce, fallbackContractorOverrides);
+    const resolvedCeTiming = resolveExpensePaymentDates({
+      status: ce.status || "Received",
+      isCreditNote: amt < -0.005,
+      receivedDateYmd: String(ce.received_date || "").trim(),
+      termsDueDateYmd: ceMeta.termsDueDate,
+      defaultDaysToPay,
+      apPaymentRunConfig,
+      overridePaymentDateYmd: ceMeta.overridePaymentDate,
+      overrideNote: ceMeta.overrideNote,
+      overrideStatus: ceMeta.overrideStatus,
+      todayYmd: startYmd,
+      stalePushDays,
+      rollPastDueToFuture: true,
+      existingPaymentDateYmd: String(ce.payment_date || "").trim(),
+      storedPaymentDateSource: ceMeta.paymentDateSource,
+      hasAttachedSlot: true,
+    });
+    const payMs = parseYmdUtcMs(resolvedCeTiming.effectivePaymentDateYmd || ce.payment_date || ce.received_date);
     if (!Number.isFinite(payMs) || payMs < startMs || payMs > endMs) continue;
     const parent = outgById.get(ce.outgoing_item_id);
     const vatMult = String(parent?.vat_applicable || "").trim().toLowerCase() === "yes" ? 1 + vatRate : 1;
@@ -984,6 +1036,9 @@ export function compileWeeklyCashflowModel({
       category: "contractor",
       description: String(ce.description || "").trim(),
       receivedDateYmd: String(ce.received_date || "").trim(),
+      paymentDateSource: resolvedCeTiming.paymentDateSource,
+      ...(resolvedCeTiming.termsDueDateYmd ? { termsDueDateYmd: resolvedCeTiming.termsDueDateYmd } : {}),
+      ...(resolvedCeTiming.overrideNote ? { overrideNote: resolvedCeTiming.overrideNote } : {}),
       ...(ce.status ? { status: String(ce.status).trim() } : {}),
       netAmount: conNetOut,
       vatAmount: conVatOut,
@@ -1755,20 +1810,42 @@ export async function buildClientWeeklyCashflow(
       }
       return withTiming;
     }).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
-      supabase
+    fetchAllPagedRows(async (from, to) => {
+      const baseCols = "id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder, row_offset, slot_index, field_notes";
+      const withApTiming = await supabase
         .from("pulse_job_expenses")
-        .select("id, job_id, description, amount, vat_applicable, received_date, days_to_pay, status, is_placeholder, row_offset, slot_index")
+        .select(`${baseCols}, terms_due_date, terms_days_to_pay, override_payment_date, override_note, override_status, payment_date_source`)
         .eq("client_id", cid)
         .order("id", { ascending: true })
-    ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
-      supabase
+        .range(from, to);
+      if (withApTiming?.error && isMissingApPhase1SchemaError(withApTiming.error)) {
+        return await supabase
+          .from("pulse_job_expenses")
+          .select(baseCols)
+          .eq("client_id", cid)
+          .order("id", { ascending: true })
+          .range(from, to);
+      }
+      return withApTiming;
+    }).catch(() => ({ data: [] })),
+    fetchAllPagedRows(async (from, to) => {
+      const baseCols = "id, outgoing_item_id, entry_type, period_ym, amount, status, received_date, payment_date, description, is_placeholder";
+      const withApTiming = await supabase
         .from("pulse_contractor_entries")
-        .select("id, outgoing_item_id, entry_type, period_ym, amount, status, received_date, payment_date, description, is_placeholder")
+        .select(`${baseCols}, terms_due_date, override_payment_date, override_note, override_status, payment_date_source`)
         .eq("client_id", cid)
         .order("id", { ascending: true })
-    ).catch(() => ({ data: [] })),
+        .range(from, to);
+      if (withApTiming?.error && isMissingApPhase1SchemaError(withApTiming.error)) {
+        return await supabase
+          .from("pulse_contractor_entries")
+          .select(baseCols)
+          .eq("client_id", cid)
+          .order("id", { ascending: true })
+          .range(from, to);
+      }
+      return withApTiming;
+    }).catch(() => ({ data: [] })),
     fetchAllPagedRows(async (from, to) => {
       const withSched = await supabase
         .from("pulse_outgoing_items")
@@ -1940,6 +2017,8 @@ export async function buildClientWeeklyCashflow(
   ]);
   const accountingInvoicesById = new Map((acctInvRes?.data || []).map((a) => [a.id, a]));
   const fallbackAcctOverrides = getFallbackAccountingOverridesMap(tki);
+  const fallbackContractorOverrides = getFallbackContractorEntryOverridesMap(tki);
+  const apPaymentRunConfig = extractApPaymentRunConfig(tki);
   const expectedPaymentDateMode = resolveExpectedPaymentDateMode(tki);
   const stalePushDays = parseStalePushDays(
     tki?.automation_config?.invoices?.stalePushDays,
@@ -1966,6 +2045,8 @@ export async function buildClientWeeklyCashflow(
     customerPaymentStats,
     accountingInvoicesById,
     fallbackAcctOverrides,
+    apPaymentRunConfig,
+    fallbackContractorOverrides,
     paymentDayProfile: tki?.key_info_extra?.paymentDayProfile || {},
     jobs: jobsRes?.data || [],
     invoices: invsRes?.data || [],

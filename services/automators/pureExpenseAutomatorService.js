@@ -33,6 +33,13 @@ import {
   loadRelationalDiscrepancies,
 } from "../relationalComparisonEngine.js";
 import {
+  extractJobExpenseTimingMeta,
+} from "../apTimingAndAllocationsSchemaStatus.js";
+import {
+  hasOverrideDateLapsed,
+  normalizePaymentDateYmd,
+} from "../../utils/expensePaymentDateEngine.js";
+import {
   classifyExpenseEntityTier,
   classifyInvoiceEntityTier,
   generateAutoPlaceholderRef,
@@ -1481,15 +1488,43 @@ function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGr
         const payDate = new Date(recDate);
         payDate.setDate(recDate.getDate() + daysVal);
         payDate.setHours(0, 0, 0, 0);
+        // Preserve active AP payment-date overrides within their reconciliation grace window
+        const timingMeta = extractJobExpenseTimingMeta(exp);
+        const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+        if (timingMeta.overridePaymentDate && timingMeta.overrideStatus !== "lapsed") {
+          const ovLapsed = hasOverrideDateLapsed(timingMeta.overridePaymentDate, todayYmd);
+          if (!ovLapsed) {
+            continue;
+          }
+          // Mark lapsed while preserving override date & note as missed-plan signal
+          exp.override_status = "lapsed";
+          exp.payment_date_source = "lapsed_override_rolled";
+          if (!exp.field_notes || typeof exp.field_notes !== "object") exp.field_notes = {};
+          if (exp.field_notes._paymentTiming && typeof exp.field_notes._paymentTiming === "object") {
+            exp.field_notes._paymentTiming = {
+              ...exp.field_notes._paymentTiming,
+              overrideStatus: "lapsed",
+              paymentDateSource: "lapsed_override_rolled",
+            };
+          }
+        }
         if (payDate.getTime() < today.getTime()) {
           const newDays = Math.max(1, Math.round((targetDate.getTime() - recDate.getTime()) / 86400000));
           if (newDays !== daysVal) {
             exp.days_to_pay = newDays;
-            appendExpFieldNote_(
-              exp,
-              "days_to_pay",
-              `${timestamp}: Days to pay updated to ${newDays} (Pay date moved from ${fmt(payDate)} to ${fmt(targetDate)})`
-            );
+            if (timingMeta.overridePaymentDate && exp.override_status === "lapsed") {
+              appendExpFieldNote_(
+                exp,
+                "days_to_pay",
+                `${timestamp}: Planned payment date ${normalizePaymentDateYmd(timingMeta.overridePaymentDate)} missed; days to pay rolled to ${newDays}`
+              );
+            } else {
+              appendExpFieldNote_(
+                exp,
+                "days_to_pay",
+                `${timestamp}: Days to pay updated to ${newDays} (Pay date moved from ${fmt(payDate)} to ${fmt(targetDate)})`
+              );
+            }
             repo.syncExpenseRawCells(exp);
             repo.upsertExpense(exp);
             repo.markJobTabDirty("Confirmed");

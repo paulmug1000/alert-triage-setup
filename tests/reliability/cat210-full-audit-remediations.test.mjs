@@ -102,7 +102,7 @@ test("Cat210.3 (H-1): invalidatePmaClientCache & saveClientCommissionsSettings c
 
 test("Cat210.4 (H-3): Triage Analyzer prefers matched jobUuid over row-2 fallback and wires semantic actions on Tier 1", () => {
   const invSrc = readRel("services/triageAnalyzerService.js");
-  assert.ok(invSrc.includes("chosenMatchedMeta?.jobUuid ||"));
+  assert.ok(invSrc.includes("chosenMatchedMeta)?.jobUuid ||") || invSrc.includes("chosenMatchedMeta?.jobUuid ||"));
   assert.ok(invSrc.includes("await attachSemanticActionsToOptions_([tier1Option]"));
   const expSrc = readRel("services/triageAnalyzerExpenseAndCrmService.js");
   assert.ok(expSrc.includes("await attachSemanticActionsToOptions_(options"));

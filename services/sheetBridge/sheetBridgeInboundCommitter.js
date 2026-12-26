@@ -741,6 +741,65 @@ export async function commitInboundBridgeMergesDirect({
             }
           }
         }
+        // Record inbound Google Sheet expense days_to_pay edits (cols CB=79, CI=86, CP=93) as AP overrides
+        const expDaysChanges = (confMerge?.merge?.inboundCellChanges || confMerge?.merge?.inboundChanges || []).filter(
+          (ch) => ch && Number.isInteger(ch.col0) && (ch.col0 === 79 || ch.col0 === 86 || ch.col0 === 93) && Number.isInteger(ch.row0) && ch.row0 >= 1
+        );
+        if (expDaysChanges.length > 0) {
+          const { checkApPhase1SchemaStatus, buildJobExpenseTimingPatch } = await import("../apTimingAndAllocationsSchemaStatus.js");
+          const { addDaysYmd, normalizePaymentDateYmd } = await import("../../utils/expensePaymentDateEngine.js");
+          const apStatus = await checkApPhase1SchemaStatus({ supabase });
+          const nowIso = new Date().toISOString();
+          const baseExpCols = "id, job_id, row_offset, slot_index, received_date, days_to_pay, status, field_notes";
+          const expCols = apStatus.jobExpensesTimingReady ? `${baseExpCols}, terms_due_date, terms_days_to_pay` : baseExpCols;
+          for (const ch of expDaysChanges) {
+            const slotIdx = ch.col0 === 79 ? 0 : ch.col0 === 86 ? 1 : 2;
+            const sheetRow1 = ch.row0 + 1;
+            const { data: mapRow } = await supabase
+              .from("pulse_sheet_bridge_layout_map")
+              .select("entity_id")
+              .eq("client_id", ctx.clientId)
+              .eq("tab_name", "Confirmed")
+              .eq("entity_type", "job_expense")
+              .eq("sheet_row_num", sheetRow1)
+              .eq("slot_index", slotIdx)
+              .maybeSingle();
+            if (!mapRow?.entity_id) continue;
+            const { data: expRow } = await supabase
+              .from("pulse_job_expenses")
+              .select(expCols)
+              .eq("client_id", ctx.clientId)
+              .eq("id", mapRow.entity_id)
+              .maybeSingle();
+            if (!expRow || String(expRow.status || "").trim().toLowerCase() === "paid") continue;
+            const recYmd = normalizePaymentDateYmd(expRow.received_date);
+            const daysNum = Number(expRow.days_to_pay);
+            if (!recYmd || !Number.isFinite(daysNum) || daysNum < 0) continue;
+            const overrideYmd = addDaysYmd(recYmd, Math.round(daysNum));
+            if (!overrideYmd) continue;
+            const timingPatch = buildJobExpenseTimingPatch(
+              {
+                termsDueDate: expRow.terms_due_date || "",
+                termsDaysToPay: expRow.terms_days_to_pay ?? null,
+                overridePaymentDate: overrideYmd,
+                overrideNote: "Updated in Google Sheet",
+                overrideStatus: "active",
+                overrideSetBy: "google_sheet_bridge",
+                overrideSetAt: nowIso,
+                paymentDateSource: "override",
+              },
+              { typedReady: apStatus.jobExpensesTimingReady, existingFieldNotes: expRow.field_notes }
+            );
+            const { error: expOvErr } = await supabase
+              .from("pulse_job_expenses")
+              .update(timingPatch)
+              .eq("client_id", ctx.clientId)
+              .eq("id", expRow.id);
+            if (expOvErr) {
+              console.warn(`[sheetBridgeInboundCommitter] Expense timing override warning (${expRow.id}):`, expOvErr.message);
+            }
+          }
+        }
       } catch (err) {
         console.warn(`[sheetBridgeInboundCommitter] Confirmed Col K lock clear warning (${ctx.clientName}):`, err?.message);
       }

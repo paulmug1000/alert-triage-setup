@@ -46,6 +46,7 @@ export default async function handler(req, res) {
   const {
     clientId = "",
     clientSheetId = "",
+    masterSheetId = "",
     clientName = "",
     jobId = "",
     recognitionMode = "straight_line",
@@ -67,6 +68,7 @@ export default async function handler(req, res) {
     let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId,
       clientSheetId,
+      masterSheetId,
       clientName,
       sheets: null,
     });
@@ -75,6 +77,7 @@ export default async function handler(req, res) {
       auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId,
         clientSheetId,
+        masterSheetId,
         clientName,
         sheets,
       });

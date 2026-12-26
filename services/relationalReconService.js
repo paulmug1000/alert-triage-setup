@@ -2002,9 +2002,10 @@ export async function preloadClientRelationalReconBundle(
   }
   const itemsByMonth = new Map();
   for (const it of items) {
-    const withSplits = splitsBundle.byItemId.has(it.id)
-      ? { ...it, splits: splitsBundle.byItemId.get(it.id) }
-      : it;
+    const withSplits =
+      isSplitReconCategory(it?.category) && splitsBundle.byItemId.has(it.id)
+        ? { ...it, splits: splitsBundle.byItemId.get(it.id) }
+        : it;
     if (!itemsByMonth.has(withSplits.month_key)) itemsByMonth.set(withSplits.month_key, []);
     itemsByMonth.get(withSplits.month_key).push(withSplits);
   }
@@ -3005,7 +3006,10 @@ export function recomputeReconPeriodSummaryFromItems_({
   const categoryTotals = new Map();
   for (const it of items || []) {
     if (it?.item_type !== "reconciled") continue;
-    const splitLegs = Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
+    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+    const catRaw = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[16] }) || "").trim();
+    const splitLegs =
+      isSplitReconCategory(catRaw) && Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
     if (splitLegs) {
       for (const leg of splitLegs) {
         const legCat = String(leg?.cash_category || "").trim().toLowerCase();
@@ -3018,8 +3022,7 @@ export function recomputeReconPeriodSummaryFromItems_({
       }
       continue;
     }
-    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
-    const cat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[16] }) || "").trim().toLowerCase();
+    const cat = catRaw.toLowerCase();
     if (!cat) continue;
     const outVal = it.out_amount !== undefined && it.out_amount !== null
       ? Number(it.out_amount) || 0
@@ -3088,7 +3091,10 @@ export function recomputeReconPeriodSummaryFromItems_({
   const updatedUnreconItems = [];
   for (const it of items || []) {
     if (it?.item_type !== "unreconciled") continue;
-    const splitLegs = Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
+    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+    const origCat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[9] }) || "").trim();
+    const splitLegs =
+      isSplitReconCategory(origCat) && Array.isArray(it.splits) && it.splits.length > 0 ? it.splits : null;
     if (splitLegs) {
       let totalCp = 0;
       for (const leg of splitLegs) {
@@ -3111,8 +3117,6 @@ export function recomputeReconPeriodSummaryFromItems_({
       }
       continue;
     }
-    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
-    const origCat = String(pickTypedOverRawValue({ typedVal: it.category, rawVal: raw[9] }) || "").trim();
     const catLower = origCat.toLowerCase();
     const rawAmtStr = raw.length > 5 ? String(raw[5] ?? "").trim() : "";
     const hasTypedAmt =
@@ -3569,13 +3573,15 @@ export async function syncReconBankTransactionsDirect({
     }
   );
 
-  if (supabaseForSplits && (previousItemsWithSplits.length > 0 || bankOnlyTxns.some((t) => Array.isArray(t?.splits) && t.splits.length >= 2))) {
+  if (supabaseForSplits) {
     await reconcileMonthBankReconSplitsAfterItemSync(supabaseForSplits, ctx, {
       monthKey: cleanTab,
       itemType: "reconciled",
       incomingPayloads: bankOnlyTxns,
       previousItemsWithSplits,
-    }).catch(() => {});
+    }).catch((err) => {
+      console.warn("[relationalReconService] split reconcile warning (reconciled):", err?.message || err);
+    });
   }
 
   return {
@@ -3676,7 +3682,7 @@ export async function syncReconUnreconciledItemsDirect({
         }
         const rawPl = String(u.plCategory || "").trim();
         const rawCat = String(u.category || u.cashflowCategory || "").trim();
-        let cat = rawPl || rawCat || "";
+        let cat = isSplitReconCategory(rawCat) ? "[Split]" : (rawPl || rawCat || "");
         if (cat === "Outgoings" || cat === "Revenue") {
           cat = rawPl && rawPl !== "Outgoings" && rawPl !== "Revenue" ? rawPl : "";
         }
@@ -3740,13 +3746,15 @@ export async function syncReconUnreconciledItemsDirect({
     }
   );
 
-  if (supabaseForUnrecSplits && (previousUnrecSplits.length > 0 || unreconciledItems.some((t) => Array.isArray(t?.splits) && t.splits.length >= 2))) {
+  if (supabaseForUnrecSplits) {
     await reconcileMonthBankReconSplitsAfterItemSync(supabaseForUnrecSplits, ctx, {
       monthKey: cleanTab,
       itemType: "unreconciled",
       incomingPayloads: unreconciledItems,
       previousItemsWithSplits: previousUnrecSplits,
-    }).catch(() => {});
+    }).catch((err) => {
+      console.warn("[relationalReconService] split reconcile warning (unreconciled):", err?.message || err);
+    });
   }
 
   return {

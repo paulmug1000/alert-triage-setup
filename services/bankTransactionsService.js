@@ -761,6 +761,50 @@ export async function fetchClientReconciledBankTransactions({
     };
   });
 
+  // Fire-and-forget telemetry for explicit bank recon rule hits (`times_matched` / `last_matched_at`)
+  const matchedRuleCounts = new Map();
+  for (const row of [...categorizedTxns, ...categorizedNonCashTxns]) {
+    if (row?.ruleId) {
+      const rid = String(row.ruleId);
+      matchedRuleCounts.set(rid, (matchedRuleCounts.get(rid) || 0) + 1);
+    }
+  }
+  if (matchedRuleCounts.size > 0 && isSupabaseConfigured() && resolvedClient) {
+    Promise.resolve().then(async () => {
+      const sb = getSupabaseAdmin();
+      if (!sb) return;
+      const { data: clRow } = await sb
+        .from("clients")
+        .select("id")
+        .eq("client_name", resolvedClient)
+        .maybeSingle();
+      if (!clRow?.id) return;
+      const ruleIds = [...matchedRuleCounts.keys()].slice(0, 500);
+      const { data: curRules } = await sb
+        .from("pulse_bank_recon_rules")
+        .select("id, times_matched")
+        .eq("client_id", clRow.id)
+        .in("id", ruleIds)
+        .limit(500);
+      const nowIso = new Date().toISOString();
+      for (const r of Array.isArray(curRules) ? curRules : []) {
+        const hitCount = matchedRuleCounts.get(String(r.id)) || 0;
+        if (hitCount <= 0) continue;
+        const { error: ruleTelErr } = await sb
+          .from("pulse_bank_recon_rules")
+          .update({
+            times_matched: (Number(r.times_matched) || 0) + hitCount,
+            last_matched_at: nowIso,
+          })
+          .eq("client_id", clRow.id)
+          .eq("id", r.id);
+        if (ruleTelErr) {
+          console.warn("[bankTransactionsService] rule telemetry update warning:", ruleTelErr.message);
+        }
+      }
+    }).catch(() => {});
+  }
+
   return {
     success: true,
     hasTrackedAccounts: true,

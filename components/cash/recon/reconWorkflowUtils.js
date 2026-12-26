@@ -5,8 +5,7 @@ export const SPLIT_RECON_CATEGORY = "[Split]";
 export function isSplitTx(tx) {
   return Boolean(
     tx &&
-      (String(tx.category || "").trim().toLowerCase() === "[split]" ||
-        (Array.isArray(tx.splits) && tx.splits.length >= 2))
+      String(tx.category || tx.cashflowCategory || "").trim().toLowerCase() === "[split]"
   );
 }
 
@@ -583,6 +582,7 @@ export function normalizeLoadedUnreconItems(
     return {
       ...u,
       id: u.id || (u.rowNum ? `unrec_${u.rowNum}` : `unrec_${idx}`),
+      rowNum: Number(u.rowNum) >= 4 ? Number(u.rowNum) : idx + 4,
       accountName: String(u.accountName || "").trim() || (itemIsNonCash ? "" : defaultAccStr),
       isNonCash: itemIsNonCash,
       category,

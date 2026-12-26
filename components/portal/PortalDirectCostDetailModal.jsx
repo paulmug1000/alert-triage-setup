@@ -1687,7 +1687,7 @@ export default function PortalDirectCostDetailModal({
             onMutated={onMutated}
           />
 
-          {!item.isPlaceholder && (item.primaryExpenseUuid || item.appId) && (
+          {!item.isPlaceholder && !item.isUnassigned && (item.primaryExpenseUuid || item.appId) && (
             <PaymentTranchesSection
               domain="ap_job_expense"
               clientId={clientId}
@@ -1699,6 +1699,7 @@ export default function PortalDirectCostDetailModal({
               vatRate={Number.isFinite(Number(item.vatRate)) ? Number(item.vatRate) : 0.2}
               defaultFirstDateYmd={item.paymentDate || item.dueDate || ""}
               initialTranches={item.paymentTranches || null}
+              parentStatus={item.status || ""}
               isReadOnly={isReadOnly}
               onMutated={onMutated}
             />

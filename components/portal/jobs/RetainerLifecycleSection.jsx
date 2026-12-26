@@ -43,6 +43,7 @@ export default function RetainerLifecycleSection({
   canUnlockClosedMonths = false,
   isReadOnly = false,
   onLifecycleMutated = null,
+  onPromoted = null,
 }) {
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState("tiers");
@@ -152,8 +153,13 @@ export default function RetainerLifecycleSection({
         return false;
       }
       if (json?.compiled) setCompiled(json.compiled);
+      if (json?.isLegacyVariableRetainer !== undefined) {
+        setIsLegacyVar(Boolean(json.isLegacyVariableRetainer));
+      }
       setNotice(String(json?.message || "Saved."));
-      if (typeof onLifecycleMutated === "function") {
+      if (payload?.action === "promote_pipeline_retainer" && typeof onPromoted === "function") {
+        await onPromoted(json);
+      } else if (typeof onLifecycleMutated === "function") {
         await onLifecycleMutated(json);
       }
       return true;
@@ -303,8 +309,28 @@ export default function RetainerLifecycleSection({
           )}
 
           {isLegacyVar && (
-            <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#f0f9ff", border: "1px solid #bae6fd", fontSize: "11.5px", color: "#0369a1" }}>
-              This legacy variable retainer is shown in read-only timeline mode until consolidated into a single retainer schedule.
+            <div style={{ marginBottom: "8px", padding: "8px 10px", borderRadius: "6px", background: "#f0f9ff", border: "1px solid #bae6fd", fontSize: "11.5px", color: "#0369a1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+              <span>This legacy variable retainer is shown in read-only timeline mode until consolidated into a single retainer schedule.</span>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => runAction({ action: "consolidate_legacy_variable_retainer" })}
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #0284c7",
+                    background: "#0284c7",
+                    color: "#ffffff",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: saving ? "wait" : "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Upgrade to unified schedule
+                </button>
+              )}
             </div>
           )}
 

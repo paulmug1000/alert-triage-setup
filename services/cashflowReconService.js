@@ -2330,10 +2330,10 @@ export async function syncReconUnreconciledItems({
         amt = isOutflow ? `-${rawNum}` : String(rawNum);
       }
     }
-    // Sourced category: prefer plCategory if set and non-empty, otherwise category / cashflowCategory
+    // Sourced category: preserve "[Split]" explicitly, otherwise prefer plCategory if set
     const rawPl = String(u.plCategory || "").trim();
     const rawCat = String(u.category || u.cashflowCategory || "").trim();
-    let cat = rawPl || rawCat || "";
+    let cat = rawCat.toLowerCase() === "[split]" ? "[Split]" : (rawPl || rawCat || "");
     if (cat === "Outgoings" || cat === "Revenue") {
       cat = rawPl && rawPl !== "Outgoings" && rawPl !== "Revenue" ? rawPl : "";
     }

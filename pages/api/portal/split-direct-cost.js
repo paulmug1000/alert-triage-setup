@@ -27,19 +27,17 @@ export default async function handler(req, res) {
 
   installSheetIdBoundary(req, res, sessionUser);
 
-  if (req.method === "POST") {
-    if (isReadOnlySession(sessionUser)) {
-      return res.status(403).json({
-        success: false,
-        error: "Pulse is read-only when logged in with a one-time password.",
-      });
-    }
-    if (!canAccessPma(sessionUser)) {
-      return res.status(403).json({
-        success: false,
-        error: "Only admins and client managers can split supplier bills across targets.",
-      });
-    }
+  if (req.method === "POST" && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({
+      success: false,
+      error: "Pulse is read-only when logged in with a one-time password.",
+    });
+  }
+  if (!canAccessPma(sessionUser)) {
+    return res.status(403).json({
+      success: false,
+      error: "Only admins and client managers can split supplier bills across targets.",
+    });
   }
 
   const rl = await checkRateLimit("portal-split-direct-cost", sessionUser.email || getTrustedClientIp(req), 45, 60);
@@ -54,6 +52,7 @@ export default async function handler(req, res) {
   const src = req.method === "GET" ? req.query || {} : req.body || {};
   const clientId = String(src.clientId || "").trim();
   const clientSheetId = String(src.clientSheetId || "").trim();
+  const masterSheetId = String(src.masterSheetId || "").trim();
   const clientName = String(src.clientName || "").trim();
   const accountingDirectCostId = src.accountingDirectCostId ? String(src.accountingDirectCostId).trim() : null;
   const externalAppId = String(src.externalAppId || "").trim();
@@ -67,6 +66,7 @@ export default async function handler(req, res) {
     let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId,
       clientSheetId,
+      masterSheetId,
       clientName,
       sheets: null,
     });
@@ -75,6 +75,7 @@ export default async function handler(req, res) {
       auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId,
         clientSheetId,
+        masterSheetId,
         clientName,
         sheets,
       });

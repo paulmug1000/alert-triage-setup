@@ -9,6 +9,7 @@ import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.j
 import { loadClientJobRecognitionSchedulesBundle } from "./jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
 
@@ -1945,11 +1946,20 @@ export function parsePortalJobsFromFormattedRows({
             if (hasCustomDc) {
               const dcMap = {};
               const shortMos = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-              for (const rr of recRows) {
-                const ym = String(rr?.period_ym || "").trim();
+              const jMonths = buildJobDeliveryMonthsList(relJob?.start_date, relJob?.end_date);
+              const compiled = compileJobRecognitionSchedule({
+                months: jMonths,
+                scheduleRows: recRows,
+                totalRevenue: Number(relJob?.revenue) || 0,
+                totalDirectCosts: Number(relJob?.direct_costs) || 0,
+                recognitionMode: String(relJob?.recognition_mode || "straight_line"),
+                directCostPhasingMode: String(relJob?.direct_cost_phasing_mode || "follow_revenue"),
+              });
+              for (const mr of compiled?.months || []) {
+                const ym = String(mr?.periodYm || "").trim();
                 if (!/^\d{4}-\d{2}$/.test(ym)) continue;
                 const mKey = `${shortMos[Number(ym.slice(5, 7)) - 1]}-${ym.slice(2, 4)}`;
-                dcMap[mKey] = Number(rr?.recognized_direct_costs) || 0;
+                dcMap[mKey] = Number(mr?.directCostAmount) || 0;
               }
               if (Object.keys(dcMap).length > 0) extra.directCostSplitMap = dcMap;
             }

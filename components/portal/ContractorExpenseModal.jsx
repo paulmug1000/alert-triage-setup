@@ -20,6 +20,7 @@ import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../ut
 import { ExpenseDetailsContent } from "../ExpenseDetailsModal";
 import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimingSection";
 import PaymentTranchesSection from "./PaymentTranchesSection";
+import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -839,7 +840,7 @@ export default function ContractorExpenseModal({
             <DirectCostPaymentTimingSection
               clientId={clientId || ""}
               clientName={clientName || ""}
-              contractorEntryId={item?.entryId || item?.id || null}
+              contractorEntryId={item?.contractorEntryUuid || item?.entryId || item?.id || null}
               externalAppId={String(currentAppId).trim()}
               status={item?.status || ""}
               termsDueDate={item?.termsDueDate || ""}
@@ -873,18 +874,36 @@ export default function ContractorExpenseModal({
             />
           )}
 
-          {!isNew && !isPlaceholder && !isCommissionManaged && Boolean((item?.entryId || item?.id) || (currentAppId && String(currentAppId).trim())) && (
+          {!isNew && !isPlaceholder && !isCommissionManaged && Boolean((item?.contractorEntryUuid || item?.entryId || item?.id) || (currentAppId && String(currentAppId).trim())) && (
             <PaymentTranchesSection
               domain="ap_contractor_entry"
               clientId={clientId || ""}
               clientName={clientName || ""}
-              contractorEntryId={item?.entryId || item?.id || null}
+              contractorEntryId={item?.contractorEntryUuid || item?.entryId || item?.id || null}
               externalAppId={String(currentAppId || "").trim()}
               totalNetAmount={Number(amount || item?.amount || 0)}
               vatApplicable={Boolean(item?.vatApplicable !== false)}
               defaultFirstDateYmd={payDate || item?.payDate || ""}
               initialTranches={item?.paymentTranches || null}
+              parentStatus={item?.status || ""}
               isReadOnly={isReadOnlyBlocked}
+              onMutated={async (json) => {
+                if (typeof onTimingMutated === "function") await onTimingMutated(json);
+              }}
+            />
+          )}
+
+          {!isNew && !isPlaceholder && !isCommissionManaged && !isReadOnlyBlocked && Boolean(currentAppId && String(currentAppId).trim()) && (
+            <BillLineSplitterPanel
+              clientId={clientId || ""}
+              clientName={clientName || ""}
+              externalAppId={String(currentAppId).trim()}
+              billNetAmount={Number(amount || item?.amount || 0)}
+              billVatApplicable={item?.vatApplicable === false ? "No" : "Yes"}
+              billLines={Array.isArray(item?.billLines) ? item.billLines : []}
+              jobsList={[]}
+              isReadOnly={isReadOnlyBlocked}
+              canAssign={!isReadOnlyBlocked}
               onMutated={async (json) => {
                 if (typeof onTimingMutated === "function") await onTimingMutated(json);
               }}

@@ -68,6 +68,8 @@ export default async function handler(req, res) {
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
     clientId: reqClientId,
     clientName: reqClientName,
+    clientSheetId: String(src.clientSheetId || "").trim(),
+    masterSheetId: String(src.masterSheetId || "").trim(),
   });
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({

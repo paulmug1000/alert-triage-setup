@@ -1014,12 +1014,15 @@ export default function CashflowWorkbenchView({
         if (unrecIdx !== -1) {
           unreconMatchedIndices.add(unrecIdx);
           const matchedUn = rawUnreconItems[unrecIdx];
-          const rawCat = String(matchedUn.category || "").trim();
-          const isKnownCashflow = VALID_RECON_CATEGORIES.some(c => c.toLowerCase() === rawCat.toLowerCase() && c.toLowerCase() !== "outgoings");
-          const resolvedCat = isKnownCashflow
-            ? (VALID_RECON_CATEGORIES.find(c => c.toLowerCase() === rawCat.toLowerCase()) || rawCat)
-            : (rawCat.toLowerCase() === "outgoings" ? "Outgoings" : (tx.category || tx.suggestedCategory || (txIn > 0 ? "Revenue" : "Outgoings")));
-          const resolvedPl = isKnownCashflow || rawCat.toLowerCase() === "outgoings" ? "" : rawCat;
+          const rawCat = String(matchedUn.category || matchedUn.cashflowCategory || "").trim();
+          const isSplit = rawCat === "[Split]" || String(tx.category || "").trim() === "[Split]";
+          const isKnownCashflow = !isSplit && VALID_RECON_CATEGORIES.some(c => c.toLowerCase() === rawCat.toLowerCase() && c.toLowerCase() !== "outgoings");
+          const resolvedCat = isSplit
+            ? "[Split]"
+            : (isKnownCashflow
+              ? (VALID_RECON_CATEGORIES.find(c => c.toLowerCase() === rawCat.toLowerCase()) || rawCat)
+              : (rawCat.toLowerCase() === "outgoings" ? "Outgoings" : (tx.category || tx.suggestedCategory || (txIn > 0 ? "Revenue" : "Outgoings"))));
+          const resolvedPl = isSplit || isKnownCashflow || rawCat.toLowerCase() === "outgoings" ? "" : rawCat;
 
           return {
             ...tx,
@@ -1029,6 +1032,7 @@ export default function CashflowWorkbenchView({
             suggestedCategory: resolvedCat,
             cashflowCategory: resolvedCat,
             plCategory: resolvedPl,
+            splits: isSplit ? (Array.isArray(matchedUn.splits) && matchedUn.splits.length ? matchedUn.splits : (Array.isArray(tx.splits) ? tx.splits : [])) : undefined,
             vatApplies: matchedUn.vatApplies || "No",
             isReconciled: false,
             isNew: Boolean(tx.isNew)
@@ -1052,12 +1056,15 @@ export default function CashflowWorkbenchView({
           const rawUAmt = parseAmount(u.amount);
           const isNeg = u.isNegative !== undefined ? u.isNegative : (rawUAmt < 0 || String(u.amount || "").includes("-"));
           const absAmt = Math.abs(rawUAmt);
-          const rawCat = String(u.category || "").trim();
-          const isKnownCashflow = VALID_RECON_CATEGORIES.some(c => c.toLowerCase() === rawCat.toLowerCase() && c.toLowerCase() !== "outgoings");
-          const assignedCat = isKnownCashflow
-            ? (VALID_RECON_CATEGORIES.find(c => c.toLowerCase() === rawCat.toLowerCase()) || rawCat)
-            : (rawCat ? "Outgoings" : (isNeg ? "Outgoings" : "Revenue"));
-          const assignedPl = isKnownCashflow || rawCat.toLowerCase() === "outgoings" ? "" : rawCat;
+          const rawCat = String(u.category || u.cashflowCategory || "").trim();
+          const isSplit = rawCat === "[Split]";
+          const isKnownCashflow = !isSplit && VALID_RECON_CATEGORIES.some(c => c.toLowerCase() === rawCat.toLowerCase() && c.toLowerCase() !== "outgoings");
+          const assignedCat = isSplit
+            ? "[Split]"
+            : (isKnownCashflow
+              ? (VALID_RECON_CATEGORIES.find(c => c.toLowerCase() === rawCat.toLowerCase()) || rawCat)
+              : (rawCat ? "Outgoings" : (isNeg ? "Outgoings" : "Revenue")));
+          const assignedPl = isSplit || isKnownCashflow || rawCat.toLowerCase() === "outgoings" ? "" : rawCat;
 
           mappedBankTxns.push({
             id: u.id || `unrec_only_${u.rowNum || uIdx}`,
@@ -1074,6 +1081,7 @@ export default function CashflowWorkbenchView({
             category: assignedCat,
             suggestedCategory: assignedCat,
             cashflowCategory: assignedCat,
+            splits: isSplit ? (Array.isArray(u.splits) ? u.splits : []) : undefined,
             vatApplies: u.vatApplies || "No",
             isReconciled: false,
             isNew: false,
@@ -1932,7 +1940,8 @@ export default function CashflowWorkbenchView({
           suggestedCategory: newCategory,
           isCategorySuggested: false,
           cashflowCategory: newCategory,
-          plCategory: isOutgoings ? (t.plCategory || "") : ""
+          plCategory: isOutgoings ? (t.plCategory || "") : "",
+          splits: newCategory === "[Split]" ? t.splits : [],
         };
       }
       return t;
@@ -1951,6 +1960,7 @@ export default function CashflowWorkbenchView({
             cashflowCategory: newCategory,
             plCategory: nextPl,
             category: finalCat,
+            splits: newCategory === "[Split]" ? u.splits : [],
             isCategorySuggested: false
           };
         }

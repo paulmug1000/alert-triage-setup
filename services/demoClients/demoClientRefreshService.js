@@ -1259,6 +1259,25 @@ export async function runDemoClientRefresh({
   // 2. Replace normalized entity tables cleanly in FK-safe child->parent then parent->child order
   //    Roll back to preBackup automatically if any mid-write delete/insert fails so a demo tenant is never left empty.
   try {
+    const deleteOptionalTable = async (tbl) => {
+      try {
+        await deleteClientScopedRows(sb, tbl, ctx.clientId);
+      } catch (e) {
+        if (!String(e?.message || "").includes("42P01") && !String(e?.message || "").toLowerCase().includes("does not exist")) {
+          throw e;
+        }
+      }
+    };
+    await deleteOptionalTable("pulse_bank_recon_item_splits");
+    await deleteOptionalTable("pulse_bank_recon_rules");
+    await deleteOptionalTable("pulse_director_dividend_items");
+    await deleteOptionalTable("pulse_director_dividend_schedules");
+    await deleteOptionalTable("pulse_employee_terms");
+    await deleteOptionalTable("pulse_payment_tranches");
+    await deleteOptionalTable("pulse_job_recognition_schedules");
+    await deleteOptionalTable("pulse_direct_cost_allocations");
+    await deleteOptionalTable("pulse_contractor_commitments");
+    await deleteOptionalTable("pulse_retainer_rate_tiers");
     await deleteClientScopedRows(sb, "pulse_pipeline_snapshot_items", ctx.clientId);
     await deleteClientScopedRows(sb, "pulse_pipeline_snapshots", ctx.clientId);
     await deleteClientScopedRows(sb, "pulse_job_invoices", ctx.clientId);

@@ -1029,8 +1029,27 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
       }
     }
 
-    const targetCount = pastCount + Math.ceil(18 / intervalMonths);
+    const targetCount = usePeriodTimeline ? pastCount + 18 : pastCount + Math.ceil(18 / intervalMonths);
     const perInvoiceFee = Math.round(monthlyFee * intervalMonths * 100) / 100;
+    const stepMonths = usePeriodTimeline ? 1 : intervalMonths;
+    const seriesIdForTiers = String(job.retainer_series_id || job.series_id || "");
+    const rawSeriesTiers =
+      usePeriodTimeline && seriesIdForTiers && typeof repo.getRateTiersForSeries === "function"
+        ? repo.getRateTiersForSeries(seriesIdForTiers)
+        : (usePeriodTimeline && Array.isArray(repo.retainerRateTiers)
+            ? repo.retainerRateTiers.filter((t) => String(t?.retainer_series_id || "") === seriesIdForTiers)
+            : []);
+    const resolveTierForYm_ = (ym) => {
+      if (!Array.isArray(rawSeriesTiers) || rawSeriesTiers.length === 0) return null;
+      const matches = rawSeriesTiers
+        .filter((t) => {
+          const fromYm = String(t?.effective_from_ym || "").trim();
+          const toYm = String(t?.effective_to_ym || "").trim();
+          return (!fromYm || ym >= fromYm) && (!toYm || ym <= toYm);
+        })
+        .sort((a, b) => String(b?.effective_from_ym || "").localeCompare(String(a?.effective_from_ym || "")));
+      return matches[0] || null;
+    };
 
     const nonCreditChildCount = usePeriodTimeline
       ? periods.length
@@ -1038,15 +1057,19 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     if (nonCreditChildCount < targetCount) {
       let maxToAdd = targetCount - nonCreditChildCount;
       if (isFiniteEnd) {
-        const maxTotalRows = Math.max(1, Math.ceil(safeDuration / intervalMonths));
+        const maxTotalRows = usePeriodTimeline ? Math.max(1, safeDuration) : Math.max(1, Math.ceil(safeDuration / intervalMonths));
         const maxByRowCount = Math.max(0, maxTotalRows - nonCreditChildCount);
-        let coveredMonths = 0;
-        for (const ce of childEntries) {
-          if (ce.isStandaloneCreditRow) continue;
-          coveredMonths += ce.amt > 0 && monthlyFee > 0 ? Math.max(1, Math.round(ce.amt / monthlyFee)) : intervalMonths;
+        if (usePeriodTimeline) {
+          maxToAdd = Math.min(maxToAdd, maxByRowCount);
+        } else {
+          let coveredMonths = 0;
+          for (const ce of childEntries) {
+            if (ce.isStandaloneCreditRow) continue;
+            coveredMonths += ce.amt > 0 && monthlyFee > 0 ? Math.max(1, Math.round(ce.amt / monthlyFee)) : intervalMonths;
+          }
+          const maxByCovered = Math.ceil(Math.max(0, safeDuration - coveredMonths) / intervalMonths);
+          maxToAdd = Math.min(maxToAdd, maxByRowCount, maxByCovered);
         }
-        const maxByCovered = Math.ceil(Math.max(0, safeDuration - coveredMonths) / intervalMonths);
-        maxToAdd = Math.min(maxToAdd, maxByRowCount, maxByCovered);
       }
 
       const lastPeriodRec = usePeriodTimeline ? periods[periods.length - 1] : null;
@@ -1057,7 +1080,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
 
       let rowsToAdd = 0;
       for (let k = 0; k < maxToAdd; k++) {
-        const nextTestDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * intervalMonths, 1);
+        const nextTestDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * stepMonths, 1);
         const testVal = nextTestDate.getFullYear() * 12 + nextTestDate.getMonth();
         if (testVal + (usePeriodTimeline ? 0 : timingMonthAdjust) > effectiveEndVal) break;
         rowsToAdd++;
@@ -1068,21 +1091,54 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         const desiredDay = childDates.length > 0 ? lastDate.getDate() : targetDay;
         const jobVat = job.vat_applicable || "Yes";
         job.extra_fields = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
+        // Track multi-month billing_group_key continuation across existing trailing periods
+        let activeGroupKey = usePeriodTimeline ? String(lastPeriodRec?.billing_group_key || "") : "";
+        let activeGroupFilled = 0;
+        if (usePeriodTimeline && activeGroupKey) {
+          activeGroupFilled = periods.filter((p) => String(p?.billing_group_key || "") === activeGroupKey).length;
+        }
         for (let k = 0; k < rowsToAdd; k++) {
-          const pDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * intervalMonths, 1);
+          const pDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * stepMonths, 1);
           const maxD = new Date(pDate.getFullYear(), pDate.getMonth() + 1, 0).getDate();
           pDate.setDate(Math.min(desiredDay, maxD));
           const rowOff = baseOffset + k;
           const periodIdx = usePeriodTimeline ? periods.length + k : rowOff - 1;
           const periodYm = formatGasDate(pDate, "Europe/London", "yyyy-MM");
+          const activeTier = resolveTierForYm_(periodYm);
+          const tierStatus = activeTier?.tier_status === "paused" ? "paused" : "active";
+          const effInterval = activeTier ? Math.max(1, Number(activeTier.billing_interval_months) || intervalMonths) : intervalMonths;
+          const effMonthlyRev = activeTier ? (tierStatus === "paused" ? 0 : Number(activeTier.monthly_revenue) || 0) : monthlyFee;
+          const effMonthlyDc = activeTier ? (tierStatus === "paused" ? 0 : Number(activeTier.monthly_direct_costs) || 0) : parseMoneyLocal_(job.direct_costs);
           const periodRevTarget = resolveFixedRetainerPeriodTargetRevenue({
-            baseMonthlyRevenue: monthlyFee,
-            rowInterval: intervalMonths,
+            baseMonthlyRevenue: effMonthlyRev,
+            rowInterval: usePeriodTimeline ? 1 : effInterval,
             jobExtraFields: job.extra_fields,
             periodIndex: periodIdx,
             rowOffset: rowOff,
             periodYm,
           });
+          let billingGroupKey = "";
+          let shouldCreateInvoice = true;
+          if (usePeriodTimeline) {
+            if (tierStatus === "paused") {
+              activeGroupKey = "";
+              activeGroupFilled = 0;
+              shouldCreateInvoice = false;
+            } else if (effInterval <= 1) {
+              activeGroupKey = "";
+              activeGroupFilled = 0;
+              shouldCreateInvoice = true;
+            } else if (activeGroupKey && activeGroupFilled > 0 && activeGroupFilled < effInterval) {
+              billingGroupKey = activeGroupKey;
+              activeGroupFilled++;
+              shouldCreateInvoice = false;
+            } else {
+              activeGroupKey = `bg_${seriesIdForTiers || job.id}_${periodYm}_${effInterval}m`;
+              billingGroupKey = activeGroupKey;
+              activeGroupFilled = 1;
+              shouldCreateInvoice = true;
+            }
+          }
           job.extra_fields[`${rowOff}:0`] = job.customer_name || "";
           job.extra_fields[`${rowOff}:1`] = job.job_name || "";
           job.extra_fields[`${rowOff}:34`] = jobVat;
@@ -1102,17 +1158,17 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
               ? {
                   start_date: ymDates.startSheetDate || "",
                   end_date: ymDates.endSheetDate || "",
-                  rate_tier_id: lastPeriodRec?.rate_tier_id ?? null,
-                  period_status: "active",
+                  rate_tier_id: activeTier?.id ?? lastPeriodRec?.rate_tier_id ?? null,
+                  period_status: tierStatus,
                   is_manual_override: Boolean(periodRevTarget.isOverridden),
-                  billing_group_key: "",
+                  billing_group_key: billingGroupKey,
                 }
               : {}),
             vat_applicable: jobVat,
             revenue: usePeriodTimeline
-              ? (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee)
+              ? (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : effMonthlyRev)
               : (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : 0),
-            direct_costs: usePeriodTimeline ? parseMoneyLocal_(job.direct_costs) : 0,
+            direct_costs: usePeriodTimeline ? effMonthlyDc : 0,
             metadata: {
               sourceRowOffset: rowOff,
               ...(usePeriodTimeline ? { unifiedPeriodAnchor: true } : {}),
@@ -1125,20 +1181,27 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
             },
           };
           repo.upsertPeriod(periodRec);
-          const ph = buildRetainerPeriodPlaceholderInvoice({
-            clientId: repo.clientId,
-            clientName: repo.clientName,
-            job,
-            period: periodRec,
-            amount: periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee,
-            previousSendDate: formatShortDateLocal_(pDate),
-            defaultDaysToPay: defaultDays,
-            slotOrder: periodIdx,
-            invoiceRef: "",
-          });
-          ph.id = ph.id || repo.newUuid();
-          repo.syncInvoiceRawCells(ph);
-          repo.upsertInvoice(ph);
+          if (shouldCreateInvoice) {
+            const invAmt = usePeriodTimeline
+              ? Math.round((periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : effMonthlyRev) * effInterval * 100) / 100
+              : (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee);
+            if (invAmt > 0 || !usePeriodTimeline) {
+              const ph = buildRetainerPeriodPlaceholderInvoice({
+                clientId: repo.clientId,
+                clientName: repo.clientName,
+                job,
+                period: periodRec,
+                amount: invAmt,
+                previousSendDate: formatShortDateLocal_(pDate),
+                defaultDaysToPay: defaultDays,
+                slotOrder: periodIdx,
+                invoiceRef: "",
+              });
+              ph.id = ph.id || repo.newUuid();
+              repo.syncInvoiceRawCells(ph);
+              repo.upsertInvoice(ph);
+            }
+          }
         }
         job.sheet_child_row_count = Math.max(Number(job.sheet_child_row_count) || 0, baseOffset + rowsToAdd - 1);
         repo.upsertJob("Confirmed", job);
@@ -2741,18 +2804,25 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
                 ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
                 : jobVatYes;
+            const rawInvGross = Number(summary.grossTotal) || totalAmt;
+            const estFullNet = invVatYes ? rawInvGross / (1 + effVatRate) : rawInvGross;
+            const shareRatio =
+              sortedLocs.length === 1 && estFullNet > 0.01 && Math.abs(totalAmt - estFullNet) > 0.05 && totalAmt < estFullNet
+                ? totalAmt / estFullNet
+                : 1;
+            const scaledGross = shareRatio !== 1 ? Math.round(rawInvGross * shareRatio * 100) / 100 : rawInvGross;
             const compiledPaid = compileAccountingPaymentsToTranches({
               parentNetAmount: totalAmt,
-              parentGrossAmount: summary.grossTotal,
+              parentGrossAmount: scaledGross,
               parentRecharged: totalRech,
               vatRate: effVatRate,
               vatApplicable: invVatYes,
               payments: summary.payments.map((p) => ({
                 externalPaymentId: p.paymentId || "",
                 date: p.date ? normalizePaymentDateYmd(p.date) : "",
-                amount: p.amount,
+                amount: shareRatio !== 1 ? Math.round((Number(p.amount) || 0) * shareRatio * 100) / 100 : p.amount,
               })),
-              amountPaidGross: summary.grossTotal,
+              amountPaidGross: scaledGross,
               amountDueGross: 0,
               fallbackPaidDateYmd: summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : "",
             });

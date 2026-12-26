@@ -753,11 +753,30 @@ export const PulseMath = {
         return activeChildSum;
       }
 
-      // Fallback: If no active child invoice for this month, use parent planned retainer fee if within parent contract dates
+      // Fallback: If no active child invoice for this month, use effective-dated rate tier if present,
+      // otherwise parent planned retainer fee if within parent contract dates
       if (!withinParentDates) return 0;
 
-      const rev = pm(job.revenue || job.revNum);
-      const dc = pm(job.directCosts || job.dcNum);
+      const tYm = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, "0")}`;
+      const matchedTier = Array.isArray(job.retainerRateTiers) && job.retainerRateTiers.length > 0
+        ? job.retainerRateTiers
+            .filter((rt) => {
+              const fYm = String(rt?.effectiveFromYm ?? rt?.effective_from_ym ?? "").trim();
+              const eYm = String(rt?.effectiveToYm ?? rt?.effective_to_ym ?? "").trim();
+              return (!fYm || tYm >= fYm) && (!eYm || tYm <= eYm);
+            })
+            .sort((a, b) =>
+              String(b?.effectiveFromYm ?? b?.effective_from_ym ?? "").localeCompare(
+                String(a?.effectiveFromYm ?? a?.effective_from_ym ?? "")
+              )
+            )[0] || null
+        : null;
+      if (matchedTier && String(matchedTier.tierStatus ?? matchedTier.tier_status ?? "").toLowerCase() === "paused") {
+        return 0;
+      }
+
+      const rev = matchedTier ? pm(matchedTier.monthlyRevenue ?? matchedTier.monthly_revenue) : pm(job.revenue || job.revNum);
+      const dc = matchedTier ? pm(matchedTier.monthlyDirectCosts ?? matchedTier.monthly_direct_costs) : pm(job.directCosts || job.dcNum);
       const retRev = rev * prob;
       const retDC = dc * prob;
       const retIncome = retRev - retDC;

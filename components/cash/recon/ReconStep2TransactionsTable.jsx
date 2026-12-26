@@ -263,9 +263,24 @@ export default function ReconStep2TransactionsTable({
       if (filterMode === "unreconciled" && r._kind !== "unreconciled") return false;
       if (filterMode === "non_cash" && r._kind !== "non_cash") return false;
       if (accountFilter !== "ALL" && r.accountName !== accountFilter) return false;
-      if (categoryFilter !== "ALL" && getResolvedTxCategory(r) !== categoryFilter) return false;
+      if (categoryFilter !== "ALL") {
+        const resCat = getResolvedTxCategory(r);
+        if (categoryFilter === "[Split]") {
+          if (!isSplitTx(r)) return false;
+        } else if (isSplitTx(r)) {
+          const matchesLeg = Array.isArray(r.splits) && r.splits.some(
+            (l) => String(l?.cash_category || "").trim() === categoryFilter
+          );
+          if (!matchesLeg) return false;
+        } else if (resCat !== categoryFilter) {
+          return false;
+        }
+      }
       if (q) {
-        const hay = `${r.date || ""} ${formatDateDMmmYy(r.date) || ""} ${r.payee || ""} ${r.particulars || ""} ${r.reference || ""} ${r.category || ""} ${r.plCategory || ""}`.toLowerCase();
+        const splitText = isSplitTx(r) && Array.isArray(r.splits)
+          ? r.splits.map((l) => `${l?.cash_category || ""} ${l?.pl_category || ""} ${l?.note || ""}`).join(" ")
+          : "";
+        const hay = `${r.date || ""} ${formatDateDMmmYy(r.date) || ""} ${r.payee || ""} ${r.particulars || ""} ${r.reference || ""} ${r.category || ""} ${r.plCategory || ""} ${splitText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -520,6 +535,9 @@ export default function ReconStep2TransactionsTable({
         throw new Error(json?.error || "Failed to remove unreconciled line.");
       }
       onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+      if ((unreconItems || []).some((u) => isSplitTx(u))) {
+        await onReconRefresh?.();
+      }
       toast.success("Removed unreconciled statement line.");
     } catch (err) {
       toast.error(fmtErr(err?.message, "Failed to remove unreconciled line."));
@@ -534,12 +552,12 @@ export default function ReconStep2TransactionsTable({
     try {
       const nextBank = (bankTxns || []).map((t, idx) =>
         selectedUids.has(`rec_${t.rowNum ?? idx}`)
-          ? { ...t, category: bulkCategory, cashflowCategory: bulkCategory }
+          ? { ...t, category: bulkCategory, cashflowCategory: bulkCategory, splits: [] }
           : t
       );
       const nextUnrecon = (unreconItems || []).map((u, idx) =>
         !u?.isNonCash && selectedUids.has(`unrec_${u.id ?? idx}`)
-          ? applyCashflowCategoryToUnrecon(u, bulkCategory)
+          ? { ...applyCashflowCategoryToUnrecon(u, bulkCategory), splits: [] }
           : u
       );
       await persistLists(nextBank, nextUnrecon);
@@ -681,6 +699,7 @@ export default function ReconStep2TransactionsTable({
             {VALID_RECON_CATEGORIES.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
+            <option value="[Split]">Split</option>
           </select>
         </div>
 
@@ -779,7 +798,10 @@ export default function ReconStep2TransactionsTable({
                 onChange={(e) => setBulkCategory(e.target.value)}
                 style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
               >
-                {VALID_RECON_CATEGORIES.map((c) => (
+                {(canViewSalaries
+                  ? VALID_RECON_CATEGORIES
+                  : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
+                ).map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>

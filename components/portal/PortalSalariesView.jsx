@@ -529,6 +529,10 @@ export default function PortalSalariesView({
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
   const [tempAdjustmentsOpen, setTempAdjustmentsOpen] = useState(null); // null | { initialTab, initialEmployeeId }
   const [termsModalEmp, setTermsModalEmp] = useState(null);
+  const [activeDividendScheduleCount, setActiveDividendScheduleCount] = useState(() => {
+    const list = Array.isArray(data?.directorDividends?.schedules) ? data.directorDividends.schedules : [];
+    return list.filter((s) => s?.is_active !== false).length;
+  });
 
   // Edit mode & grid states
   const [isEditing, setIsEditing] = useState(false);
@@ -3678,7 +3682,7 @@ export default function PortalSalariesView({
                           </td>
                         );
                       })}
-                      {!isReadOnly && (
+                      {!isSeniorRestricted && (
                         <td
                           style={{
                             padding: "4px",
@@ -3708,11 +3712,13 @@ export default function PortalSalariesView({
                                   lineHeight: 1,
                                 }}
                               >
-                                Terms
+                                {isReadOnly ? "View terms" : "Terms"}
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
+                              {!isReadOnly && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
                                   e.stopPropagation();
                                   setTempAdjustmentsOpen({
                                     initialTab: activeTempAdjEmpIds.has(String(emp.employeeUuid)) ? "list" : "form",
@@ -3769,6 +3775,8 @@ export default function PortalSalariesView({
                               >
                                 ✕
                               </button>
+                                </>
+                              )}
                             </div>
                           )}
                         </td>
@@ -3861,8 +3869,26 @@ export default function PortalSalariesView({
               onSelectYear={setSelectedYear}
               currencySymbol={currencySymbol}
               isReadOnly={isReadOnly}
-              onRefresh={onRefresh}
+              onRefresh={refreshAllSalaryData}
+              onSchedulesChange={(list) =>
+                setActiveDividendScheduleCount((Array.isArray(list) ? list : []).filter((s) => s?.is_active !== false).length)
+              }
             >
+            {activeDividendScheduleCount >= 2 && (
+              <div
+                style={{
+                  marginBottom: "8px",
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12px",
+                  color: "#475569",
+                }}
+              >
+                Compiled from active director schedules above. Edit individual director schedules above to update monthly totals.
+              </div>
+            )}
             <PortalOutgoingsView
               key={`${clientId || "client"}_embedded_dividends`}
               category="dividends"
@@ -3889,7 +3915,7 @@ export default function PortalSalariesView({
               isLoading={isLoading}
               error={error}
               onRefresh={onRefresh}
-              isReadOnly={isReadOnly}
+              isReadOnly={Boolean(isReadOnly || activeDividendScheduleCount >= 2)}
               user={user}
               isAdmin={isSysAdmin}
               showKpis={showKpis}

@@ -4068,7 +4068,7 @@ export async function buildClientWeeklyCashflow(
       }
       return withMeta;
     }).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_metric_series")
         .select("metric_key, row_index, period_ym, numeric_value, text_value")
@@ -4077,28 +4077,32 @@ export async function buildClientWeeklyCashflow(
         .eq("statement_scope", "cashflow")
         .order("period_ym", { ascending: true })
         .order("id", { ascending: true })
+        .range(from, to)
     ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("bank_recon_items")
         .select("id, month_key, item_type, is_reconciled, is_non_cash, txn_date, payee, category, out_amount, in_amount, net_amount")
         .eq("client_id", cid)
         .eq("is_reconciled", true)
         .order("id", { ascending: true })
+        .range(from, to)
     ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_retainer_periods")
-        .select("id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, vat_applicable, job_type, product_line, likelihood_pct")
+        .select("id, tab_type, retainer_series_id, job_id, period_index, period_ym, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, vat_applicable, job_type, product_line, likelihood_pct, metadata, rate_tier_id, period_status, is_manual_override, billing_group_key")
         .eq("client_id", cid)
         .order("id", { ascending: true })
+        .range(from, to)
     ).catch(() => ({ data: [] })),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_retainer_series")
-        .select("id, series_type, series_name")
+        .select("id, series_type, series_name, metadata")
         .eq("client_id", cid)
         .order("id", { ascending: true })
+        .range(from, to)
     ).catch(() => ({ data: [] })),
   ]);
 

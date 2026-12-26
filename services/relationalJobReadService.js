@@ -40,10 +40,8 @@ import {
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { preloadClientRelationalMasterBundle, synthesizeAccountingInvoiceRow } from "./relationalMasterService.js";
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
-import {
-  loadTenantKeyInfo,
-  patchMasterGridsFromTenantKeyInfo,
-} from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { sanitizeExternalLinksForPortal } from "./externalSheetLinksService.js";
 import { serializeCrmOverridesForClient } from "./crmOverridesService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
@@ -1073,6 +1071,8 @@ export function buildPortalJobsDirectFromBundle(
         const dcPm = parseMoneyLocal_(dcPmRaw) || 0;
         if (invAmt > 0 && startMonth && endMonth) {
           childRetainers.push({ amount: invAmt, startMonth, endMonth, months, revPm, incPm, dcPm });
+        } else if ((revPm > 0 || dcPm > 0) && startMonth && endMonth) {
+          childRetainers.push({ amount: invAmt, startMonth, endMonth, months, revPm, incPm, dcPm });
         }
       } else {
         for (let s = 1; s <= 3; s++) {
@@ -1286,11 +1286,20 @@ export function buildPortalJobsDirectFromBundle(
           if (hasCustomDc) {
             const dcMap = {};
             const shortMos = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-            for (const rr of recRows) {
-              const ym = String(rr?.period_ym || "").trim();
+            const jMonths = buildJobDeliveryMonthsList(relJob?.start_date, relJob?.end_date);
+            const compiled = compileJobRecognitionSchedule({
+              months: jMonths,
+              scheduleRows: recRows,
+              totalRevenue: Number(relJob?.revenue) || 0,
+              totalDirectCosts: Number(relJob?.direct_costs) || 0,
+              recognitionMode: String(relJob?.recognition_mode || "straight_line"),
+              directCostPhasingMode: String(relJob?.direct_cost_phasing_mode || "follow_revenue"),
+            });
+            for (const mr of compiled?.months || []) {
+              const ym = String(mr?.periodYm || "").trim();
               if (!/^\d{4}-\d{2}$/.test(ym)) continue;
               const mKey = `${shortMos[Number(ym.slice(5, 7)) - 1]}-${ym.slice(2, 4)}`;
-              dcMap[mKey] = Number(rr?.recognized_direct_costs) || 0;
+              dcMap[mKey] = Number(mr?.directCostAmount) || 0;
             }
             if (Object.keys(dcMap).length > 0) extra.directCostSplitMap = dcMap;
           }

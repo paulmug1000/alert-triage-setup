@@ -1269,15 +1269,18 @@ export async function restoreClientSnapshot({
           )
       );
     }
+    let preservedDirectCostAllocs = [];
     if (allowedDomains.has("master") && !allowedDomains.has("client")) {
-      const [jiSnap, jeSnap, ceSnap] = await Promise.all([
+      const [jiSnap, jeSnap, ceSnap, allocSnap] = await Promise.all([
         fetchPaginatedEq_(sb, "pulse_job_invoices", "client_id", clientId, "id", "id, accounting_invoice_id").catch(() => []),
         fetchPaginatedEq_(sb, "pulse_job_expenses", "client_id", clientId, "id", "id, accounting_direct_cost_id").catch(() => []),
         fetchPaginatedEq_(sb, "pulse_contractor_entries", "client_id", clientId, "id", "id, accounting_direct_cost_id").catch(() => []),
+        fetchPaginatedEq_(sb, "pulse_direct_cost_allocations", "client_id", clientId, "id", "*").catch(() => []),
       ]);
       preservedJobInvAccFks = jiSnap.filter((r) => Boolean(r.accounting_invoice_id));
       preservedJobExpDcFks = jeSnap.filter((r) => Boolean(r.accounting_direct_cost_id));
       preservedContractorDcFks = ceSnap.filter((r) => Boolean(r.accounting_direct_cost_id));
+      preservedDirectCostAllocs = Array.isArray(allocSnap) ? allocSnap : [];
     }
 
     // 1. Delete existing rows in reverse topological order (wrapped with automatic pre-restore rollback)
@@ -1318,6 +1321,7 @@ export async function restoreClientSnapshot({
       "retainer_series_id",
       "retainer_period_id",
       "job_id",
+      "secondary_job_id",
       "matched_job_id",
       "job_invoice_id",
       "job_expense_id",
@@ -1325,6 +1329,14 @@ export async function restoreClientSnapshot({
       "outgoing_item_id",
       "budget_item_id",
       "contractor_entry_id",
+      "commitment_id",
+      "rate_tier_id",
+      "schedule_id",
+      "bank_recon_item_id",
+      "commission_id",
+      "commission_instalment_id",
+      "snapshot_id",
+      "alert_id",
       "note_id",
       "period_id",
       "accounting_invoice_id",
@@ -1469,10 +1481,16 @@ export async function restoreClientSnapshot({
       pulse_retainer_periods: new Set(),
       pulse_job_invoices: new Set(),
       pulse_job_expenses: new Set(),
+      pulse_job_commissions: new Set(),
+      pulse_job_commission_instalments: new Set(),
+      pulse_pipeline_snapshots: new Set(),
+      pulse_cash_adjustment_schedules: new Set(),
       pulse_employees: new Set(),
       pulse_director_dividend_schedules: new Set(),
       pulse_outgoing_items: new Set(),
+      pulse_contractor_commitments: new Set(),
       pulse_contractor_entries: new Set(),
+      triage_alerts: new Set(),
       accounting_invoices: new Set(),
       accounting_direct_costs: new Set(),
     };
@@ -1518,8 +1536,20 @@ export async function restoreClientSnapshot({
         if (table === "pulse_director_dividend_items" && (!clean.schedule_id || !restoredParentIds.pulse_director_dividend_schedules.has(clean.schedule_id))) {
           return null;
         }
+        if (table === "pulse_direct_cost_allocations") {
+          if (!clean.accounting_direct_cost_id) return null;
+          if (!allowedDomains.has("master") && !liveCrossDomainIds.accounting_direct_costs?.has(clean.accounting_direct_cost_id)) {
+            return null;
+          }
+          if (allowedDomains.has("master") && !restoredParentIds.accounting_direct_costs.has(clean.accounting_direct_cost_id)) {
+            return null;
+          }
+        }
         if (table === "pulse_bank_recon_item_splits" && (!clean.bank_recon_item_id || !restoredParentIds.bank_recon_items.has(clean.bank_recon_item_id))) {
           return null;
+        }
+        if (table === "pulse_contractor_entries" && clean.commitment_id && !restoredParentIds.pulse_contractor_commitments.has(clean.commitment_id)) {
+          clean.commitment_id = null;
         }
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);
         return clean;
@@ -1575,6 +1605,31 @@ export async function restoreClientSnapshot({
         }
       }
       restoredRowsCount += stamped.length;
+    }
+
+    if (allowedDomains.has("master") && !allowedDomains.has("client") && preservedDirectCostAllocs.length > 0) {
+      const restoredCosts = await fetchPaginatedEq_(sb, "accounting_direct_costs", "client_id", clientId, "id", "id, external_id").catch(() => []);
+      const costIdByExt = new Map();
+      for (const rc of restoredCosts || []) {
+        const ext = String(rc?.external_id || "").trim().toLowerCase();
+        if (ext && rc?.id && !costIdByExt.has(ext)) costIdByExt.set(ext, rc.id);
+      }
+      const rebindAllocs = preservedDirectCostAllocs
+        .map((a) => {
+          const ext = String(a?.external_app_id || "").trim().toLowerCase();
+          const nextCostId = costIdByExt.get(ext);
+          if (!nextCostId) return null;
+          return { ...a, accounting_direct_cost_id: nextCostId, client_id: clientId, client_name: canonicalClient };
+        })
+        .filter(Boolean);
+      for (let i = 0; i < rebindAllocs.length; i += 200) {
+        const { error: aErr } = await sb
+          .from("pulse_direct_cost_allocations")
+          .upsert(rebindAllocs.slice(i, i + 200), { onConflict: "id" });
+        if (aErr && !isMissingBackupTableErr_(aErr)) {
+          console.warn(`[supabaseBackupService] Rebind pulse_direct_cost_allocations warning: ${aErr.message}`);
+        }
+      }
     }
 
     if (allowedDomains.has("client")) {

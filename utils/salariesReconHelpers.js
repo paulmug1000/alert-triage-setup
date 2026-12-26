@@ -78,18 +78,39 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
     };
   }
 
-  const bankSalTxs = bankTransactions
-    .filter((tx) => {
-      if (!tx) return false;
-      const cat = String(tx.category || tx.suggestedCategory || "").trim().toLowerCase();
-      return cat === "salaries" || cat.includes("salar") || cat.includes("wages") || cat.includes("payroll");
-    })
-    .map((tx, idx) => {
+  const bankSalTxs = [];
+  bankTransactions.forEach((tx, idx) => {
+    if (!tx) return;
+    const cat = String(tx.category || tx.suggestedCategory || "").trim().toLowerCase();
+    if (cat === "[split]" && Array.isArray(tx.splits) && tx.splits.length > 0) {
+      tx.splits.forEach((leg, sIdx) => {
+        const legCat = String(leg?.cash_category || leg?.cashCategory || "").trim().toLowerCase();
+        if (legCat !== "salaries" && !legCat.includes("salar") && !legCat.includes("wages") && !legCat.includes("payroll")) {
+          return;
+        }
+        const legGross = parseReconNum(leg?.gross_amount ?? leg?.grossAmount);
+        // Outflow is negative in signed gross_amount; flip sign so payroll payout is positive
+        const outAmt = round2_(-legGross);
+        bankSalTxs.push({
+          id: `${tx.id || `tx_${tx.rowNum ?? idx}`}::split_${sIdx}`,
+          rowNum: tx.rowNum ?? idx,
+          date: tx.date || "",
+          payee: tx.payee || "",
+          desc: `${tx.particulars || tx.desc || ""} ${leg?.note || ""}`.trim(),
+          outAmt,
+          matched: false,
+          matchedStaff: null,
+          matchType: null,
+        });
+      });
+      return;
+    }
+    if (cat === "salaries" || cat.includes("salar") || cat.includes("wages") || cat.includes("payroll")) {
       const rawOut = parseReconNum(tx.outAmount);
       const rawIn = parseReconNum(tx.inAmount);
       const rawAmt = parseReconNum(tx.amount);
       const outAmt = rawOut !== 0 ? Math.abs(rawOut) : rawIn !== 0 ? -Math.abs(rawIn) : Math.abs(rawAmt);
-      return {
+      bankSalTxs.push({
         id: tx.id || `tx_${tx.rowNum ?? idx}`,
         rowNum: tx.rowNum ?? idx,
         date: tx.date || "",
@@ -99,8 +120,9 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
         matched: false,
         matchedStaff: null,
         matchType: null,
-      };
-    });
+      });
+    }
+  });
 
   // PASS 1: Direct Name Matching
   bankSalTxs.forEach((tx) => {

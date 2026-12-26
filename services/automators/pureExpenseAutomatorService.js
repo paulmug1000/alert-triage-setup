@@ -2665,13 +2665,22 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
           const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
           const vatYes = /^yes|true|1|y$/i.test(String(primary.vat_applicable ?? "Yes"));
+          const rawBillNet = Number(fullExp.rawNet) || fullAmt;
+          const shareRatio =
+            matching.length === 1 && rawBillNet > 0.01 && Math.abs(fullAmt - rawBillNet) > 0.05 && fullAmt < rawBillNet
+              ? fullAmt / rawBillNet
+              : 1;
+          const scaledGross = shareRatio !== 1 ? round2_((fullExp.rawGross || fullAmt) * shareRatio) : (fullExp.rawGross || fullAmt);
+          const scaledPayments = shareRatio !== 1
+            ? fullExp.payments.map((p) => ({ ...p, amount: round2_((Number(p.amount) || 0) * shareRatio) }))
+            : fullExp.payments;
           const compiledPaid = compileAccountingPaymentsToTranches({
             parentNetAmount: fullAmt,
-            parentGrossAmount: fullExp.rawGross || fullAmt,
+            parentGrossAmount: scaledGross,
             vatRate: effVatRate,
             vatApplicable: vatYes,
-            payments: fullExp.payments,
-            amountPaidGross: fullExp.rawGross || fullAmt,
+            payments: scaledPayments,
+            amountPaidGross: scaledGross,
             amountDueGross: 0,
             fallbackPaidDateYmd: normalizePaymentDateYmd(fullExp.payDate),
           });
@@ -3643,7 +3652,11 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid = undefined, keyInfoGri
           if (String(exp.external_app_id || "").trim() === appId) confMatches.push({ job, exp });
         }
       }
-      const isSplit = confMatches.length > 1;
+      const outMatchesPreCheck = findAllOutgoingsByAppId(appId);
+      const hasExplicitLineAlloc = confMatches.some(
+        (m) => Array.isArray(m.exp?.accounting_line_ids) && m.exp.accounting_line_ids.length > 0
+      );
+      const isSplit = confMatches.length + outMatchesPreCheck.length > 1 || hasExplicitLineAlloc;
       const allowSplitDaysSet = new Set();
       if (isSplit && String(appData.status || "").toUpperCase() === "PAID" && appData.datePaid && appData.date) {
         const recD = parseDateAnyLocal_(appData.date);

@@ -141,8 +141,10 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
       acct = data || null;
     }
     let jobVat = true;
+    let jobTabType = "confirmed";
     if (parent.job_id) {
-      const { data: jobRow } = await supabase.from("pulse_jobs").select("vat_applicable").eq("client_id", clientId).eq("id", parent.job_id).maybeSingle();
+      const { data: jobRow } = await supabase.from("pulse_jobs").select("vat_applicable, tab_type").eq("client_id", clientId).eq("id", parent.job_id).maybeSingle();
+      if (jobRow?.tab_type) jobTabType = String(jobRow.tab_type).toLowerCase();
       if (jobRow && jobRow.vat_applicable !== undefined && jobRow.vat_applicable !== null && String(jobRow.vat_applicable).trim() !== "") {
         jobVat = isYesFlag(jobRow.vat_applicable);
       }
@@ -151,7 +153,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
       parent.vat_applicable !== undefined && parent.vat_applicable !== null && String(parent.vat_applicable).trim() !== ""
         ? isYesFlag(parent.vat_applicable)
         : jobVat;
-    return { parent, acct, vatApplicable };
+    return { parent: { ...parent, jobTabType }, acct, vatApplicable };
   }
 
   if (domain === "ap_job_expense") {
@@ -181,7 +183,12 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
       const { data } = await supabase.from("accounting_direct_costs").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_direct_cost_id).maybeSingle();
       acct = data || null;
     }
-    return { parent, acct, vatApplicable: isYesFlag(parent.vat_applicable) };
+    let jobTabType = "confirmed";
+    if (parent.job_id) {
+      const { data: jobRow } = await supabase.from("pulse_jobs").select("tab_type").eq("client_id", clientId).eq("id", parent.job_id).maybeSingle();
+      if (jobRow?.tab_type) jobTabType = String(jobRow.tab_type).toLowerCase();
+    }
+    return { parent: { ...parent, jobTabType }, acct, vatApplicable: isYesFlag(parent.vat_applicable) };
   }
 
   // ap_contractor_entry
@@ -611,7 +618,7 @@ export async function saveEntityPaymentTranches({
         .eq("id", parent.id);
       if (updErr) throw new Error(`Failed updating invoice timing: ${updErr.message}`);
     }
-    syncTabs.push("Confirmed");
+    syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
   } else if (domain === "ap_job_expense") {
     if (nextPayYmd) {
       const recYmd = normalizePaymentDateYmd(parent.received_date);
@@ -631,7 +638,7 @@ export async function saveEntityPaymentTranches({
         .eq("id", parent.id);
       if (updErr) throw new Error(`Failed updating expense timing: ${updErr.message}`);
     }
-    syncTabs.push("Confirmed");
+    syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
   } else {
     if (nextPayYmd) {
       const sheetPay = toSheetDateFormat(nextPayYmd) || nextPayYmd;
@@ -654,15 +661,22 @@ export async function saveEntityPaymentTranches({
         updateAmounts: false,
       }).catch(() => {});
     }
-    syncTabs.push("OutgNotes");
+    syncTabs.push("Outgoings", "OutgNotes");
   }
+
+  const isPipeJobParent =
+    domain !== "ap_contractor_entry" &&
+    String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline";
 
   await markClientRelationalInputsDirty(cid).catch(() => {});
   await recalculateClientPureRelational({
     clientId: cid,
     clientName: resolvedClientName,
     persist: true,
-    dirtyDomains: domain === "ap_contractor_entry" ? ["outgoings", "cash"] : ["confirmed", "cash"],
+    dirtyDomains:
+      domain === "ap_contractor_entry"
+        ? ["outgoings", "cash"]
+        : [isPipeJobParent ? "pipeline" : "confirmed", "cash"],
   }).catch(() => {});
   invalidateClientRelationalMasterCache(resolvedClientName);
   await invalidatePmaClientCache(

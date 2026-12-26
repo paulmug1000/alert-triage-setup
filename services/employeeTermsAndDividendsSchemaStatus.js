@@ -16,7 +16,7 @@
  * ============================================================================
  */
 
-import { fetchAllPagedRows } from "./supabaseClient.js";
+import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -108,7 +108,9 @@ export async function checkEmployeeTermsAndDividendsSchemaStatus({ supabase, byp
     employeeColsReady,
     dividendsTablesReady,
   };
-  _cache = { checkedAt: now, status };
+  if (supabase === getSupabaseAdmin()) {
+    _cache = { checkedAt: now, status };
+  }
   return status;
 }
 

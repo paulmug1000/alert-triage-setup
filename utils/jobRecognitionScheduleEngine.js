@@ -854,7 +854,46 @@ export function reconcileScheduleForJobMutation({
     reconciledThroughYm: closedCutoff,
     spreadMethod,
   });
-  if (!compiled.isValid) return null;
+  if (!compiled.isValid) {
+    // Downward revision below already-closed pinned months: keep closed_pin rows locked
+    // and absorb the catch-up adjustment into the earliest open month instead of returning null.
+    const closedRevSum = ROUND2(
+      nextRows
+        .filter((r) => r.revenueMode === "closed_pin")
+        .reduce((s, r) => s + (Number(r.revenueAmount) || 0), 0)
+    );
+    if (nextRev < closedRevSum - 0.01) {
+      const openRows = nextRows.filter((r) => r.revenueMode !== "closed_pin");
+      if (openRows.length > 0) {
+        const catchUp = ROUND2(nextRev - closedRevSum);
+        openRows[0].revenueMode = "locked_amount";
+        openRows[0].revenueAmount = catchUp;
+        for (let i = 1; i < openRows.length; i++) {
+          openRows[i].revenueMode = "locked_amount";
+          openRows[i].revenueAmount = 0;
+        }
+        const recompiled = compileJobRecognitionSchedule({
+          months: nextMonths,
+          scheduleRows: nextRows,
+          totalRevenue: nextRev,
+          totalDirectCosts: nextDc,
+          recognitionMode: "custom_schedule",
+          directCostPhasingMode: nextDcPhasingMode,
+          reconciledThroughYm: closedCutoff,
+          spreadMethod,
+        });
+        return {
+          scheduleRows: nextRows,
+          recognitionMode: "custom_schedule",
+          directCostPhasingMode: nextDcPhasingMode,
+          compiledSplitTagString: recompiled.compiledSplitTagString,
+          didPinClosedMonths: true,
+          compiled: recompiled,
+        };
+      }
+    }
+    return null;
+  }
 
   return {
     scheduleRows: nextRows,

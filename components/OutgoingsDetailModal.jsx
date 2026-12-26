@@ -4,6 +4,7 @@ import Spinner from "./Spinner";
 import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
 import DirectCostPaymentTimingSection from "./portal/directCosts/DirectCostPaymentTimingSection";
 import PaymentTranchesSection from "./portal/PaymentTranchesSection";
+import BillLineSplitterPanel from "./portal/directCosts/BillLineSplitterPanel";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
@@ -2388,7 +2389,7 @@ export default function OutgoingsDetailModal({
                       <DirectCostPaymentTimingSection
                         clientId={resolvedClientInfo?.clientId || ""}
                         clientName={resolvedClientInfo?.clientName || ""}
-                        contractorEntryId={selectedBlock?.entryId || selectedBlock?.id || null}
+                        contractorEntryId={selectedBlock?.contractorEntryUuid || selectedBlock?.entryId || selectedBlock?.id || null}
                         externalAppId={effectiveAppId}
                         status={selectedBlock?.status || target.status || ""}
                         termsDueDate={selectedBlock?.termsDueDate || ""}
@@ -2415,12 +2416,31 @@ export default function OutgoingsDetailModal({
                         domain="ap_contractor_entry"
                         clientId={resolvedClientInfo?.clientId || ""}
                         clientName={resolvedClientInfo?.clientName || ""}
-                        contractorEntryId={selectedBlock?.entryId || selectedBlock?.id || null}
+                        contractorEntryId={selectedBlock?.contractorEntryUuid || selectedBlock?.entryId || selectedBlock?.id || null}
                         externalAppId={effectiveAppId}
                         totalNetAmount={Number(selectedBlock?.amount ?? target?.amount ?? 0)}
                         defaultFirstDateYmd={payDateVal || selectedBlock?.payDate || ""}
                         initialTranches={selectedBlock?.paymentTranches || null}
+                        parentStatus={selectedBlock?.status || target?.status || ""}
                         isReadOnly={!canEditActiveMonth}
+                        onMutated={async () => {
+                          if (typeof onSaved === "function") await onSaved();
+                        }}
+                      />
+                    )}
+
+                    {!isCommissionBlock && isRealBill && effectiveAppId && canEditActiveMonth && (
+                      <BillLineSplitterPanel
+                        clientId={resolvedClientInfo?.clientId || ""}
+                        clientName={resolvedClientInfo?.clientName || ""}
+                        externalAppId={effectiveAppId}
+                        billNetAmount={Number(selectedBlock?.amount ?? target?.amount ?? 0)}
+                        billVatApplicable={selectedBlock?.vatApplicable === false ? "No" : "Yes"}
+                        billLines={Array.isArray(selectedBlock?.billLines) ? selectedBlock.billLines : []}
+                        jobsList={[]}
+                        currencySymbol={currencySymbol || "£"}
+                        isReadOnly={!canEditActiveMonth}
+                        canAssign={Boolean(canEditActiveMonth)}
                         onMutated={async () => {
                           if (typeof onSaved === "function") await onSaved();
                         }}
@@ -2936,8 +2956,8 @@ export default function OutgoingsDetailModal({
                   outgoingItemId={outgoingItemUuid}
                   contractorName={String(target?.contractor || matchedContractorObj?.name || "").trim()}
                   currencySymbol={currencySymbol || "£"}
-                  isReadOnly={false}
-                  canManage={true}
+                  isReadOnly={!canEditActiveMonth}
+                  canManage={Boolean(canEditActiveMonth)}
                   onMutated={onSaved}
                 />
               )}

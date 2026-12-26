@@ -1024,6 +1024,36 @@ export function buildCombinedTaxBreakdown({ bankTxns = [], reconActuals = null, 
       const rawCat = typeof resolveCategory === "function"
         ? resolveCategory(tx)
         : (tx.category || tx.suggestedCategory || "");
+      if (String(rawCat || "").trim().toLowerCase() === "[split]" && Array.isArray(tx.splits) && tx.splits.length > 0) {
+        tx.splits.forEach((leg, sIdx) => {
+          const legKey = classifyTaxCategory_(leg?.cash_category || leg?.cashCategory || "");
+          if (!legKey) return;
+          const legGross = parseTaxAmount_(leg?.gross_amount ?? leg?.grossAmount);
+          const inVal = legGross > 0 ? legGross : 0;
+          const outVal = legGross < 0 ? Math.abs(legGross) : 0;
+          const netVal = inVal - outVal;
+          const bucket = buckets[legKey];
+          bucket.count += 1;
+          bucket.inTotal = roundTax2_(bucket.inTotal + inVal);
+          bucket.outTotal = roundTax2_(bucket.outTotal + outVal);
+          bucket.net = roundTax2_(bucket.net + netVal);
+          transactions.push({
+            id: `${tx.id || `tax_tx_${tx.rowNum || idx}`}::split_${sIdx}`,
+            date: formatDateDMmmYy(tx.date) || String(tx.date || ""),
+            payee: String(tx.payee || "").trim(),
+            particulars: String(leg?.note || tx.particulars || "").trim(),
+            reference: String(tx.reference || tx.ref || "").trim(),
+            accountName: String(tx.accountName || "").trim(),
+            categoryKey: legKey,
+            categoryLabel: TAX_ROW_META_[legKey].categoryLabel,
+            inAmount: roundTax2_(inVal),
+            outAmount: roundTax2_(outVal),
+            netAmount: roundTax2_(netVal),
+            isReconciled: tx.isReconciled !== false,
+          });
+        });
+        return;
+      }
       const categoryKey = classifyTaxCategory_(rawCat);
       if (!categoryKey) return;
 

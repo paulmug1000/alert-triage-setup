@@ -1435,7 +1435,12 @@ export function extractFixedRetainerPeriodsForJob({
         ? {
             rate_tier_id: matchedExistingPeriod.rate_tier_id ?? null,
             period_status: matchedExistingPeriod.period_status || "active",
-            is_manual_override: Boolean(matchedExistingPeriod.is_manual_override),
+            is_manual_override: Boolean(
+              matchedExistingPeriod.is_manual_override ||
+                (preservedUnifiedLifecycle &&
+                  ((hasExplicitChildRev && Math.abs(parseNumericOrDefault_(childCols["32"], 0) - (Number(matchedExistingPeriod.revenue) || 0)) > 0.01) ||
+                    (hasExplicitChildDc && Math.abs(parseNumericOrDefault_(childCols["33"], 0) - (Number(matchedExistingPeriod.direct_costs) || 0)) > 0.01)))
+            ),
             billing_group_key: String(matchedExistingPeriod.billing_group_key || ""),
           }
         : {}),

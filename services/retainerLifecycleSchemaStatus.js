@@ -16,7 +16,7 @@
  * ============================================================================
  */
 
-import { fetchAllPagedRows } from "./supabaseClient.js";
+import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
 import { readRetainerPeriodLifecycle } from "../utils/retainerLifecycleEngine.js";
 
 if (typeof window !== "undefined") {
@@ -98,7 +98,9 @@ export async function checkRetainerLifecycleSchemaStatus({ supabase, bypassCache
     rateTiersTableReady,
     periodColsReady,
   };
-  _cache = { checkedAt: now, status };
+  if (supabase === getSupabaseAdmin()) {
+    _cache = { checkedAt: now, status };
+  }
   return status;
 }
 

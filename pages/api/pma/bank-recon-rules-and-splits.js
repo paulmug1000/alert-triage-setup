@@ -72,6 +72,10 @@ function redactRestrictedSplit_(split) {
   if (!split || typeof split !== "object") return split;
   return {
     ...split,
+    cash_category: "Restricted",
+    gross_amount: 0,
+    net_amount: 0,
+    vat_amount: 0,
     note: "",
     pl_category: "",
     isRestricted: true,
@@ -99,7 +103,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Access denied." });
   }
 
-  const isAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+  const isAdmin = Boolean(!isReadOnlySession(sessionUser) && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const canViewSal = canViewSalariesAndDividends(sessionUser);
   const fmtErr = (msg, fallback) =>
     isAdmin ? String(msg || fallback) : sanitizeSpreadsheetTerms(String(msg || fallback));
@@ -133,6 +137,8 @@ export default async function handler(req, res) {
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
     clientId: rawClientId,
     clientName: rawClientName,
+    clientSheetId: String(params.clientSheetId || "").trim(),
+    masterSheetId: String(params.masterSheetId || "").trim(),
   });
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({
@@ -235,17 +241,44 @@ export default async function handler(req, res) {
 
     if (action === "save_item_splits") {
       const splits = Array.isArray(req.body?.splits) ? req.body.splits : [];
+      const bankReconItemId = String(req.body?.bankReconItemId || "").trim();
       if (!canViewSal && splitsTouchRestrictedCategory_(splits)) {
         return res.status(403).json({
           success: false,
           error: "You do not have permission to allocate Salaries or Dividends splits.",
         });
       }
+      if (!canViewSal && bankReconItemId) {
+        const [{ data: existingItem }, { data: existingSplits }] = await Promise.all([
+          sb
+            .from("bank_recon_items")
+            .select("category")
+            .eq("client_id", ctx.clientId)
+            .eq("id", bankReconItemId)
+            .maybeSingle(),
+          sb
+            .from("pulse_bank_recon_item_splits")
+            .select("cash_category")
+            .eq("client_id", ctx.clientId)
+            .eq("bank_recon_item_id", bankReconItemId)
+            .limit(50),
+        ]);
+        if (
+          (existingItem && isRestrictedCategory_(existingItem.category)) ||
+          splitsTouchRestrictedCategory_(existingSplits || [])
+        ) {
+          return res.status(403).json({
+            success: false,
+            error: "You do not have permission to modify Salaries or Dividends transactions.",
+          });
+        }
+      }
       const result = await saveBankReconItemSplits(sb, ctx, {
         monthKey: String(req.body?.monthKey || ""),
         itemType: req.body?.itemType === "unreconciled" ? "unreconciled" : "reconciled",
-        bankReconItemId: String(req.body?.bankReconItemId || "").trim(),
+        bankReconItemId,
         rowNum: req.body?.rowNum ?? null,
+        expectedTx: req.body?.expectedTx || null,
         splits,
       });
       return res.status(200).json({ success: true, ...result });
@@ -253,24 +286,35 @@ export default async function handler(req, res) {
 
     if (action === "clear_item_splits") {
       const bankReconItemId = String(req.body?.bankReconItemId || "").trim();
-      if (!bankReconItemId) {
-        return res.status(400).json({ success: false, error: "bankReconItemId is required." });
-      }
       const fallbackCategory = String(req.body?.fallbackCategory || "").trim();
+      if (!bankReconItemId && !req.body?.expectedTx) {
+        return res.status(400).json({ success: false, error: "bankReconItemId or transaction details are required." });
+      }
       if (!canViewSal && isRestrictedCategory_(fallbackCategory)) {
         return res.status(403).json({
           success: false,
           error: "You do not have permission to assign Salaries or Dividends.",
         });
       }
-      if (!canViewSal) {
-        const { data: existingSplits } = await sb
-          .from("pulse_bank_recon_item_splits")
-          .select("cash_category")
-          .eq("client_id", ctx.clientId)
-          .eq("bank_recon_item_id", bankReconItemId)
-          .limit(50);
-        if (splitsTouchRestrictedCategory_(existingSplits || [])) {
+      if (!canViewSal && bankReconItemId) {
+        const [{ data: existingItem }, { data: existingSplits }] = await Promise.all([
+          sb
+            .from("bank_recon_items")
+            .select("category")
+            .eq("client_id", ctx.clientId)
+            .eq("id", bankReconItemId)
+            .maybeSingle(),
+          sb
+            .from("pulse_bank_recon_item_splits")
+            .select("cash_category")
+            .eq("client_id", ctx.clientId)
+            .eq("bank_recon_item_id", bankReconItemId)
+            .limit(50),
+        ]);
+        if (
+          (existingItem && isRestrictedCategory_(existingItem.category)) ||
+          splitsTouchRestrictedCategory_(existingSplits || [])
+        ) {
           return res.status(403).json({
             success: false,
             error: "You do not have permission to clear restricted splits.",
@@ -279,7 +323,10 @@ export default async function handler(req, res) {
       }
       const result = await clearBankReconItemSplits(sb, ctx, {
         monthKey: String(req.body?.monthKey || ""),
+        itemType: req.body?.itemType === "unreconciled" ? "unreconciled" : "reconciled",
         bankReconItemId,
+        rowNum: req.body?.rowNum ?? null,
+        expectedTx: req.body?.expectedTx || null,
         fallbackCategory,
       });
       return res.status(200).json({ success: true, ...result });

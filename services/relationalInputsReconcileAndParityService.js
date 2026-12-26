@@ -20,7 +20,7 @@ import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaS
 import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { loadClientEmployeeTermsBundle } from "./employeeTermsAndDividendsSchemaStatus.js";
-import { collapseInboundEmployeesFromSalariesSheetBridge } from "./sheetBridge/employeeTermsBridgeCodec.js";
+import { collapseInboundEmployeesFromSalariesSheetBridge, employeeNeedsTermsBridgeExpansion } from "./sheetBridge/employeeTermsBridgeCodec.js";
 import { MONTHLY_48_COLS, PROTOTYPE_KEYS, UUID_REGEX, YEAR_MONTH_BANDS, YM_SCOPED_JSON_FIELDS_, _inFlightInputReconcileByClient, _pendingInputReconcileByClient, checkPhase3RelationalSchemaStatus, compareGridsStrict_, extractBudgetRollups_, extractOutgoingsRollups_, extractSalariesRollups_, fetchAllRowsForClient_, fetchPaginatedInputTable_, hasRecordChanged_, normalizeTextKey_, parseBankBreakdownsToRelational, parseBudgetTabToItems, parseCashTabToAdjustments, parseNbToFindTabToRecord, parseOutgNotesTabToContractorEntries, parseOutgoingsTabToItems, parseSalariesTabToEmployees, preserveOutOfWindowSemMap_, preserveOutOfWindowYmKeys_, projectBudgetItemsToGrid, projectCashAdjustmentsToGrid, projectContractorEntriesToOutgNotesGrid, projectEmployeesToSalariesGrid, projectNbToFindRecordToGrid, projectOutgoingItemsToGrid, stableJson_, syncNormalizedOutgoingsPeriodActualsFromGrid_, syncPulseNotesInputIdsForClient_ } from "./relationalInputsService.js";
 
 if (typeof window !== "undefined") {
@@ -390,6 +390,97 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           }
         }
       }
+    }
+    // Strip outbound-projected Phase 5 (0077) employee-term/director-NI cells that were NOT
+    // human-edited on Google Sheets so `pulse_employees.monthly_ym_overrides` stays clean.
+    try {
+      const empTermsBundle =
+        preloadedFlags.includeSalaries && Array.isArray(preloadedBundle?.employeeTerms)
+          ? { terms: preloadedBundle.employeeTerms }
+          : await loadClientEmployeeTermsBundle(supabase, ctx.clientId).catch(() => ({ terms: [] }));
+      const termRows = Array.isArray(empTermsBundle?.terms) ? empTermsBundle.terms : [];
+      if (termRows.length > 0 || (existing || []).some((e) => e?.ni_calculation_mode && e.ni_calculation_mode !== "standard")) {
+        const termsByEmp = new Map();
+        for (const tr of termRows) {
+          if (!tr?.employee_id) continue;
+          const k = String(tr.employee_id);
+          if (!termsByEmp.has(k)) termsByEmp.set(k, []);
+          termsByEmp.get(k).push(tr);
+        }
+        const needCheckEmps = (existing || []).filter((ex) =>
+          employeeNeedsTermsBridgeExpansion(ex, termsByEmp.get(String(ex?.id || "")) || [])
+        );
+        if (needCheckEmps.length > 0) {
+          const [{ loadTenantKeyInfo, computeDualFyCalendars }, { computeSalariesRollups }] = await Promise.all([
+            import("./tenantKeyInfoService.js"),
+            import("./calcEngine/salariesCalc.js"),
+          ]);
+          const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+          const dualCal = tki?.fy_start_date ? computeDualFyCalendars(tki) : null;
+          const fyCal = dualCal?.pulseFyCalendar || dualCal?.bridgeFyCalendar || null;
+          if (fyCal?.months?.length) {
+            const rollups = computeSalariesRollups({
+              employees: existing,
+              employeeTerms: termRows,
+              tenantKeyInfo: tki || {},
+              fyCalendar: fyCal,
+              salaryIncreaseRules: Array.isArray(salRollups?.salaryIncreaseRules) ? salRollups.salaryIncreaseRules : [],
+            });
+            const bById = new Map((rollups?.employeeBreakdowns || []).map((b) => [String(b?.id || ""), b]));
+            for (const emp of desired) {
+              const matchedEx =
+                (emp.employee_name ? existingByName.get(normalizeTextKey_(emp.employee_name)) : null) ||
+                existingByRow.get(Number(emp.sheet_row_num)) ||
+                null;
+              if (!matchedEx?.id || !employeeNeedsTermsBridgeExpansion(matchedEx, termsByEmp.get(String(matchedEx.id)) || [])) {
+                continue;
+              }
+              const b = bById.get(String(matchedEx.id));
+              if (!b?.months?.length) continue;
+              const prevOv =
+                matchedEx?.monthly_ym_overrides && typeof matchedEx.monthly_ym_overrides === "object"
+                  ? matchedEx.monthly_ym_overrides
+                  : {};
+              const byYmForecast = new Map();
+              for (let mi = 0; mi < fyCal.months.length; mi++) {
+                const mm = fyCal.months[mi];
+                if (mm?.ym && b.months[mi]?.forecast?.active) {
+                  byYmForecast.set(mm.ym, b.months[mi].forecast);
+                }
+              }
+              for (const [ym, fc] of byYmForecast.entries()) {
+                const hadPrevOv = SAL_FORECAST_SUBCOLS.some(
+                  (sk) => prevOv[`${ym}:${sk}`] !== undefined && prevOv[`${ym}:${sk}`] !== null && String(prevOv[`${ym}:${sk}`]).trim() !== ""
+                );
+                if (hadPrevOv) continue;
+                const curKeys = SAL_FORECAST_SUBCOLS.map((sk) => `${ym}:${sk}`);
+                const hasAnyCur = curKeys.some((k) => emp.monthly_ym_overrides?.[k] !== undefined && String(emp.monthly_ym_overrides[k]).trim() !== "");
+                if (!hasAnyCur) continue;
+                const allMatchCompiled = SAL_FORECAST_SUBCOLS.every((sk) => {
+                  const curV = emp.monthly_ym_overrides?.[`${ym}:${sk}`];
+                  if (curV === undefined || curV === null || String(curV).trim() === "") return false;
+                  const curN = Number(curV);
+                  const fcN = Number(fc[sk] ?? 0);
+                  return Number.isFinite(curN) && Number.isFinite(fcN) && Math.abs(curN - fcN) <= 0.02;
+                });
+                if (allMatchCompiled) {
+                  for (const sk of SAL_FORECAST_SUBCOLS) {
+                    delete emp.monthly_ym_overrides[`${ym}:${sk}`];
+                    const colIdx = salLookups?.Salaries?.keyToCol?.get?.(`${ym}:${sk}`);
+                    if (Number.isInteger(colIdx) && emp.monthly_overrides) {
+                      delete emp.monthly_overrides[String(colIdx)];
+                    }
+                  }
+                  const s = settledBonusEmpIdsByYm.get(ym);
+                  if (s) s.delete(String(matchedEx.id));
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: continue with parsed overrides if terms comparison unavailable
     }
     const r = await reconcileRowBasedTable_(
       supabase,

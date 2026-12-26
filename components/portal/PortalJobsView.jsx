@@ -3950,7 +3950,10 @@ export default function PortalJobsView({
     setSaveError(null);
 
     let splitStrResult = "";
-    if (enableSplit && splitMonths.length > 0 && String(editingJob?.projectRetainer || "").toLowerCase() === "project") {
+    const activeRecMode = String(editingJob?.recognitionMode || "straight_line");
+    if (activeRecMode !== "straight_line" && editingJob?._phasingCompiledSplitStr !== undefined) {
+      splitStrResult = String(editingJob._phasingCompiledSplitStr || "");
+    } else if (enableSplit && splitMonths.length > 0 && String(editingJob?.projectRetainer || "").toLowerCase() === "project") {
       const curLocked = lockedMonthsRef.current || {};
       const vLocked = {};
       let lSum = 0;
@@ -4031,6 +4034,7 @@ export default function PortalJobsView({
           }
         : {}),
       splitStr: splitStrResult,
+      ...(editingJob._lifecycleMutated ? { preserveServerRetainerTimeline: true } : {}),
       ...(editingJob.inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults: editingJob.inheritedPlaceholderDefaults } : {}),
       ...(editingJob._creationOrigin ? { creationOrigin: editingJob._creationOrigin } : {}),
     };
@@ -4541,6 +4545,36 @@ export default function PortalJobsView({
     removeInvoice,
     renderToolbarUtilityControls,
     requestCloseEditingModal,
+    onPhasingScheduleSaved: (json) => {
+      setEditingJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              recognitionMode: String(json?.recognitionMode || "straight_line"),
+              directCostPhasingMode: String(json?.directCostPhasingMode || prev.directCostPhasingMode || "follow_revenue"),
+              unevenSplit: json?.compiled?.unevenSplitString ?? prev.unevenSplit,
+              _phasingCompiledSplitStr: json?.compiled?.unevenSplitString ?? "",
+            }
+          : prev
+      );
+    },
+    onRetainerLifecycleMutated: (json) => {
+      setEditingJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              _lifecycleMutated: true,
+              ...(json?.anchorJobUuid ? { jobUuid: json.anchorJobUuid } : {}),
+              ...(json?.compiled?.billingIntervalMonths ? { billingIntervalMonths: json.compiled.billingIntervalMonths } : {}),
+            }
+          : prev
+      );
+    },
+    onRetainerPromoted: () => {
+      setEditingJob(null);
+      setCustomModalHeading(null);
+      if (typeof onRefresh === "function") onRefresh();
+    },
     resetPipelineSectionStates,
     resolveDefaultExpenseVatForJob,
     resolveVarTargetMonthMeta,

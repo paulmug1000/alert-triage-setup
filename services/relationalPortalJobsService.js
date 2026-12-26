@@ -1256,19 +1256,44 @@ export async function savePortalJobDirect({
     }
   }
 
-  const validInvoices = (job.invoices || []).filter(
-    (inv) =>
-      (inv.amount !== undefined && String(inv.amount).trim() !== "") ||
-      (inv.ref !== undefined && String(inv.ref).trim() !== "") ||
-      (inv.sendDate !== undefined && String(inv.sendDate).trim() !== "") ||
-      (isTargetConfirmed && inv.ofWhichRechgd !== undefined && parseMoneyVal_(inv.ofWhichRechgd) > 0)
-  );
-  const validExpenses = (job.directExpenses || []).filter(
-    (exp) =>
-      (exp.amount !== undefined && String(exp.amount).trim() !== "") ||
-      (exp.desc !== undefined && String(exp.desc).trim() !== "") ||
-      (exp.recDate !== undefined && String(exp.recDate).trim() !== "")
-  );
+  const useServerRetainerTimeline = Boolean(job.preserveServerRetainerTimeline && sourceJob && !isSheetChange);
+  const validInvoices = useServerRetainerTimeline
+    ? sourceInvs.map((si) => ({
+        amount: String(si.amount ?? ""),
+        ref: si.invoice_ref || "",
+        sendDate: si.send_date || "",
+        days: si.days_to_pay ?? "",
+        status: si.status || "",
+        ofWhichRechgd: si.of_which_recharged ?? "",
+        costMonth: si.cost_month || "",
+        rowOffset: Number(si.row_offset) || 0,
+        slotIndex: Number(si.slot_index) || 0,
+      }))
+    : (job.invoices || []).filter(
+        (inv) =>
+          (inv.amount !== undefined && String(inv.amount).trim() !== "") ||
+          (inv.ref !== undefined && String(inv.ref).trim() !== "") ||
+          (inv.sendDate !== undefined && String(inv.sendDate).trim() !== "") ||
+          (isTargetConfirmed && inv.ofWhichRechgd !== undefined && parseMoneyVal_(inv.ofWhichRechgd) > 0)
+      );
+  const validExpenses = useServerRetainerTimeline
+    ? sourceExps.map((se) => ({
+        amount: String(se.amount ?? ""),
+        desc: se.description || "",
+        vat: se.vat_applicable || "Yes",
+        recDate: se.received_date || "",
+        days: se.days_to_pay ?? "",
+        status: se.status || "",
+        appId: se.external_app_id || "",
+        rowOffset: Number(se.row_offset) || 0,
+        slotIndex: Number(se.slot_index) || 0,
+      }))
+    : (job.directExpenses || []).filter(
+        (exp) =>
+          (exp.amount !== undefined && String(exp.amount).trim() !== "") ||
+          (exp.desc !== undefined && String(exp.desc).trim() !== "") ||
+          (exp.recDate !== undefined && String(exp.recDate).trim() !== "")
+      );
 
   const isRetainer = String(job.projectRetainer || "").toLowerCase() === "retainer";
   const existingAeTag = !isNewJobFlag && sourceJob ? parseVariableRetainerTag(sourceJob.uneven_split || sourceJob.raw_scalars?.["30"] || existingParentMixed[cols.splitStr]) : null;
@@ -1789,6 +1814,7 @@ export async function savePortalJobDirect({
   const hasExplicitInvFreq = rawInvoiceFrequency === "quarterly" || rawInvoiceFrequency === "monthly";
   let didFixedRetainerCadenceChange = false;
   if (
+    !workingJob.preserveServerRetainerTimeline &&
     isTargetConfirmed &&
     isFixedRetainer &&
     !isEffectiveNewTarget &&
@@ -1868,7 +1894,7 @@ export async function savePortalJobDirect({
   if (shouldProvisionRetainerSchedule) {
     // Parent invoice slots stay blank before provisionRetainerChildRowsDirect runs
   } else if (isFixedRetainer) {
-    if (didPortalRetainerRevChange && !didPortalRetainerStartChange && validInvoices.length > 0) {
+    if (!workingJob.preserveServerRetainerTimeline && didPortalRetainerRevChange && !didPortalRetainerStartChange && validInvoices.length > 0) {
       const retMod = await import("./retainers.js");
       const portalRetDates = validInvoices.map((inv) => (inv?.sendDate ? parseSheetDate(inv.sendDate) : null)).filter(Boolean);
       const portalInterval = retMod.retDetectIntervalMonths(portalRetDates, workingJob.projectRetainer) || 1;

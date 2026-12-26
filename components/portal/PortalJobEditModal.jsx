@@ -177,6 +177,17 @@ export default function PortalJobEditModal({ ctx }) {
     viewingInvoiceDetails,
   } = ctx;
 
+  const [activePhasingMode, setActivePhasingMode] = React.useState(
+    () => String(editingJob?.recognitionMode || "straight_line")
+  );
+  const phasingCompiledSplitRef = React.useRef(null);
+  const lifecycleMutatedRef = React.useRef(false);
+  React.useEffect(() => {
+    setActivePhasingMode(String(editingJob?.recognitionMode || "straight_line"));
+    phasingCompiledSplitRef.current = null;
+    lifecycleMutatedRef.current = false;
+  }, [editingJob?.jobUuid, editingJob?.recognitionMode]);
+
   return (
     <>
       {/* Job Edit / Add Modal */}
@@ -2230,6 +2241,61 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                   })()}
 
+                  {/* Phasing Schedule Section (independent of uneven split flag so direct-cost phasing is always available) */}
+                  {editingJob?.jobUuid &&
+                    String(editingJob?.projectRetainer || "").toLowerCase() === "project" && (
+                      <JobPhasingScheduleSection
+                        clientId={clientId || ""}
+                        clientName={clientName || ""}
+                        jobUuid={editingJob.jobUuid}
+                        startDate={editingJob.startDate || ""}
+                        endDate={editingJob.endDate || ""}
+                        revenue={editingJob.revenue ?? 0}
+                        directCosts={editingJob.directCosts ?? editingJob.externalCosts ?? 0}
+                        originalStartDate={editingJob.originalStartDate || editingJob.startDate || ""}
+                        originalEndDate={editingJob.originalEndDate || editingJob.endDate || ""}
+                        originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
+                        originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
+                        currencySymbol={currencySymbol || "£"}
+                        canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
+                        isReadOnly={Boolean(
+                          isReadOnly ||
+                            editingJob?.externalSheetLinks?.revenue?.linked ||
+                            editingJob?.externalSheetLinks?.directCosts?.linked
+                        )}
+                        isRevenueLocked={Boolean(
+                          isEditFieldLocked("revenue") ||
+                            editingJob?.externalSheetLinks?.revenue?.linked ||
+                            editingJob?.externalSheetLinks?.directCosts?.linked
+                        )}
+                        onScheduleLoaded={(json) => {
+                          if (json?.recognitionMode) {
+                            setActivePhasingMode(String(json.recognitionMode));
+                          }
+                          if (json?.compiled?.unevenSplitString !== undefined) {
+                            phasingCompiledSplitRef.current = String(json.compiled.unevenSplitString || "");
+                          }
+                        }}
+                        onScheduleSaved={(json) => {
+                          const nextMode = String(json?.recognitionMode || "straight_line");
+                          setActivePhasingMode(nextMode);
+                          if (json?.compiled?.unevenSplitString !== undefined) {
+                            phasingCompiledSplitRef.current = String(json.compiled.unevenSplitString || "");
+                          }
+                          if (json?.compiled?.hasCustomRevenueSplit) {
+                            setEnableSplit(true);
+                          } else if (nextMode === "straight_line") {
+                            setEnableSplit(false);
+                            setLockedMonths({});
+                            lockedMonthsRef.current = {};
+                          }
+                          if (typeof ctx.onPhasingScheduleSaved === "function") {
+                            ctx.onPhasingScheduleSaved(json);
+                          }
+                        }}
+                      />
+                    )}
+
                   {/* Uneven Revenue Split Section */}
                   {isSplitSectionVisible && (() => {
                     const hasExternalSheetLinks = Boolean(
@@ -2240,6 +2306,25 @@ export default function PortalJobEditModal({ ctx }) {
                     const splitTooltip = hasExternalSheetLinks
                       ? "External source linking cannot be combined with an uneven revenue split"
                       : getFieldLockTitle("revenue");
+                    if (activePhasingMode !== "straight_line") {
+                      return (
+                        <div
+                          id="split-revenue-section"
+                          style={{
+                            marginTop: "0.35rem",
+                            marginBottom: "0.35rem",
+                            padding: "6px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #cbd5e1",
+                            background: "#f8fafc",
+                            fontSize: "12px",
+                            color: "#475569",
+                          }}
+                        >
+                          Uneven revenue split is managed by the revenue &amp; direct-cost phasing schedule above.
+                        </div>
+                      );
+                    }
                     return (
                     <div
                       id="split-revenue-section"
@@ -2286,34 +2371,6 @@ export default function PortalJobEditModal({ ctx }) {
                           Uneven revenue split?
                         </label>
                       </div>
-
-                      {editingJob?.jobUuid && (
-                        <JobPhasingScheduleSection
-                          clientId={clientId || ""}
-                          clientName={clientName || ""}
-                          jobUuid={editingJob.jobUuid}
-                          startDate={editingJob.startDate || ""}
-                          endDate={editingJob.endDate || ""}
-                          revenue={editingJob.revenue ?? 0}
-                          directCosts={editingJob.directCosts ?? editingJob.externalCosts ?? 0}
-                          originalStartDate={editingJob.originalStartDate || editingJob.startDate || ""}
-                          originalEndDate={editingJob.originalEndDate || editingJob.endDate || ""}
-                          originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
-                          originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
-                          currencySymbol={currencySymbol || "£"}
-                          canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
-                          isReadOnly={Boolean(isReadOnly || isSplitLocked)}
-                          onScheduleSaved={(json) => {
-                            if (json?.compiled?.hasCustomRevenueSplit) {
-                              setEnableSplit(true);
-                            } else if (json?.recognitionMode === "straight_line") {
-                              setEnableSplit(false);
-                              setLockedMonths({});
-                              lockedMonthsRef.current = {};
-                            }
-                          }}
-                        />
-                      )}
 
                       {enableSplit && isSplitError && (
                         <div
@@ -2459,8 +2516,20 @@ export default function PortalJobEditModal({ ctx }) {
                         currencySymbol={currencySymbol || "£"}
                         canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
                         isReadOnly={Boolean(isReadOnly)}
-                        onLifecycleMutated={() => {
+                        onLifecycleMutated={(json) => {
+                          lifecycleMutatedRef.current = true;
+                          if (typeof ctx.onRetainerLifecycleMutated === "function") {
+                            ctx.onRetainerLifecycleMutated(json);
+                          }
                           if (typeof onRefresh === "function") onRefresh();
+                        }}
+                        onPromoted={() => {
+                          if (typeof ctx.onRetainerPromoted === "function") {
+                            ctx.onRetainerPromoted();
+                          } else {
+                            if (typeof onRefresh === "function") onRefresh();
+                            requestCloseEditingModal();
+                          }
                         }}
                       />
                     )}

@@ -2402,8 +2402,12 @@ async function syncEmployeeCommissionExpenseRows_({
             ? salMeta.statutoryRecoveryActualsByYm
             : {};
 
+        const { loadClientEmployeeTermsBundle } = await import("./employeeTermsAndDividendsSchemaStatus.js");
+        const etb = await loadClientEmployeeTermsBundle(supabase, tenantKeyInfo?.client_id || employees?.[0]?.client_id || "").catch(() => ({ terms: [] }));
+        const liveEmployeeTerms = Array.isArray(etb?.terms) ? etb.terms : [];
         const salRes = computeSalariesRollups({
           employees: sysEmpRows.length === (employees || []).length ? employees : employees,
+          employeeTerms: liveEmployeeTerms,
           tenantKeyInfo: tenantKeyInfo || {},
           fyCalendar,
           eaActualsByYm,
@@ -2929,8 +2933,12 @@ async function syncCommissionCashAdjustments_({
         : [];
 
       try {
+        const { loadClientEmployeeTermsBundle } = await import("./employeeTermsAndDividendsSchemaStatus.js");
+        const etb = await loadClientEmployeeTermsBundle(supabase, clientId).catch(() => ({ terms: [] }));
+        const liveEmployeeTerms = Array.isArray(etb?.terms) ? etb.terms : [];
         const phasedRollup = computeSalariesRollups({
           employees: phasedEmployees,
+          employeeTerms: liveEmployeeTerms,
           tenantKeyInfo: tenantKeyInfo || {},
           fyCalendar,
           eaActualsByYm,
@@ -2941,6 +2949,7 @@ async function syncCommissionCashAdjustments_({
         });
         const payoutRollup = computeSalariesRollups({
           employees: payoutEmployees,
+          employeeTerms: liveEmployeeTerms,
           tenantKeyInfo: tenantKeyInfo || {},
           fyCalendar,
           eaActualsByYm,

@@ -12,6 +12,7 @@ import FormulaOverrideConfirmModal from "../../FormulaOverrideConfirmModal";
 import ImportExpensesSpreadsheetModal from "../../expenses/ImportExpensesSpreadsheetModal";
 import OptionAJobAssignModal from "../../inbox/OptionAJobAssignModal";
 import OutgoingsEditVendorModal from "../../OutgoingsEditVendorModal";
+import ApPaymentRunSchedulePill from "../directCosts/ApPaymentRunSchedulePill";
 import PmaQuickSumBar from "../../PmaQuickSumBar";
 import PortalDirectCostDetailModal from "../PortalDirectCostDetailModal";
 import PortalDirectCostsView from "../PortalDirectCostsView";
@@ -418,6 +419,16 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
                 </svg>
               </button>
+            )}
+
+            {showMonthlyContractorsSection && category === "contractors" && (
+              <ApPaymentRunSchedulePill
+                clientId={clientId || ""}
+                clientName={clientName || ""}
+                apPaymentRunConfig={outgoingsData?.apPaymentRunConfig || directCostsData?.apPaymentRunConfig}
+                canEdit={Boolean(!isReadOnly && canManageContractors)}
+                onMutated={onRefresh}
+              />
             )}
 
             {(showMonthlyContractorsSection || (category === "contractors" && effectiveContractorsSubMode === "jobs" && hasJobBasedContractors)) && (

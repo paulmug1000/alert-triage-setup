@@ -43,8 +43,11 @@ export default function JobPhasingScheduleSection({
   currencySymbol = "£",
   canUnlockClosedMonths = false,
   isReadOnly = false,
+  isRevenueLocked = false,
+  onScheduleLoaded = null,
   onScheduleSaved = null,
 }) {
+  const revLocked = Boolean(isReadOnly || isRevenueLocked);
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,6 +63,8 @@ export default function JobPhasingScheduleSection({
   const [activeTab, setActiveTab] = useState("revenue");
   const [unlockClosedMonths, setUnlockClosedMonths] = useState(false);
   const hydratedKeyRef = useRef("");
+  const onScheduleLoadedRef = useRef(onScheduleLoaded);
+  onScheduleLoadedRef.current = onScheduleLoaded;
 
   const hasId = Boolean((clientId || clientName) && jobUuid);
   const lookupKey = `${clientId}|${clientName}|${jobUuid}`;
@@ -94,6 +99,7 @@ export default function JobPhasingScheduleSection({
       setDirectCostPhasingMode(String(json?.directCostPhasingMode || "follow_revenue"));
       const loadedRows = Array.isArray(json?.rows) ? json.rows : [];
       setRows(loadedRows);
+      if (typeof onScheduleLoadedRef.current === "function") onScheduleLoadedRef.current(json);
       if (
         json?.compiled?.hasClosedPins ||
         json?.compiled?.hasCustomDirectCostSplit ||
@@ -373,7 +379,7 @@ export default function JobPhasingScheduleSection({
                 <button
                   key={val}
                   type="button"
-                  disabled={isReadOnly || saving}
+                  disabled={revLocked || saving}
                   onClick={() => setRecognitionMode(val)}
                   style={{
                     padding: "4px 8px",
@@ -383,7 +389,7 @@ export default function JobPhasingScheduleSection({
                     color: recognitionMode === val ? "#ffffff" : "#334155",
                     fontSize: "11.5px",
                     fontWeight: 600,
-                    cursor: isReadOnly || saving ? "not-allowed" : "pointer",
+                    cursor: revLocked || saving ? "not-allowed" : "pointer",
                   }}
                 >
                   {label}
@@ -468,7 +474,7 @@ export default function JobPhasingScheduleSection({
                       <input
                         type="number"
                         step="0.01"
-                        disabled={isReadOnly || isLockedClosed || isPaused || saving}
+                        disabled={revLocked || isLockedClosed || isPaused || saving}
                         value={m.milestonePct}
                         onChange={(e) =>
                           updateRow(m.periodYm, {
@@ -490,7 +496,7 @@ export default function JobPhasingScheduleSection({
                         type="number"
                         step="0.01"
                         disabled={
-                          isReadOnly ||
+                          (isRevTab ? revLocked : isReadOnly) ||
                           isLockedClosed ||
                           isPaused ||
                           saving ||

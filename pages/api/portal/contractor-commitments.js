@@ -48,6 +48,7 @@ export default async function handler(req, res) {
   const src = req.method === "GET" ? req.query || {} : req.body || {};
   const clientId = String(src.clientId || "").trim();
   const clientSheetId = String(src.clientSheetId || "").trim();
+  const masterSheetId = String(src.masterSheetId || "").trim();
   const clientName = String(src.clientName || "").trim();
   const outgoingItemId = src.outgoingItemId ? String(src.outgoingItemId).trim() : null;
 
@@ -60,6 +61,7 @@ export default async function handler(req, res) {
     let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId,
       clientSheetId,
+      masterSheetId,
       clientName,
       sheets: null,
     });
@@ -68,6 +70,7 @@ export default async function handler(req, res) {
       auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId,
         clientSheetId,
+        masterSheetId,
         clientName,
         sheets,
       });

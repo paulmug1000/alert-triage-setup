@@ -14,6 +14,7 @@ import {
   setRetainerPauseRange,
   setRetainerPeriodOverride,
   promotePipelineRetainerToConfirmed,
+  consolidateLegacyVariableRetainerInPlace,
 } from "../../../services/unifiedRetainerService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -50,6 +51,7 @@ export default async function handler(req, res) {
   const {
     clientId = "",
     clientSheetId = "",
+    masterSheetId = "",
     clientName = "",
     jobId = "",
     retainerSeriesId = "",
@@ -68,6 +70,7 @@ export default async function handler(req, res) {
     let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId,
       clientSheetId,
+      masterSheetId,
       clientName,
       sheets: null,
     });
@@ -76,6 +79,7 @@ export default async function handler(req, res) {
       auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId,
         clientSheetId,
+        masterSheetId,
         clientName,
         sheets,
       });
@@ -194,6 +198,18 @@ export default async function handler(req, res) {
         jobId: String(jobId || "").trim(),
         crmOverride: Boolean(body.crmOverride),
         crmOverrideNote: body.crmOverrideNote || "",
+      });
+      return res.status(200).json(result);
+    }
+
+    if (act === "consolidate_legacy_variable_retainer") {
+      const result = await consolidateLegacyVariableRetainerInPlace({
+        sessionUser,
+        clientId: auth.clientId,
+        clientSheetId: auth.clientSheetId,
+        clientName: verifiedName,
+        jobId: String(jobId || "").trim(),
+        retainerSeriesId: String(retainerSeriesId || "").trim(),
       });
       return res.status(200).json(result);
     }

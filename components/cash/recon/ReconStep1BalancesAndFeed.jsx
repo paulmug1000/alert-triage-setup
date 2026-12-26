@@ -16,6 +16,7 @@ import {
   assignReconciledRowNums,
   normalizeLoadedUnreconItems,
   serializeUnreconItemsForSave,
+  isSplitTx,
   VALID_RECON_CATEGORIES,
 } from "./reconWorkflowUtils";
 
@@ -1569,16 +1570,26 @@ export default function ReconStep1BalancesAndFeed({
                           <td style={{ padding: "5px 8px" }}>
                             <select
                               value={it.category || ""}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextCat = e.target.value;
                                 setPreviewItems((prev) =>
-                                  prev.map((p) => (p._previewId === it._previewId ? { ...p, category: e.target.value } : p))
-                                )
-                              }
+                                  prev.map((p) =>
+                                    p._previewId === it._previewId
+                                      ? { ...p, category: nextCat, splits: nextCat === "[Split]" ? p.splits : [] }
+                                      : p
+                                  )
+                                );
+                              }}
                               style={{ padding: "2px 6px", fontSize: "11.5px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                             >
                               {VALID_RECON_CATEGORIES.map((c) => (
                                 <option key={c} value={c}>{c}</option>
                               ))}
+                              {isSplitTx(it) && (
+                                <option value="[Split]">
+                                  Split ({Array.isArray(it.splits) && it.splits.length >= 2 ? `${it.splits.length} lines` : "multiple"})
+                                </option>
+                              )}
                             </select>
                           </td>
                           <td style={{ padding: "5px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600", color: signed >= 0 ? "#166534" : "#0f172a" }}>

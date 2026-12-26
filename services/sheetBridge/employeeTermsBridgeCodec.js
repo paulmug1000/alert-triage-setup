@@ -278,6 +278,30 @@ export function expandEmployeesForSalariesSheetBridge({
         const bMonth = empBreakdown?.months?.[m];
         if (!bMonth?.forecast?.active) continue;
         const fc = bMonth.forecast;
+        // Compare against flat scalar formula baseline so standard pre-change months stay formulas
+        const flatTaxTable = resolveTaxTable_(taxTables, mm.ukTaxYearCode || "");
+        const empSt = empStartSerial;
+        const empEn = empEndSerial;
+        let flatFc = null;
+        if (flatTaxTable && (empSt === null || mm.endSerial >= empSt) && (empEn === null || mm.startSerial <= empEn)) {
+          const effSt = empSt !== null && empSt > mm.startSerial ? empSt : mm.startSerial;
+          const effEn = empEn !== null && empEn < mm.endSerial ? empEn : mm.endSerial;
+          const daysActive = Math.max(0, effEn - effSt + 1);
+          const frac = mm.daysInMonth > 0 ? daysActive / mm.daysInMonth : 1;
+          const baseSal = ((Number(emp.fte_salary) || 0) * (Number(emp.fte) || 1) / 12) * frac;
+          flatFc = computePayrollTaxesForMonthlySalaryCore({
+            monthlyGross: baseSal,
+            studentLoanPlan: emp.student_loan_plan || "No",
+            pensionPct: emp.pension_pct || "Yes",
+            taxTable: flatTaxTable,
+          });
+        }
+        const diverges = !flatFc || SAL_SUBCOLS.some((sc) => {
+          const compiledV = ROUND2(fc[sc.key]);
+          const flatV = ROUND2(sc.key === "salary" ? flatFc.gross : (flatFc[sc.key] ?? 0));
+          return Math.abs(compiledV - flatV) > 0.02;
+        });
+        if (!diverges) continue;
         for (const sc of SAL_SUBCOLS) {
           const val = ROUND2(fc[sc.key]);
           nextYmOv[`${mm.ym}:${sc.key}`] = val;
@@ -446,6 +470,7 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
 
   if (segments.length === 0) return parsedEmployees;
 
+  const highestSegByParent = new Map();
   for (const { row: segRow, tag } of segments) {
     let parent = null;
     if (tag?.employeeId && existingById.has(tag.employeeId)) {
@@ -458,6 +483,13 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
       parent = byParentKey.get(strippedName) || null;
     }
     if (!parent) continue;
+
+    // Track latest segment so synthetic seg0 boundary end_date never truncates ongoing employees
+    const segIdx = tag?.segIdx ?? 1;
+    const prevLatest = highestSegByParent.get(parent);
+    if (!prevLatest || segIdx >= prevLatest.segIdx) {
+      highestSegByParent.set(parent, { segIdx, row: segRow });
+    }
 
     // Sum overlapping segment monthly override values back onto parent (preserving non-segment months)
     const segOv = segRow.monthly_overrides && typeof segRow.monthly_overrides === "object" ? segRow.monthly_overrides : {};
@@ -476,6 +508,14 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
       }
     }
     parent.monthly_overrides = parentOv;
+  }
+
+  for (const [parent, info] of highestSegByParent.entries()) {
+    const finalEnd = String(info.row?.end_date ?? "");
+    parent.end_date = finalEnd;
+    if (parent.raw_scalars && typeof parent.raw_scalars === "object") {
+      parent.raw_scalars["5"] = finalEnd;
+    }
   }
 
   return parents;

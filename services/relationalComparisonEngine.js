@@ -2392,6 +2392,28 @@ export function evaluateRelationalDirDomain({
   const unpaidPulseBillAppIds = new Set();
   let hasPreStartConfirmedSlot = false;
 
+  const lineIdsByAppIdQueue = new Map();
+  if (entityInputs?.expensesByJobId instanceof Map) {
+    for (const list of entityInputs.expensesByJobId.values()) {
+      for (const e of list || []) {
+        const aid = String(e?.external_app_id || "").trim().toLowerCase();
+        const lids = Array.isArray(e?.accounting_line_ids) ? e.accounting_line_ids.map(String).filter(Boolean) : [];
+        if (aid && lids.length > 0) {
+          if (!lineIdsByAppIdQueue.has(aid)) lineIdsByAppIdQueue.set(aid, []);
+          lineIdsByAppIdQueue.get(aid).push(lids);
+        }
+      }
+    }
+  }
+  for (const ce of entityInputs?.contractorEntries || []) {
+    const aid = String(ce?.external_app_id || "").trim().toLowerCase();
+    const lids = Array.isArray(ce?.accounting_line_ids) ? ce.accounting_line_ids.map(String).filter(Boolean) : [];
+    if (aid && lids.length > 0) {
+      if (!lineIdsByAppIdQueue.has(aid)) lineIdsByAppIdQueue.set(aid, []);
+      lineIdsByAppIdQueue.get(aid).push(lids);
+    }
+  }
+
   for (let i = 0; i < gwObjs.length && i < 25000; i++) {
     const obj = gwObjs[i];
     const row = obj.cells;
@@ -2410,7 +2432,9 @@ export function evaluateRelationalDirDomain({
       isUnpaidPulseBillStatus_(mapped[8]) &&
       (floorCutoff === null || hcDate >= floorCutoff);
     if (hcDate < rowCutoff && !isUnpaidOpenBill) continue;
-    rightBaseObjs.push({ mapped, jobId: obj.jobId });
+    const qLids = dpKey ? lineIdsByAppIdQueue.get(dpKey) : null;
+    const accountingLineIds = qLids && qLids.length > 0 ? qLids.shift() : [];
+    rightBaseObjs.push({ mapped, jobId: obj.jobId, accountingLineIds });
     if (isUnpaidOpenBill && dpKey) unpaidPulseBillAppIds.add(dpKey);
     if (!isOutgoingsRow) {
       if (dpKey) confirmedSlotAppIds.add(dpKey);
@@ -2424,6 +2448,12 @@ export function evaluateRelationalDirDomain({
     : Array.isArray(tki?.key_info_extra?.directCostOverheadAllocations)
       ? tki.key_info_extra.directCostOverheadAllocations
       : [];
+  const rawLeftBaseCheck_ = new Map();
+  for (let i = 0; i < jnlSortedObjs.length && i < 25000; i++) {
+    const o = jnlSortedObjs[i];
+    const txK = String(o?.cells?.[6] ?? "").trim().toLowerCase();
+    if (txK && !rawLeftBaseCheck_.has(txK)) rawLeftBaseCheck_.set(txK, o);
+  }
   for (const oh of overheadAllocs) {
     if (!oh || String(oh.target_domain || "outgoing_overhead") !== "outgoing_overhead") continue;
     const ohExtId = String(oh.external_app_id || "").trim();
@@ -2431,26 +2461,30 @@ export function evaluateRelationalDirDomain({
     if (!ohExtId || ohNet === null || Math.abs(ohNet) < 0.005) continue;
     const ohVat = toNumOrNull(oh.vat_amount) ?? 0;
     const ohGross = toNumOrNull(oh.gross_amount) ?? gsRound(ohNet + ohVat, 2);
-    const ohRecDate = toSerialOrNull(oh.received_date || (oh.period_ym ? `${oh.period_ym}-01` : ""));
-    const ohPayDate = oh.paid_date ? toSerialOrNull(oh.paid_date) : null;
     const ohKey = ohExtId.toLowerCase();
+    const parentAcct = rawLeftBaseCheck_.get(ohKey)?.cells || null;
+    const ohRecDate = toSerialOrNull(oh.received_date || (parentAcct ? parentAcct[0] : "") || (oh.period_ym ? `${oh.period_ym}-01` : ""));
+    const ohPayDate = oh.paid_date ? toSerialOrNull(oh.paid_date) : (parentAcct && !isBlankCell(parentAcct[7]) ? toSerialOrNull(parentAcct[7]) : null);
+    const ohStatus = oh.status || (parentAcct && String(parentAcct[5] || "").trim() ? String(parentAcct[5]) : "Received");
+    const ohDesc = oh.description || (parentAcct && String(parentAcct[1] || "").trim() ? String(parentAcct[1]) : "Overhead allocation");
     confirmedSlotAppIds.add(ohKey);
     rightBaseObjs.push({
       mapped: [
         "",
         oh.outgoing_item_name || "Overhead",
-        oh.description || "Overhead allocation",
+        ohDesc,
         ohGross,
         ohNet,
         ohVat,
         ohRecDate ?? "",
         ohPayDate ?? "",
-        oh.status || "Received",
+        ohStatus,
         ohExtId,
         "OH-Alloc",
       ],
       jobId: null,
       isOverheadAllocation: true,
+      accountingLineIds: Array.isArray(oh.accounting_line_ids) ? oh.accounting_line_ids.map(String).filter(Boolean) : [],
     });
   }
 
@@ -2503,11 +2537,30 @@ export function evaluateRelationalDirDomain({
 
   const rightByAppId = new Map();
   const rightAppIdCounts = new Map();
+  const rightLegsByAppId = new Map();
   for (const rObj of rightBaseObjs) {
     const key = String(rObj.mapped[9] ?? "").toLowerCase();
     if (!key) continue;
     if (!rightByAppId.has(key)) rightByAppId.set(key, rObj);
     rightAppIdCounts.set(key, (rightAppIdCounts.get(key) || 0) + 1);
+    if (!rightLegsByAppId.has(key)) rightLegsByAppId.set(key, []);
+    rightLegsByAppId.get(key).push(rObj);
+  }
+  const intentionalLineSplitAppIds = new Set();
+  for (const [key, legs] of rightLegsByAppId.entries()) {
+    if (legs.length <= 1) continue;
+    const seenLineIds = new Set();
+    let allDisjoint = true;
+    for (const lg of legs) {
+      const lids = Array.isArray(lg.accountingLineIds) ? lg.accountingLineIds : [];
+      if (lids.length === 0) { allDisjoint = false; break; }
+      for (const lid of lids) {
+        if (seenLineIds.has(lid)) { allDisjoint = false; break; }
+        seenLineIds.add(lid);
+      }
+      if (!allDisjoint) break;
+    }
+    if (allDisjoint && seenLineIds.size > 0) intentionalLineSplitAppIds.add(key);
   }
 
   const leftEvalRows = [];
@@ -2527,7 +2580,9 @@ export function evaluateRelationalDirDomain({
     const X = matchedRight ? matchedRight[9] : "";
     const AO = !isBlankCell(G) && isBlankCell(X) ? 1 : "";
     const xKey = String(X ?? "").toLowerCase();
-    const AP = AO === 1 || isBlankCell(X) ? "" : (rightAppIdCounts.get(xKey) || 0) > 1 ? 1 : "";
+    const isMultiLegAppId = AO !== 1 && !isBlankCell(X) && (rightAppIdCounts.get(xKey) || 0) > 1;
+    const isIntentionalSplitAppId = isMultiLegAppId && intentionalLineSplitAppIds.has(xKey);
+    const AP = isMultiLegAppId && !isIntentionalSplitAppId ? 1 : "";
 
     const Y = matchedRight ? matchedRight[0] : "";
     const Z = matchedRight ? matchedRight[1] : "";
@@ -2540,7 +2595,7 @@ export function evaluateRelationalDirDomain({
     /** @type {any} */
     let AD = "";
     if (!isBlankCell(G)) {
-      if (AP !== 1) {
+      if (!isMultiLegAppId) {
         AB = matchedRight ? matchedRight[3] : "";
         AC = matchedRight ? matchedRight[4] : "";
         AD = matchedRight ? matchedRight[5] : "";
@@ -2563,7 +2618,7 @@ export function evaluateRelationalDirDomain({
     /** @type {any} */
     let AF = "";
     if (!isBlankCell(G)) {
-      if (AP !== 1) {
+      if (!isMultiLegAppId) {
         AF = matchedRight ? matchedRight[7] : "";
       } else {
         let mx = 0;
@@ -2588,7 +2643,7 @@ export function evaluateRelationalDirDomain({
     let AU = "";
     if (AO !== 1 && !isBlankCell(G) && !isBlankCell(H)) {
       const hInt = Math.floor(gsN(toSerialOrNull(H) ?? H));
-      if (AP === 1) {
+      if (isMultiLegAppId) {
         let hasMatch = false;
         for (const rObj of rightBaseObjs) {
           if (
@@ -2705,10 +2760,12 @@ export function evaluateRelationalDirDomain({
 
     const FJ = !isBlankCell(DI) && isBlankCell(EP) ? 1 : "";
     const epKey = String(EP ?? "").toLowerCase();
-    const FK = FJ === 1 || isBlankCell(EP) ? "" : (rightAppIdCounts.get(epKey) || 0) > 1 ? 1 : "";
-    const FL = FJ === 1 ? "" : !gsEq(DI, ER) ? 1 : "";
-    const FM = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
-    const FN = FJ === 1 || FK === 1 ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
+    const isRightMultiLeg = FJ !== 1 && !isBlankCell(EP) && (rightAppIdCounts.get(epKey) || 0) > 1;
+    const isRightIntentionalSplit = isRightMultiLeg && intentionalLineSplitAppIds.has(epKey);
+    const FK = isRightMultiLeg && !isRightIntentionalSplit ? 1 : "";
+    const FL = FJ === 1 || isRightIntentionalSplit ? "" : !gsEq(DI, ER) ? 1 : "";
+    const FM = FJ === 1 || FK === 1 || isRightIntentionalSplit ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
+    const FN = FJ === 1 || FK === 1 || isRightIntentionalSplit ? "" : toNumOrZero(DK) !== toNumOrZero(ES) ? 1 : "";
     const FO = FJ === 1 ? "" : Math.floor(gsN(toSerialOrNull(DM) ?? DM)) !== Math.floor(gsN(toSerialOrNull(EQ) ?? EQ)) ? 1 : "";
     const dnInt = Math.floor(gsN(toSerialOrNull(DN) ?? DN));
     const ewInt = Math.floor(gsN(toSerialOrNull(EW) ?? EW));

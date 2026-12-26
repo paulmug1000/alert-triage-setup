@@ -1946,8 +1946,12 @@ export async function evaluateEomSingleMonthCrossCheck(
               .limit(500)
           ).then((r) => (Array.isArray(r?.data) ? r.data : []))
         : [];
+      const { loadClientEmployeeTermsBundle } = await import("./employeeTermsAndDividendsSchemaStatus.js");
+      const etb = await loadClientEmployeeTermsBundle(sb, ctx.clientId).catch(() => ({ terms: [] }));
+      const liveEmployeeTerms = Array.isArray(etb?.terms) ? etb.terms : [];
       const salRes = computeSalariesRollups({
         employees,
+        employeeTerms: liveEmployeeTerms,
         tenantKeyInfo: safeTki,
         fyCalendar,
         eaActualsByYm: rawSalRollupsMeta?.eaActualsByYm || {},

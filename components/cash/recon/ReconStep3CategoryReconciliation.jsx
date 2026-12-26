@@ -604,15 +604,31 @@ export default function ReconStep3CategoryReconciliation({
           <div style={{ maxHeight: "180px", overflowY: "auto", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "7px" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
               <tbody>
-                {catTxns.slice(0, 30).map((tx, idx) => (
-                  <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "5px 9px", whiteSpace: "nowrap", color: "#64748b" }}>{formatDateDMmmYy(tx.date) || "—"}</td>
-                    <td style={{ padding: "5px 9px", fontWeight: "500", color: "#0f172a" }}>{tx.payee || tx.particulars || "Expense"}</td>
-                    <td style={{ padding: "5px 9px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>
-                      {formatSignedReconGBP(getTxSignedAmount(tx))}
-                    </td>
-                  </tr>
-                ))}
+                {catTxns.slice(0, 30).map((tx, idx) => {
+                  const isSplit = String(tx.category || "").trim().toLowerCase() === "[split]" && Array.isArray(tx.splits);
+                  const matchedLegs = isSplit
+                    ? tx.splits.filter((l) => String(l?.cash_category || "").trim().toLowerCase() === "outgoings")
+                    : [];
+                  const displayAmt = matchedLegs.length > 0
+                    ? matchedLegs.reduce((s, l) => s + (Number(l?.gross_amount) || 0), 0)
+                    : getTxSignedAmount(tx);
+                  return (
+                    <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ padding: "5px 9px", whiteSpace: "nowrap", color: "#64748b" }}>{formatDateDMmmYy(tx.date) || "—"}</td>
+                      <td style={{ padding: "5px 9px", fontWeight: "500", color: "#0f172a" }}>
+                        {tx.payee || tx.particulars || "Expense"}
+                        {matchedLegs.length > 0 && (
+                          <span style={{ marginLeft: "6px", fontSize: "11px", fontWeight: "400", color: "#64748b" }}>
+                            (part of {formatSignedReconGBP(getTxSignedAmount(tx))} split)
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ padding: "5px 9px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: "600" }}>
+                        {formatSignedReconGBP(displayAmt)}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {catTxns.length === 0 && (
                   <tr>
                     <td colSpan={3} style={{ padding: "12px", textAlign: "center", color: "#64748b" }}>No overhead bank transactions this month.</td>
@@ -633,6 +649,7 @@ export default function ReconStep3CategoryReconciliation({
           salariesBaseVal={el.baseVal}
           salariesAdjVal={el.adjVal}
           salariesPulseTotalVal={el.modelled}
+          liveCategoryTotals={reconData?.categoryTotals || null}
           staffPayrollBreakdown={reconData?.staffPayrollBreakdown || []}
           bankTxns={bankTxns}
           generatedSalariesNote={reconData?.generatedSalariesNote || ""}
@@ -733,12 +750,29 @@ export default function ReconStep3CategoryReconciliation({
           <span style={{ color: "#64748b" }}>No bank transactions recorded in this category for this month.</span>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            {catTxns.slice(0, 20).map((tx, idx) => (
-              <div key={idx} style={{ display: "flex", justifyContent: "space-between", padding: "4px 8px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
-                <span>{tx.date ? `${formatDateDMmmYy(tx.date)} · ` : ""}{tx.payee || tx.particulars || "Transaction"}</span>
-                <span style={{ fontWeight: "600", fontVariantNumeric: "tabular-nums" }}>{formatSignedReconGBP(getTxSignedAmount(tx))}</span>
-              </div>
-            ))}
+            {catTxns.slice(0, 20).map((tx, idx) => {
+              const targetCat = String(el.bankCategory || el.title || "").trim().toLowerCase();
+              const isSplit = String(tx.category || "").trim().toLowerCase() === "[split]" && Array.isArray(tx.splits);
+              const matchedLegs = isSplit
+                ? tx.splits.filter((l) => String(l?.cash_category || "").trim().toLowerCase() === targetCat)
+                : [];
+              const displayAmt = matchedLegs.length > 0
+                ? matchedLegs.reduce((s, l) => s + (Number(l?.gross_amount) || 0), 0)
+                : getTxSignedAmount(tx);
+              return (
+                <div key={idx} style={{ display: "flex", justifyContent: "space-between", padding: "4px 8px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
+                  <span>
+                    {tx.date ? `${formatDateDMmmYy(tx.date)} · ` : ""}{tx.payee || tx.particulars || "Transaction"}
+                    {matchedLegs.length > 0 && (
+                      <span style={{ marginLeft: "6px", fontSize: "11px", color: "#64748b" }}>
+                        (part of {formatSignedReconGBP(getTxSignedAmount(tx))} split)
+                      </span>
+                    )}
+                  </span>
+                  <span style={{ fontWeight: "600", fontVariantNumeric: "tabular-nums" }}>{formatSignedReconGBP(displayAmt)}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

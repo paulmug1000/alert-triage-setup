@@ -359,6 +359,9 @@ function cleanExpRowPayload_(exp, clientId, clientName) {
     field_formulas: exp.field_formulas && typeof exp.field_formulas === "object" ? exp.field_formulas : {},
     field_notes: exp.field_notes && typeof exp.field_notes === "object" ? exp.field_notes : {},
     semantic_formulas: exp.semantic_formulas && typeof exp.semantic_formulas === "object" ? exp.semantic_formulas : {},
+    ...(Object.prototype.hasOwnProperty.call(exp, "payment_date_override") ? { payment_date_override: exp.payment_date_override || null } : {}),
+    ...(Object.prototype.hasOwnProperty.call(exp, "payment_timing_source") ? { payment_timing_source: exp.payment_timing_source || null } : {}),
+    ...(Object.prototype.hasOwnProperty.call(exp, "accounting_line_ids") ? { accounting_line_ids: Array.isArray(exp.accounting_line_ids) ? exp.accounting_line_ids : [] } : {}),
   };
 }
 
@@ -479,6 +482,10 @@ function cleanContractorEntryPayload_(e, clientId, clientName) {
     is_placeholder: Boolean(e.is_placeholder),
     raw_block: String(e.raw_block ?? ""),
     custom_formula: String(e.custom_formula ?? ""),
+    ...(Object.prototype.hasOwnProperty.call(e, "payment_date_override") ? { payment_date_override: e.payment_date_override || null } : {}),
+    ...(Object.prototype.hasOwnProperty.call(e, "payment_timing_source") ? { payment_timing_source: e.payment_timing_source || null } : {}),
+    ...(Object.prototype.hasOwnProperty.call(e, "commitment_id") ? { commitment_id: e.commitment_id || null } : {}),
+    ...(Object.prototype.hasOwnProperty.call(e, "accounting_line_ids") ? { accounting_line_ids: Array.isArray(e.accounting_line_ids) ? e.accounting_line_ids : [] } : {}),
   };
 }
 
@@ -666,7 +673,7 @@ export async function loadPureAutomatorRepo(
     : [];
 
   const needJobs = Boolean(includeConfirmed || includePipeline);
-  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs, scheduleFlags] = await Promise.all([
+  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs, scheduleFlags, ohAllocsRes] = await Promise.all([
     tenantKeyInfoOverride
       ? Promise.resolve(tenantKeyInfoOverride)
       : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
@@ -709,6 +716,24 @@ export async function loadPureAutomatorRepo(
         return data?.flags && typeof data.flags === "object" ? data.flags : {};
       } catch {
         return {};
+      }
+    })(),
+    (async () => {
+      if (!supabase || !clientId) return [];
+      try {
+        const { data, error } = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_direct_cost_allocations")
+            .select("id, external_app_id, target_domain, outgoing_item_id, period_ym, net_amount, vat_amount, gross_amount, description, accounting_line_ids")
+            .eq("client_id", clientId)
+            .eq("target_domain", "outgoing_overhead")
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
+        if (error) return [];
+        return Array.isArray(data) ? data : [];
+      } catch {
+        return [];
       }
     })(),
   ]);
@@ -1284,6 +1309,7 @@ export async function loadPureAutomatorRepo(
         outgoingItems,
         contractorEntries,
         paymentTranches: repo.getAllPaymentTranches(),
+        directCostOverheadAllocations: Array.isArray(ohAllocsRes) ? ohAllocsRes : [],
         outgoingsRollups: outR,
         tenantKeyInfo,
         fyCalendar: bridgeFyCalendar,
@@ -1631,6 +1657,18 @@ export async function loadPureAutomatorRepo(
               is_placeholder: ce.is_placeholder,
               raw_block: ce.raw_block,
               custom_formula: matchedExisting?.custom_formula || ce.custom_formula || "",
+              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "commitment_id")
+                ? { commitment_id: matchedExisting.commitment_id || null }
+                : {}),
+              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "payment_date_override")
+                ? { payment_date_override: matchedExisting.payment_date_override || null }
+                : {}),
+              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "payment_timing_source")
+                ? { payment_timing_source: matchedExisting.payment_timing_source || null }
+                : {}),
+              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "accounting_line_ids")
+                ? { accounting_line_ids: Array.isArray(matchedExisting.accounting_line_ids) ? matchedExisting.accounting_line_ids : [] }
+                : {}),
             });
           }
         }

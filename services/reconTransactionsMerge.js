@@ -846,7 +846,7 @@ export function performTransactionsUpdate({
       rowNum: exTx?.rowNum || apiTx.rowNum,
       category: assignedCategory,
       suggestedCategory: assignedCategory,
-      ...(preservedSplits ? { splits: preservedSplits } : {}),
+      splits: preservedSplits || undefined,
       accountName: apiTx.accountName || exTx?.accountName || defaultAccount,
       isReconciled: true,
       isNew: effectiveIsNew, // Shaded green if newly reconciled or unreviewed
@@ -887,7 +887,7 @@ export function performTransactionsUpdate({
       ...apiTx,
       category: assignedCategory,
       suggestedCategory: assignedCategory,
-      ...(preservedSplits ? { splits: preservedSplits } : {}),
+      splits: preservedSplits || undefined,
       accountName: apiTx.accountName || defaultAccount,
       isReconciled: true,
       isNew: Boolean(matchedUn), // Shaded green if it was recovered from unreconciled list

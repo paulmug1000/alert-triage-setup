@@ -185,6 +185,15 @@ export default function ReconSplitTransactionModal({
         note: l.note || "",
       }));
 
+      const expectedTx = {
+        date: tx.date || "",
+        payee: tx.payee || "",
+        outAmount: tx.outAmount ?? "",
+        inAmount: tx.inAmount ?? "",
+        accountName: tx.accountName || "",
+        reference: tx.reference || "",
+      };
+
       const resp = await fetch("/api/pma/bank-recon-rules-and-splits", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -196,6 +205,7 @@ export default function ReconSplitTransactionModal({
           itemType: isUnrec ? "unreconciled" : "reconciled",
           bankReconItemId: tx.bankReconItemId || "",
           rowNum: tx.rowNum ?? null,
+          expectedTx,
           splits: payloadSplits,
         }),
       });
@@ -204,6 +214,8 @@ export default function ReconSplitTransactionModal({
         throw new Error(json.error || "Failed to save split transaction.");
       }
 
+      let ruleSavedOk = true;
+      let ruleErrorMsg = "";
       if (saveAsRule && String(tx.payee || "").trim()) {
         const templateLegs = legs.map((l) => ({
           allocationMode: l.mode,
@@ -216,31 +228,45 @@ export default function ReconSplitTransactionModal({
           vatApplies: l.vatApplies === "Yes" ? "Yes" : "No",
           note: l.note || "",
         }));
-        await fetch("/api/pma/bank-recon-rules-and-splits", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "save_rule",
-            clientId,
-            clientName,
-            rule: {
-              rule_name: `${String(tx.payee).trim().slice(0, 48)} split`,
-              priority: 50,
-              direction: parentSigned > 0 ? "inflow" : "outflow",
-              payee_match_mode: "contains",
-              payee_pattern: String(tx.payee).trim(),
-              action_mode: "split",
-              split_template: templateLegs,
-            },
-          }),
-        }).catch(() => {});
+        try {
+          const ruleResp = await fetch("/api/pma/bank-recon-rules-and-splits", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "save_rule",
+              clientId,
+              clientName,
+              rule: {
+                rule_name: `${String(tx.payee).trim().slice(0, 48)} split`,
+                priority: 50,
+                direction: parentSigned > 0 ? "inflow" : "outflow",
+                payee_match_mode: "contains",
+                payee_pattern: String(tx.payee).trim(),
+                action_mode: "split",
+                split_template: templateLegs,
+              },
+            }),
+          });
+          const ruleJson = await ruleResp.json().catch(() => ({}));
+          if (!ruleResp.ok || !ruleJson?.success) {
+            ruleSavedOk = false;
+            ruleErrorMsg = fmtErr(ruleJson?.error, "Recurring rule could not be saved.");
+          }
+        } catch (ruleErr) {
+          ruleSavedOk = false;
+          ruleErrorMsg = fmtErr(ruleErr?.message, "Recurring rule could not be saved.");
+        }
       }
 
-      toast.success(
-        saveAsRule && String(tx.payee || "").trim()
-          ? "Saved split transaction and recurring rule."
-          : "Saved split transaction."
-      );
+      if (saveAsRule && String(tx.payee || "").trim() && !ruleSavedOk) {
+        toast.warning(`Saved split transaction, but recurring rule failed: ${ruleErrorMsg}`);
+      } else {
+        toast.success(
+          saveAsRule && String(tx.payee || "").trim()
+            ? "Saved split transaction and recurring rule."
+            : "Saved split transaction."
+        );
+      }
       await onSaved?.();
       onClose?.();
     } catch (err) {
@@ -263,7 +289,17 @@ export default function ReconSplitTransactionModal({
           clientId,
           clientName,
           monthKey,
-          bankReconItemId: tx.bankReconItemId,
+          itemType: isUnrec ? "unreconciled" : "reconciled",
+          bankReconItemId: tx.bankReconItemId || "",
+          rowNum: tx.rowNum ?? null,
+          expectedTx: {
+            date: tx.date || "",
+            payee: tx.payee || "",
+            outAmount: tx.outAmount ?? "",
+            inAmount: tx.inAmount ?? "",
+            accountName: tx.accountName || "",
+            reference: tx.reference || "",
+          },
           fallbackCategory: parentSigned > 0 ? "Revenue" : "Outgoings",
         }),
       });
@@ -374,19 +410,29 @@ export default function ReconSplitTransactionModal({
               </select>
 
               {leg.cashCategory === "Outgoings" && plOptions.length > 0 ? (
-                <select
-                  value={leg.plCategory}
-                  disabled={isReadOnly || saving}
-                  onChange={(e) => updateLeg(leg.uid, { plCategory: e.target.value })}
-                  style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
-                >
-                  <option value="">P&amp;L category...</option>
-                  {plOptions.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
+                  <select
+                    value={leg.plCategory}
+                    disabled={isReadOnly || saving}
+                    onChange={(e) => updateLeg(leg.uid, { plCategory: e.target.value })}
+                    style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  >
+                    <option value="">P&amp;L category...</option>
+                    {plOptions.map((o) => (
+                      <option key={o} value={o}>
+                        {o}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    disabled={isReadOnly || saving}
+                    value={leg.note}
+                    onChange={(e) => updateLeg(leg.uid, { note: e.target.value })}
+                    placeholder={`Note (optional)`}
+                    style={{ minWidth: 0, width: "100%", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px", boxSizing: "border-box" }}
+                  />
+                </div>
               ) : (
                 <input
                   type="text"

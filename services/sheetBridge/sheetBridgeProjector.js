@@ -418,8 +418,8 @@ export async function projectRelationalTabsForBridge(
         employees: inputsBundle.employees || [],
         employeeTerms: inputsBundle.employeeTerms || [],
         tenantKeyInfo,
-        fyCalendar: dualCalendars?.fyCalendar || null,
-        windowOffsetMonths: bridgeOffsetYears * 12,
+        fyCalendar: dualCalendars?.pulseFyCalendar || dualCalendars?.bridgeFyCalendar || null,
+        windowOffsetMonths: dualCalendars?.pulseFyCalendar ? bridgeOffsetYears * 12 : 0,
         salaryIncreaseRules: Array.isArray(inputsBundle?.rollups?._salariesRollups?.salaryIncreaseRules)
           ? inputsBundle.rollups._salariesRollups.salaryIncreaseRules
           : [],

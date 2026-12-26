@@ -1745,18 +1745,20 @@ export default function PortalInvoiceDetailModal({
           )}
 
           {/* Focused Expected Payment Date Editor (3-option progressive disclosure) */}
-          {!invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.invoiceNumber) && (
+          {!invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber) && (
             <PaymentTranchesSection
               domain="ar_invoice"
               clientId={clientId}
               clientName={clientName}
               jobInvoiceId={invoice.primaryInvoiceUuid || null}
-              invoiceRef={invoice.invoiceNumber || ""}
+              invoiceRef={invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber || ""}
               totalNetAmount={Number(invoice.netAmount ?? invoice.amount ?? 0)}
               vatApplicable={Boolean(invoice.vatApplicable !== false)}
+              vatRate={Number.isFinite(Number(invoice.vatRate)) ? Number(invoice.vatRate) : 0.2}
               currencySymbol={currencySymbol}
               defaultFirstDateYmd={invoice.expectedPaymentDate || invoice.dueDate || ""}
               initialTranches={invoice.paymentTranches || null}
+              parentStatus={invoice.status || ""}
               isReadOnly={isReadOnly}
               onMutated={onMutated}
             />

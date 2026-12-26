@@ -567,7 +567,12 @@ export function hydrateLiveReconPeriodGrid({
   const dcBankRows = [];
   const splitLegsByRow0 = new Map();
   for (const it of Array.isArray(periodItems) ? periodItems : []) {
-    if (it?.item_type !== "reconciled" || !Array.isArray(it?.splits) || it.splits.length === 0) continue;
+    if (
+      it?.item_type !== "reconciled" ||
+      String(it?.category || "").trim().toLowerCase() !== "[split]" ||
+      !Array.isArray(it?.splits) ||
+      it.splits.length === 0
+    ) continue;
     const r0 = (Number(it.row_index) || 0) - 1;
     if (r0 >= 2) splitLegsByRow0.set(r0, it.splits);
   }

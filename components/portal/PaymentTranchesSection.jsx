@@ -80,9 +80,12 @@ export default function PaymentTranchesSection({
   currencySymbol = "£",
   defaultFirstDateYmd = "",
   initialTranches = null,
+  parentStatus = "",
   isReadOnly = false,
   onMutated = null,
 }) {
+  const isFullyPaidParent = /^paid$/i.test(String(parentStatus || "").trim());
+  const effectiveReadOnly = Boolean(isReadOnly || isFullyPaidParent);
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -139,13 +142,21 @@ export default function PaymentTranchesSection({
       if (nextRows.length >= 2) {
         setExpanded(true);
       }
-      if (json?.parent) {
+      const resolvedId = json?.parentId || json?.parent?.id || jobInvoiceId || jobExpenseId || contractorEntryId || null;
+      const totalNetRaw = Number.isFinite(Number(json?.parentNetAmount))
+        ? Number(json.parentNetAmount)
+        : (Number.isFinite(Number(json?.parent?.amountNet)) ? Number(json.parent.amountNet) : (Number.isFinite(Number(json?.parent?.amount)) ? Number(json.parent.amount) : null));
+      if (resolvedId || totalNetRaw !== null) {
         setParentMeta({
-          totalNet: ROUND2(json.parent.amountNet ?? totalNetAmount),
+          totalNet: ROUND2(totalNetRaw !== null ? totalNetRaw : totalNetAmount),
           vatApplicable:
-            json.parent.vatApplicable !== undefined ? Boolean(json.parent.vatApplicable) : Boolean(vatApplicable),
-          vatRate: Number.isFinite(Number(json.parent.vatRate)) ? Number(json.parent.vatRate) : Number(vatRate || 0.2),
-          resolvedId: json.parent.id || jobInvoiceId || jobExpenseId || contractorEntryId || null,
+            json?.vatApplicable !== undefined
+              ? Boolean(json.vatApplicable)
+              : (json?.parent?.vatApplicable !== undefined ? Boolean(json.parent.vatApplicable) : Boolean(vatApplicable)),
+          vatRate: Number.isFinite(Number(json?.vatRate))
+            ? Number(json.vatRate)
+            : (Number.isFinite(Number(json?.parent?.vatRate)) ? Number(json.parent.vatRate) : Number(vatRate || 0.2)),
+          resolvedId,
         });
       }
     } catch (err) {
@@ -280,7 +291,7 @@ export default function PaymentTranchesSection({
   };
 
   const handleSave = async (mode = "save") => {
-    if (isReadOnly || saving) return;
+    if (effectiveReadOnly || saving) return;
     setError("");
     setNotice("");
 
@@ -319,6 +330,8 @@ export default function PaymentTranchesSection({
           jobInvoiceId: domain === "ar_invoice" ? parentMeta.resolvedId || jobInvoiceId : null,
           jobExpenseId: domain === "ap_job_expense" ? parentMeta.resolvedId || jobExpenseId : null,
           contractorEntryId: domain === "ap_contractor_entry" ? parentMeta.resolvedId || contractorEntryId : null,
+          invoiceRef: invoiceRef || undefined,
+          externalAppId: externalAppId || undefined,
           tranches: payloadTranches,
           mode,
         }),
@@ -411,7 +424,12 @@ export default function PaymentTranchesSection({
 
       {expanded && (
         <div style={{ marginTop: "10px" }}>
-          {!isReadOnly && (
+          {isFullyPaidParent && (
+            <div style={{ marginBottom: "8px", fontSize: "11.5px", color: "#475569" }}>
+              Settled in full. Payment schedule is shown read-only.
+            </div>
+          )}
+          {!effectiveReadOnly && (
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               {[2, 3, 4].map((cnt) => (
                 <button
@@ -477,7 +495,7 @@ export default function PaymentTranchesSection({
                     type="number"
                     step="0.01"
                     value={row.amountNet}
-                    disabled={isReadOnly || row.isLocked || saving}
+                    disabled={effectiveReadOnly || row.isLocked || saving}
                     onChange={(e) => handleUpdateRow(row._key, "amountNet", e.target.value)}
                     aria-label="Instalment net amount"
                     style={{
@@ -492,7 +510,7 @@ export default function PaymentTranchesSection({
                   <input
                     type="date"
                     value={row.effectiveDateYmd || ""}
-                    disabled={isReadOnly || row.isLocked || saving}
+                    disabled={effectiveReadOnly || row.isLocked || saving}
                     onChange={(e) => handleUpdateRow(row._key, "effectiveDateYmd", e.target.value)}
                     aria-label="Instalment date"
                     style={{
@@ -508,7 +526,7 @@ export default function PaymentTranchesSection({
                     type="text"
                     value={row.notes}
                     placeholder={row.isLocked ? "Paid" : "Note"}
-                    disabled={isReadOnly || row.isLocked || saving}
+                    disabled={effectiveReadOnly || row.isLocked || saving}
                     onChange={(e) => handleUpdateRow(row._key, "notes", e.target.value)}
                     aria-label="Instalment note"
                     style={{

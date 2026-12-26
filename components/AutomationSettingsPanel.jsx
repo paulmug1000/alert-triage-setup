@@ -143,6 +143,13 @@ export default function AutomationSettingsPanel({
     expenses: false,
     crm: false,
   });
+  const apMonthDaysJoined = Array.isArray(automation?.expenses?.apPaymentRunConfig?.monthDays) && automation.expenses.apPaymentRunConfig.monthDays.length > 0
+    ? automation.expenses.apPaymentRunConfig.monthDays.join(", ")
+    : "31";
+  const [apMonthDaysDraft, setApMonthDaysDraft] = useState(apMonthDaysJoined);
+  useEffect(() => {
+    setApMonthDaysDraft(apMonthDaysJoined);
+  }, [apMonthDaysJoined]);
 
   const forcedExpandedSection = getSectionForCollapsedSettingId(highlightedSettingId);
 
@@ -271,23 +278,27 @@ export default function AutomationSettingsPanel({
         {noteKey && renderAdminNote(noteKey)}
       </label>
       <select value={value} onChange={(e) => onChange(e.target.value)} style={inputStyle}>
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}{suffix}
-          </option>
-        ))}
+        {options.map((opt) => {
+          const optVal = opt && typeof opt === "object" ? opt.value : opt;
+          const optLabel = opt && typeof opt === "object" ? opt.label : `${opt}${suffix}`;
+          return (
+            <option key={String(optVal)} value={optVal}>
+              {optLabel}
+            </option>
+          );
+        })}
       </select>
       {renderCellRef(cell)}
     </div>
   );
 
-  const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "", placeholder = undefined } = {}) => (
+  const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "", placeholder = undefined, onBlur = undefined } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
       <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
       </label>
-      <input type="text" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} style={inputStyle} />
+      <input type="text" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} style={inputStyle} />
       {renderCellRef(cell)}
     </div>
   );
@@ -814,17 +825,33 @@ export default function AutomationSettingsPanel({
                 {apMode === "monthly_days" &&
                   renderTextField(
                     "Payment run days of month",
-                    apDaysText,
+                    apMonthDaysDraft,
                     (v) => {
+                      setApMonthDaysDraft(v);
                       const parsed = [...new Set(
                         String(v || "")
                           .split(/[\s,;]+/)
                           .map((s) => parseInt(s, 10))
                           .filter((n) => Number.isFinite(n) && n >= 1 && n <= 31)
                       )].sort((a, b) => a - b);
-                      patchApCfg({ monthDays: parsed.length > 0 ? parsed.slice(0, 6) : [31] });
+                      if (parsed.length > 0) {
+                        patchApCfg({ monthDays: parsed.slice(0, 6) });
+                      }
                     },
-                    { placeholder: "15, 31" }
+                    {
+                      placeholder: "15, 31",
+                      onBlur: () => {
+                        const parsed = [...new Set(
+                          String(apMonthDaysDraft || "")
+                            .split(/[\s,;]+/)
+                            .map((s) => parseInt(s, 10))
+                            .filter((n) => Number.isFinite(n) && n >= 1 && n <= 31)
+                        )].sort((a, b) => a - b);
+                        const nextDays = parsed.length > 0 ? parsed.slice(0, 6) : [31];
+                        patchApCfg({ monthDays: nextDays });
+                        setApMonthDaysDraft(nextDays.join(", "));
+                      },
+                    }
                   )}
               </>
             );

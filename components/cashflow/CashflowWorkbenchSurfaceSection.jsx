@@ -598,6 +598,11 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                   {VALID_RECON_CATEGORIES.map(c => (
                                     <option key={c} value={c}>{c}</option>
                                   ))}
+                                  {currentCat === "[Split]" && (
+                                    <option value="[Split]">
+                                      Split ({Array.isArray(tx.splits) && tx.splits.length >= 2 ? `${tx.splits.length} lines` : "multiple"})
+                                    </option>
+                                  )}
                                 </select>
                               </td>
                             </tr>
@@ -3526,6 +3531,11 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {VALID_RECON_CATEGORIES.map(c => (
                                           <option key={c} value={c}>{c}</option>
                                         ))}
+                                        {currentCat === "[Split]" && (
+                                          <option value="[Split]">
+                                            Split ({Array.isArray(t.splits) && t.splits.length >= 2 ? `${t.splits.length} lines` : "multiple"})
+                                          </option>
+                                        )}
                                       </select>
                                       {isUnrecon && (t.isCategorySuggested || t.isPlSuggested) && (
                                         <span

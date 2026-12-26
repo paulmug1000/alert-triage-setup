@@ -1675,10 +1675,15 @@ export async function evaluateClientAccountingCrossCheck(
 
   let salariesResult = null;
   const pulseEmployees = Array.isArray(employeesRes?.data) ? employeesRes.data : [];
+  let liveEmployeeTerms = [];
   if (pulseEmployees.length > 0 && Array.isArray(fyCalendar?.months) && fyCalendar.months.length > 0) {
     try {
+      const { loadClientEmployeeTermsBundle } = await import("./employeeTermsAndDividendsSchemaStatus.js");
+      const etb = await loadClientEmployeeTermsBundle(sb, ctx.clientId).catch(() => ({ terms: [] }));
+      liveEmployeeTerms = Array.isArray(etb?.terms) ? etb.terms : [];
       salariesResult = computeSalariesRollups({
         employees: pulseEmployees,
+        employeeTerms: liveEmployeeTerms,
         tenantKeyInfo: safeTki,
         fyCalendar,
         eaActualsByYm,
@@ -1752,6 +1757,7 @@ export async function evaluateClientAccountingCrossCheck(
 
       const payoutSalRes = computeSalariesRollups({
         employees: payoutEmployees,
+        employeeTerms: liveEmployeeTerms,
         tenantKeyInfo: safeTki,
         fyCalendar,
         eaActualsByYm,

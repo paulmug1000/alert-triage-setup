@@ -655,6 +655,10 @@ export function buildLiveJobCalcsLookupFromBundle(bundle, tabName = "Confirmed",
     invoices,
     expenses,
     retainerPeriods,
+    retainerSeries: bundle.retainerSeries || (bundle.seriesById ? [...bundle.seriesById.values()] : []),
+    retainerRateTiers: bundle.retainerRateTiers || [],
+    paymentTranches: bundle.paymentTranches || [],
+    jobRecognitionSchedules: bundle.jobRecognitionSchedules || [],
     tenantKeyInfo: bundle.tenantKeyInfo || {},
     tabType: isPipeline ? "pipeline" : "confirmed",
     asOfDate,
@@ -2851,36 +2855,65 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         for (const [id, list] of trBundleInbound.byInvoiceId.entries()) if (list.length >= 2) multiInvIds.add(id);
         for (const [id, list] of trBundleInbound.byJobExpenseId.entries()) if (list.length >= 2) multiExpIds.add(id);
         if (multiInvIds.size > 0 || multiExpIds.size > 0) {
-          const tabJobIdsForTr = new Set((existingJobsByTab[mod.tabType] || []).map((j) => j.id));
-          const invParentByRef = new Map();
+          const tabExistingForScope = existingJobsByTab[mod.tabType] || [];
+          const tabJobIdsForTr = new Set(tabExistingForScope.map((j) => j.id));
+          const jobByNormName = new Map();
+          const jobByRowNum = new Map();
+          for (const ej of tabExistingForScope) {
+            const nk = `${normalizeTextKey_(ej.customer_name)}::${normalizeTextKey_(ej.job_name)}`;
+            if (nk !== "::" && !jobByNormName.has(nk)) jobByNormName.set(nk, ej);
+            if (Number.isInteger(Number(ej.sheet_row_num))) jobByRowNum.set(Number(ej.sheet_row_num), ej);
+          }
+          const invParentByJobRef = new Map();
+          const invEmptyRefParentsByJob = new Map();
           for (const ei of existingInvs) {
             if (!multiInvIds.has(ei.id) || !tabJobIdsForTr.has(ei.job_id)) continue;
             const rk = normalizeTextKey_(ei.invoice_ref);
-            if (rk) invParentByRef.set(rk, ei);
-            if (invDisplayFormatRule && String(invDisplayFormatRule).trim().toLowerCase() !== "full" && ei.invoice_ref) {
-              const dispKey = normalizeTextKey_(formatInvoiceRefForDisplay(ei.invoice_ref, invDisplayFormatRule));
-              if (dispKey && !invParentByRef.has(dispKey)) invParentByRef.set(dispKey, ei);
+            if (rk) {
+              invParentByJobRef.set(`${ei.job_id}::${rk}`, ei);
+              if (invDisplayFormatRule && String(invDisplayFormatRule).trim().toLowerCase() !== "full" && ei.invoice_ref) {
+                const dispKey = normalizeTextKey_(formatInvoiceRefForDisplay(ei.invoice_ref, invDisplayFormatRule));
+                if (dispKey && !invParentByJobRef.has(`${ei.job_id}::${dispKey}`)) {
+                  invParentByJobRef.set(`${ei.job_id}::${dispKey}`, ei);
+                }
+              }
+            } else {
+              if (!invEmptyRefParentsByJob.has(ei.job_id)) invEmptyRefParentsByJob.set(ei.job_id, []);
+              invEmptyRefParentsByJob.get(ei.job_id).push(ei);
             }
           }
-          const expParentByAppId = new Map();
+          const expParentByJobAppId = new Map();
+          const expEmptyRefParentsByJob = new Map();
           for (const ee of existingExps) {
             if (!multiExpIds.has(ee.id) || !tabJobIdsForTr.has(ee.job_id)) continue;
             const ak = normalizeTextKey_(ee.external_app_id);
-            if (ak) expParentByAppId.set(ak, ee);
+            if (ak) {
+              expParentByJobAppId.set(`${ee.job_id}::${ak}`, ee);
+            } else {
+              if (!expEmptyRefParentsByJob.has(ee.job_id)) expEmptyRefParentsByJob.set(ee.job_id, []);
+              expEmptyRefParentsByJob.get(ee.job_id).push(ee);
+            }
           }
           for (const pj of mod.jobs || []) {
-            if (invParentByRef.size > 0 && Array.isArray(pj.invoices) && pj.invoices.length > 1) {
+            const matchedJob =
+              jobByNormName.get(`${normalizeTextKey_(pj.customer_name)}::${normalizeTextKey_(pj.job_name)}`) ||
+              jobByRowNum.get(Number(pj.sheet_row_num)) ||
+              null;
+            const pjJobId = matchedJob?.id || "";
+            if (!pjJobId) continue;
+
+            if (Array.isArray(pj.invoices) && pj.invoices.length > 1) {
               const matchCountsByParentId = new Map();
               for (const invSlot of pj.invoices) {
                 const rk = normalizeTextKey_(invSlot?.invoice_ref);
-                const pDb = rk ? invParentByRef.get(rk) : null;
+                const pDb = rk ? invParentByJobRef.get(`${pjJobId}::${rk}`) : null;
                 if (pDb) matchCountsByParentId.set(pDb.id, (matchCountsByParentId.get(pDb.id) || 0) + 1);
               }
               const seenInvParentId = new Map();
               const collapsedInvs = [];
               for (const invSlot of pj.invoices) {
                 const rk = normalizeTextKey_(invSlot?.invoice_ref);
-                const parentDb = rk ? invParentByRef.get(rk) : null;
+                const parentDb = rk ? invParentByJobRef.get(`${pjJobId}::${rk}`) : null;
                 const shouldCollapse = Boolean(
                   parentDb &&
                     (String(invSlot?.status || "").toLowerCase().includes("part-paid") ||
@@ -2903,20 +2936,51 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
                   collapsedInvs.push(invSlot);
                 }
               }
-              pj.invoices = collapsedInvs;
+              // Empty-ref multi-tranche collapse by matching consecutive Part-paid sum to parent amount
+              const emptyInvParents = invEmptyRefParentsByJob.get(pjJobId) || [];
+              if (emptyInvParents.length > 0 && collapsedInvs.length > 1) {
+                const ppIndices = [];
+                collapsedInvs.forEach((s, idx) => {
+                  if (!normalizeTextKey_(s?.invoice_ref) && String(s?.status || "").toLowerCase().includes("part-paid")) {
+                    ppIndices.push(idx);
+                  }
+                });
+                const ppSum = ppIndices.reduce((sum, idx) => sum + (Number(collapsedInvs[idx]?.amount) || 0), 0);
+                const matchEmpty = ppIndices.length >= 2 && emptyInvParents.find((ep) => Math.abs((Number(ep.amount) || 0) - ppSum) <= 0.02);
+                if (matchEmpty) {
+                  const firstIdx = ppIndices[0];
+                  const ppSet = new Set(ppIndices);
+                  pj.invoices = collapsedInvs.filter((_, idx) => !ppSet.has(idx) || idx === firstIdx).map((s) => {
+                    if (s === collapsedInvs[firstIdx]) {
+                      return {
+                        ...s,
+                        amount: Number(matchEmpty.amount) || 0,
+                        of_which_recharged: Number(matchEmpty.of_which_recharged) || 0,
+                        status: matchEmpty.status || "Part-paid",
+                        days_to_pay: matchEmpty.days_to_pay,
+                      };
+                    }
+                    return s;
+                  });
+                } else {
+                  pj.invoices = collapsedInvs;
+                }
+              } else {
+                pj.invoices = collapsedInvs;
+              }
             }
-            if (expParentByAppId.size > 0 && Array.isArray(pj.expenses) && pj.expenses.length > 1) {
+            if (Array.isArray(pj.expenses) && pj.expenses.length > 1) {
               const matchCountsByExpParentId = new Map();
               for (const expSlot of pj.expenses) {
                 const ak = normalizeTextKey_(expSlot?.external_app_id);
-                const pDb = ak ? expParentByAppId.get(ak) : null;
+                const pDb = ak ? expParentByJobAppId.get(`${pjJobId}::${ak}`) : null;
                 if (pDb) matchCountsByExpParentId.set(pDb.id, (matchCountsByExpParentId.get(pDb.id) || 0) + 1);
               }
               const seenExpParentId = new Map();
               const collapsedExps = [];
               for (const expSlot of pj.expenses) {
                 const ak = normalizeTextKey_(expSlot?.external_app_id);
-                const parentDb = ak ? expParentByAppId.get(ak) : null;
+                const parentDb = ak ? expParentByJobAppId.get(`${pjJobId}::${ak}`) : null;
                 const shouldCollapse = Boolean(
                   parentDb &&
                     (String(expSlot?.status || "").toLowerCase().includes("part-paid") ||
@@ -2937,7 +3001,36 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
                   collapsedExps.push(expSlot);
                 }
               }
-              pj.expenses = collapsedExps;
+              const emptyExpParents = expEmptyRefParentsByJob.get(pjJobId) || [];
+              if (emptyExpParents.length > 0 && collapsedExps.length > 1) {
+                const ppIndices = [];
+                collapsedExps.forEach((s, idx) => {
+                  if (!normalizeTextKey_(s?.external_app_id) && String(s?.status || "").toLowerCase().includes("part-paid")) {
+                    ppIndices.push(idx);
+                  }
+                });
+                const ppSum = ppIndices.reduce((sum, idx) => sum + (Number(collapsedExps[idx]?.amount) || 0), 0);
+                const matchEmpty = ppIndices.length >= 2 && emptyExpParents.find((ep) => Math.abs((Number(ep.amount) || 0) - ppSum) <= 0.02);
+                if (matchEmpty) {
+                  const firstIdx = ppIndices[0];
+                  const ppSet = new Set(ppIndices);
+                  pj.expenses = collapsedExps.filter((_, idx) => !ppSet.has(idx) || idx === firstIdx).map((s) => {
+                    if (s === collapsedExps[firstIdx]) {
+                      return {
+                        ...s,
+                        amount: Number(matchEmpty.amount) || 0,
+                        status: matchEmpty.status || "Part-paid",
+                        days_to_pay: matchEmpty.days_to_pay,
+                      };
+                    }
+                    return s;
+                  });
+                } else {
+                  pj.expenses = collapsedExps;
+                }
+              } else {
+                pj.expenses = collapsedExps;
+              }
             }
           }
         }

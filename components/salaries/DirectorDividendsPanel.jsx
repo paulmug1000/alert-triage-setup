@@ -55,6 +55,7 @@ export default function DirectorDividendsPanel({
   currencySymbol = "£",
   isReadOnly = false,
   onRefresh,
+  onSchedulesChange = null,
   children,
 }) {
   const apiUrl =
@@ -98,13 +99,15 @@ export default function DirectorDividendsPanel({
       const res = await fetch(`${apiUrl}?${qs.toString()}`);
       const json = await res.json();
       if (!res.ok || !json?.success) return;
-      setSchedules(Array.isArray(json.dividendSchedules) ? json.dividendSchedules : []);
+      const nextScheds = Array.isArray(json.dividendSchedules) ? json.dividendSchedules : [];
+      setSchedules(nextScheds);
+      if (typeof onSchedulesChange === "function") onSchedulesChange(nextScheds);
       setItemsBySched(json.dividendItemsByScheduleId || {});
       setHorizonYms(Array.isArray(json.horizonYms) ? json.horizonYms : []);
     } catch {
       // Keep existing state
     }
-  }, [clientId, clientName, apiUrl]);
+  }, [clientId, clientName, apiUrl, onSchedulesChange]);
 
   useEffect(() => {
     loadDividends();

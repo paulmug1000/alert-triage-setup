@@ -63,7 +63,26 @@ export default function BillLineSplitterPanel({
         if (!json?.success) throw new Error(json?.error || "Failed loading split targets.");
         setContractors(Array.isArray(json.contractors) ? json.contractors : []);
         setOverheadCategories(Array.isArray(json.overheadCategories) ? json.overheadCategories : []);
-        if (Array.isArray(billLines) && billLines.length >= 2) {
+        const existingAllocs = Array.isArray(json.existingAllocations) ? json.existingAllocations : [];
+        if (existingAllocs.length > 0) {
+          setLegs(
+            existingAllocs.map((a, idx) => {
+              const targetDomain = String(a.target_domain || "outgoing_overhead");
+              return {
+                localId: a.id ? `alloc_${a.id}` : `alloc_${idx}`,
+                targetDomain,
+                jobUuid: targetDomain === "job_expense" ? String(a.job_id || "") : "",
+                outgoingItemUuid: targetDomain !== "job_expense" ? String(a.outgoing_item_id || "") : "",
+                periodYm: String(a.period_ym || new Date().toISOString().slice(0, 7)).slice(0, 7),
+                netAmount: String(ROUND2(Number(a.net_amount) || 0)),
+                vatApplicable: a.vat_applicable || (Math.abs(Number(a.vat_amount) || 0) > 0.005 ? "Yes" : "No"),
+                description: String(a.description || "").slice(0, 140),
+                accountingLineIds: Array.isArray(a.accounting_line_ids) ? a.accounting_line_ids.map(String) : [],
+                addToOverheadForecast: false,
+              };
+            })
+          );
+        } else if (Array.isArray(billLines) && billLines.length >= 2) {
           setLegs(
             billLines.slice(0, 10).map((li, idx) => ({
               localId: `line_${li.lineId || idx}`,

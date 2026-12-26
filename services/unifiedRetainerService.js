@@ -19,6 +19,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { sanitizeFormulaInput } from "./userPermissions.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
@@ -253,10 +254,10 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
   }
 
   const seriesRow = await ensureRetainerSeriesForJob_(supabase, sbCtx, jobRow);
-  const isLegacyVar = String(seriesRow.series_type || "").toLowerCase() === "variable" || Boolean(parseVariableRetainerTag(jobRow.uneven_split));
+  const isLegacyVarFlag = String(seriesRow.series_type || "").toLowerCase() === "variable" || Boolean(parseVariableRetainerTag(jobRow.uneven_split));
 
   let siblingVarJobs = [];
-  if (isLegacyVar) {
+  if (isLegacyVarFlag) {
     const { data: sibs } = await supabase
       .from("pulse_jobs")
       .select("*")
@@ -267,15 +268,18 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
     siblingVarJobs = Array.isArray(sibs) && sibs.length > 0 ? sibs : [jobRow];
   }
 
-  const targetJobIds = isLegacyVar ? siblingVarJobs.map((j) => j.id) : [jobRow.id];
+  const targetJobIds = isLegacyVarFlag ? siblingVarJobs.map((j) => j.id) : [jobRow.id];
   const [rawTiers, periodsRes, invRes, expRes, tki, reconciledThroughYm, signedOffMonths] = await Promise.all([
     readSeriesRateTiers_(supabase, sbCtx.clientId, seriesRow, status),
-    supabase
-      .from("pulse_retainer_periods")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("job_id", jobRow.id)
-      .order("period_index", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_retainer_periods")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", jobRow.id)
+        .order("period_index", { ascending: true })
+        .range(from, to)
+    ),
     fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_invoices")
@@ -300,6 +304,12 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
   ]);
 
   let existingPeriods = Array.isArray(periodsRes?.data) ? periodsRes.data : [];
+  // Already-consolidated single-master variable retainers (1 pulse_jobs row + materialized
+  // pulse_retainer_periods rows) are fully unlocked unified retainers!
+  const isLegacyVar = Boolean(
+    isLegacyVarFlag &&
+      (siblingVarJobs.length > 1 || (existingPeriods.length === 0 && Boolean(parseVariableRetainerTag(jobRow.uneven_split))))
+  );
   if (isLegacyVar && existingPeriods.length === 0) {
     // Synthesize virtual period rows for read-only display of legacy multi-row [VarRetainer]
     existingPeriods = siblingVarJobs
@@ -773,7 +783,7 @@ export async function saveRetainerRateTier({
     invoice_send_day: sendDay,
     tier_status: cleanTierStatus,
     product_line: String(productLine || state.seriesRow.product_line || state.jobRow.product_line || "").trim(),
-    change_reason: String(changeReason || "").trim().slice(0, 240),
+    change_reason: String(sanitizeFormulaInput(String(changeReason || "").trim().slice(0, 240))),
     created_by: String(sessionUser?.email || ""),
   };
 
@@ -930,7 +940,7 @@ export async function setRetainerPauseRange({
   }
 
   const pauseOverrides = new Map();
-  for (const ym of yms) pauseOverrides.set(ym, { paused: Boolean(paused), reason: String(reason || "").trim().slice(0, 200) });
+  for (const ym of yms) pauseOverrides.set(ym, { paused: Boolean(paused), reason: String(sanitizeFormulaInput(String(reason || "").trim().slice(0, 200))) });
 
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, state.rawTiers, {
     pauseOverrides,
@@ -980,7 +990,7 @@ export async function setRetainerPeriodOverride({
         resetToTier: Boolean(resetToTier),
         monthlyRevenue: monthlyRevenue === null || monthlyRevenue === "" ? null : ROUND2(Number(monthlyRevenue)),
         monthlyDirectCosts: monthlyDirectCosts === null || monthlyDirectCosts === "" ? null : ROUND2(Number(monthlyDirectCosts)),
-        notes: String(notes || "").trim().slice(0, 240),
+        notes: String(sanitizeFormulaInput(String(notes || "").trim().slice(0, 240))),
       },
     ],
   ]);
@@ -1018,12 +1028,15 @@ export async function syncConfirmedRetainerLifecycleAfterPromotion({
   const [{ data: confJob }, { data: confSer }, { data: confPeriods }] = await Promise.all([
     supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("id", confirmedJobId).maybeSingle(),
     supabase.from("pulse_retainer_series").select("*").eq("client_id", sbCtx.clientId).eq("id", confirmedSeriesId).maybeSingle(),
-    supabase
-      .from("pulse_retainer_periods")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("job_id", confirmedJobId)
-      .order("period_index", { ascending: true }),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_retainer_periods")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", confirmedJobId)
+        .order("period_index", { ascending: true })
+        .range(from, to)
+    ),
   ]);
   if (!confJob || !confSer) return;
 
@@ -1121,5 +1134,97 @@ export async function promotePipelineRetainerToConfirmed({
     success: true,
     confirmedJobUuid: confirmedJobId,
     message: "Pipeline retainer promoted to confirmed.",
+  };
+}
+
+/**
+ * Consolidates a legacy multi-row `[VarRetainer]` series onto its earliest anchor
+ * `pulse_jobs` row in place, migrating invoices/expenses/commissions and upgrading
+ * `pulse_retainer_series.series_type` to `"unified"`.
+ */
+export async function consolidateLegacyVariableRetainerInPlace({
+  sessionUser,
+  clientId = "",
+  clientSheetId = "",
+  clientName = "",
+  jobId = "",
+  retainerSeriesId = "",
+}) {
+  const { supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName);
+  const state = await loadRetainerState_(supabase, sbCtx, { jobId, retainerSeriesId });
+  const { jobRow, seriesRow, siblingVarJobs = [] } = state;
+
+  const sortedSibs = (Array.isArray(siblingVarJobs) && siblingVarJobs.length > 0 ? [...siblingVarJobs] : [jobRow]).sort(
+    (a, b) => {
+      const da = String(a?.start_date || "");
+      const db = String(b?.start_date || "");
+      if (da !== db) return da.localeCompare(db);
+      return (Number(a?.sheet_row_num) || 0) - (Number(b?.sheet_row_num) || 0);
+    }
+  );
+  const anchorJob = sortedSibs[0];
+  const redundantIds = sortedSibs.slice(1).map((j) => j.id).filter(Boolean);
+
+  if (redundantIds.length > 0) {
+    for (const tableName of ["pulse_job_invoices", "pulse_job_expenses", "pulse_job_commissions"]) {
+      const { error: migErr } = await supabase
+        .from(tableName)
+        .update({ job_id: anchorJob.id })
+        .eq("client_id", sbCtx.clientId)
+        .in("job_id", redundantIds);
+      if (migErr && migErr.code !== "42P01") {
+        throw new Error(`Failed migrating ${tableName}: ${migErr.message}`);
+      }
+    }
+    const { error: delErr } = await supabase
+      .from("pulse_jobs")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", redundantIds);
+    if (delErr) throw new Error(`Failed removing redundant variable retainer rows: ${delErr.message}`);
+  }
+
+  const nextSeriesMeta = {
+    ...(seriesRow.metadata && typeof seriesRow.metadata === "object" ? seriesRow.metadata : {}),
+    retainerFlavor: "variable",
+    consolidatedAt: new Date().toISOString(),
+    consolidatedBy: String(sessionUser?.email || ""),
+  };
+  const { error: serErr } = await supabase
+    .from("pulse_retainer_series")
+    .update({ series_type: "unified", metadata: nextSeriesMeta })
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", seriesRow.id);
+  if (serErr) throw new Error(`Failed upgrading retainer series: ${serErr.message}`);
+
+  const { error: jobErr } = await supabase
+    .from("pulse_jobs")
+    .update({
+      uneven_split: "",
+      retainer_series_id: seriesRow.id,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", anchorJob.id);
+  if (jobErr) throw new Error(`Failed updating anchor retainer job: ${jobErr.message}`);
+
+  // Refresh state & materialize unified schedule
+  const freshState = await loadRetainerState_(supabase, sbCtx, { jobId: anchorJob.id, retainerSeriesId: seriesRow.id });
+  const compiled = await materializeCompiledSchedule_(supabase, sbCtx, freshState, freshState.rawTiers, {
+    forceUnifiedAnchor: true,
+  });
+
+  await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
+
+  return {
+    success: true,
+    schemaReady: freshState.status.schemaReady,
+    isLegacyVariableRetainer: false,
+    anchorJobUuid: anchorJob.id,
+    mergedRowsCount: redundantIds.length,
+    compiled,
+    message: redundantIds.length > 0
+      ? `Consolidated ${redundantIds.length + 1} monthly rows into a unified retainer schedule.`
+      : "Upgraded retainer to unified schedule.",
   };
 }

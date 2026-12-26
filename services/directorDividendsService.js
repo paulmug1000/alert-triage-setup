@@ -771,10 +771,12 @@ export async function syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase,
 
   const monthlyYm = outgoingRow118.monthly_ym_amounts || {};
   const upserts = [];
+  const positiveYms = new Set();
   for (const [ym, rawVal] of Object.entries(monthlyYm)) {
     if (!YM_RE.test(ym)) continue;
     const amt = round2(Number(String(rawVal ?? 0).replace(/[£$€,\s]/g, "")) || 0);
     if (amt <= 0) continue;
+    positiveYms.add(ym);
     upserts.push({
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -784,6 +786,25 @@ export async function syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase,
       delivery_pct: Number(delPct.toFixed(6)),
       status: "planned",
     });
+  }
+  const { data: existingItems } = await supabase
+    .from("pulse_director_dividend_items")
+    .select("id, period_ym, status")
+    .eq("client_id", sbCtx.clientId)
+    .eq("schedule_id", sched.id)
+    .range(0, 500);
+  const deleteIds = (Array.isArray(existingItems) ? existingItems : [])
+    .filter((it) => it?.id && YM_RE.test(String(it.period_ym || "")) && !positiveYms.has(String(it.period_ym)))
+    .map((it) => it.id);
+  if (deleteIds.length > 0) {
+    const { error: delErr } = await supabase
+      .from("pulse_director_dividend_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", deleteIds);
+    if (delErr) {
+      console.warn(`[directorDividendsService] Single-schedule cleared items delete warning: ${delErr.message}`);
+    }
   }
   if (upserts.length > 0) {
     const { error: itemErr } = await supabase

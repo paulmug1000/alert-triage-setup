@@ -2598,8 +2598,36 @@ function parseLegacyTaxCellNumber_(raw) {
   const s = String(raw).trim();
   if (!s) return null;
   if (s.startsWith("=")) {
-    const m = /=\s*if\s*\([^,]+,\s*[^,]+,\s*([-+]?\d+(?:\.\d+)?)\s*\)/i.exec(s);
-    if (m && Number.isFinite(Number(m[1]))) return Number(m[1]);
+    const ifPrefix = /^=\s*if\s*\(/i.exec(s);
+    if (ifPrefix && s.endsWith(")")) {
+      const inner = s.slice(ifPrefix[0].length, -1);
+      const topArgs = [];
+      let depth = 0;
+      let inQuotes = false;
+      let start = 0;
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (ch === '"') {
+          if (inQuotes && inner[i + 1] === '"') {
+            i++;
+            continue;
+          }
+          inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+          if (ch === "(") depth++;
+          else if (ch === ")") depth = Math.max(0, depth - 1);
+          else if (ch === "," && depth === 0) {
+            topArgs.push(inner.slice(start, i).trim());
+            start = i + 1;
+          }
+        }
+      }
+      topArgs.push(inner.slice(start).trim());
+      if (topArgs.length >= 3) {
+        const thirdNum = Number(topArgs[2].replace(/[£$€,\s]/g, ""));
+        if (topArgs[2] !== "" && Number.isFinite(thirdNum)) return thirdNum;
+      }
+    }
     return null;
   }
   const n = Number(s.replace(/[£$€,\s]/g, ""));

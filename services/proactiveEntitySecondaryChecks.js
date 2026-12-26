@@ -704,7 +704,7 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
             periodLabel,
             matchedPeriod,
           } = entryUnrec;
-          const isLastPeriod = ci === job.childBuckets.length - 1;
+          const isLastPeriod = ci === scheduleUnrec.entries.length - 1;
           const periodEndDate =
             isLastPeriod && jobEndFinite && jobEndDate > monthEndDate
               ? jobEndDate

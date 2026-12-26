@@ -18,6 +18,12 @@ const { verifyRelationalAlertsParity } = await import("../../services/alertsPari
 const { reconcileClientPulseAlerts } = await import("../../services/relationalAlertsService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+const {
+  resolveFixedRetainerChildSchedule_,
+  checkDirectCostsMismatchFromEntities_,
+} = await import("../../services/proactiveEntityChecks.js");
+const { checkUnconfiguredInitialTaxPlaceholders_ } = await import("../../services/proactiveAdvisoryAndActionChecks.js");
+const { pullNativeCrmDeals } = await import("../../services/nativeCrmPullService.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -362,4 +368,192 @@ test("Cat219 W2 (v3.119): alertsParityWatchdog bridges orphaned acc_inv_no onto 
     .find((r) => r.client_id === cid && r.alert_type === "direct_costs_mismatch");
   assert.ok(splitRow, "split direct_costs_mismatch row should be created");
   assert.equal(splitRow.status, "active", "newly split row matching legacy cached fingerprint must start active, not pending_automation");
+});
+
+test("Cat219 W2 (v3.120): fixed-retainer expense overflow folding, nested MIN() tax confirmation formula, and Excel CRM string trimming", async () => {
+  // 1. Fixed-retainer expense-only overflow bucket (offset 3, 0 invoices after 3-expense offset 2) folds onto offset 2
+  const sched = resolveFixedRetainerChildSchedule_({
+    effectiveBuckets: [
+      {
+        rowOffset: 1,
+        sheetRow: 41,
+        invoices: [{ amountRaw: "4170", amountNum: 4170, rechargedNum: 0, invoiceRef: "INV-1", sendDateRaw: "26-Feb-26", status: "Paid" }],
+        expenses: [{ amountRaw: "800", amountNum: 800, slotIndex: 0 }],
+      },
+      {
+        rowOffset: 2,
+        sheetRow: 42,
+        invoices: [{ amountRaw: "7420.80", amountNum: 7420.8, rechargedNum: 0, invoiceRef: "INV-2", sendDateRaw: "31-Mar-26", status: "Paid" }],
+        expenses: [
+          { amountRaw: "800", amountNum: 800, slotIndex: 0 },
+          { amountRaw: "200", amountNum: 200, slotIndex: 1 },
+          { amountRaw: "800", amountNum: 800, slotIndex: 2 },
+        ],
+      },
+      {
+        rowOffset: 3,
+        sheetRow: 43,
+        invoices: [],
+        expenses: [
+          { amountRaw: "407", amountNum: 407, slotIndex: 0 },
+          { amountRaw: "1815", amountNum: 1815, slotIndex: 1 },
+        ],
+      },
+    ],
+    feeBudget: 4170,
+    startDate: new Date(Date.UTC(2026, 1, 1)),
+    endDate: null,
+    jobEndFinite: false,
+    seriesInterval: 1,
+    customerName: "Yondr | Editorial",
+    periodsForJob: [
+      { id: "p-feb", period_index: 0, period_ym: "2026-02", expected_direct_costs: 800, expected_revenue: 4170 },
+      { id: "p-mar", period_index: 1, period_ym: "2026-03", expected_direct_costs: 4022, expected_revenue: 7420.8 },
+    ],
+  });
+  assert.equal(sched.entries.length, 2, "expense-only continuation row must fold onto preceding 3-expense period");
+  assert.equal(sched.entries[1].cb.expenses.length, 5, "all 5 expenses must be summed on the owning period");
+  assert.equal(sched.entries[1].matchedPeriod?.period_ym, "2026-03");
+  const dcAlerts = checkDirectCostsMismatchFromEntities_("Incredibble", {
+    now: new Date(Date.UTC(2026, 11, 26)),
+    relationalBundle: {
+      confirmedJobs: [
+        {
+          id: "job-yondr",
+          customer_name: "Yondr | Editorial",
+          job_name: "Editorial work",
+          job_type: "Retainer",
+          revenue: 4170,
+          direct_costs: 2250,
+          start_date: "1-Feb-26",
+          end_date: "31-Dec-2050",
+          no_end_date: true,
+          sheet_row_num: 40,
+          sheet_child_row_count: 3,
+          raw_scalars: {},
+        },
+      ],
+      invoicesByJobId: new Map([
+        [
+          "job-yondr",
+          [
+            { id: "i1", row_offset: 1, slot_index: 0, amount: 4170, invoice_ref: "INV-1", send_date: "26-Feb-26", status: "Paid" },
+            { id: "i2", row_offset: 2, slot_index: 0, amount: 7420.8, invoice_ref: "INV-2", send_date: "31-Mar-26", status: "Paid" },
+          ],
+        ],
+      ]),
+      expensesByJobId: new Map([
+        [
+          "job-yondr",
+          [
+            { id: "e1", row_offset: 1, slot_index: 0, amount: 800, received_date: "3-Mar-26", status: "Received" },
+            { id: "e2", row_offset: 2, slot_index: 0, amount: 800, received_date: "26-Mar-26", status: "Received" },
+            { id: "e3", row_offset: 2, slot_index: 1, amount: 200, received_date: "30-Mar-26", status: "Received" },
+            { id: "e4", row_offset: 2, slot_index: 2, amount: 800, received_date: "26-Mar-26", status: "Received" },
+            { id: "e5", row_offset: 3, slot_index: 0, amount: 407, received_date: "31-Mar-26", status: "Received" },
+            { id: "e6", row_offset: 3, slot_index: 1, amount: 1815, received_date: "25-Mar-26", status: "Received" },
+          ],
+        ],
+      ]),
+      retainerPeriodsByJobId: new Map([
+        [
+          "job-yondr",
+          [
+            { id: "p-feb", period_index: 0, period_ym: "2026-02", direct_costs: 800, period_status: "active", metadata: { directCostOverridden: true } },
+            { id: "p-mar", period_index: 1, period_ym: "2026-03", direct_costs: 4022, period_status: "active", metadata: { directCostOverridden: true } },
+          ],
+        ],
+      ]),
+    },
+  });
+  assert.equal(dcAlerts.length, 0, JSON.stringify(dcAlerts));
+
+  // 2. Nested MIN(0,-Performance!...) inside Cash row 19 =IF(...) still parses confirmed fallback literal (-20097.63)
+  const taxCid = makeSyntheticUuid(21950);
+  const { supabase: taxSb } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [{ id: taxCid, client_name: "Nested Tax Co", status: "live", metadata: {} }],
+      tenant_key_info: [
+        {
+          client_id: taxCid,
+          client_name: "Nested Tax Co",
+          normalized_key: "nested_tax_co",
+          fy_start_date: "2026-09-01",
+          tax_payment_method: "Standard",
+          vat_payment_scheme: "Accrual",
+          key_info_extra: { templateVersion: "v9.1" },
+        },
+      ],
+      pulse_metric_series: [
+        { id: makeSyntheticUuid(21951), client_id: taxCid, scenario_id: "base", statement_scope: "cashflow", metric_key: "R19", period_ym: "2027-05", numeric_value: -20097.63, text_value: "" },
+        { id: makeSyntheticUuid(21952), client_id: taxCid, scenario_id: "base", statement_scope: "cashflow", metric_key: "R20", period_ym: "2027-05", numeric_value: 0, text_value: "" },
+      ],
+      pulse_cash_adjustments: [
+        {
+          id: makeSyntheticUuid(21953),
+          client_id: taxCid,
+          sheet_row_num: 19,
+          sheet_col_idx: 10,
+          period_ym: "2027-05",
+          formula: '=if(KeyInfo!$B$10="Transfers",MIN(0,-Performance!N63),-20097.63)',
+          raw_value: -20097.63,
+          numeric_value: -20097.63,
+        },
+      ],
+      pulse_tax_bills: [],
+      pulse_vat_schedules: [],
+    },
+  });
+  const taxAlerts = await checkUnconfiguredInitialTaxPlaceholders_({
+    supabase: taxSb,
+    clientId: taxCid,
+    clientName: "Nested Tax Co",
+    nowYm: "2026-12",
+  });
+  assert.equal(taxAlerts.length, 0, JSON.stringify(taxAlerts));
+
+  // 3. Excel CRM pull trims leading/trailing whitespace on raw values strings while preserving floats
+  const excelCid = makeSyntheticUuid(21960);
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [{ id: excelCid, client_name: "Excel Trim Co", master_sheet_id: "m-219e", client_sheet_id: "c-219e", connector_pull_mode: "native", status: "live", metadata: {} }],
+      tenant_key_info: [{ client_id: excelCid, client_name: "Excel Trim Co", normalized_key: "excel_trim_co", crm_tool: "Excel" }],
+    },
+  });
+  const kiExcel = Array.from({ length: 45 }, () => Array(25).fill(""));
+  kiExcel[0][1] = "Excel Trim Co";
+  kiExcel[7][16] = "Excel"; // Q8
+  kiExcel[35][23] = "drv-123"; // X36
+  kiExcel[36][23] = "file-456"; // X37
+  kiExcel[37][23] = "Pipeline"; // X38
+  kiExcel[39][23] = "1"; // X40 header row
+  kiExcel[40][23] = "Client,Job,Value,Start,End,Prob"; // X41
+  const crmRes = await pullNativeCrmDeals(
+    { clientId: excelCid, clientName: "Excel Trim Co", masterSheetId: "m-219e", clientSheetId: "c-219e", connectorPullMode: "native" },
+    {
+      tokenOverride: { accessToken: "tok-ms" },
+      keyInfoOverride: kiExcel,
+      persistToDb: false,
+      fetchImpl: async () => {
+        const payload = {
+          values: [
+            ["Client", "Job", "Value", "Start", "End", "Prob"],
+            ["Channel 4 ", "Strategy ", 5833.333333, 46402, 46508, 0.5],
+          ],
+        };
+        const raw = JSON.stringify(payload);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => payload,
+          text: async () => raw,
+        };
+      },
+    }
+  );
+  assert.equal(crmRes.success, true, crmRes.lastError || JSON.stringify(crmRes));
+  assert.equal(crmRes.nextGrid[1][0], "Channel 4");
+  assert.equal(crmRes.nextGrid[1][1], "Strategy");
+  assert.equal(crmRes.nextGrid[1][2], 5833.333333);
 });

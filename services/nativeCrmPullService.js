@@ -1883,7 +1883,14 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
     throw new Error(`Microsoft Graph API Error (HTTP ${res.status}): ${res.text?.slice(0, 200) || ""}`);
   }
 
-  const excelData = res.json?.values || res.json?.text || [];
+  const rawExcelData = res.json?.values || res.json?.text || [];
+  const excelData = Array.isArray(rawExcelData)
+    ? rawExcelData.map((row) =>
+        Array.isArray(row)
+          ? row.map((cell) => (typeof cell === "string" ? cell.trim() : cell))
+          : []
+      )
+    : [];
   if (!excelData || excelData.length === 0) {
     return {
       toolLabel: "Excel",

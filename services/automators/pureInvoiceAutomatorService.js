@@ -321,6 +321,30 @@ export function clearInvoiceDaysToPayFormulas_(inv) {
   clearInvoiceFieldFormulas_(inv, "days_to_pay", "3");
 }
 
+function compactJobRowInvoiceSlotsOnRepo_(repo, jobId, affectedOffsets = []) {
+  if (!repo || !jobId || typeof repo.getInvoicesForJob !== "function") return;
+  const offsets = new Set(
+    (Array.isArray(affectedOffsets) ? affectedOffsets : Array.from(affectedOffsets || [])).map(
+      (o) => Number(o) || 0
+    )
+  );
+  if (offsets.size === 0) return;
+  const allInvs = repo.getInvoicesForJob(jobId) || [];
+  for (const off of offsets) {
+    const rowInvs = allInvs
+      .filter((inv) => inv && (Number(inv.row_offset) || 0) === off)
+      .sort((a, b) => (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
+    for (let idx = 0; idx < rowInvs.length; idx++) {
+      const inv = rowInvs[idx];
+      if ((Number(inv.slot_index) || 0) !== idx) {
+        inv.slot_index = idx;
+        repo.syncInvoiceRawCells(inv);
+        repo.upsertInvoice(inv);
+      }
+    }
+  }
+}
+
 function makeMatrixAccessor_(grid = []) {
   const g = Array.isArray(grid) ? grid : [];
   return {
@@ -2644,9 +2668,14 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             parentDirty = true;
           }
           const removedSibs = curSorted.slice(1);
+          const affectedOffs = new Set();
           for (const sib of removedSibs) {
+            affectedOffs.add(Number(sib.row_offset) || 0);
             repo.removeInvoice(targetJob.id, sib.id);
             parentDirty = true;
+          }
+          if (affectedOffs.size > 0) {
+            compactJobRowInvoiceSlotsOnRepo_(repo, targetJob.id, affectedOffs);
           }
           const prevTrSig = JSON.stringify(existingTranches.map((t) => [t.amount_net, t.expected_or_paid_date, t.override_payment_date, t.status]));
           const nextTrSig = JSON.stringify(dbTranches.map((t) => [t.amount_net, t.expected_or_paid_date, t.override_payment_date, t.status]));
@@ -2807,8 +2836,13 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             primaryInv.amount = totalAmt;
             if (totalRech > 0) primaryInv.of_which_recharged = totalRech;
             clearInvoiceAmountFormulas_(primaryInv);
+            const affectedOffs = new Set();
             for (const sib of sortedLocs.slice(1)) {
+              affectedOffs.add(Number(sib.inv.row_offset) || 0);
               repo.removeInvoice(sib.job.id, sib.inv.id);
+            }
+            if (affectedOffs.size > 0) {
+              compactJobRowInvoiceSlotsOnRepo_(repo, sortedLocs[0].job.id, affectedOffs);
             }
           }
           primaryInv.status = "Paid";

@@ -1768,10 +1768,48 @@ export function resolveFixedRetainerChildSchedule_({
       ? Math.max(1, computeInclusiveRetainerMonths(startDate, endDate, retainerDurMode || "Raw date rounding"))
       : null;
 
-  const activeDrafts = [];
-  for (let ci = 0; ci < effectiveBuckets.length; ci++) {
-    const cb = effectiveBuckets[ci];
+  const hasNonEmptyBucketInv_ = (invs = []) =>
+    Array.isArray(invs) &&
+    invs.some((inv) => {
+      if (!inv || typeof inv !== "object") return false;
+      const amt = Number(inv.amountNum ?? parseMoney_(inv.amountRaw ?? inv.amount));
+      const rech = Number(inv.rechargedNum ?? parseMoney_(inv.rechargedRaw ?? inv.of_which_recharged));
+      const ref = String(inv.invoiceRef ?? inv.invoice_ref ?? "").trim();
+      const st = String(inv.status ?? "").trim();
+      const sd = String(inv.sendDateRaw ?? inv.send_date ?? "").trim();
+      return Math.abs(amt) > 0.004 || Math.abs(rech) > 0.004 || Boolean(ref) || Boolean(st) || Boolean(sd);
+    });
+  const countNonEmptyBucketExps_ = (exps = []) =>
+    Array.isArray(exps)
+      ? exps.filter((e) => e && (isNonEmptyVal_(e.amountRaw) || Math.abs(Number(e.amountNum) || 0) > 0.004)).length
+      : 0;
+
+  // Collapse expense-only continuation child rows (>3 expenses spilling onto
+  // an adjacent row_offset with no invoice) onto their owning invoice period
+  // so multi-expense retainer months are never split across period buckets.
+  const mergedBuckets = [];
+  let lastRowExpCount = 0;
+  for (let rawCi = 0; rawCi < effectiveBuckets.length; rawCi++) {
+    const cb = effectiveBuckets[rawCi];
     if (!cb || cb.isCreditNoteOnlyOriginal) continue;
+    const hasInv = hasNonEmptyBucketInv_(cb.invoices);
+    const expCount = countNonEmptyBucketExps_(cb.expenses);
+    if (!hasInv && expCount > 0 && mergedBuckets.length > 0 && lastRowExpCount >= 3) {
+      const prev = mergedBuckets[mergedBuckets.length - 1];
+      prev.expenses = [...(Array.isArray(prev.expenses) ? prev.expenses : []), ...(Array.isArray(cb.expenses) ? cb.expenses : [])];
+      lastRowExpCount = expCount;
+      continue;
+    }
+    mergedBuckets.push({
+      ...cb,
+      expenses: Array.isArray(cb.expenses) ? [...cb.expenses] : [],
+    });
+    lastRowExpCount = expCount;
+  }
+
+  const activeDrafts = [];
+  for (let ci = 0; ci < mergedBuckets.length; ci++) {
+    const cb = mergedBuckets[ci];
     const rawMult = detectEntityPeriodMultiplier_(cb.invoices, feeBudget);
     const effFee = sumBucketFeeAmount_(cb.invoices);
     const nonIntegerMultiple =

@@ -321,6 +321,11 @@ export function clearInvoiceDaysToPayFormulas_(inv) {
   clearInvoiceFieldFormulas_(inv, "days_to_pay", "3");
 }
 
+/**
+ * @param {any} repo
+ * @param {string} jobId
+ * @param {Iterable<any>} [affectedOffsets]
+ */
 function compactJobRowInvoiceSlotsOnRepo_(repo, jobId, affectedOffsets = []) {
   if (!repo || !jobId || typeof repo.getInvoicesForJob !== "function") return;
   const offsets = new Set(

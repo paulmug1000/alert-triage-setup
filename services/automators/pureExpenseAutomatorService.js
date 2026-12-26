@@ -718,8 +718,195 @@ export function auditAllOutgoingsGapsOnRepo(
         const periods = repo.getPeriodsForJob(job.id);
 
         if (isFixedRet) {
-          // Fixed retainer: audit each period row with per-offset rowInterval (matches runExpenseSheetAudit_)
+          // Fixed retainer: audit each period row (multi-row span aware for unified/variable-migrated retainers)
           const rawBudget = parseMoneyLocal_(job.direct_costs);
+          const sortedPeriods = [...periods].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+          const hasUnifiedOrMultiRowPeriods =
+            sortedPeriods.length > 0 &&
+            (sortedPeriods.some((p) => p?.metadata?.unifiedPeriodAnchor === true) ||
+              sortedPeriods.some((p, idx) => {
+                const srcOff = Number(p?.metadata?.sourceRowOffset);
+                const expectedOff = Number.isInteger(Number(p?.period_index)) ? Number(p.period_index) + 1 : idx + 1;
+                return Number.isInteger(srcOff) && srcOff > 0 && srcOff !== expectedOff;
+              }));
+
+          if (hasUnifiedOrMultiRowPeriods) {
+            const parentAutoExps = exps.filter((e) => (Number(e.row_offset) || 0) === 0 && classifyExpenseEntityTier(e).isAuto);
+            if (parentAutoExps.length > 0) {
+              for (const pe of parentAutoExps) repo.removeExpense(job.id, pe.id);
+              repo.markJobTabDirty(tabName);
+              totalFixesCount++;
+            }
+            const maxKnownOffset = Math.max(
+              Number(job.sheet_child_row_count) || 0,
+              ...exps.map((e) => Number(e.row_offset) || 0),
+              ...invs.map((i) => Number(i.row_offset) || 0),
+              ...sortedPeriods.map((p, idx) => Number(p?.metadata?.sourceRowOffset) || (Number(p.period_index ?? idx) + 1))
+            );
+            for (let pIdx = 0; pIdx < sortedPeriods.length; pIdx++) {
+              const periodRec = sortedPeriods[pIdx];
+              const startOff = Number(periodRec?.metadata?.sourceRowOffset) || (Number(periodRec.period_index ?? pIdx) + 1);
+              const nextP = sortedPeriods[pIdx + 1];
+              const endOff = nextP
+                ? Math.max(startOff, (Number(nextP?.metadata?.sourceRowOffset) || (Number(nextP.period_index ?? (pIdx + 1)) + 1)) - 1)
+                : Math.max(startOff, maxKnownOffset);
+              const isInPeriod_ = (item) =>
+                item?.retainer_period_id === periodRec.id ||
+                (!item?.retainer_period_id && (Number(item?.row_offset) || 0) >= startOff && (Number(item?.row_offset) || 0) <= endOff);
+
+              const slotExps = repo.getExpensesForJob(job.id).filter(isInPeriod_);
+              let realFilled = 0;
+              const manualExps = [];
+              for (const ex of slotExps) {
+                const cls = classifyExpenseEntityTier(ex);
+                if (cls.isAuto) manualExps.push(ex);
+                else realFilled += cls.amt;
+              }
+              const effectiveFilled = Math.max(0, realFilled);
+              const periodInvsAll = invs.filter(isInPeriod_);
+              let earliestPosSend = null;
+              let earliestAnySend = null;
+              for (const invItem of periodInvsAll) {
+                if (!invItem) continue;
+                const clsInv = classifyInvoiceEntityTier(invItem, isConfTab);
+                if (clsInv.isEmpty) continue;
+                const netAmt = parseMoneyLocal_(invItem.amount) - parseMoneyLocal_(invItem.of_which_recharged);
+                const sd = parseDateAnyLocal_(invItem.send_date);
+                if (sd && !Number.isNaN(sd.getTime())) {
+                  if (netAmt > 0 && (!earliestPosSend || sd.getTime() < earliestPosSend.getTime())) earliestPosSend = sd;
+                  if (!earliestAnySend || sd.getTime() < earliestAnySend.getTime()) earliestAnySend = sd;
+                }
+              }
+              const isPausedPeriod =
+                String(periodRec?.period_status || periodRec?.metadata?._lifecycle?.periodStatus || "active").toLowerCase() === "paused";
+              const isUnifiedPeriod = periodRec?.metadata?.unifiedPeriodAnchor === true;
+              const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
+                baseMonthlyDirectCosts: rawBudget,
+                rowInterval: 1,
+                hasActivePeriodInvoice: isUnifiedPeriod ? !isPausedPeriod : periodInvsAll.length > 0,
+                period: periodRec,
+                jobExtraFields: job?.extra_fields,
+                periodIndex: Number(periodRec.period_index ?? pIdx),
+                rowOffset: startOff,
+                periodYm: periodRec?.period_ym || "",
+              });
+              const periodTargetCost = isPausedPeriod
+                ? 0
+                : isUnifiedPeriod
+                  ? Math.max(0, parseMoneyLocal_(periodRec?.direct_costs))
+                  : periodTarget.targetDirectCosts;
+              const gapNeeded = hasDates ? periodTargetCost - effectiveFilled : 0;
+              const periodNonAutos = slotExps.filter((e) => !classifyExpenseEntityTier(e).isAuto);
+              const inferredVat = inferRetainerDirectCostVatOverride({
+                periodExpenses: periodNonAutos,
+                allJobExpenses: exps,
+              });
+              const pStartDt = parseDateAnyLocal_(periodRec?.start_date) || earliestPosSend || earliestAnySend;
+              const startYm = hasDates ? startDate.getFullYear() * 12 + startDate.getMonth() : -1;
+              const sendYm = pStartDt ? pStartDt.getFullYear() * 12 + pStartDt.getMonth() : -1;
+              const invDateSource =
+                pStartDt && (startYm === -1 || sendYm >= startYm)
+                  ? new Date(pStartDt)
+                  : hasDates
+                    ? new Date(startDate)
+                    : new Date(nowDate);
+              invDateSource.setDate(Math.min(retainerDayVal, new Date(invDateSource.getFullYear(), invDateSource.getMonth() + 1, 0).getDate()));
+
+              if (gapNeeded > 0.05) {
+                const rawPlanned = invDateSource;
+                let dateToWrite = rawPlanned < todayMidnight ? new Date(targetSeedDate) : new Date(rawPlanned);
+                const existingAuto = manualExps[0] || null;
+                const exDate = existingAuto ? parseDateAnyLocal_(existingAuto.received_date) : null;
+                let dateChanged = false;
+                if (exDate) {
+                  if (isConfTab && rawPlanned < todayMidnight) {
+                    dateToWrite = exDate;
+                    dateChanged = false;
+                  } else if (!isConfTab && dateToWrite < exDate) {
+                    dateToWrite = exDate;
+                    dateChanged = false;
+                  } else if (Math.abs(dateToWrite.getTime() - exDate.getTime()) > 172800000) {
+                    dateChanged = true;
+                  }
+                } else {
+                  dateChanged = true;
+                }
+                const amt = round2_(gapNeeded);
+                let rowUpdated = false;
+                const nextManualIds = new Set();
+                if (existingAuto) {
+                  nextManualIds.add(existingAuto.id);
+                  const curDays = safeParseDays_(existingAuto?.days_to_pay);
+                  const daysMissing = Number.isNaN(curDays) || curDays === 0;
+                  const shouldSyncVat = Boolean(
+                    periodNonAutos.length > 0 &&
+                    (inferredVat === "No" || inferredVat === "Yes") &&
+                    existingAuto.vat_applicable !== inferredVat
+                  );
+                  if (Math.abs(parseMoneyLocal_(existingAuto.amount) - amt) > 0.01 || dateChanged || daysMissing || shouldSyncVat) {
+                    existingAuto.amount = amt;
+                    clearExpenseAmountFormulas_(existingAuto);
+                    if (dateChanged) existingAuto.received_date = formatShortDateLocal_(dateToWrite);
+                    if (daysMissing) existingAuto.days_to_pay = 30;
+                    if (shouldSyncVat) existingAuto.vat_applicable = inferredVat;
+                    repo.syncExpenseRawCells(existingAuto);
+                    repo.upsertExpense(existingAuto);
+                    rowUpdated = true;
+                  }
+                } else {
+                  const occupiedKeys = new Set(
+                    repo
+                      .getExpensesForJob(job.id)
+                      .map((e) => `${Number(e.row_offset) || 0}:${Number(e.slot_index) || 0}`)
+                  );
+                  let targetOff = null;
+                  let freeSlot = null;
+                  for (let o = startOff; o <= endOff; o++) {
+                    for (let s = 0; s < 3; s++) {
+                      if (!occupiedKeys.has(`${o}:${s}`)) {
+                        targetOff = o;
+                        freeSlot = s;
+                        break;
+                      }
+                    }
+                    if (targetOff !== null) break;
+                  }
+                  if (targetOff !== null && freeSlot !== null) {
+                    const created = createNewPlaceholderExpenseObj_(repo, job, {
+                      amount: amt,
+                      receivedDate: formatShortDateLocal_(dateToWrite),
+                      desc: "Placeholder - Retainer Direct Cost",
+                      rowOffset: targetOff,
+                      slotIndex: freeSlot,
+                      slotOrder: targetOff * 3 + freeSlot,
+                      retainerPeriodId: periodRec.id,
+                      vatApplicable: inferredVat || null,
+                    });
+                    nextManualIds.add(created.id);
+                    repo.syncExpenseRawCells(created);
+                    repo.upsertExpense(created);
+                    rowUpdated = true;
+                  }
+                }
+                for (const mEx of manualExps) {
+                  if (!nextManualIds.has(mEx.id)) {
+                    repo.removeExpense(job.id, mEx.id);
+                    rowUpdated = true;
+                  }
+                }
+                if (rowUpdated) {
+                  repo.markJobTabDirty(tabName);
+                  totalFixesCount++;
+                }
+              } else if (manualExps.length > 0) {
+                for (const mEx of manualExps) repo.removeExpense(job.id, mEx.id);
+                repo.markJobTabDirty(tabName);
+                totalFixesCount++;
+              }
+            }
+            continue;
+          }
+
           const periodOffsetsSet = new Set();
           const periodByOffset = new Map();
           periods.forEach((p, idx) => {

@@ -564,16 +564,19 @@ export function expandUnifiedRetainersForSheetBridge({
  * @param {any[]} [params.parsedJobs]
  * @param {any[]} [params.existingJobs]
  * @param {any[]} [params.existingPeriods]
+ * @param {any[]} [params.existingSeries]
  * @returns {any[]}
  */
 export function collapseInboundUnifiedRetainersFromSheetBridge({
   parsedJobs = [],
   existingJobs = [],
   existingPeriods = [],
+  existingSeries = [],
 }) {
   if (!Array.isArray(parsedJobs) || parsedJobs.length === 0) return parsedJobs;
 
   const existingJobById = new Map((existingJobs || []).filter((j) => j?.id).map((j) => [j.id, j]));
+  const existingSeriesById = new Map((existingSeries || []).filter((s) => s?.id).map((s) => [s.id, s]));
   const periodsByJobAndYm = new Map();
   for (const p of existingPeriods || []) {
     if (!p?.job_id || !p?.period_ym) continue;
@@ -603,6 +606,9 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
     emittedJobs.add(tag.jobId);
 
     const existingJob = existingJobById.get(tag.jobId);
+    const preservedSeriesId = existingJob.retainer_series_id || null;
+    const preservedSeriesKey =
+      (preservedSeriesId && existingSeriesById.get(preservedSeriesId)?.series_key) || "";
     const items = [...(groups.get(tag.jobId) || [])].sort(
       (a, b) => ymCompare(a.tag.periodYm, b.tag.periodYm) || a.tag.overflowIdx - b.tag.overflowIdx
     );
@@ -617,6 +623,7 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
     const collapsedInvs = [];
     const collapsedExps = [];
     const extraFields = {};
+    const unifiedPeriodMetaByOffset = {};
     const collapsedCustomFormulas = {};
     let nextOff = 1;
 
@@ -625,7 +632,7 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
       const periodId = existingPeriod?.id || null;
       const pInvs = [];
       const pExps = [];
-      let primaryRow = entries.find((e) => e.tag.overflowIdx === 0)?.pj || entries[0].pj;
+      const primaryRow = entries.find((e) => e.tag.overflowIdx === 0)?.pj || entries[0].pj;
 
       for (const e of entries) {
         for (const inv of Array.isArray(e.pj.invoices) ? e.pj.invoices : []) {
@@ -645,6 +652,16 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
         extraFields[`${off}:34`] = vatTxt;
       }
 
+      const { startSheetDate: fbStart, endSheetDate: fbEnd } = /^\d{4}-\d{2}$/.test(ym)
+        ? ymToStartEndDates(ym)
+        : { startSheetDate: "", endSheetDate: "" };
+      unifiedPeriodMetaByOffset[String(nextOff)] = {
+        periodYm: ym,
+        periodId,
+        startDate: String(existingPeriod?.start_date || fbStart || "").trim(),
+        endDate: String(existingPeriod?.end_date || fbEnd || "").trim(),
+      };
+
       if (primaryRow?.custom_formulas && typeof primaryRow.custom_formulas === "object") {
         for (const [fk, fv] of Object.entries(primaryRow.custom_formulas)) {
           if (fk === "__proto__" || fk === "constructor" || fk === "prototype") continue;
@@ -662,10 +679,22 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
         if (lc.periodStatus !== "paused" && lc.periodStatus !== "closed_pin") {
           const inRev = toNum_(primaryRow?.revenue, 0);
           const inDc = toNum_(primaryRow?.direct_costs, 0);
-          if (Math.abs(inRev - toNum_(existingPeriod.revenue, 0)) > 0.01) {
+          const pInvNetSum = ROUND2(
+            pInvs.reduce((acc, inv) => acc + (toNum_(inv?.amount, 0) - toNum_(inv?.of_which_recharged, 0)), 0)
+          );
+          const pExpSum = ROUND2(pExps.reduce((acc, exp) => acc + toNum_(exp?.amount, 0), 0));
+          const expectedProjRev = pInvs.length > 0 ? pInvNetSum : ROUND2(toNum_(existingPeriod.revenue, 0));
+          const expectedProjDc = pExps.length > 0 ? pExpSum : ROUND2(toNum_(existingPeriod.direct_costs, 0));
+          if (
+            Math.abs(inRev - toNum_(existingPeriod.revenue, 0)) > 0.01 &&
+            Math.abs(inRev - expectedProjRev) > 0.01
+          ) {
             extraFields[`${nextOff}:32`] = ROUND2(inRev);
           }
-          if (Math.abs(inDc - toNum_(existingPeriod.direct_costs, 0)) > 0.01) {
+          if (
+            Math.abs(inDc - toNum_(existingPeriod.direct_costs, 0)) > 0.01 &&
+            Math.abs(inDc - expectedProjDc) > 0.01
+          ) {
             extraFields[`${nextOff}:33`] = ROUND2(inDc);
           }
         }
@@ -691,9 +720,32 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
       nextOff += rowSpan;
     }
 
+    if (Object.keys(unifiedPeriodMetaByOffset).length > 0) {
+      extraFields._unifiedPeriodMetaByOffset = unifiedPeriodMetaByOffset;
+    }
+
+    const collapsedRawScalars = {};
+    if (existingJob.raw_scalars && typeof existingJob.raw_scalars === "object") {
+      for (const [k, v] of Object.entries(existingJob.raw_scalars)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        collapsedRawScalars[k] = v;
+      }
+    }
+    collapsedRawScalars["0"] = String(firstRow.customer_name || existingJob.customer_name || "");
+    collapsedRawScalars["1"] = String(existingJob.job_name || "");
+    collapsedRawScalars["30"] = "";
+    collapsedRawScalars["32"] = existingJob.revenue ?? 0;
+    collapsedRawScalars["33"] = existingJob.direct_costs ?? 0;
+    collapsedRawScalars["34"] = String(existingJob.vat_applicable || "Yes");
+    collapsedRawScalars["35"] = String(existingJob.job_type || "Retainer");
+    collapsedRawScalars["37"] = String(existingJob.start_date || "");
+    collapsedRawScalars["38"] = String(existingJob.end_date || "");
+
     out.push({
       ...firstRow,
       id: existingJob.id,
+      series_key: preservedSeriesKey || firstRow.series_key || "",
+      _preservedRetainerSeriesId: preservedSeriesId,
       sheet_row_num: firstRow.sheet_row_num ?? existingJob.sheet_row_num,
       sheet_child_row_count: Math.max(0, nextOff - 1),
       customer_name: firstRow.customer_name || existingJob.customer_name,
@@ -709,6 +761,7 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
       start_date: existingJob.start_date,
       end_date: existingJob.end_date,
       no_end_date: existingJob.no_end_date,
+      raw_scalars: collapsedRawScalars,
       extra_fields: extraFields,
       custom_formulas: collapsedCustomFormulas,
       invoices: collapsedInvs,

@@ -1214,6 +1214,10 @@ export function extractFixedRetainerPeriodsForJob({
   }
   const offsetPeriodIndexMap = new Map();
   const seenLinkedPeriodIds = new Set();
+  const unifiedOffsetMetaMap =
+    extra?._unifiedPeriodMetaByOffset && typeof extra._unifiedPeriodMetaByOffset === "object"
+      ? extra._unifiedPeriodMetaByOffset
+      : null;
 
   for (let off = 1; off <= maxOffset; off++) {
     const prefix = `${off}:`;
@@ -1222,6 +1226,10 @@ export function extractFixedRetainerPeriodsForJob({
     const fieldNotes = {};
     const sheetCellFormulas = {};
     const sheetCellNotes = {};
+    const unifiedAnchorMeta =
+      unifiedOffsetMetaMap && !PROTOTYPE_KEYS.has(String(off))
+        ? unifiedOffsetMetaMap[String(off)] || null
+        : null;
 
     for (const [k, v] of Object.entries(extra)) {
       if (!k.startsWith(prefix)) continue;
@@ -1255,7 +1263,8 @@ export function extractFixedRetainerPeriodsForJob({
     const rowInvs = invByOffset.get(off) || [];
     const rowExps = expByOffset.get(off) || [];
     const hasOwnPeriodMeta = Boolean(
-      childCols["37"] ||
+      unifiedAnchorMeta ||
+        childCols["37"] ||
         childCols["38"] ||
         childCols["35"] ||
         Object.prototype.hasOwnProperty.call(childCols, "32")
@@ -1306,24 +1315,41 @@ export function extractFixedRetainerPeriodsForJob({
     offsetPeriodIndexMap.set(off, nextPeriodIdx);
     const periodStartRaw = Object.prototype.hasOwnProperty.call(childCols, "37") ? childCols["37"] : "";
     const periodEndRaw = Object.prototype.hasOwnProperty.call(childCols, "38") ? childCols["38"] : "";
+    const explicitAnchorYm = String(unifiedAnchorMeta?.periodYm || "").trim();
+    const existingByOff = existingPeriodBySourceOff.get(off) || null;
+    const existingByIdx = existingPeriodByIdx.get(nextPeriodIdx) || null;
+    const existingUnifiedCandidate =
+      (existingByOff && (existingByOff.metadata?.unifiedPeriodAnchor === true || existingByOff.start_date)
+        ? existingByOff
+        : null) ||
+      (existingByIdx && (existingByIdx.metadata?.unifiedPeriodAnchor === true || existingByIdx.start_date)
+        ? existingByIdx
+        : null);
     const tentativeYm =
+      explicitAnchorYm ||
       parseDateYearMonth_(periodStartRaw) ||
+      String(existingUnifiedCandidate?.period_ym || "").trim() ||
       parseDateYearMonth_(primaryInv?.send_date) ||
       "";
     const matchedExistingPeriod =
-      existingPeriodByIdx.get(nextPeriodIdx) ||
+      (explicitAnchorYm ? existingPeriodByYm.get(explicitAnchorYm) : null) ||
+      existingByOff ||
+      existingByIdx ||
       (tentativeYm ? existingPeriodByYm.get(tentativeYm) : null) ||
       null;
     const derivedYm =
+      explicitAnchorYm ||
       tentativeYm ||
       String(matchedExistingPeriod?.period_ym || "").trim() ||
       "";
     const preservedStartDate =
       parseCellDateText_(periodStartRaw) ||
+      String(unifiedAnchorMeta?.startDate || "").trim() ||
       String(matchedExistingPeriod?.start_date || "").trim() ||
       "";
     const preservedEndDate =
       parseCellDateText_(periodEndRaw) ||
+      String(unifiedAnchorMeta?.endDate || "").trim() ||
       String(matchedExistingPeriod?.end_date || "").trim() ||
       "";
 

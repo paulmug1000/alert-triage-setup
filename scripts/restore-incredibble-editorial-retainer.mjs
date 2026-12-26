@@ -190,7 +190,7 @@ async function main() {
     inputs,
   ] = await Promise.all([
     supabase.from("pulse_jobs").select("*").eq("client_id", ctx.clientId).eq("id", CANONICAL_JOB_ID).single(),
-    supabase.from("pulse_retainer_series").select("*").eq("client_id", ctx.clientId).eq("id", SERIES_ID).single(),
+    supabase.from("pulse_retainer_series").select("*").eq("client_id", ctx.clientId).eq("id", SERIES_ID).maybeSingle(),
     supabase.from("pulse_retainer_rate_tiers").select("*").eq("client_id", ctx.clientId).eq("retainer_series_id", SERIES_ID),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", ctx.clientId).eq("job_id", CANONICAL_JOB_ID),
     fetchAllPagedRows((from, to) =>
@@ -208,8 +208,16 @@ async function main() {
     if (err) throw new Error(`Failed loading ${lbl}: ${err.message}`);
   }
 
-  const baseTierId = (existingTiers || [])[0]?.id || null;
-  if (!baseTierId) throw new Error(`No rate tier found for series ${SERIES_ID}`);
+  const prevJobSeriesId = existingJob?.retainer_series_id && existingJob.retainer_series_id !== SERIES_ID
+    ? existingJob.retainer_series_id
+    : null;
+  if (!existingSeries) {
+    console.log(`  Series ${SERIES_ID} missing (job currently references ${existingJob?.retainer_series_id || "none"}) — will restore in --apply.`);
+  }
+  const baseTierId = (existingTiers || [])[0]?.id || "00000000-0000-4000-8000-0000000070d0";
+  if (!(existingTiers || [])[0]?.id) {
+    console.log(`  Rate tier missing for series ${SERIES_ID} — using synthetic ID for dry-run and will upsert baseline tier in --apply.`);
+  }
 
   const fullRefByTail = new Map();
   for (const ai of acctInvs || []) {
@@ -446,11 +454,11 @@ async function main() {
         cost_month: ri.costMonth || matched?.cost_month || "",
         is_placeholder: !ri.fullRef && !String(ri.status || "").toLowerCase().includes("paid") && !String(ri.status || "").toLowerCase().includes("sent"),
         raw_cells: [ri.amt, ri.fullRef, ri.sendDate, ri.daysToPay, ri.status, ri.rech, ri.costMonth],
-        field_formulas: matched?.field_formulas || {},
+        field_formulas: {},
         field_notes: matched?.field_notes || {},
-        semantic_formulas: matched?.semantic_formulas || {},
+        semantic_formulas: {},
         cell_notes: matched?.cell_notes || {},
-        custom_formulas: matched?.custom_formulas || {},
+        custom_formulas: {},
       };
       restoredInvs.push(rec);
       legacyBaselineInvs.push({ ...rec, job_id: legJobId, retainer_period_id: null, row_offset: Math.floor(idx / 3), slot_index: idx % 3 });
@@ -479,11 +487,11 @@ async function main() {
         external_app_id: re.appId || matched?.external_app_id || "",
         accounting_direct_cost_id: matched?.accounting_direct_cost_id || null,
         raw_cells: [re.desc, re.amt, re.vat, re.recDate, re.daysToPay, re.status, re.appId],
-        field_formulas: matched?.field_formulas || {},
+        field_formulas: {},
         field_notes: matched?.field_notes || {},
-        semantic_formulas: matched?.semantic_formulas || {},
+        semantic_formulas: {},
         cell_notes: matched?.cell_notes || {},
-        custom_formulas: matched?.custom_formulas || {},
+        custom_formulas: {},
       };
       restoredExps.push(rec);
       legacyBaselineExps.push({ ...rec, job_id: legJobId, retainer_period_id: null, row_offset: Math.floor(idx / 3), slot_index: idx % 3 });
@@ -505,6 +513,13 @@ async function main() {
   const baseOtherExps = (inputs.expenses || []).filter((e) => e.job_id !== CANONICAL_JOB_ID && e.job_id !== ORPHAN_JOB_ID);
   const baseOtherPeriods = (inputs.retainerPeriods || []).filter((p) => p.job_id !== CANONICAL_JOB_ID && p.job_id !== ORPHAN_JOB_ID);
 
+  const canonicalExtraFields = {};
+  for (let off = 1; off <= totalChildRows; off++) {
+    canonicalExtraFields[`${off}:0`] = "Yondr | Editorial";
+    canonicalExtraFields[`${off}:1`] = "Editorial work";
+    canonicalExtraFields[`${off}:34`] = "Yes";
+  }
+
   const canonicalRestoredJob = {
     ...existingJob,
     job_name: "Editorial work",
@@ -517,13 +532,17 @@ async function main() {
     sheet_row_num: 40,
     sheet_child_row_count: totalChildRows,
     retainer_series_id: SERIES_ID,
+    extra_fields: canonicalExtraFields,
     custom_formulas: canonicalCustomFormulas,
     raw_scalars: {
       ...(existingJob.raw_scalars && typeof existingJob.raw_scalars === "object" ? existingJob.raw_scalars : {}),
+      "0": "Yondr | Editorial",
       "1": "Editorial work",
       "30": "",
       "32": BASE_REV,
       "33": BASE_DC,
+      "34": "Yes",
+      "35": "Retainer",
       "37": "1-Feb-26",
       "38": "31-Dec-2050",
     },
@@ -562,7 +581,63 @@ async function main() {
     process.exit(0);
   }
 
-  // 5. APPLY restoration to Supabase
+  // 5. APPLY restoration to Supabase (series -> rate tier -> job -> periods -> invs/exps -> cleanup orphan series)
+  const { error: upSerErr } = await supabase
+    .from("pulse_retainer_series")
+    .upsert(
+      {
+        id: SERIES_ID,
+        client_id: ctx.clientId,
+        client_name: CLIENT_NAME,
+        tab_type: "confirmed",
+        series_type: "fixed",
+        series_key: "vr::yondr | editorial::editorial work",
+        customer_name: "Yondr | Editorial",
+        series_name: "Editorial work",
+        project_code: String(existingJob.project_code || ""),
+        lead_source: String(existingJob.lead_source || ""),
+        product_line: String(existingJob.product_line || ""),
+        vat_applicable: "Yes",
+        base_revenue: BASE_REV,
+        base_direct_costs: BASE_DC,
+        billing_interval_months: 1,
+        invoice_send_day: 26,
+        start_date: "1-Feb-26",
+        end_date: "31-Dec-2050",
+        no_end_date: true,
+        metadata: { ...(existingSeries?.metadata || {}), source: "phase4_consolidated_variable_retainer" },
+      },
+      { onConflict: "id" }
+    );
+  if (upSerErr) throw new Error(`Upsert series failed: ${upSerErr.message}`);
+
+  const { data: upTierRow, error: upTierErr } = await supabase
+    .from("pulse_retainer_rate_tiers")
+    .upsert(
+      {
+        ...(existingTiers?.[0]?.id ? { id: existingTiers[0].id } : {}),
+        client_id: ctx.clientId,
+        client_name: CLIENT_NAME,
+        retainer_series_id: SERIES_ID,
+        effective_from_ym: "2026-02",
+        monthly_revenue: BASE_REV,
+        monthly_direct_costs: BASE_DC,
+        product_line: String(existingJob.product_line || ""),
+        billing_interval_months: 1,
+        billing_timing: "arrears",
+        invoice_send_day: 26,
+        tier_status: "active",
+      },
+      { onConflict: "client_id,retainer_series_id,effective_from_ym" }
+    )
+    .select("id")
+    .single();
+  if (upTierErr || !upTierRow?.id) throw new Error(`Upsert baseline rate tier failed: ${upTierErr?.message || "missing id"}`);
+  const realTierId = upTierRow.id;
+  for (const p of restoredPeriods) {
+    p.rate_tier_id = realTierId;
+  }
+
   const { error: upJobErr } = await supabase
     .from("pulse_jobs")
     .update({
@@ -576,6 +651,7 @@ async function main() {
       sheet_row_num: 40,
       sheet_child_row_count: totalChildRows,
       retainer_series_id: SERIES_ID,
+      extra_fields: canonicalExtraFields,
       custom_formulas: canonicalCustomFormulas,
       raw_scalars: canonicalRestoredJob.raw_scalars,
     })
@@ -583,12 +659,21 @@ async function main() {
     .eq("id", CANONICAL_JOB_ID);
   if (upJobErr) throw new Error(`Update canonical job failed: ${upJobErr.message}`);
 
-  const { error: upSerErr } = await supabase
-    .from("pulse_retainer_series")
-    .update({ series_type: "fixed", metadata: { ...(existingSeries.metadata || {}), source: "phase4_consolidated_variable_retainer" } })
+  // Temporarily detach FK pointers on existing invoices/expenses so onConflict(job_id, period_index)
+  // can reassign period UUIDs cleanly when existing periods were scrambled by a prior sync.
+  const { error: detachInvErr } = await supabase
+    .from("pulse_job_invoices")
+    .update({ retainer_period_id: null })
     .eq("client_id", ctx.clientId)
-    .eq("id", SERIES_ID);
-  if (upSerErr) throw new Error(`Update series failed: ${upSerErr.message}`);
+    .eq("job_id", CANONICAL_JOB_ID);
+  if (detachInvErr) throw new Error(`Detach invoice retainer_period_id failed: ${detachInvErr.message}`);
+
+  const { error: detachExpErr } = await supabase
+    .from("pulse_job_expenses")
+    .update({ retainer_period_id: null })
+    .eq("client_id", ctx.clientId)
+    .eq("job_id", CANONICAL_JOB_ID);
+  if (detachExpErr) throw new Error(`Detach expense retainer_period_id failed: ${detachExpErr.message}`);
 
   const { error: upPerErr } = await supabase
     .from("pulse_retainer_periods")
@@ -602,6 +687,23 @@ async function main() {
     .eq("job_id", CANONICAL_JOB_ID)
     .gte("period_index", restoredPeriods.length);
   if (delExtraPerErr) throw new Error(`Prune extra periods failed: ${delExtraPerErr.message}`);
+
+  if (prevJobSeriesId) {
+    const { data: stillRefs, error: srErr } = await supabase
+      .from("pulse_jobs")
+      .select("id")
+      .eq("client_id", ctx.clientId)
+      .eq("retainer_series_id", prevJobSeriesId);
+    if (!srErr && (!stillRefs || stillRefs.length === 0)) {
+      const { error: delOldSerErr } = await supabase
+        .from("pulse_retainer_series")
+        .delete()
+        .eq("client_id", ctx.clientId)
+        .eq("id", prevJobSeriesId);
+      if (delOldSerErr) throw new Error(`Delete orphan replacement series failed: ${delOldSerErr.message}`);
+      console.log(`  Removed unreferenced replacement series ${prevJobSeriesId}.`);
+    }
+  }
 
   const { error: upInvErr } = await supabase
     .from("pulse_job_invoices")

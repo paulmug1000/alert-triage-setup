@@ -114,6 +114,7 @@ import {
   parseStalePushDays,
   resolveFixedRetainerPeriodTargetRevenue,
 } from "../../utils/helpers.js";
+import { ymToStartEndDates } from "../../utils/retainerLifecycleEngine.js";
 import {
   extractAccountingInvoiceOverrideMeta,
   extractJobInvoiceTimingMeta,
@@ -930,6 +931,12 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     }
 
     const periods = [...repo.getPeriodsForJob(job.id)].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+    const isUnifiedAnchor = periods.some((p) => p?.metadata?.unifiedPeriodAnchor === true);
+    const actualMaxChildOffset = Math.max(
+      sortedOffsets[sortedOffsets.length - 1] || 0,
+      existingExps.reduce((mx, e) => Math.max(mx, Number(e.row_offset) || 0), 0),
+      periods.reduce((mx, p) => Math.max(mx, Number(p?.metadata?.sourceRowOffset) || 0), 0)
+    );
 
     // Trim excess child rows backward when effectiveEndVal shrunk
     if (childEntries.length > 0) {
@@ -997,24 +1004,37 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     if (isFiniteEnd && effectiveEndVal < currentMonthVal) continue;
 
     let pastCount = 0;
-    for (const d of childDates) {
-      if (d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust <= currentMonthVal) pastCount++;
-    }
-    if (childDates.length === 0) {
-      let probeIdx = 1;
-      while (true) {
-        const probeDate = new Date(lastDate.getFullYear(), lastDate.getMonth() + probeIdx * intervalMonths, 1);
-        const probeVal = probeDate.getFullYear() * 12 + probeDate.getMonth();
-        if (probeVal > currentMonthVal || probeVal > effectiveEndVal) break;
-        pastCount++;
-        probeIdx++;
+    const usePeriodTimeline = isUnifiedAnchor && periods.length > 0;
+    if (usePeriodTimeline) {
+      for (const p of periods) {
+        const ymMatch = /^(\d{4})-(\d{2})$/.exec(String(p?.period_ym || "").trim());
+        if (ymMatch) {
+          const pVal = parseInt(ymMatch[1], 10) * 12 + (parseInt(ymMatch[2], 10) - 1);
+          if (pVal <= currentMonthVal) pastCount++;
+        }
+      }
+    } else {
+      for (const d of childDates) {
+        if (d.getFullYear() * 12 + d.getMonth() + timingMonthAdjust <= currentMonthVal) pastCount++;
+      }
+      if (childDates.length === 0) {
+        let probeIdx = 1;
+        while (true) {
+          const probeDate = new Date(lastDate.getFullYear(), lastDate.getMonth() + probeIdx * intervalMonths, 1);
+          const probeVal = probeDate.getFullYear() * 12 + probeDate.getMonth();
+          if (probeVal > currentMonthVal || probeVal > effectiveEndVal) break;
+          pastCount++;
+          probeIdx++;
+        }
       }
     }
 
     const targetCount = pastCount + Math.ceil(18 / intervalMonths);
     const perInvoiceFee = Math.round(monthlyFee * intervalMonths * 100) / 100;
 
-    const nonCreditChildCount = childEntries.filter((ce) => !ce.isStandaloneCreditRow).length;
+    const nonCreditChildCount = usePeriodTimeline
+      ? periods.length
+      : childEntries.filter((ce) => !ce.isStandaloneCreditRow).length;
     if (nonCreditChildCount < targetCount) {
       let maxToAdd = targetCount - nonCreditChildCount;
       if (isFiniteEnd) {
@@ -1029,25 +1049,31 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         maxToAdd = Math.min(maxToAdd, maxByRowCount, maxByCovered);
       }
 
+      const lastPeriodRec = usePeriodTimeline ? periods[periods.length - 1] : null;
+      const lastPeriodYmMatch = /^(\d{4})-(\d{2})$/.exec(String(lastPeriodRec?.period_ym || "").trim());
+      const anchorBaseDate = lastPeriodYmMatch
+        ? new Date(parseInt(lastPeriodYmMatch[1], 10), parseInt(lastPeriodYmMatch[2], 10) - 1, Math.min(targetDay, 28))
+        : lastDate;
+
       let rowsToAdd = 0;
       for (let k = 0; k < maxToAdd; k++) {
-        const nextTestDate = new Date(lastDate.getFullYear(), lastDate.getMonth() + (k + 1) * intervalMonths, 1);
+        const nextTestDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * intervalMonths, 1);
         const testVal = nextTestDate.getFullYear() * 12 + nextTestDate.getMonth();
-        if (testVal + timingMonthAdjust > effectiveEndVal) break;
+        if (testVal + (usePeriodTimeline ? 0 : timingMonthAdjust) > effectiveEndVal) break;
         rowsToAdd++;
       }
 
       if (rowsToAdd > 0) {
-        const baseOffset = (sortedOffsets[sortedOffsets.length - 1] || 0) + 1;
+        const baseOffset = actualMaxChildOffset + 1;
         const desiredDay = childDates.length > 0 ? lastDate.getDate() : targetDay;
         const jobVat = job.vat_applicable || "Yes";
         job.extra_fields = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
         for (let k = 0; k < rowsToAdd; k++) {
-          const pDate = new Date(lastDate.getFullYear(), lastDate.getMonth() + (k + 1) * intervalMonths, 1);
+          const pDate = new Date(anchorBaseDate.getFullYear(), anchorBaseDate.getMonth() + (k + 1) * intervalMonths, 1);
           const maxD = new Date(pDate.getFullYear(), pDate.getMonth() + 1, 0).getDate();
           pDate.setDate(Math.min(desiredDay, maxD));
           const rowOff = baseOffset + k;
-          const periodIdx = rowOff - 1;
+          const periodIdx = usePeriodTimeline ? periods.length + k : rowOff - 1;
           const periodYm = formatGasDate(pDate, "Europe/London", "yyyy-MM");
           const periodRevTarget = resolveFixedRetainerPeriodTargetRevenue({
             baseMonthlyRevenue: monthlyFee,
@@ -1060,6 +1086,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
           job.extra_fields[`${rowOff}:0`] = job.customer_name || "";
           job.extra_fields[`${rowOff}:1`] = job.job_name || "";
           job.extra_fields[`${rowOff}:34`] = jobVat;
+          const ymDates = usePeriodTimeline ? ymToStartEndDates(periodYm) : { startSheetDate: "", endSheetDate: "" };
           const periodRec = {
             id: repo.newUuid(),
             client_id: repo.clientId,
@@ -1071,11 +1098,24 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
             period_ym: periodYm,
             customer_name: job.customer_name || "",
             job_name: job.job_name || "",
+            ...(usePeriodTimeline
+              ? {
+                  start_date: ymDates.startSheetDate || "",
+                  end_date: ymDates.endSheetDate || "",
+                  rate_tier_id: lastPeriodRec?.rate_tier_id ?? null,
+                  period_status: "active",
+                  is_manual_override: Boolean(periodRevTarget.isOverridden),
+                  billing_group_key: "",
+                }
+              : {}),
             vat_applicable: jobVat,
-            revenue: periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : 0,
-            direct_costs: 0,
+            revenue: usePeriodTimeline
+              ? (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee)
+              : (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : 0),
+            direct_costs: usePeriodTimeline ? parseMoneyLocal_(job.direct_costs) : 0,
             metadata: {
               sourceRowOffset: rowOff,
+              ...(usePeriodTimeline ? { unifiedPeriodAnchor: true } : {}),
               ...(periodRevTarget.isOverridden ? { revenueOverridden: true } : {}),
               childCols: {
                 "0": job.customer_name || "",
@@ -1105,12 +1145,12 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         repo.markJobTabDirty("Confirmed");
         fixesApplied++;
         logs.push(`[Retainers - Confirmed] Added ${rowsToAdd} child row(s) for ${job.customer_name} | ${job.job_name}`);
-      } else if ((Number(job.sheet_child_row_count) || 0) !== (sortedOffsets[sortedOffsets.length - 1] || childEntries.length)) {
-        job.sheet_child_row_count = sortedOffsets[sortedOffsets.length - 1] || childEntries.length;
+      } else if ((Number(job.sheet_child_row_count) || 0) !== actualMaxChildOffset) {
+        job.sheet_child_row_count = actualMaxChildOffset;
         repo.upsertJob("Confirmed", job);
       }
-    } else if ((Number(job.sheet_child_row_count) || 0) !== childEntries.length) {
-      job.sheet_child_row_count = childEntries.length;
+    } else if ((Number(job.sheet_child_row_count) || 0) !== actualMaxChildOffset) {
+      job.sheet_child_row_count = actualMaxChildOffset;
       repo.upsertJob("Confirmed", job);
     }
   }
@@ -4129,6 +4169,17 @@ export function detectCollapsedRepoInvoiceInputs_(
         typeof repo?.getInvoicesForJob === "function"
           ? repo.getInvoicesForJob(job.id)
           : repo?.invoicesByJobId?.get(job.id) || [];
+      const jobPeriods =
+        typeof repo?.getPeriodsForJob === "function"
+          ? repo.getPeriodsForJob(job.id)
+          : repo?.retainerPeriodsByJobId?.get(job.id) || [];
+      const periodById = new Map();
+      const periodByOffset = new Map();
+      for (const p of jobPeriods || []) {
+        if (p?.id) periodById.set(p.id, p);
+        const pOff = Number(p?.metadata?.sourceRowOffset);
+        if (Number.isInteger(pOff) && pOff >= 1) periodByOffset.set(pOff, p);
+      }
       for (const inv of invs) {
         const slotForm = String(
           inv?.field_formulas?.amount || inv?.custom_formulas?.["0"] || inv?.custom_formulas?.amount || ""
@@ -4144,6 +4195,18 @@ export function detectCollapsedRepoInvoiceInputs_(
           !Number.isFinite(amtNum) ||
           Math.abs(amtNum) <= 0.01
         ) {
+          const linkedP =
+            (inv?.retainer_period_id && periodById.get(inv.retainer_period_id)) ||
+            periodByOffset.get(Number(inv?.row_offset) || 0) ||
+            null;
+          const isIntentionalZeroPeriod = Boolean(
+            linkedP &&
+              !isSheetErrorToken_(amtRaw) &&
+              (String(linkedP.period_status || linkedP.metadata?._lifecycle?.periodStatus || "").toLowerCase() === "paused" ||
+                ((linkedP.metadata?.unifiedPeriodAnchor === true || linkedP.metadata?.revenueOverridden === true) &&
+                  Math.abs(Number(linkedP.revenue) || 0) <= 0.01))
+          );
+          if (isIntentionalZeroPeriod) continue;
           collapsedRefs.push(job?.sheet_row_num || job?.project_code || job?.job_code || job?.job_name || "job");
           break;
         }

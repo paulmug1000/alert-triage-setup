@@ -8,6 +8,7 @@ import { computeDualFyCalendars, computeFyCalendar, loadTenantKeyInfo, patchMast
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { preloadClientRelationalMasterBundle, buildMasterComparisonSeedGridsFromBundle, buildMasterRowSourceKeyFns, assignSourceRecordKeys_, invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
+import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { checkStage4SchemaStatus, isMissingStage4SchemaError } from "./stage4SchemaStatus.js";
 import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import { gsEq, setCell, clearRect, writeRect, compactGrid2D, compactGridInPlace } from "./utils/sheetPrimitives.js";
@@ -303,6 +304,11 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       masterBundle.tenantKeyInfo = tki;
     }
 
+    const paymentTranchesBundle =
+      (needInv || needDir) && ctx.clientId
+        ? await loadClientPaymentTranchesBundle(supabase, ctx.clientId, { tki }).catch(() => ({ tranches: [] }))
+        : { tranches: [] };
+
     const dualCal = tki ? computeDualFyCalendars(tki) : null;
     const fyCalendar =
       dualCal?.bridgeFyCalendar ||
@@ -319,6 +325,8 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       outgoingItems: inputsBundle?.outgoingItems || [],
       contractorEntries: inputsBundle?.contractorEntries || [],
       outgoingsRollups: inputsBundle?.rollups?._outgoingsRollups || null,
+      paymentTranches: paymentTranchesBundle?.tranches || jobsBundle?.paymentTranches || [],
+      directCostOverheadAllocations: inputsBundle?.directCostOverheadAllocations || [],
       tenantKeyInfo: tki || {},
       fyCalendar,
       pulseFyCalendar: dualCal?.pulseFyCalendar || null,

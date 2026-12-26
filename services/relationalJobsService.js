@@ -2626,6 +2626,51 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
+  // 0. Collapse `[UnifiedRetainer]` Bridge rows BEFORE retainer series reconciliation
+  // so synthetic `fr::r...` series keys never replace the canonical series or cascade-delete rate tiers.
+  if (fromInboundSheetBridge) {
+    for (const mod of models) {
+      const unifiedRows = (mod.jobs || []).filter((pj) => Boolean(parseUnifiedRetainerBridgeTag(pj?.uneven_split)));
+      if (unifiedRows.length === 0) continue;
+      const unifiedTagJobIds = [
+        ...new Set(unifiedRows.map((pj) => parseUnifiedRetainerBridgeTag(pj?.uneven_split)?.jobId).filter(Boolean)),
+      ];
+      if (unifiedTagJobIds.length === 0) continue;
+      const syntheticSeriesKeys = new Set(unifiedRows.map((pj) => pj.series_key).filter(Boolean));
+      const tabExistingJobsLocal = existingJobs.filter((j) => j.tab_type === mod.tabType);
+      const { data: existingPeriodsForTab, error: epErr } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_retainer_periods")
+          .select("id, job_id, retainer_series_id, period_index, period_ym, start_date, end_date, revenue, direct_costs, vat_applicable, rate_tier_id, period_status, is_manual_override, billing_group_key, metadata")
+          .eq("client_id", ctx.clientId)
+          .in("job_id", unifiedTagJobIds)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (!epErr) {
+        mod.jobs = collapseInboundUnifiedRetainersFromSheetBridge({
+          parsedJobs: mod.jobs,
+          existingJobs: tabExistingJobsLocal,
+          existingPeriods: existingPeriodsForTab || [],
+          existingSeries,
+        });
+        const preservedSeriesIds = new Set(
+          (mod.jobs || []).map((j) => j?._preservedRetainerSeriesId).filter(Boolean)
+        );
+        const filteredSeries = (mod.retainerSeries || []).filter((s) => !syntheticSeriesKeys.has(s.series_key));
+        const presentSeriesKeys = new Set(filteredSeries.map((s) => s.series_key));
+        for (const sId of preservedSeriesIds) {
+          const origSer = existingSeries.find((es) => es.id === sId && es.tab_type === mod.tabType);
+          if (origSer && !presentSeriesKeys.has(origSer.series_key)) {
+            filteredSeries.push({ ...origSer });
+            presentSeriesKeys.add(origSer.series_key);
+          }
+        }
+        mod.retainerSeries = filteredSeries;
+      }
+    }
+  }
+
   // 1. Reconcile Retainer Series (split update vs insert cleanly; match shifted fixed retainers by identity)
   const existingSeriesMap = new Map(existingSeries.map((s) => [`${s.tab_type}::${s.series_key}`, s]));
   const usedExistingSeriesIds = new Set();
@@ -2898,32 +2943,6 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         }
       }
 
-      const unifiedTagJobIds = [
-        ...new Set(
-          (mod.jobs || [])
-            .map((pj) => parseUnifiedRetainerBridgeTag(pj?.uneven_split)?.jobId)
-            .filter(Boolean)
-        ),
-      ];
-      if (unifiedTagJobIds.length > 0) {
-        const { data: existingPeriodsForTab, error: epErr } = await fetchAllPagedRows((from, to) =>
-          supabase
-            .from("pulse_retainer_periods")
-            .select("id, job_id, period_ym, revenue, direct_costs, vat_applicable, period_status, is_manual_override, billing_group_key, metadata")
-            .eq("client_id", ctx.clientId)
-            .in("job_id", unifiedTagJobIds)
-            .order("id", { ascending: true })
-            .range(from, to)
-        );
-        if (!epErr) {
-          mod.jobs = collapseInboundUnifiedRetainersFromSheetBridge({
-            parsedJobs: mod.jobs,
-            existingJobs: existingJobsByTab[mod.tabType] || [],
-            existingPeriods: existingPeriodsForTab || [],
-          });
-        }
-      }
-
       const tabLayoutRows = (existingLayoutRows || []).filter((l) => l.tab_name === mod.tabName);
       const tabExistingJobs = existingJobsByTab[mod.tabType] || [];
       const tabExistingJobIdSet = new Set(tabExistingJobs.map((j) => j.id));
@@ -3013,9 +3032,12 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       }
       if (matched) usedExistingJobIds.add(matched.id);
 
-      const resolvedSeriesId = j.series_key
-        ? seriesIdByTabAndKey.get(`${mod.tabType}::${j.series_key}`) || null
-        : null;
+      const resolvedSeriesId =
+        j._preservedRetainerSeriesId && existingSeries.some((s) => s.id === j._preservedRetainerSeriesId)
+          ? j._preservedRetainerSeriesId
+          : j.series_key
+            ? seriesIdByTabAndKey.get(`${mod.tabType}::${j.series_key}`) || null
+            : null;
       const jobSplit = splitEntityFormulasAndNotes({
         entityType: "job",
         record: j,
@@ -3256,6 +3278,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
   }
 
   const desiredPeriods = [];
+  const jobOffsetToPeriodIdx = new Map();
   for (const { tabName, sourceJob } of plannedJobsMeta) {
     const jobId = jobIdByTabAndRow.get(`${sourceJob.tab_type}:${sourceJob.sheet_row_num}`);
     const jobRec = jobId ? jobRecordById.get(jobId) : null;
@@ -3267,6 +3290,29 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       expensesForJob: sourceJob.expenses,
       existingPeriods: (existingPeriods || []).filter((ep) => ep.job_id === jobRec.id),
     });
+    if (periods.length > 0) {
+      const sortedP = [...periods].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+      const offMap = new Map();
+      const maxJobOff = Math.max(
+        Number(jobRec.sheet_child_row_count) || 0,
+        ...(sourceJob.invoices || []).map((i) => Number(i.row_offset) || 0),
+        ...(sourceJob.expenses || []).map((e) => Number(e.row_offset) || 0),
+        ...sortedP.map((p) => Number(p?.metadata?.sourceRowOffset) || (Number(p.period_index) + 1))
+      );
+      for (let i = 0; i < sortedP.length; i++) {
+        const p = sortedP[i];
+        const pIdx = Number(p.period_index);
+        const startOff = Number(p?.metadata?.sourceRowOffset) || (pIdx + 1);
+        const nextP = sortedP[i + 1];
+        const endOff = nextP
+          ? Math.max(startOff, (Number(nextP?.metadata?.sourceRowOffset) || (Number(nextP.period_index) + 1)) - 1)
+          : Math.max(startOff, maxJobOff);
+        for (let off = startOff; off <= endOff; off++) {
+          offMap.set(off, pIdx);
+        }
+      }
+      jobOffsetToPeriodIdx.set(jobId, offMap);
+    }
     for (const p of periods) {
       desiredPeriods.push({ ...p, _tabName: tabName, _parentRow: jobRec.sheet_row_num });
     }
@@ -3366,9 +3412,13 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         record: inv,
         tabName,
       });
-      const periodId =
+      const invPeriodIdx =
         isFixedRet && Number(inv.row_offset) >= 1
-          ? periodIdByJobIdx.get(`${jobId}:${Number(inv.row_offset) - 1}`) || null
+          ? (jobOffsetToPeriodIdx.get(jobId)?.get(Number(inv.row_offset)) ?? (Number(inv.row_offset) - 1))
+          : null;
+      const periodId =
+        invPeriodIdx !== null
+          ? periodIdByJobIdx.get(`${jobId}:${invPeriodIdx}`) || null
           : null;
 
       // Preserve existing timing metadata during inbound Sheet Bridge sync; treat manual sheet days_to_pay edits as overrides
@@ -3551,9 +3601,13 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         record: exp,
         tabName,
       });
-      const periodId =
+      const expPeriodIdx =
         isFixedRet && Number(exp.row_offset) >= 1
-          ? periodIdByJobIdx.get(`${jobId}:${Number(exp.row_offset) - 1}`) || null
+          ? (jobOffsetToPeriodIdx.get(jobId)?.get(Number(exp.row_offset)) ?? (Number(exp.row_offset) - 1))
+          : null;
+      const periodId =
+        expPeriodIdx !== null
+          ? periodIdByJobIdx.get(`${jobId}:${expPeriodIdx}`) || null
           : null;
 
       const rec = {
@@ -3687,7 +3741,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       const parentJob = jobRecordById.get(pRec.job_id);
       if (!parentJob) continue;
       const tName = pRec.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
-      const off = Number(pRec.period_index || 0) + 1;
+      const off = Number(pRec.metadata?.sourceRowOffset) || (Number(pRec.period_index || 0) + 1);
       const prevL = existingLayoutByKey.get(`${tName}:retainer_period:${pRec.id}`);
       const lastHumanAt = fromInboundSheetBridge ? bridgeEditIso : (prevL?.last_human_edit_at || null);
       desiredLayoutKeys.add(`${tName}:retainer_period:${pRec.id}`);

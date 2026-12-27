@@ -42,6 +42,11 @@ import {
 import { evaluateRetainerDirectCostPlacementPrompt } from "../../utils/retainerPlacementPromptHelpers";
 import { computeReplacedBlankForecastDeduction } from "../../utils/jobItemsHelpers";
 import {
+  scoreOptionAJobCandidate,
+  getPotentialMatchBadgeThreshold,
+  findTopMonthlyContractorMatch,
+} from "../../utils/invoiceJobMatchScoring";
+import {
   buildJobExpenseNoteKey,
   buildJobExpenseNoteLabel,
   buildJobNoteKey,
@@ -67,20 +72,6 @@ function fmtCurrency(amount, symbol = "£", thousandsSep = ",") {
   return formatDeepMoney(n, 2, symbol, thousandsSep);
 }
 
-function computeSimpleDirectCostJobMatchScore(item, job) {
-  if (!item || !job) return 0;
-  const hay = `${item.supplier || ""} ${item.displayDescription || ""} ${item.reference || ""}`.toLowerCase();
-  const jobClient = String(job.client || "").trim().toLowerCase();
-  const jobName = String(job.jobName || "").trim().toLowerCase();
-  const jobCode = String(job.projectCode || "").trim().toLowerCase();
-
-  let score = 0;
-  if (jobCode && jobCode !== "-" && hay.includes(jobCode)) score += 60;
-  if (jobName && hay.includes(jobName)) score += 35;
-  if (jobClient && hay.includes(jobClient)) score += 25;
-  return Math.min(100, score);
-}
-
 function extractPlaceholderPeriodSuffix(sib) {
   const raw = String(sib?.displayDescription || "").trim();
   const match = /\(([^()]+)\)\s*$/.exec(raw);
@@ -100,19 +91,6 @@ function resolveJobCommittedDirectCosts(job, thousandsSep = ",") {
     }
   }
   return ROUND2(total);
-}
-
-function findFuzzyMatchingContractor(monthlyContractors = [], supplierName = "") {
-  const s = String(supplierName || "").trim().toLowerCase();
-  if (!s || !Array.isArray(monthlyContractors) || monthlyContractors.length === 0) return null;
-  const exact = monthlyContractors.find((c) => String(c?.name || "").trim().toLowerCase() === s);
-  if (exact) return exact;
-  return (
-    monthlyContractors.find((c) => {
-      const n = String(c?.name || "").trim().toLowerCase();
-      return n && (s.includes(n) || n.includes(s));
-    }) || null
-  );
 }
 
 export default function PortalDirectCostDetailModal({
@@ -290,7 +268,12 @@ export default function PortalDirectCostDetailModal({
 
   // Initialize defaults when opening Monthly Contractor picker
   const openContractorAssignmentPanel = useCallback(() => {
-    const fuzzy = findFuzzyMatchingContractor(selectableMonthlyContractors, item?.supplier || item?.displayDescription);
+    const fuzzy =
+      findTopMonthlyContractorMatch(
+        selectableMonthlyContractors,
+        item?.supplier || "",
+        item?.displayDescription || item?.description || ""
+      )?.contractor || null;
     const defaultContractor = fuzzy || selectableMonthlyContractors[0] || null;
     setSelectedContractorUuid(defaultContractor?.outgoingItemUuid || "");
 
@@ -386,7 +369,7 @@ export default function PortalDirectCostDetailModal({
       })
       .map((j) => ({
         job: j,
-        score: computeSimpleDirectCostJobMatchScore(item, j),
+        score: scoreOptionAJobCandidate("directCost", item, j, { thousandsSeparator }),
         committedSoFar: resolveJobCommittedDirectCosts(j, thousandsSeparator),
         budget: ROUND2(Number.isFinite(Number(j.dcNum)) ? Number(j.dcNum) : (parseMoney(j.directCosts, thousandsSeparator) || 0)),
       }))
@@ -395,6 +378,11 @@ export default function PortalDirectCostDetailModal({
         return String(a.job.jobName || "").localeCompare(String(b.job.jobName || ""));
       });
   }, [jobsById, pickerSearch, item, pickerMode, thousandsSeparator]);
+
+  const candidateBadgeThreshold = useMemo(
+    () => getPotentialMatchBadgeThreshold(candidateConfirmedJobs[0]?.score || 0),
+    [candidateConfirmedJobs]
+  );
 
   const startEditingAttachedJob = useCallback((attJob) => {
     if (!attJob || isReadOnly) return;
@@ -2526,7 +2514,7 @@ export default function PortalDirectCostDetailModal({
                                   {j.client}
                                 </span>
                                 <span style={{ fontSize: "12.5px", color: "#334155" }}>· {j.jobName}</span>
-                                {cand.score >= 50 && (
+                                {cand.score >= candidateBadgeThreshold && (
                                   <span
                                     style={{
                                       padding: "1px 6px",

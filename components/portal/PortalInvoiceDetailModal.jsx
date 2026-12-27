@@ -40,6 +40,10 @@ import {
   formatPaymentDateSourceShortLabel,
 } from "../../utils/invoicePaymentDateEngine";
 import {
+  scoreOptionAJobCandidate,
+  getPotentialMatchBadgeThreshold,
+} from "../../utils/invoiceJobMatchScoring";
+import {
   buildInvoiceNoteKey,
   buildInvoiceNoteLabel,
   buildJobNoteKey,
@@ -64,24 +68,6 @@ function fmtCurrency(amount, symbol = "£", thousandsSep = ",") {
   const n = Number(amount);
   if (!Number.isFinite(n)) return "—";
   return formatDeepMoney(n, 2, symbol, thousandsSep);
-}
-
-function computeSimpleJobMatchScore(invoice, job) {
-  if (!invoice || !job) return 0;
-  const invClient = String(invoice.client || "").trim().toLowerCase();
-  const jobClient = String(job.client || "").trim().toLowerCase();
-  const invHint = `${invoice.accountingJobHint || ""} ${invoice.reference || ""} ${invoice.displayDescription || ""}`.toLowerCase();
-  const jobName = String(job.jobName || "").trim().toLowerCase();
-  const jobCode = String(job.projectCode || "").trim().toLowerCase();
-
-  let score = 0;
-  if (invClient && jobClient) {
-    if (invClient === jobClient) score += 70;
-    else if (invClient.includes(jobClient) || jobClient.includes(invClient)) score += 45;
-  }
-  if (jobCode && jobCode !== "-" && invHint.includes(jobCode)) score += 30;
-  else if (jobName && invHint.includes(jobName)) score += 20;
-  return Math.min(100, score);
 }
 
 function resolveJobInvoicedExclDrafts(job, thousandsSep = ",") {
@@ -358,7 +344,7 @@ export default function PortalInvoiceDetailModal({
       })
       .map((j) => ({
         job: j,
-        score: computeSimpleJobMatchScore(invoice, j),
+        score: scoreOptionAJobCandidate("invoice", invoice, j, { thousandsSeparator }),
         invoicedSoFar: resolveJobInvoicedExclDrafts(j, thousandsSeparator),
         billable: ROUND2((parseMoney(j.revenue, thousandsSeparator) || 0) + (parseMoney(j.rechargedExpenses, thousandsSeparator) || 0)),
       }))
@@ -367,6 +353,11 @@ export default function PortalInvoiceDetailModal({
         return String(a.job.jobName || "").localeCompare(String(b.job.jobName || ""));
       });
   }, [jobsById, pickerSearch, invoice, pickerMode, thousandsSeparator]);
+
+  const candidateBadgeThreshold = useMemo(
+    () => getPotentialMatchBadgeThreshold(candidateConfirmedJobs[0]?.score || 0),
+    [candidateConfirmedJobs]
+  );
 
   const startEditingAttachedJob = useCallback((attJob) => {
     if (!attJob || isReadOnly) return;
@@ -2424,7 +2415,7 @@ export default function PortalInvoiceDetailModal({
                                   {j.client}
                                 </span>
                                 <span style={{ fontSize: "12.5px", color: "#334155" }}>· {j.jobName}</span>
-                                {cand.score >= 60 && (
+                                {cand.score >= candidateBadgeThreshold && (
                                   <span
                                     style={{
                                       padding: "1px 6px",

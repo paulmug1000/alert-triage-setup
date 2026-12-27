@@ -10,6 +10,7 @@ import {
   isContractorHeaderByLegacySignals,
   resolveContractorCategoryName,
 } from "../utils/contractorCategoriesHelpers";
+import { scoreMonthlyContractorMatch } from "../utils/invoiceJobMatchScoring";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
@@ -152,22 +153,23 @@ export default function OutgoingsContractorPickerModal({
   const likelyContractorRow = useMemo(() => {
     const realList = groupedContractorsInfo.realContractors || [];
     if (!realList.length) return null;
-    const rawTarget = String(expense?.vendor || expense?.description || expense?.reference || "").toLowerCase();
-    if (!rawTarget) return null;
+    const vendorText = String(expense?.vendor || "").trim();
+    const descText = String(expense?.description || expense?.reference || "").trim();
+    if (!vendorText && !descText) return null;
 
     let bestScore = 0;
+    let bestLen = 0;
     let bestRow = null;
 
     realList.forEach(c => {
-      const cName = String(c.name || "").toLowerCase().trim();
-      if (!cName || cName === "contractors") return;
+      const cName = String(c.name || "").trim();
+      if (!cName || cName.toLowerCase() === "contractors") return;
 
-      if (rawTarget.includes(cName) || cName.includes(rawTarget)) {
-        const score = cName.length;
-        if (score > bestScore) {
-          bestScore = score;
-          bestRow = c.sheetRow;
-        }
+      const score = scoreMonthlyContractorMatch(cName, vendorText, descText);
+      if (score >= 75 && (score > bestScore || (score === bestScore && cName.length > bestLen))) {
+        bestScore = score;
+        bestLen = cName.length;
+        bestRow = c.sheetRow;
       }
     });
 

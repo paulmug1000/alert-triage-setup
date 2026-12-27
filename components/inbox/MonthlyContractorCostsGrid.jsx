@@ -2,7 +2,10 @@ import React, { useState, useMemo, useEffect } from "react";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { isPlaceholderExpense } from "../../utils/helpers";
 import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
+import { scoreMonthlyContractorMatch } from "../../utils/invoiceJobMatchScoring";
 import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+
+export { scoreMonthlyContractorMatch };
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -123,18 +126,6 @@ export function buildContractorMonthDetailEntries({
   return entries;
 }
 
-export function scoreMonthlyContractorMatch(contractorName = "", supplierName = "") {
-  const c = String(contractorName || "").trim().toLowerCase();
-  const s = String(supplierName || "").trim().toLowerCase();
-  if (!c || !s) return 0;
-  if (c === s) return 100;
-  if (s.includes(c) || c.includes(s)) return 85;
-  const cTokens = c.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-  const sTokens = new Set(s.split(/[^a-z0-9]+/).filter((t) => t.length >= 3));
-  if (cTokens.length > 0 && cTokens.every((t) => sTokens.has(t))) return 75;
-  return 0;
-}
-
 function deriveFyLabelFromMonths(months = [], fallbackIdx = 1) {
   const lastYm = months[months.length - 1]?.ym || "";
   const m = String(lastYm).match(/^(\d{4})-/);
@@ -178,6 +169,7 @@ export function buildMonthlyContractorCostsGridModel({
   search = "",
   hideZeroRows = false,
   supplierHint = "",
+  descriptionHint = "",
   thousandsSeparator = ",",
 } = {}) {
   const normalizedMonths = (Array.isArray(availableContractorMonths) ? availableContractorMonths : [])
@@ -240,7 +232,9 @@ export function buildMonthlyContractorCostsGridModel({
       if (!hay.includes(q)) continue;
     }
 
-    const matchScore = supplierHint ? scoreMonthlyContractorMatch(name, supplierHint) : 0;
+    const matchScore = supplierHint || descriptionHint
+      ? scoreMonthlyContractorMatch(name, supplierHint, descriptionHint)
+      : 0;
     const isSelected = Boolean(selectedContractorId && id === selectedContractorId);
 
     const cells = months.map((m, mIdx) => {
@@ -560,6 +554,7 @@ export default function MonthlyContractorCostsGrid({
   likelyYm = "",
   search = "",
   supplierHint = "",
+  descriptionHint = "",
   currencySymbol = "£",
   thousandsSeparator = ",",
   canSelectReconciled = true,
@@ -605,6 +600,7 @@ export default function MonthlyContractorCostsGrid({
         search,
         hideZeroRows,
         supplierHint,
+        descriptionHint,
         thousandsSeparator,
       }),
     [
@@ -616,6 +612,7 @@ export default function MonthlyContractorCostsGrid({
       search,
       hideZeroRows,
       supplierHint,
+      descriptionHint,
       thousandsSeparator,
     ]
   );

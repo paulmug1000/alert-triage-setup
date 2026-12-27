@@ -35,7 +35,14 @@ import {
   toAssignmentMonthKey,
   computeReplacedBlankForecastDeduction,
 } from "../../utils/jobItemsHelpers";
+import {
+  scoreOptionAJobCandidate,
+  findTopOptionAJobMatch,
+  getPotentialMatchBadgeThreshold,
+} from "../../utils/invoiceJobMatchScoring";
 import { toast } from "../../utils/toastManager";
+
+export { scoreOptionAJobCandidate, findTopOptionAJobMatch };
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -158,68 +165,6 @@ function getJobKey(job) {
   if (!job) return "";
   if (job.isVariableRetainerSeries) return job.seriesKey || `${job.client}-${job.seriesName}`;
   return String(job.id || job.jobUuid || `${job.type || "Confirmed"}-${job.rowNumber || job.rowNum || ""}-${job.client || ""}-${job.jobName || ""}`);
-}
-
-export function scoreOptionAJobCandidate(itemType, item, job) {
-  if (!item || !job) return 0;
-  if (itemType === "invoice") {
-    const allocs = Array.isArray(item.allocatedInvoiceNumbers) ? item.allocatedInvoiceNumbers : [];
-    if (allocs.length > 0 && Array.isArray(job.invoices)) {
-      const allocLower = new Set(allocs.map((x) => String(x || "").replace(/^#/, "").trim().toLowerCase()).filter(Boolean));
-      const matched = job.invoices.some((inv) => {
-        const rf = String(inv?.ref || "").replace(/^#/, "").trim().toLowerCase();
-        return rf && allocLower.has(rf);
-      });
-      if (matched) return 100;
-    }
-    const invClient = String(item.client || "").trim().toLowerCase();
-    const jobClient = String(job.client || "").trim().toLowerCase();
-    const invHint = `${item.accountingJobHint || ""} ${item.reference || ""} ${item.displayDescription || ""}`.toLowerCase();
-    const jobName = String(job.jobName || "").trim().toLowerCase();
-    const jobCode = String(job.projectCode || "").trim().toLowerCase();
-    let score = 0;
-    if (invClient && jobClient) {
-      if (invClient === jobClient) score += 70;
-      else if (invClient.includes(jobClient) || jobClient.includes(invClient)) score += 45;
-    }
-    if (jobCode && jobCode !== "-" && invHint.includes(jobCode)) score += 30;
-    else if (jobName && invHint.includes(jobName)) score += 20;
-    const itemYm = toAssignmentMonthKey(item.sendDate || item.sentDate);
-    const jobYm = toAssignmentMonthKey(job.startDate);
-    if (job.isVariableRetainer && itemYm && jobYm && itemYm === jobYm) {
-      score += 25;
-    }
-    return Math.min(100, score);
-  }
-
-  const hay = `${item.supplier || ""} ${item.displayDescription || ""} ${item.reference || ""}`.toLowerCase();
-  const jobClient = String(job.client || "").trim().toLowerCase();
-  const jobName = String(job.jobName || "").trim().toLowerCase();
-  const jobCode = String(job.projectCode || "").trim().toLowerCase();
-  let score = 0;
-  if (jobCode && jobCode !== "-" && hay.includes(jobCode)) score += 60;
-  if (jobName && hay.includes(jobName)) score += 35;
-  if (jobClient && hay.includes(jobClient)) score += 25;
-  const itemYm = toAssignmentMonthKey(item.recDate || item.txnDate);
-  const jobYm = toAssignmentMonthKey(job.startDate);
-  if (job.isVariableRetainer && itemYm && jobYm && itemYm === jobYm) {
-    score += 25;
-  }
-  return Math.min(100, score);
-}
-
-export function findTopOptionAJobMatch(itemType, item, jobsById = {}) {
-  const jobs = Object.values(jobsById || {}).filter((j) => j && j.type === "Confirmed" && !j.isCompleted);
-  let bestJob = null;
-  let bestScore = 0;
-  for (const job of jobs) {
-    const score = scoreOptionAJobCandidate(itemType, item, job);
-    if (score > bestScore) {
-      bestScore = score;
-      bestJob = job;
-    }
-  }
-  return bestScore >= 60 && bestJob ? { job: bestJob, score: bestScore } : null;
 }
 
 function getManualPlaceholdersForJob(itemType, job, thousandsSeparator = ",") {
@@ -779,7 +724,7 @@ export function JobAssignmentWorkspace({
   );
 
   // Build adapted & grouped jobs list (optionally including Pipeline jobs)
-  const { displayEntries, hiddenZeroRemainingCount, topMatchKey } = useMemo(() => {
+  const { displayEntries, hiddenZeroRemainingCount, topMatchKey, matchBadgeThreshold } = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const primaryItem = normalizedItems[0] || null;
     let hiddenZeroCount = 0;
@@ -806,7 +751,7 @@ export function JobAssignmentWorkspace({
         let bestScore = 0;
         let hasMatchingMonth = false;
         for (const m of months) {
-          const mScore = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, m) : 0;
+          const mScore = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, m, { thousandsSeparator }) : 0;
           if (mScore > bestScore) bestScore = mScore;
           const mYm = toAssignmentMonthKey(m.rows?.[0]?.startDate || m.startDate);
           if (mYm && matchingMonthKeys.has(mYm)) hasMatchingMonth = true;
@@ -824,7 +769,7 @@ export function JobAssignmentWorkspace({
         };
       }
 
-      const score = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, entry) : 0;
+      const score = primaryItem ? scoreOptionAJobCandidate(itemType, primaryItem, entry, { thousandsSeparator }) : 0;
       const metrics = computeAssignmentEntryMetrics(itemType, entry, matchingMonthKeys, thousandsSeparator);
       const jYm = toAssignmentMonthKey(entry.startDate);
       const isPipeline = String(entry.type || entry.tabName || "").toLowerCase().includes("pipe");
@@ -862,11 +807,14 @@ export function JobAssignmentWorkspace({
       );
     });
 
-    const top = filtered.find((r) => r.score >= 60) || null;
+    const topScore = filtered.length > 0 ? filtered[0].score : 0;
+    const matchBadgeThreshold = getPotentialMatchBadgeThreshold(topScore);
+    const top = filtered.find((r) => r.score >= matchBadgeThreshold) || null;
     return {
       displayEntries: filtered,
       hiddenZeroRemainingCount: hiddenZeroCount,
       topMatchKey: top ? top.key : "",
+      matchBadgeThreshold,
     };
   }, [
     jobsById,
@@ -2119,7 +2067,7 @@ export function JobAssignmentWorkspace({
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {displayEntries.map(({ entry, key, isSeries, isPipeline, score, hasMatchingMonth, isRecurringMonthly, focusMonthLabel, openPeriodRows, revenueAmount, limitAmount, committedAmount, remainingAmount }) => {
                   const typeBadge = resolveJobTypeBadge(entry);
-                  const isMatch = score >= 60;
+                  const isMatch = score >= matchBadgeThreshold;
                   const isExpanded = expandedKeys.has(key) || (isSeries && (Boolean(searchTerm.trim()) || hasMatchingMonth));
                   const slots = isSeries ? [] : (isInvoice ? (entry.invoices || []) : (entry.directExpenses || []));
                   return (
@@ -2311,7 +2259,7 @@ export function JobAssignmentWorkspace({
                   <tbody>
                     {displayEntries.map(({ entry, key, isSeries, isPipeline, score, hasMatchingMonth, isRecurringMonthly, focusMonthLabel, openPeriodRows, revenueAmount, limitAmount, committedAmount, remainingAmount }, idx) => {
                       const typeBadge = resolveJobTypeBadge(entry);
-                      const isMatch = score >= 60;
+                      const isMatch = score >= matchBadgeThreshold;
                       const isExpanded = expandedKeys.has(key) || (isSeries && Boolean(searchTerm.trim()));
                       const rowBg = isMatch ? "#f0f7ff" : idx % 2 === 0 ? "#ffffff" : "#fbfcfe";
                       const slots = isSeries ? [] : (isInvoice ? (entry.invoices || []) : (entry.directExpenses || []));
@@ -2826,7 +2774,9 @@ export default function OptionAJobAssignModal({
               {itemList.length === 1 && (() => {
                 const rawDate = isInvoice ? (itemList[0]?.sendDate || itemList[0]?.sentDate) : (itemList[0]?.recDate || itemList[0]?.txnDate);
                 const dFmt = formatPulseShortDate(rawDate);
-                return dFmt ? ` · ${dFmt}` : "";
+                const party = String(isInvoice ? (itemList[0]?.client || "") : (itemList[0]?.supplier || "")).trim();
+                const desc = String(itemList[0]?.displayDescription || itemList[0]?.description || itemList[0]?.lineSummary || "").trim();
+                return [dFmt, party, desc].filter(Boolean).map((p) => ` · ${p}`).join("");
               })()}
             </div>
           </div>

@@ -1,20 +1,8 @@
 import React, { useState, useMemo } from "react";
 import Spinner from "../Spinner";
 import { findTopOptionAJobMatch } from "./OptionAJobAssignModal";
+import { findTopMonthlyContractorMatch } from "../../utils/invoiceJobMatchScoring";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
-
-function findFuzzyMatchingContractor(monthlyContractors = [], supplierName = "") {
-  const s = String(supplierName || "").trim().toLowerCase();
-  if (!s || !Array.isArray(monthlyContractors) || monthlyContractors.length === 0) return null;
-  const exact = monthlyContractors.find((c) => String(c?.name || "").trim().toLowerCase() === s);
-  if (exact) return exact;
-  return (
-    monthlyContractors.find((c) => {
-      const n = String(c?.name || "").trim().toLowerCase();
-      return n && (s.includes(n) || n.includes(s));
-    }) || null
-  );
-}
 
 export default function UnassignedInboxTray({
   domain = "invoices",
@@ -309,10 +297,14 @@ export default function UnassignedInboxTray({
               const topJobMatch =
                 domain === "contractors" && isPassThroughMode
                   ? null
-                  : findTopOptionAJobMatch(domain === "invoices" ? "invoice" : "directCost", item, jobsById);
+                  : findTopOptionAJobMatch(domain === "invoices" ? "invoice" : "directCost", item, jobsById, { thousandsSeparator });
               const fuzzyContractor =
                 domain === "contractors" && activeContractorsSubMode === "monthly"
-                  ? findFuzzyMatchingContractor(monthlyContractors, item.supplier)
+                  ? findTopMonthlyContractorMatch(
+                      monthlyContractors,
+                      item.supplier || "",
+                      item.displayDescription || item.description || ""
+                    )?.contractor || null
                   : null;
               const billMonthYm = String(item.recDate || "").slice(0, 7);
               const matchedMonth = fuzzyContractor && billMonthYm

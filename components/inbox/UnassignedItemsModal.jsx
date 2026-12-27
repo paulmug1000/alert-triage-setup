@@ -6,8 +6,11 @@ import { JobAssignmentWorkspace, findTopOptionAJobMatch } from "./OptionAJobAssi
 import MonthlyContractorCostsGrid, {
   ContractorMonthEntriesPanel,
   buildContractorMonthDetailEntries,
-  scoreMonthlyContractorMatch,
 } from "./MonthlyContractorCostsGrid";
+import {
+  scoreMonthlyContractorMatch,
+  findTopMonthlyContractorMatch,
+} from "../../utils/invoiceJobMatchScoring";
 import ExpenseDetailsModal from "../ExpenseDetailsModal";
 import AddContractorModal from "../portal/AddContractorModal";
 import {
@@ -32,24 +35,6 @@ function formatPulseShortDate(val) {
   const f = formatInvoiceDateDdMmmYy(val);
   if (!f || f === "—") return "";
   return f.replace(/^0(\d-)/, "$1");
-}
-
-function scoreContractorSupplierMatch(contractorName = "", supplierName = "") {
-  return scoreMonthlyContractorMatch(contractorName, supplierName);
-}
-
-function findTopMonthlyContractorMatch(monthlyContractors = [], supplierName = "") {
-  let best = null;
-  let bestScore = 0;
-  for (const c of monthlyContractors || []) {
-    if (!c?.name || !c?.outgoingItemUuid) continue;
-    const sc = scoreContractorSupplierMatch(c.name, supplierName);
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = c;
-    }
-  }
-  return bestScore >= 75 && best ? { contractor: best, score: bestScore } : null;
 }
 
 /**
@@ -305,14 +290,18 @@ export default function UnassignedItemsModal({
     const map = new Map();
     const itemType = isInvoice ? "invoice" : "directCost";
     for (const it of items) {
-      const jobMatch = findTopOptionAJobMatch(itemType, it, jobsById);
+      const jobMatch = findTopOptionAJobMatch(itemType, it, jobsById, { thousandsSeparator });
       const contractorMatch = isContractors
-        ? findTopMonthlyContractorMatch(monthlyContractors, it.supplier || "")
+        ? findTopMonthlyContractorMatch(
+            monthlyContractors,
+            it.supplier || "",
+            it.displayDescription || it.description || ""
+          )
         : null;
       map.set(it.id, { jobMatch, contractorMatch });
     }
     return map;
-  }, [items, jobsById, monthlyContractors, isInvoice, isContractors]);
+  }, [items, jobsById, monthlyContractors, isInvoice, isContractors, thousandsSeparator]);
 
   const selectedItems = useMemo(
     () => items.filter((it) => selectedKeys.has(it.id)),
@@ -349,7 +338,13 @@ export default function UnassignedItemsModal({
     return mergedContractors
       .map((c) => ({
         contractor: c,
-        matchScore: primarySelected ? scoreContractorSupplierMatch(c.name, primarySelected.supplier || primarySelected.client || "") : 0,
+        matchScore: primarySelected
+          ? scoreMonthlyContractorMatch(
+              c.name,
+              primarySelected.supplier || primarySelected.client || "",
+              primarySelected.displayDescription || primarySelected.description || ""
+            )
+          : 0,
       }))
       .filter((entry) => {
         if (!q) return true;
@@ -371,7 +366,11 @@ export default function UnassignedItemsModal({
   useEffect(() => {
     if (!isOpen || !isContractors) return;
     if (primarySelected) {
-      const best = findTopMonthlyContractorMatch(mergedContractors, primarySelected.supplier || "");
+      const best = findTopMonthlyContractorMatch(
+        mergedContractors,
+        primarySelected.supplier || "",
+        primarySelected.displayDescription || primarySelected.description || ""
+      );
       if (best?.contractor?.outgoingItemUuid) {
         setSelectedContractorId(best.contractor.outgoingItemUuid);
       }
@@ -935,6 +934,29 @@ export default function UnassignedItemsModal({
     const primaryParty = primarySelected
       ? (isInvoice ? (primarySelected.client || "Unknown client") : (primarySelected.supplier || "Unknown supplier"))
       : "";
+    const primaryDesc = primarySelected
+      ? String(primarySelected.displayDescription || primarySelected.description || primarySelected.lineSummary || "").trim()
+      : "";
+    const fallbackLinesDesc = primarySelected && Array.isArray(primarySelected.lineItems)
+      ? primarySelected.lineItems
+          .map((li) => String(li?.description ?? li?.d ?? "").trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(" · ")
+      : "";
+    const rawSecondaryDesc = primarySelected
+      ? String(primarySelected.secondaryDescription || primarySelected.lineSummary || fallbackLinesDesc || "").trim()
+      : "";
+    const secondaryDesc =
+      rawSecondaryDesc && rawSecondaryDesc.toLowerCase() !== primaryDesc.toLowerCase()
+        ? rawSecondaryDesc
+        : "";
+    const shownNonInvoiceRef = !isInvoice ? String(primarySelected?.reference || "").trim() : "";
+    const effectivePrimaryDesc =
+      primaryDesc && (!shownNonInvoiceRef || primaryDesc.toLowerCase() !== shownNonInvoiceRef.toLowerCase())
+        ? primaryDesc
+        : "";
+    const contextDescText = [effectivePrimaryDesc, secondaryDesc].filter(Boolean).join(" · ");
 
     return (
       <div
@@ -950,51 +972,71 @@ export default function UnassignedItemsModal({
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0, flex: "1 1 280px" }}>
-          {selectedItems.length === 0 ? (
-            <span style={{ fontSize: "12.5px", color: "#475569", fontWeight: 600 }}>
-              {`Select ${isInvoice ? "an invoice" : domain === "passthrough" ? "a pass-through cost" : "a bill"} above to assign.`}
-            </span>
-          ) : selectedItems.length === 1 && primarySelected ? (
-            <>
-              <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff", whiteSpace: "nowrap" }}>
-                {formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}
+        <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0, flex: "1 1 280px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
+            {selectedItems.length === 0 ? (
+              <span style={{ fontSize: "12.5px", color: "#475569", fontWeight: 600 }}>
+                {`Select ${isInvoice ? "an invoice" : domain === "passthrough" ? "a pass-through cost" : "a bill"} above to assign.`}
               </span>
-              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
-              {(primarySelected.displayRef || primarySelected.invoiceNo || primarySelected.reference) && (
-                <span style={{ fontSize: "11.5px", color: "#334155", fontWeight: 600 }}>
-                  {isInvoice
-                    ? `#${String(primarySelected.displayRef || primarySelected.invoiceNo).replace(/^#/, "")}`
-                    : primarySelected.reference}
+            ) : selectedItems.length === 1 && primarySelected ? (
+              <>
+                <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff", whiteSpace: "nowrap" }}>
+                  {formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}
                 </span>
-              )}
-              {primaryDateFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
-              {dueFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`Due ${dueFmt}`}</span>}
-              {paidFmt && <span style={{ fontSize: "11.5px", color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
-              {primarySelected.status && (
-                <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
-                  {primarySelected.status}
+                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
+                {(primarySelected.displayRef || primarySelected.invoiceNo || primarySelected.reference) && (
+                  <span style={{ fontSize: "11.5px", color: "#334155", fontWeight: 600 }}>
+                    {isInvoice
+                      ? `#${String(primarySelected.displayRef || primarySelected.invoiceNo).replace(/^#/, "")}`
+                      : primarySelected.reference}
+                  </span>
+                )}
+                {primaryDateFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
+                {dueFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`Due ${dueFmt}`}</span>}
+                {paidFmt && <span style={{ fontSize: "11.5px", color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
+                {primarySelected.status && (
+                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
+                    {primarySelected.status}
+                  </span>
+                )}
+                {typeof onOpenItemDetails === "function" && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenItemDetails(primarySelected)}
+                    style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
+                  >
+                    Details
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
+                  {`${selectedItems.length} selected`}
                 </span>
-              )}
-              {typeof onOpenItemDetails === "function" && (
-                <button
-                  type="button"
-                  onClick={() => onOpenItemDetails(primarySelected)}
-                  style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
-                >
-                  Details
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
-                {`${selectedItems.length} selected`}
-              </span>
-              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
-                {`Total net: ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
-              </span>
-            </>
+                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                  {`Total net: ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
+                </span>
+              </>
+            )}
+          </div>
+          {selectedItems.length === 1 && contextDescText && (
+            <div
+              data-testid="unassigned-selected-description"
+              title={contextDescText}
+              style={{
+                fontSize: "12px",
+                color: "#1e3a8a",
+                fontWeight: 500,
+                lineHeight: 1.35,
+                wordBreak: "break-word",
+                ...(isShortMobile
+                  ? { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
+                  : {}),
+              }}
+            >
+              {contextDescText}
+            </div>
           )}
         </div>
 
@@ -1230,6 +1272,7 @@ export default function UnassignedItemsModal({
             likelyYm={billLikelyYm}
             search={contractorSearch}
             supplierHint={primarySelected?.supplier || primarySelected?.client || ""}
+            descriptionHint={primarySelected?.displayDescription || primarySelected?.description || ""}
             currencySymbol={currencySymbol}
             thousandsSeparator={thousandsSeparator}
             canSelectReconciled={true}

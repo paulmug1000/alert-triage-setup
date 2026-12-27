@@ -1119,13 +1119,31 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
         );
       }
       for (const k of allKeysToDel) recordLocalInvTs_(_localInvTsByKey, k, invTsMs);
-      await Promise.all([
-        allKeysToDel.length > 0 ? redisClient.del(allKeysToDel) : Promise.resolve(),
-        ...allKeysToDel.slice(0, 100).map((k) =>
-          redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, invTsNow, { EX: 180 }).catch(() => { })
-        ),
-        ...invTsOps,
-      ]);
+      if (typeof redisClient.multi === "function") {
+        const multi = redisClient.multi();
+        if (allKeysToDel.length > 0) multi.del(allKeysToDel);
+        for (const k of allKeysToDel.slice(0, 100)) {
+          multi.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, invTsNow, { EX: 180 });
+        }
+        if (cleanClientId) {
+          multi.set(`${CACHE_INV_TS_PREFIX}${cleanClientId}`, invTsNow, { EX: 86400 });
+        }
+        if (resolvedClientUuid) {
+          multi.set(`${CACHE_INV_TS_PREFIX}${resolvedClientUuid}`, invTsNow, { EX: 86400 });
+        }
+        if (cleanMasterId) {
+          multi.set(`${CACHE_INV_TS_PREFIX}${cleanMasterId}`, invTsNow, { EX: 86400 });
+        }
+        await multi.exec();
+      } else {
+        await Promise.all([
+          allKeysToDel.length > 0 ? redisClient.del(allKeysToDel) : Promise.resolve(),
+          ...allKeysToDel.slice(0, 100).map((k) =>
+            redisClient.set(`${CACHE_KEY_INV_TS_PREFIX}${k}`, invTsNow, { EX: 180 }).catch(() => { })
+          ),
+          ...invTsOps,
+        ]);
+      }
     } catch (err) {
       console.warn("[invalidatePmaClientCache] Redis delete error:", err?.message);
     }

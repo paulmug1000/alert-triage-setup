@@ -142,6 +142,7 @@ async function run() {
     { parseSheetDate },
     {
       DAG_VECTORS_VERSION,
+      fetchPaginatedMetricSeriesByScopes,
       recalculateClientPureRelational,
       comparePureRelationalWithStored,
       runPureRelationalCalculation,
@@ -645,18 +646,16 @@ async function run() {
           .slice(0, 36)
           .map((m) => String(m?.ym || "").trim())
           .filter(Boolean);
-        const msRes = await fetchAllPagedRows((from, to) => {
-          let q = sb
-            .from("pulse_metric_series")
-            .select("client_id, statement_scope, row_index, period_ym, numeric_value")
-            .eq("client_id", c.id)
-            .eq("scenario_id", "base")
-            .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"]);
-          if (yms.length > 0) q = q.in("period_ym", yms);
-          return q.order("id", { ascending: true }).range(from, to);
-        });
-        if (msRes?.error) {
-          return [`${c.client_name}: pulse_metric_series query failed: ${msRes.error.message}`];
+        let msRows = [];
+        try {
+          msRows = await fetchPaginatedMetricSeriesByScopes(sb, c.id, {
+            scenarioId: "base",
+            scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+            selectCols: "client_id, statement_scope, row_index, period_ym, numeric_value",
+            extraFilterFn: yms.length > 0 ? (q) => q.in("period_ym", yms) : null,
+          });
+        } catch (msErr) {
+          return [`${c.client_name}: pulse_metric_series query failed: ${msErr?.message || String(msErr)}`];
         }
         const res = verifyClientMetricSeriesVsBridgeTablesParity({
           clientName: c.client_name,
@@ -664,7 +663,7 @@ async function run() {
           statementsRows: stmtByClient.get(c.id) || [],
           cashflowLineRows: cashByClient.get(c.id) || [],
           vatScheduleRows: vatByClient.get(c.id) || [],
-          metricSeriesRows: msRes?.data || [],
+          metricSeriesRows: msRows,
           tolerance: 0.02,
         });
         return res.ok ? [] : res.violations;

@@ -68,6 +68,18 @@ const CASHFLOW_SNAPSHOTS_STATE_KEY = "monthly_cashflow_snapshot_state";
 const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
 const ALERTS_BURNIN_CRON_LAST_KEY = "pulse:cron:alerts_burnin_last";
 
+async function waitForMasterSyncQuietWindow_({ maxWaitMs = 25_000, pollMs = 2500 } = {}) {
+  await ensureRedisConnected().catch(() => { });
+  if (!redisClient?.isOpen) return;
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 25_000);
+  while (Date.now() < deadline) {
+    const syncActive = await redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null);
+    if (!syncActive) break;
+    const sleepMs = Math.min(Math.max(250, Number(pollMs) || 2500), Math.max(250, deadline - Date.now()));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+}
+
 async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 60_000 } = {}) {
   await ensureRedisConnected().catch(() => { });
   if (!redisClient?.isOpen) return;
@@ -310,8 +322,14 @@ export default async function handler(req, res) {
   }
 
   if (onlyAlertsParity) {
+    const skipAlertsParityWait = Boolean(
+      req.body?.forceAlertsParity === true || req.query?.forceAlertsParity === "true"
+    );
     const isolatedAlertsParityTask = (async () => {
       try {
+        if (!skipAlertsParityWait) {
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+        }
         const resAlerts = /** @type {any} */ (await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" }));
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
@@ -393,11 +411,15 @@ export default async function handler(req, res) {
           baseUrl,
           cronSecret,
           bypassToken,
-          maxConcurrency: 3,
+          maxConcurrency: 2,
         });
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
-        if ((syncDispatchRes?.dispatched || 0) > 0) {
-          await warmAllClientsPortalHomeCache({ maxClientsPerRun: 25, minStaleAgeMs: 60 * 1000 }).catch((wErr) => {
+        if ((syncDispatchRes?.syncedClientNames?.length || 0) > 0) {
+          await warmAllClientsPortalHomeCache({
+            maxClientsPerRun: 25,
+            minStaleAgeMs: 60 * 1000,
+            onlyClientNames: syncDispatchRes.syncedClientNames,
+          }).catch((wErr) => {
             console.warn("CRON (isolated master sync): Home cache re-warm warning:", wErr?.message || wErr);
           });
         }
@@ -431,12 +453,19 @@ export default async function handler(req, res) {
         if (redisClient?.isOpen) {
           await redisClient.set(SHEET_BRIDGE_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
         }
+        if (!forceAll) {
+          await waitForMasterSyncQuietWindow_({ maxWaitMs: 20_000 });
+        }
         const bridgeRes = await runScheduledSheetBridgeSweep();
         if (bridgeRes?.checked > 0) {
           console.log(`CRON (isolated): Checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
         }
-        if ((bridgeRes?.synced || 0) > 0) {
-          await warmAllClientsPortalHomeCache({ maxClientsPerRun: 25, minStaleAgeMs: 60 * 1000 }).catch((wErr) => {
+        if ((bridgeRes?.syncedClientNames?.length || 0) > 0) {
+          await warmAllClientsPortalHomeCache({
+            maxClientsPerRun: 25,
+            minStaleAgeMs: 60 * 1000,
+            onlyClientNames: bridgeRes.syncedClientNames,
+          }).catch((wErr) => {
             console.warn("CRON (isolated sheet bridge): Home cache re-warm warning:", wErr?.message || wErr);
           });
         }
@@ -726,7 +755,7 @@ export default async function handler(req, res) {
                 baseUrl,
                 cronSecret,
                 bypassToken,
-                maxConcurrency: 3,
+                maxConcurrency: 2,
               });
               console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
             }
@@ -798,6 +827,9 @@ export default async function handler(req, res) {
           if (triageAlreadyRunning) {
             console.log("⏭️ CRON: Triage refresh is actively running; skipping overlapping triage run.");
           } else {
+            if (!forceAll && !forceProactive) {
+              await waitForMasterSyncQuietWindow_({ maxWaitMs: 25_000 });
+            }
             await runBackgroundTriageRefresh({
               baseUrl,
               cronSecret,

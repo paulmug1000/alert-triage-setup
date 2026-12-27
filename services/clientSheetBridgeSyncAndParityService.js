@@ -4,7 +4,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { withRetry, getSheetGid, getPrimaryRawGoogleClients } from "./sheetsClient.js";
-import { resolveSupabaseSheetContext, invalidateMasterEngineCache, invalidateSheetContextCache, flushPendingClientRecomputes, isVirtualSupabaseSheetId, colIdx0ToLetter, getTabWriteRevision_, markClientRecentDirectEdit } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, invalidateMasterEngineCache, invalidateSheetContextCache, flushPendingClientRecomputes, isVirtualSupabaseSheetId, colIdx0ToLetter, getTabWriteRevision_, markClientRecentDirectEdit, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { redisClient } from "./redisClient.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { preloadClientRelationalJobsBundle, verifyRelationalJobsParity } from "./relationalJobsService.js";
@@ -2459,23 +2459,25 @@ export async function runScheduledSheetBridgeSweep() {
   });
 
   if (activeBridgeClients.length === 0) {
-    return { checked: 0, synced: 0 };
+    return { checked: 0, synced: 0, syncedClientNames: [] };
   }
 
   const errors = [];
-  const outcomes = await mapWithConcurrency(activeBridgeClients, 3, async (c) => {
+  const outcomes = await mapWithConcurrency(activeBridgeClients, 2, async (c) => {
     try {
+      await yieldIfInteractiveTrafficActive_();
       const res = await checkAndSyncClientSheetBridge(c.client_name, { direction: "both" });
-      return Boolean(res?.inboundChanged || res?.outboundChanged);
+      return res?.inboundChanged || res?.outboundChanged ? c.client_name : null;
     } catch (err) {
       errors.push({ clientName: c.client_name, error: err.message });
       await updateClientBridgeState_(supabase, c.client_name, {
         lastError: String(err?.message || err).slice(0, 300),
       }).catch(() => {});
-      return false;
+      return null;
     }
   });
-  const synced = outcomes.filter(Boolean).length;
+  const syncedClientNames = [...new Set(outcomes.filter(Boolean))];
+  const synced = syncedClientNames.length;
 
   let quietRepackResult = null;
   try {
@@ -2487,6 +2489,7 @@ export async function runScheduledSheetBridgeSweep() {
   return {
     checked: activeBridgeClients.length,
     synced,
+    syncedClientNames,
     quietRepacked: quietRepackResult?.repacked || 0,
     errors,
   };

@@ -1863,12 +1863,14 @@ export async function persistPureJobStateDiffDirect_({
     .eq("client_id", sbCtx.clientId)
     .maybeSingle();
 
+  let didInvalidateCache = false;
   if (!skipCommit) {
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
-    await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], {
+    const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], {
       deferComparisonRecompute,
       ...(notesDidChange ? { notesChangedTabs: [tabName], allowClearAllNotesTabs: [tabName] } : {}),
     });
+    didInvalidateCache = Boolean(commitRes?.didInvalidateCache);
   }
 
   return {
@@ -1877,6 +1879,7 @@ export async function persistPureJobStateDiffDirect_({
     persistedInvs,
     persistedExps,
     notesDidChange,
+    didInvalidateCache,
   };
 }
 

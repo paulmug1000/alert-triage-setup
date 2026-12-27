@@ -521,7 +521,19 @@ export default async function handler(req, res) {
           data.clientsWithFlags = sanitizeClientsWithFlagsForNonAdmin_(data.clientsWithFlags);
         }
       }
-      if (data && data.success && !data.deferredSheetWrite && PMA_MUTATION_SCOPES[action]) {
+      const alreadyInvalidated = Boolean(
+        data && typeof data === "object" && !Array.isArray(data) && data.didInvalidateCache
+      );
+      if (
+        data &&
+        typeof data === "object" &&
+        !Array.isArray(data) &&
+        Object.prototype.hasOwnProperty.call(data, "didInvalidateCache")
+      ) {
+        data = { ...data };
+        delete data.didInvalidateCache;
+      }
+      if (data && data.success && !data.deferredSheetWrite && !alreadyInvalidated && PMA_MUTATION_SCOPES[action]) {
         const scopeList = PMA_MUTATION_SCOPES[action];
         const rawCId = req.body?.clientSheetId || req.body?.payrollClientSheetId || "";
         const rawMId = req.body?.masterSheetId || req.body?.timeMasterSheetId || "";
@@ -760,6 +772,8 @@ export default async function handler(req, res) {
       "get_security_audit_log",
       "get_sweep_schedule",
       "get_claude_settings",
+      "accept_option",
+      "delete_job",
     ]);
     const isEomAction = typeof action === "string" && action.startsWith("eom_");
     const skipEagerSheets =

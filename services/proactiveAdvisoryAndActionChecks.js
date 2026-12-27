@@ -1022,7 +1022,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
 
     // 4. Single atomic projection commit
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineRecomputeService.js");
-    await commitDirectRelationalProjectionToEngine_(sbCtx, affectedTabs, { deferComparisonRecompute: false });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, affectedTabs, { deferComparisonRecompute: true });
 
     // 5. Resolve alert & log activity
     if (alertKey) {

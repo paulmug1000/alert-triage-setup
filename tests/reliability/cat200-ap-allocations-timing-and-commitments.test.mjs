@@ -18,6 +18,7 @@ import {
   extractDirectCostLineIds,
   preserveContractorEntriesPhase1Meta,
 } from "../../services/apTimingAndAllocationsSchemaStatus.js";
+import { syncOutgoingsContractorEntriesForCells_ } from "../../services/relationalWorkspaceOutgoingsService.js";
 import {
   computeCommitmentMonthlyAmount,
   buildCommitmentPlaceholderAppId,
@@ -558,4 +559,191 @@ test("Cat200.7: unified modal wiring, open permissions, note projection & 0073 m
   assert.equal(rebuilt[0].payment_date_source, "override");
   assert.deepEqual(rebuilt[0].accounting_line_ids, ["L1"]);
   assert.equal(rebuilt[0].commitment_id, "33333333-3333-4333-8333-333333333333");
+});
+
+test("Cat200.8: preserveContractorEntriesPhase1Meta & syncOutgoingsContractorEntriesForCells_ enforce uniform PostgREST keys and rollback on insert failure", async () => {
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const outgId = "22222222-2222-4222-8222-222222222222";
+  const commitmentId = "33333333-3333-4333-8333-333333333333";
+  const existingCeId = "44444444-4444-4444-8444-444444444444";
+
+  const sb = createInMemorySupabase({
+    pulse_contractor_entries: [
+      {
+        id: existingCeId,
+        client_id: clientId,
+        client_name: "Test Co",
+        outgoing_item_id: outgId,
+        accounting_direct_cost_id: null,
+        entry_type: "bill",
+        sheet_row_num: 15,
+        sheet_col_idx: 17,
+        fy_index: 1,
+        month_index: 11,
+        period_ym: "2026-12",
+        block_order: 0,
+        external_app_id: "existing-1",
+        amount: 810,
+        status: "Paid",
+        received_date: "8-Dec-26",
+        payment_date: "8-Dec-26",
+        description: "Existing Bill",
+        is_placeholder: false,
+        raw_block: "{App ID: existing-1}{Amt: 810}{Status: Paid}{Rec date: 8-Dec-26}{Pay date: 8-Dec-26}{Description: Existing Bill}",
+        custom_formula: "",
+        terms_due_date: "2026-12-08",
+        override_payment_date: "",
+        override_note: "",
+        override_status: "",
+        override_set_by: "",
+        override_set_at: null,
+        payment_date_source: "actual",
+        accounting_line_ids: ["1"],
+        commitment_id: commitmentId,
+      },
+    ],
+    pulse_job_expenses: [],
+    accounting_direct_costs: [],
+    tenant_key_info: [],
+    pulse_direct_cost_allocations: [],
+    pulse_contractor_commitments: [],
+  });
+
+  // 1. Mixed batch [existingWithMeta, newBill, noteEntry] must produce 100% uniform Migration 0073 keys
+  const mixed = [
+    {
+      outgoing_item_id: outgId,
+      period_ym: "2026-12",
+      external_app_id: "existing-1",
+      entry_type: "bill",
+      payment_date: "8-Dec-26",
+    },
+    {
+      outgoing_item_id: outgId,
+      period_ym: "2026-12",
+      external_app_id: "new-2",
+      entry_type: "bill",
+      payment_date: "24-Dec-26",
+    },
+    {
+      outgoing_item_id: outgId,
+      period_ym: "2026-12",
+      external_app_id: "",
+      entry_type: "note",
+      payment_date: "",
+    },
+  ];
+  await preserveContractorEntriesPhase1Meta({ supabase: sb, clientId, entriesToInsert: mixed });
+
+  const keys0 = Object.keys(mixed[0]).sort();
+  assert.deepEqual(Object.keys(mixed[1]).sort(), keys0, "New bill must have identical keys to existing bill");
+  assert.deepEqual(Object.keys(mixed[2]).sort(), keys0, "Note entry must have identical keys to existing bill");
+
+  assert.deepEqual(mixed[0].accounting_line_ids, ["1"]);
+  assert.equal(mixed[0].terms_due_date, "2026-12-08");
+  assert.equal(mixed[0].payment_date_source, "actual");
+  assert.equal(mixed[0].commitment_id, commitmentId);
+
+  for (const idx of [1, 2]) {
+    assert.deepEqual(mixed[idx].accounting_line_ids, []);
+    assert.equal(mixed[idx].terms_due_date, "");
+    assert.equal(mixed[idx].override_payment_date, "");
+    assert.equal(mixed[idx].override_note, "");
+    assert.equal(mixed[idx].override_status, "");
+    assert.equal(mixed[idx].override_set_by, "");
+    assert.equal(mixed[idx].override_set_at, null);
+    assert.equal(mixed[idx].payment_date_source, "");
+    assert.equal(mixed[idx].commitment_id, null);
+  }
+
+  // 2. PostgREST-strict wrapper rejects multi-row insert if any row omits a NOT NULL col present on another row
+  const NOT_NULL_COLS = new Set([
+    "accounting_line_ids",
+    "terms_due_date",
+    "override_payment_date",
+    "override_note",
+    "override_status",
+    "override_set_by",
+    "payment_date_source",
+  ]);
+  let failNextInsert = false;
+  const wrapStrictSb = (inner) => ({
+    from(table) {
+      const builder = inner.from(table);
+      if (table !== "pulse_contractor_entries") return builder;
+      const origInsert = builder.insert.bind(builder);
+      builder.insert = (payload) => {
+        if (failNextInsert) {
+          failNextInsert = false;
+          return Promise.resolve({ data: null, error: { message: "simulated insert failure" } });
+        }
+        const rows = Array.isArray(payload) ? payload : [payload];
+        const unionKeys = new Set();
+        for (const r of rows) {
+          for (const k of Object.keys(r || {})) unionKeys.add(k);
+        }
+        for (const r of rows) {
+          for (const col of unionKeys) {
+            if (NOT_NULL_COLS.has(col) && (!Object.prototype.hasOwnProperty.call(r, col) || r[col] === null || r[col] === undefined)) {
+              return Promise.resolve({
+                data: null,
+                error: { message: `null value in column "${col}" of relation "pulse_contractor_entries" violates not-null constraint` },
+              });
+            }
+          }
+        }
+        return origInsert(payload);
+      };
+      return builder;
+    },
+  });
+
+  const strictSb = wrapStrictSb(sb);
+  const ymLookups = {
+    Outgoings: {
+      colToYm: new Map([[17, "2026-12"]]),
+      ymToCol: new Map([["2026-12", 17]]),
+    },
+  };
+  const headerRow = [];
+  headerRow[17] = "Dec 26";
+  const sbCtx = { clientId, clientName: "Test Co" };
+  const noteStr =
+    "{App ID: existing-1}{Amt: 810}{Status: Paid}{Rec date: 8-Dec-26}{Pay date: 8-Dec-26}{Description: Existing Bill}\n" +
+    "{App ID: new-2}{Amt: 1215}{Status: Paid}{Rec date: 24-Dec-26}{Pay date: 24-Dec-26}{Description: New Bill}";
+
+  await syncOutgoingsContractorEntriesForCells_(
+    strictSb,
+    sbCtx,
+    ymLookups,
+    [{ outgoingItemId: outgId, rowNum: 15, colIdx: 17, periodYm: "2026-12", noteStr, customFormula: "" }],
+    headerRow
+  );
+
+  const afterMixed = sb.__getRows("pulse_contractor_entries");
+  assert.equal(afterMixed.length, 2, "Both existing and newly assigned contractor entries must persist");
+  const persistedExisting = afterMixed.find((r) => r.external_app_id === "existing-1");
+  const persistedNew = afterMixed.find((r) => r.external_app_id === "new-2");
+  assert.deepEqual(persistedExisting.accounting_line_ids, ["1"]);
+  assert.equal(persistedExisting.terms_due_date, "2026-12-08");
+  assert.deepEqual(persistedNew.accounting_line_ids, []);
+  assert.equal(persistedNew.terms_due_date, "");
+
+  // 3. Rollback restores deleted rows when insert fails
+  failNextInsert = true;
+  await assert.rejects(
+    () =>
+      syncOutgoingsContractorEntriesForCells_(
+        strictSb,
+        sbCtx,
+        ymLookups,
+        [{ outgoingItemId: outgId, rowNum: 15, colIdx: 17, periodYm: "2026-12", noteStr, customFormula: "" }],
+        headerRow
+      ),
+    /simulated insert failure/
+  );
+  const afterRollback = sb.__getRows("pulse_contractor_entries");
+  assert.equal(afterRollback.length, 2, "Rollback must restore previously deleted rows when insert fails");
+  assert.ok(afterRollback.some((r) => r.external_app_id === "existing-1"));
+  assert.ok(afterRollback.some((r) => r.external_app_id === "new-2"));
 });

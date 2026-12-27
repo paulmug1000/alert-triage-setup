@@ -49,6 +49,13 @@ import {
   checkInvoiceLineAllocationsSchemaStatus,
 } from "../invoiceLineAllocationsSchemaStatus.js";
 import {
+  buildContractorEntryTimingPatch,
+  buildJobExpenseTimingPatch,
+  checkApPhase1SchemaStatus,
+  extractContractorEntryTimingMeta,
+  extractJobExpenseTimingMeta,
+} from "../apTimingAndAllocationsSchemaStatus.js";
+import {
   checkPaymentTranchesSchemaStatus,
   isMissingPaymentTranchesSchemaError,
   loadClientPaymentTranchesBundle,
@@ -334,8 +341,8 @@ function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, l
   return base;
 }
 
-function cleanExpRowPayload_(exp, clientId, clientName) {
-  return {
+function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, lineAllocReady = false } = {}) {
+  const base = {
     id: exp.id,
     client_id: clientId,
     client_name: clientName,
@@ -359,10 +366,14 @@ function cleanExpRowPayload_(exp, clientId, clientName) {
     field_formulas: exp.field_formulas && typeof exp.field_formulas === "object" ? exp.field_formulas : {},
     field_notes: exp.field_notes && typeof exp.field_notes === "object" ? exp.field_notes : {},
     semantic_formulas: exp.semantic_formulas && typeof exp.semantic_formulas === "object" ? exp.semantic_formulas : {},
-    ...(Object.prototype.hasOwnProperty.call(exp, "payment_date_override") ? { payment_date_override: exp.payment_date_override || null } : {}),
-    ...(Object.prototype.hasOwnProperty.call(exp, "payment_timing_source") ? { payment_timing_source: exp.payment_timing_source || null } : {}),
-    ...(Object.prototype.hasOwnProperty.call(exp, "accounting_line_ids") ? { accounting_line_ids: Array.isArray(exp.accounting_line_ids) ? exp.accounting_line_ids : [] } : {}),
   };
+  if (timingReady) {
+    Object.assign(base, buildJobExpenseTimingPatch(extractJobExpenseTimingMeta(exp), { typedReady: true }));
+  }
+  if (lineAllocReady) {
+    base.accounting_line_ids = Array.isArray(exp.accounting_line_ids) ? exp.accounting_line_ids : [];
+  }
+  return base;
 }
 
 function cleanSeriesRowPayload_(s, clientId, clientName) {
@@ -395,7 +406,7 @@ function cleanSeriesRowPayload_(s, clientId, clientName) {
   };
 }
 
-function cleanPeriodRowPayload_(p, clientId, clientName) {
+function cleanPeriodRowPayload_(p, clientId, clientName, { periodColsReady = false } = {}) {
   return {
     id: p.id,
     client_id: clientId,
@@ -420,7 +431,7 @@ function cleanPeriodRowPayload_(p, clientId, clientName) {
     field_notes: p.field_notes && typeof p.field_notes === "object" ? p.field_notes : {},
     semantic_formulas: p.semantic_formulas && typeof p.semantic_formulas === "object" ? p.semantic_formulas : {},
     metadata: p.metadata && typeof p.metadata === "object" ? p.metadata : {},
-    ...(Object.prototype.hasOwnProperty.call(p, "rate_tier_id")
+    ...(periodColsReady
       ? {
           rate_tier_id: p.rate_tier_id || null,
           period_status: String(p.period_status || "active"),
@@ -457,8 +468,8 @@ function cleanOutgoingItemPayload_(it, clientId, clientName) {
   };
 }
 
-function cleanContractorEntryPayload_(e, clientId, clientName) {
-  return {
+function cleanContractorEntryPayload_(e, clientId, clientName, { timingReady = false, lineAllocReady = false, commitmentReady = false } = {}) {
+  const base = {
     id: e.id,
     client_id: clientId,
     client_name: clientName,
@@ -482,11 +493,17 @@ function cleanContractorEntryPayload_(e, clientId, clientName) {
     is_placeholder: Boolean(e.is_placeholder),
     raw_block: String(e.raw_block ?? ""),
     custom_formula: String(e.custom_formula ?? ""),
-    ...(Object.prototype.hasOwnProperty.call(e, "payment_date_override") ? { payment_date_override: e.payment_date_override || null } : {}),
-    ...(Object.prototype.hasOwnProperty.call(e, "payment_timing_source") ? { payment_timing_source: e.payment_timing_source || null } : {}),
-    ...(Object.prototype.hasOwnProperty.call(e, "commitment_id") ? { commitment_id: e.commitment_id || null } : {}),
-    ...(Object.prototype.hasOwnProperty.call(e, "accounting_line_ids") ? { accounting_line_ids: Array.isArray(e.accounting_line_ids) ? e.accounting_line_ids : [] } : {}),
   };
+  if (timingReady) {
+    Object.assign(base, buildContractorEntryTimingPatch(extractContractorEntryTimingMeta(e), { typedReady: true }));
+  }
+  if (commitmentReady) {
+    base.commitment_id = e.commitment_id || null;
+  }
+  if (lineAllocReady) {
+    base.accounting_line_ids = Array.isArray(e.accounting_line_ids) ? e.accounting_line_ids : [];
+  }
+  return base;
 }
 
 async function resolveAndValidateAccountingFks_(
@@ -815,7 +832,7 @@ export async function loadPureAutomatorRepo(
       cashflowHorizonReady: false,
       nonOpSectionsReady: false,
     })));
-  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, paymentTranchesSchemaStatus, jobRecSchedSchemaStatus] = await Promise.all([
+  const [invoiceTimingSchemaStatus, lineAllocSchemaStatus, apPhase1SchemaStatus, paymentTranchesSchemaStatus, jobRecSchedSchemaStatus] = await Promise.all([
     checkInvoiceTimingSchemaStatus({ supabase }).catch(() => ({
       jobInvoicesTimingReady: false,
       accountingInvoicesTimingReady: false,
@@ -823,6 +840,13 @@ export async function loadPureAutomatorRepo(
     })),
     checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
       lineAllocationsReady: false,
+    })),
+    checkApPhase1SchemaStatus({ supabase }).catch(() => ({
+      jobExpensesTimingReady: false,
+      jobExpensesLineAllocReady: false,
+      contractorEntriesTimingReady: false,
+      contractorEntriesLineAllocReady: false,
+      contractorEntriesCommitmentReady: false,
     })),
     checkPaymentTranchesSchemaStatus({ supabase }).catch(() => ({
       tranchesTableReady: false,
@@ -843,7 +867,13 @@ export async function loadPureAutomatorRepo(
     : { schedules: [], byJobId: new Map() };
   const retainerRateTiersBundle = await loadClientRetainerRateTiersBundle(supabase, clientId, {
     retainerSeries: [...seriesById.values()],
-  }).catch(() => ({ tiers: [], tiersBySeriesId: new Map() }));
+  }).catch(() => ({
+    schemaReady: false,
+    rateTiersTableReady: false,
+    periodColsReady: false,
+    tiers: [],
+    tiersBySeriesId: new Map(),
+  }));
   const baselineJobRawById = new Map();
   for (const [id, j] of jobsById) baselineJobRawById.set(id, cloneObj_(j));
   const paymentTranchesReady = Boolean(paymentTranchesSchemaStatus?.tranchesTableReady);
@@ -870,6 +900,18 @@ export async function loadPureAutomatorRepo(
     timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady),
     lineAllocationsReady: Boolean(lineAllocSchemaStatus?.lineAllocationsReady),
   };
+  const expApOpts = {
+    timingReady: Boolean(apPhase1SchemaStatus?.jobExpensesTimingReady),
+    lineAllocReady: Boolean(apPhase1SchemaStatus?.jobExpensesLineAllocReady),
+  };
+  const ceApOpts = {
+    timingReady: Boolean(apPhase1SchemaStatus?.contractorEntriesTimingReady),
+    lineAllocReady: Boolean(apPhase1SchemaStatus?.contractorEntriesLineAllocReady),
+    commitmentReady: Boolean(apPhase1SchemaStatus?.contractorEntriesCommitmentReady),
+  };
+  const periodLifecycleOpts = {
+    periodColsReady: Boolean(retainerRateTiersBundle?.periodColsReady),
+  };
   const pendingVatActualsByYm = new Map();
   const pendingTxnsByYm = new Map();
   const deletedJobSeriesIds = new Set();
@@ -887,7 +929,7 @@ export async function loadPureAutomatorRepo(
   for (const [id, j] of jobsById) baselineJobs.set(id, stableJson_(cleanJobRowPayload_(j, clientId, clientName)));
   const baselinePeriods = new Map();
   for (const list of retainerPeriodsByJobId.values()) {
-    for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName)));
+    for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName, periodLifecycleOpts)));
   }
   const baselineInvoices = new Map();
   for (const list of invoicesByJobId.values()) {
@@ -895,7 +937,7 @@ export async function loadPureAutomatorRepo(
   }
   const baselineExpenses = new Map();
   for (const list of expensesByJobId.values()) {
-    for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName)));
+    for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName, expApOpts)));
   }
   const baselineOutgoingItems = new Map();
   for (const it of outgoingItems) {
@@ -903,7 +945,7 @@ export async function loadPureAutomatorRepo(
   }
   const baselineContractorEntries = new Map();
   for (const ce of contractorEntries) {
-    baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName)));
+    baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName, ceApOpts)));
   }
 
   let cachedCalcInputs = initialCalcInputs;
@@ -1657,17 +1699,18 @@ export async function loadPureAutomatorRepo(
               is_placeholder: ce.is_placeholder,
               raw_block: ce.raw_block,
               custom_formula: matchedExisting?.custom_formula || ce.custom_formula || "",
-              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "commitment_id")
-                ? { commitment_id: matchedExisting.commitment_id || null }
-                : {}),
-              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "payment_date_override")
-                ? { payment_date_override: matchedExisting.payment_date_override || null }
-                : {}),
-              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "payment_timing_source")
-                ? { payment_timing_source: matchedExisting.payment_timing_source || null }
-                : {}),
-              ...(matchedExisting && Object.prototype.hasOwnProperty.call(matchedExisting, "accounting_line_ids")
-                ? { accounting_line_ids: Array.isArray(matchedExisting.accounting_line_ids) ? matchedExisting.accounting_line_ids : [] }
+              ...(matchedExisting
+                ? {
+                    terms_due_date: matchedExisting.terms_due_date ?? "",
+                    override_payment_date: matchedExisting.override_payment_date ?? "",
+                    override_note: matchedExisting.override_note ?? "",
+                    override_status: matchedExisting.override_status ?? "",
+                    override_set_by: matchedExisting.override_set_by ?? "",
+                    override_set_at: matchedExisting.override_set_at ?? null,
+                    payment_date_source: matchedExisting.payment_date_source ?? "",
+                    commitment_id: matchedExisting.commitment_id || null,
+                    accounting_line_ids: Array.isArray(matchedExisting.accounting_line_ids) ? matchedExisting.accounting_line_ids : [],
+                  }
                 : {}),
             });
           }
@@ -1783,7 +1826,7 @@ export async function loadPureAutomatorRepo(
       for (const list of retainerPeriodsByJobId.values()) {
         for (const p of list) {
           currentPeriodIds.add(p.id);
-          const cleaned = cleanPeriodRowPayload_(p, clientId, clientName);
+          const cleaned = cleanPeriodRowPayload_(p, clientId, clientName, periodLifecycleOpts);
           if (baselinePeriods.get(p.id) !== stableJson_(cleaned)) periodUpserts.push(cleaned);
         }
       }
@@ -1805,7 +1848,7 @@ export async function loadPureAutomatorRepo(
       for (const list of expensesByJobId.values()) {
         for (const exp of list) {
           currentExpIds.add(exp.id);
-          const cleaned = cleanExpRowPayload_(exp, clientId, clientName);
+          const cleaned = cleanExpRowPayload_(exp, clientId, clientName, expApOpts);
           if (baselineExpenses.get(exp.id) !== stableJson_(cleaned)) expUpserts.push(cleaned);
         }
       }
@@ -1824,7 +1867,7 @@ export async function loadPureAutomatorRepo(
       const currentCeIds = new Set();
       for (const ce of contractorEntries) {
         currentCeIds.add(ce.id);
-        const cleaned = cleanContractorEntryPayload_(ce, clientId, clientName);
+        const cleaned = cleanContractorEntryPayload_(ce, clientId, clientName, ceApOpts);
         if (baselineContractorEntries.get(ce.id) !== stableJson_(cleaned)) ceUpserts.push(cleaned);
       }
       const ceDeletes = [...baselineContractorEntries.keys()].filter((id) => !currentCeIds.has(id));
@@ -2347,7 +2390,7 @@ export async function loadPureAutomatorRepo(
       for (const j of jobsById.values()) baselineJobs.set(j.id, stableJson_(cleanJobRowPayload_(j, clientId, clientName)));
       baselinePeriods.clear();
       for (const list of retainerPeriodsByJobId.values()) {
-        for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName)));
+        for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName, periodLifecycleOpts)));
       }
       baselineInvoices.clear();
       for (const list of invoicesByJobId.values()) {
@@ -2355,7 +2398,7 @@ export async function loadPureAutomatorRepo(
       }
       baselineExpenses.clear();
       for (const list of expensesByJobId.values()) {
-        for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName)));
+        for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName, expApOpts)));
       }
       baselineOutgoingItems.clear();
       for (const it of outgoingItems) {
@@ -2363,7 +2406,7 @@ export async function loadPureAutomatorRepo(
       }
       baselineContractorEntries.clear();
       for (const ce of contractorEntries) {
-        baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName)));
+        baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName, ceApOpts)));
       }
       nbOutgoingsRollupsDirty = false;
       dirtyTrancheParents.clear();

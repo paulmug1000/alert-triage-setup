@@ -3769,7 +3769,7 @@ export async function deleteJobDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab], { deferComparisonRecompute: true });
+  const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab], { deferComparisonRecompute: true });
   const unassignedExpenses = [];
   for (const exp of expRows || []) {
     const extId = String(exp.external_app_id || "").trim();
@@ -3799,6 +3799,7 @@ export async function deleteJobDirect({
     jobName: job.job_name || "",
     unassignedInvoices,
     unassignedExpenses,
+    didInvalidateCache: Boolean(delJobCommitRes?.didInvalidateCache),
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };

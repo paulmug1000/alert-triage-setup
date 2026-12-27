@@ -1868,10 +1868,13 @@ export async function restoreClientSnapshot({
         )
       );
     if (needsPostRestoreRecalc) {
-      const { markClientRelationalInputsDirty, recalculateClientPureRelational } = await import(
+      const { markClientRelationalInputsDirty, markDagStateStale_, recalculateClientPureRelational } = await import(
         "./calcEngine/pureRelationalCalcEngine.js"
       );
-      await markClientRelationalInputsDirty(clientId).catch(() => { });
+      await Promise.all([
+        markClientRelationalInputsDirty(clientId).catch(() => { }),
+        markDagStateStale_(clientId).catch(() => { }),
+      ]);
       await recalculateClientPureRelational({
         clientId,
         clientName: canonicalClient,

@@ -18,6 +18,7 @@ import {
   isVirtualSupabaseSheetId,
   flushPendingClientRecomputes,
   invalidateMasterEngineCache,
+  yieldIfInteractiveTrafficActive_,
 } from "./masterEngineService.js";
 import { getIntegrationTokens } from "./vaultService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -1576,16 +1577,16 @@ export async function dispatchDueNativeMasterSyncs({
   baseUrl = undefined,
   cronSecret = undefined,
   bypassToken = "",
-  maxConcurrency = 4,
+  maxConcurrency = 2,
   userEmail = "System (Scheduled Sweep)",
 } = {}) {
   const supabase = getSupabaseAdmin();
-  if (!supabase) return { dispatched: 0, syncs: [] };
+  if (!supabase) return { dispatched: 0, syncs: [], syncedClientNames: [] };
 
   const execControls = await getGlobalExecutionControls({ bypassCache: true });
   if (!execControls.automationsEnabled) {
     console.log("dispatchDueNativeMasterSyncs: Skipping scheduled master syncs because global Automations toggle is off.");
-    return { dispatched: 0, syncs: [], skippedByGlobalControl: true };
+    return { dispatched: 0, syncs: [], syncedClientNames: [], skippedByGlobalControl: true };
   }
 
   await ensureRedisConnected(800).catch(() => { });
@@ -1597,7 +1598,7 @@ export async function dispatchDueNativeMasterSyncs({
       lockAcquired = lockRes === "OK";
       if (!lockAcquired) {
         console.log("dispatchDueNativeMasterSyncs: Another cron dispatch wave is currently active; skipping.");
-        return { dispatched: 0, syncs: [], skipped: true };
+        return { dispatched: 0, syncs: [], syncedClientNames: [], skipped: true };
       }
     } catch (_) { }
   }
@@ -1614,7 +1615,7 @@ export async function dispatchDueNativeMasterSyncs({
       supabase.from("client_setup_state").select("client_name, setup_status"),
     ]);
     const nativeSyncCfgRows = [...estateCfgMap.values()];
-    if (!Array.isArray(schedRows) || schedRows.length === 0) return { dispatched: 0, syncs: [] };
+    if (!Array.isArray(schedRows) || schedRows.length === 0) return { dispatched: 0, syncs: [], syncedClientNames: [] };
 
     const setupStateByClient = new Map();
     for (const s of setupStateRows || []) {
@@ -2349,6 +2350,7 @@ export async function dispatchDueNativeMasterSyncs({
         dispatched: results.length,
         skippedUnchanged: preflightSkips.length,
         syncs: [...results, ...preflightSkips],
+        syncedClientNames: [...new Set(results.filter((r) => r?.success && r?.clientName).map((r) => r.clientName))],
       };
     }
 
@@ -2450,7 +2452,7 @@ export async function dispatchDueNativeMasterSyncs({
     };
 
     if (baseUrl) {
-      const maxActiveWorkers = Math.max(1, Number(maxConcurrency) || 3);
+      const maxActiveWorkers = Math.max(1, Number(maxConcurrency) || 2);
       const availableSlots = Math.max(0, maxActiveWorkers - activeInFlightCount);
       const dispatchBatch = queue.slice(0, availableSlots);
       console.log(
@@ -2532,17 +2534,28 @@ export async function dispatchDueNativeMasterSyncs({
         }
       };
 
-      await Promise.allSettled(dispatchBatch.map(dispatchAsyncItem));
+      for (let i = 0; i < dispatchBatch.length; i++) {
+        if (i > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          await yieldIfInteractiveTrafficActive_({ maxWaitMs: 1500 });
+        }
+        await dispatchAsyncItem(dispatchBatch[i]);
+      }
 
       return {
         dispatched: dispatchBatch.length + sheetSignals.length,
         queuedRemaining: Math.max(0, queue.length - dispatchBatch.length),
         skippedUnchanged: preflightSkips.length,
         syncs: [...results, ...preflightSkips],
+        syncedClientNames: [...new Set(results.filter((r) => r?.success && r?.clientName).map((r) => r.clientName))],
       };
     }
 
     for (let i = 0; i < queue.length; i += maxConcurrency) {
+      if (i > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await yieldIfInteractiveTrafficActive_();
+      }
       const chunk = queue.slice(i, i + maxConcurrency);
       await Promise.allSettled(chunk.map(executeItem));
     }
@@ -2551,6 +2564,7 @@ export async function dispatchDueNativeMasterSyncs({
       dispatched: queue.length + sheetSignals.length,
       skippedUnchanged: preflightSkips.length,
       syncs: [...results, ...preflightSkips],
+      syncedClientNames: [...new Set(results.filter((r) => r?.success && r?.clientName).map((r) => r.clientName))],
     };
   } finally {
     if (lockAcquired && redisClient?.isOpen) {

@@ -3,7 +3,7 @@
 import { createHash } from "crypto";
 import { waitUntil } from "@vercel/functions";
 import { extractSheetIdFromUrl, getSheetsClient, withRetry } from "./sheetsClient.js";
-import { buildAlertFingerprint, ensureAlertMemoryTab, readAlertMemory, readHandledAlertHashes, updateAlertMemoryRow, deleteAlertMemoryRows, compactAlertMemory, replaceHandledAlertHashesCache, findPreviousIgnoreReason } from "./alertMemory.js";
+import { buildAlertFingerprint, ensureAlertMemoryTab, readAlertMemory, queryAlertMemoryTargeted, readHandledAlertHashes, updateAlertMemoryRow, deleteAlertMemoryRows, compactAlertMemory, replaceHandledAlertHashesCache, findPreviousIgnoreReason } from "./alertMemory.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import { parseAutoLogTimestampMs_ } from "./proactiveChecks.js";
@@ -2610,46 +2610,111 @@ export async function handleStorePrecomputed(req, res, sheets) {
     let finalProactiveAlerts = [];
 
     const acIdForMerge = extractSheetIdFromUrl(automationCommanderSheetId) || automationCommanderSheetId;
+    const isSingleClientPrecompute = Boolean(req.body?.singleClientName || req.body?.preserveExistingComputedAt === true);
     let memoryRowsForMerge = null;
+    let previousIgnoreRowsForMerge = null;
     let existingHandledMap = {};
 
     try {
       await ensureAlertMemoryTab(sheets, acIdForMerge);
       existingHandledMap = await readHandledAlertHashes(sheets, acIdForMerge, false);
 
-      const currentMemoryRows = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
-      const compactCheck = shouldTriggerInlineAlertMemoryCompaction(currentMemoryRows);
-      let shouldRunInlineCompact = false;
-      if (compactCheck.shouldCompact) {
-        if (redisClient?.isOpen && acIdForMerge) {
-          try {
-            const acquired = await redisClient.set(
-              `pulse:alert_memory:inline_compact_cooldown:${acIdForMerge}`,
-              "1",
-              { NX: true, EX: Math.floor(INLINE_COMPACT_COOLDOWN_MS / 1000) }
-            );
-            shouldRunInlineCompact = Boolean(acquired);
-          } catch (_) {
+      const supaActiveForStore = await isSupabaseControlPlaneActive();
+      if (supaActiveForStore) {
+        if (!isSingleClientPrecompute) {
+          const sbCount = getSupabaseAdmin();
+          if (sbCount) {
+            const [totRes, transRes] = await Promise.all([
+              sbCount.from("alert_memory").select("id", { count: "exact", head: true }),
+              sbCount.from("alert_memory").select("id", { count: "exact", head: true }).not("status", "in", '("accepted","ignored","task")'),
+            ]);
+            const totalCount = Number(totRes?.count) || 0;
+            const transientCount = Number(transRes?.count) || 0;
+            const overThreshold = transientCount > INLINE_COMPACT_TRANSIENT_THRESHOLD || totalCount > INLINE_COMPACT_TOTAL_CEILING;
+            if (overThreshold) {
+              let shouldRunInlineCompact = false;
+              if (redisClient?.isOpen && acIdForMerge) {
+                try {
+                  const acquired = await redisClient.set(
+                    `pulse:alert_memory:inline_compact_cooldown:${acIdForMerge}`,
+                    "1",
+                    { NX: true, EX: Math.floor(INLINE_COMPACT_COOLDOWN_MS / 1000) }
+                  );
+                  shouldRunInlineCompact = Boolean(acquired);
+                } catch (_) {
+                  shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
+                }
+              } else {
+                shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
+              }
+              if (shouldRunInlineCompact) {
+                _lastInlineCompactAtMs = Date.now();
+                console.log(
+                  `[store_precomputed] Triggering inline compaction (total=${totalCount}, transient=${transientCount})...`
+                );
+                await compactAlertMemory(sheets, acIdForMerge);
+              }
+            }
+          }
+        }
+        memoryRowsForMerge = await queryAlertMemoryTargeted(sheets, acIdForMerge, {
+          statuses: ["cached", "task", "task_resolved"],
+        });
+        const clientsNeedingIgnoreLookup = new Set();
+        for (const r of memoryRowsForMerge) {
+          if (r?.status === "cached" && r.category === "discrepancy" && r.cachedOptionsJSON && r.clientName) {
+            try {
+              const snap = JSON.parse(r.dataSnapshot || "{}");
+              if (!snap?.previousIgnoreReason) clientsNeedingIgnoreLookup.add(r.clientName);
+            } catch {
+              clientsNeedingIgnoreLookup.add(r.clientName);
+            }
+          }
+        }
+        if (clientsNeedingIgnoreLookup.size > 0) {
+          previousIgnoreRowsForMerge = await queryAlertMemoryTargeted(sheets, acIdForMerge, {
+            clientNames: [...clientsNeedingIgnoreLookup],
+            statuses: ["ignored", "superseded"],
+          });
+        } else {
+          previousIgnoreRowsForMerge = [];
+        }
+      } else {
+        const currentMemoryRows = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+        const compactCheck = shouldTriggerInlineAlertMemoryCompaction(currentMemoryRows);
+        let shouldRunInlineCompact = false;
+        if (compactCheck.shouldCompact && !isSingleClientPrecompute) {
+          if (redisClient?.isOpen && acIdForMerge) {
+            try {
+              const acquired = await redisClient.set(
+                `pulse:alert_memory:inline_compact_cooldown:${acIdForMerge}`,
+                "1",
+                { NX: true, EX: Math.floor(INLINE_COMPACT_COOLDOWN_MS / 1000) }
+              );
+              shouldRunInlineCompact = Boolean(acquired);
+            } catch (_) {
+              shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
+            }
+          } else {
             shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
           }
-        } else {
-          shouldRunInlineCompact = Date.now() - _lastInlineCompactAtMs >= INLINE_COMPACT_COOLDOWN_MS;
         }
-      }
 
-      if (shouldRunInlineCompact) {
-        _lastInlineCompactAtMs = Date.now();
-        console.log(
-          `[store_precomputed] Triggering inline compaction (reason=${compactCheck.reason}, total=${compactCheck.totalCount}, transient=${compactCheck.transientCount})...`
-        );
-        const compactRes = await compactAlertMemory(sheets, acIdForMerge);
-        if ((compactRes?.prunedRows || 0) > 0 || (compactRes?.optionsClearedCount || 0) > 0) {
-          memoryRowsForMerge = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+        if (shouldRunInlineCompact) {
+          _lastInlineCompactAtMs = Date.now();
+          console.log(
+            `[store_precomputed] Triggering inline compaction (reason=${compactCheck.reason}, total=${compactCheck.totalCount}, transient=${compactCheck.transientCount})...`
+          );
+          const compactRes = await compactAlertMemory(sheets, acIdForMerge);
+          if ((compactRes?.prunedRows || 0) > 0 || (compactRes?.optionsClearedCount || 0) > 0) {
+            memoryRowsForMerge = await readAlertMemory(sheets, acIdForMerge, { bypassCache: true });
+          } else {
+            memoryRowsForMerge = currentMemoryRows;
+          }
         } else {
           memoryRowsForMerge = currentMemoryRows;
         }
-      } else {
-        memoryRowsForMerge = currentMemoryRows;
+        previousIgnoreRowsForMerge = memoryRowsForMerge;
       }
 
       if (req.body?.chain) {
@@ -2760,8 +2825,8 @@ export async function handleStorePrecomputed(req, res, sheets) {
           if (mappedFlagType === "crm") mappedFlagType = alertObj.flagType || alertObj.alertType || "crmPipeAppDiscr";
 
           let resolvedPreviousIgnore = alertObj.previousIgnoreReason || null;
-          if (!resolvedPreviousIgnore && memoryRowsForMerge) {
-            resolvedPreviousIgnore = await findPreviousIgnoreReason(memoryRowsForMerge, {
+          if (!resolvedPreviousIgnore && previousIgnoreRowsForMerge && previousIgnoreRowsForMerge.length > 0) {
+            resolvedPreviousIgnore = await findPreviousIgnoreReason(previousIgnoreRowsForMerge, {
               ...alertObj,
               clientName: row.clientName,
               alertType: mappedFlagType,
@@ -3083,21 +3148,51 @@ export async function handleStorePrecomputed(req, res, sheets) {
     // Warm up handled hashes map and tasks cache in Redis using rows already in memory!
     if (redisClient?.isOpen && acIdForMerge && memoryRowsForMerge) {
       try {
-        const handledMap = { ...existingHandledMap };
-        for (const r of memoryRowsForMerge) {
-          if (!r?.fingerprintHash) continue;
-          if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
-            handledMap[r.fingerprintHash] = r.status;
-          } else {
-            delete handledMap[r.fingerprintHash];
+        const supaActiveForWarm = await isSupabaseControlPlaneActive();
+        if (isSingleClientPrecompute && supaActiveForWarm) {
+          // Single-client refreshes keep incremental Redis handledMap untouched to avoid full 6k-row scans
+          const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
+          await redisClient.set("triage_tasks_cache", JSON.stringify(tasksList), { EX: 86400 * 7 });
+          console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${tasksList.length} tasks) in Redis (single-client)`);
+        } else {
+          let handledMap = { ...existingHandledMap };
+          if (supaActiveForWarm) {
+            const sbWarm = getSupabaseAdmin();
+            if (sbWarm) {
+              const fullHandled = {};
+              const pageSize = 1000;
+              for (let off = 0; ; off += pageSize) {
+                const { data: hRows, error: hErr } = await sbWarm
+                  .from("alert_memory")
+                  .select("fingerprint_hash, status")
+                  .not("status", "in", '("cached","pending_automation")')
+                  .order("sheet_row_index", { ascending: true })
+                  .order("id", { ascending: true })
+                  .range(off, off + pageSize - 1);
+                if (hErr || !Array.isArray(hRows) || hRows.length === 0) break;
+                for (const hr of hRows) {
+                  if (hr.fingerprint_hash && hr.status) fullHandled[hr.fingerprint_hash] = hr.status;
+                }
+                if (hRows.length < pageSize) break;
+              }
+              handledMap = fullHandled;
+            }
           }
-        }
-        await replaceHandledAlertHashesCache(acIdForMerge, handledMap);
-        console.log(`  ✅ store_precomputed: warmed handledMap (${Object.keys(handledMap).length} hashes) in Redis`);
+          for (const r of memoryRowsForMerge) {
+            if (!r?.fingerprintHash) continue;
+            if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
+              handledMap[r.fingerprintHash] = r.status;
+            } else {
+              delete handledMap[r.fingerprintHash];
+            }
+          }
+          await replaceHandledAlertHashesCache(acIdForMerge, handledMap);
+          console.log(`  ✅ store_precomputed: warmed handledMap (${Object.keys(handledMap).length} hashes) in Redis`);
 
-        const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
-        await redisClient.set("triage_tasks_cache", JSON.stringify(tasksList), { EX: 86400 * 7 });
-        console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${tasksList.length} tasks) in Redis`);
+          const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
+          await redisClient.set("triage_tasks_cache", JSON.stringify(tasksList), { EX: 86400 * 7 });
+          console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${tasksList.length} tasks) in Redis`);
+        }
       } catch (warmErr) {
         console.warn("⚠️ Error warming Redis caches in store_precomputed:", warmErr.message);
       }

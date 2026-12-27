@@ -713,12 +713,14 @@ export async function fetchPaginatedMetricSeriesByScopes(
     selectCols = "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
     concurrency = 8,
     extraFilterFn = null,
+    expectedCountByScope = null,
   } = {}
 ) {
   const cleanScopes = [...new Set((Array.isArray(scopes) ? scopes : [scopes]).filter(Boolean))];
   if (!supabase || !clientId || cleanScopes.length === 0) return [];
 
   const PAGE_SIZE = 1000;
+  const MAX_PREFETCH_PAGES = 25;
   const fetchScopePage_ = async (scope, from) => {
     // bounded-select-ok: paginated via .range() using uq_pulse_metric_series_key index order
     let pq = supabase
@@ -738,39 +740,87 @@ export async function fetchPaginatedMetricSeriesByScopes(
     return Array.isArray(data) ? data : [];
   };
 
-  const scopeBuckets = new Map();
-  const tasks = cleanScopes.map((scope) => async () => {
-    const firstPage = await fetchScopePage_(scope, 0);
-    if (firstPage.length < PAGE_SIZE) {
-      scopeBuckets.set(scope, [firstPage]);
-      return;
-    }
-    const pages = [firstPage];
-    for (let from = PAGE_SIZE; ; from += PAGE_SIZE) {
-      const page = await fetchScopePage_(scope, from);
-      if (page.length === 0) break;
-      pages.push(page);
-      if (page.length < PAGE_SIZE) break;
-    }
-    scopeBuckets.set(scope, pages);
-  });
+  const scopePageArrays = new Map();
+  const prefetchTailScopes = [];
+  const tasks = [];
 
-  if (tasks.length > 0) {
-    const workerCount = Math.max(1, Math.min(Math.max(1, Number(concurrency) || 8), tasks.length));
+  for (const scope of cleanScopes) {
+    const rawExpected =
+      expectedCountByScope &&
+      typeof expectedCountByScope === "object" &&
+      Object.prototype.hasOwnProperty.call(expectedCountByScope, scope)
+        ? Number(expectedCountByScope[scope])
+        : NaN;
+    const estPages =
+      Number.isFinite(rawExpected) && rawExpected > PAGE_SIZE
+        ? Math.min(MAX_PREFETCH_PAGES, Math.ceil(rawExpected / PAGE_SIZE))
+        : 0;
+
+    if (estPages > 1) {
+      const pageArr = new Array(estPages);
+      scopePageArrays.set(scope, pageArr);
+      for (let p = 0; p < estPages; p++) {
+        const pageIdx = p;
+        tasks.push(async () => {
+          pageArr[pageIdx] = await fetchScopePage_(scope, pageIdx * PAGE_SIZE);
+        });
+      }
+      prefetchTailScopes.push({ scope, estPages });
+    } else {
+      tasks.push(async () => {
+        const firstPage = await fetchScopePage_(scope, 0);
+        if (firstPage.length < PAGE_SIZE) {
+          scopePageArrays.set(scope, [firstPage]);
+          return;
+        }
+        const pages = [firstPage];
+        for (let from = PAGE_SIZE; ; from += PAGE_SIZE) {
+          const page = await fetchScopePage_(scope, from);
+          if (page.length === 0) break;
+          pages.push(page);
+          if (page.length < PAGE_SIZE) break;
+        }
+        scopePageArrays.set(scope, pages);
+      });
+    }
+  }
+
+  const runWorkerPool_ = async (jobFns) => {
+    if (jobFns.length === 0) return;
+    const workerCount = Math.max(1, Math.min(Math.max(1, Number(concurrency) || 8), jobFns.length));
     let nextIdx = 0;
     const workers = Array.from({ length: workerCount }, async () => {
-      while (nextIdx < tasks.length) {
+      while (nextIdx < jobFns.length) {
         const current = nextIdx++;
-        await tasks[current]();
+        await jobFns[current]();
       }
     });
     await Promise.all(workers);
+  };
+
+  await runWorkerPool_(tasks);
+
+  const tailTasks = [];
+  for (const { scope, estPages } of prefetchTailScopes) {
+    const pageArr = scopePageArrays.get(scope);
+    const lastPrefetched = pageArr?.[estPages - 1];
+    if (Array.isArray(lastPrefetched) && lastPrefetched.length === PAGE_SIZE) {
+      tailTasks.push(async () => {
+        for (let from = estPages * PAGE_SIZE; ; from += PAGE_SIZE) {
+          const page = await fetchScopePage_(scope, from);
+          if (page.length === 0) break;
+          pageArr.push(page);
+          if (page.length < PAGE_SIZE) break;
+        }
+      });
+    }
   }
+  await runWorkerPool_(tailTasks);
 
   const out = [];
   const seenIds = new Set();
   for (const scope of cleanScopes) {
-    const pages = scopeBuckets.get(scope) || [];
+    const pages = scopePageArrays.get(scope) || [];
     for (const page of pages) {
       if (!Array.isArray(page)) continue;
       for (const row of page) {
@@ -3140,7 +3190,7 @@ function buildStatementInputsForDag_({ prevStatementInputs = null, result }) {
   return { statementInputs: next, reconciledThroughYm };
 }
 
-export { CASH_ROW_LABELS, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, consumePendingDirtyDomains_, fetchPaginatedByClientId_, isBlankMetricCell_, markClientRelationalInputsClean_, markDagStateStale_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_ };
+export { CASH_ROW_LABELS, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, consumePendingDirtyDomains_, fetchPaginatedByClientId_, isBlankMetricCell_, isDagStateStale_, markClientRelationalInputsClean_, markDagStateStale_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_ };
 
 export {
   comparePureRelationalWithStored,

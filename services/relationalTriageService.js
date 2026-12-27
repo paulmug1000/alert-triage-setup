@@ -879,14 +879,10 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: keptInv.job_id, repackSlots: false });
   await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", "Confirmed").catch(() => { });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferBackgroundRecompute: false });
-  if (sbCtx.masterMode === "supabase") {
-    await import("./masterSyncEngine.js")
-      .then(({ recomputeClientComparisonsInSupabase }) =>
-        recomputeClientComparisonsInSupabase(null, sbCtx.clientName)
-      )
-      .catch(() => { });
-  }
+  const delUpdCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    deferBackgroundRecompute: false,
+    deferComparisonRecompute: true,
+  });
   await flushImmediateAndScheduleBackgroundClientRecomputes(null, sbCtx.clientName).catch(() => { });
 
   const amtColBySlot = { 1: "AP", 2: "AW", 3: "BD" };
@@ -903,6 +899,7 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     extraJobName: extraJob.job_name || delExtra?.jobName || "",
     unassignedInvoices,
     unassignedExpenses,
+    didInvalidateCache: Boolean(delUpdCommitRes?.didInvalidateCache),
     clientName: sbCtx.clientName,
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
@@ -1489,8 +1486,9 @@ export async function createTriageJobDirect({
     (structuredType === "retainer" || String(createdTypeCell?.value || "").trim().toLowerCase() === "retainer");
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: writeTab, jobId: insertedJob.id, repackSlots: false });
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [writeTab], {
+  const createCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [writeTab], {
     deferBackgroundRecompute: !isCreatedRetainer,
+    deferComparisonRecompute: true,
   });
 
   if (isCreatedRetainer) {
@@ -1514,6 +1512,7 @@ export async function createTriageJobDirect({
     jobUuid: insertedJob.id,
     cellsWritten: safeCreateUpdates.length,
     isCreatedRetainer,
+    didInvalidateCache: Boolean(createCommitRes?.didInvalidateCache),
     clientName: sbCtx.clientName,
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
@@ -1689,9 +1688,10 @@ export async function applyTriageCellUpdatesDirect({
             .eq("id", resolvedSemItem.id)
             .eq("client_id", sbCtx.clientId);
           if (semUpErr) throw new Error(`Failed updating Outgoings item ${resolvedSemItem.id}: ${semUpErr.message}`);
-          await commitDirectRelationalProjectionToEngine_(sbCtx, touchedNote ? ["Outgoings", "OutgNotes"] : ["Outgoings"], {
+          const semOutgCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, touchedNote ? ["Outgoings", "OutgNotes"] : ["Outgoings"], {
             ...(touchedNote ? { notesChangedTabs: ["Outgoings"] } : {}),
             deferBackgroundRecompute: true,
+            deferComparisonRecompute: true,
           });
           return {
             handled: true,
@@ -1700,6 +1700,7 @@ export async function applyTriageCellUpdatesDirect({
             outgoingItemUuid: resolvedSemItem.id,
             cellsWritten: Object.keys(sem.fields || {}).length + (Array.isArray(sem.monthlyUpdates) ? sem.monthlyUpdates.length : 0),
             safeCellUpdates: [],
+            didInvalidateCache: Boolean(semOutgCommitRes?.didInvalidateCache),
             clientName: sbCtx.clientName,
             masterSheetId: sbCtx.masterSheetId,
           };
@@ -2048,9 +2049,10 @@ export async function applyTriageCellUpdatesDirect({
     }
 
     const commitTabs = anyNoteChanged ? ["Outgoings", "OutgNotes"] : ["Outgoings"];
-    await commitDirectRelationalProjectionToEngine_(sbCtx, commitTabs, {
+    const outgCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, commitTabs, {
       ...(anyNoteChanged ? { notesChangedTabs: ["Outgoings"] } : {}),
       deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
     });
     return {
       handled: true,
@@ -2058,6 +2060,7 @@ export async function applyTriageCellUpdatesDirect({
       writeTab: "Outgoings",
       cellsWritten: cellUpdates.length,
       safeCellUpdates: safeUpdates,
+      didInvalidateCache: Boolean(outgCommitRes?.didInvalidateCache),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
     };
@@ -2260,6 +2263,7 @@ export async function applyTriageCellUpdatesDirect({
       cellsWritten: Object.keys(semJobAction.jobFields || {}).length + (semJobAction.childUpdates?.length || 0),
       safeCellUpdates: [],
       updatedJobRevenue: false,
+      didInvalidateCache: Boolean(semRes?.didInvalidateCache),
       clientName: sbCtx.clientName,
       clientSheetId: sbCtx.clientSheetId || "",
       masterSheetId: sbCtx.masterSheetId,
@@ -2488,6 +2492,7 @@ export async function applyTriageCellUpdatesDirect({
 
   const jobGroups = [...updatesByJobId.values()];
   let anyUpdatedJobRevenue = false;
+  let anyDidInvalidateCache = false;
   for (let gIdx = 0; gIdx < jobGroups.length; gIdx++) {
     const { job, updates: jobUpdatesRaw } = jobGroups[gIdx];
     const isLastGroup = gIdx === jobGroups.length - 1;
@@ -2805,6 +2810,7 @@ export async function applyTriageCellUpdatesDirect({
       },
     });
     if (!reconcRes?.handled) return { handled: false };
+    if (reconcRes?.didInvalidateCache) anyDidInvalidateCache = true;
   }
 
   return {
@@ -2814,6 +2820,7 @@ export async function applyTriageCellUpdatesDirect({
     cellsWritten: cellUpdates.length,
     safeCellUpdates: safeUpdates,
     updatedJobRevenue: anyUpdatedJobRevenue,
+    didInvalidateCache: anyDidInvalidateCache,
     clientName: sbCtx.clientName,
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
@@ -3289,6 +3296,7 @@ export async function applyTriageSplitInvoiceDirect({
   }
 
   let totalCellsWritten = 0;
+  let splitDidInvalidateCache = false;
 
   // Step A: Promote any staged Pipeline jobs into Confirmed and append to resolvedAllocs
   if (resolvedPromotions.length > 0) {
@@ -3315,7 +3323,7 @@ export async function applyTriageSplitInvoiceDirect({
         userEmail: sessionUser?.email || "",
         userRole: sessionUser?.role || (isAdminCaller ? "Admin" : ""),
         skipCommit: pIdx < resolvedPromotions.length - 1 || resolvedAllocs.length > 0 || parsedNewJobs.length > 0,
-        deferComparisonRecompute: false,
+        deferComparisonRecompute: true,
       });
       if (!confRes?.handled || !confRes?.success) {
         return {
@@ -3563,6 +3571,7 @@ export async function applyTriageSplitInvoiceDirect({
       },
     });
     if (!reconcRes?.handled) return { handled: false };
+    if (reconcRes?.didInvalidateCache) splitDidInvalidateCache = true;
 
     if (
       (alloc.retainerFeeMode === "from_month_onward" && Number(alloc.newRetainerMonthlyFee) > 0) ||
@@ -3640,7 +3649,7 @@ export async function applyTriageSplitInvoiceDirect({
           ],
           useJobCostingCols: isJobCostingWriteTab,
           skipCommit: true,
-          deferComparisonRecompute: false,
+          deferComparisonRecompute: true,
         });
         if (!directFixedCreate?.handled || !directFixedCreate?.success) {
           return {
@@ -3693,7 +3702,7 @@ export async function applyTriageSplitInvoiceDirect({
             costMonth: Math.abs(nj.ofWhichRechgd) > 0.005 ? nj.costMonth : "",
           },
           skipCommit: true,
-          deferComparisonRecompute: false,
+          deferComparisonRecompute: true,
         });
         if (!directCreateRes?.handled || !directCreateRes?.success) {
           return {
@@ -3720,7 +3729,10 @@ export async function applyTriageSplitInvoiceDirect({
         totalCellsWritten += 8;
       }
     }
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: false });
+    const splitCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+      deferComparisonRecompute: true,
+    });
+    splitDidInvalidateCache = splitDidInvalidateCache || Boolean(splitCommitRes?.didInvalidateCache);
   }
 
   const isFullSplit = Math.abs(invoiceTotal) > 0.005 ? Math.abs(invoiceTotal - cumulativeAllocated) <= 0.05 : true;
@@ -3737,6 +3749,7 @@ export async function applyTriageSplitInvoiceDirect({
     invoiceTotal,
     isFullSplit,
     cellsWritten: totalCellsWritten,
+    didInvalidateCache: splitDidInvalidateCache,
     clientName: sbCtx.clientName,
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,

@@ -2,10 +2,10 @@
 
 import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
-import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, appendAlertMemoryRow, appendAlertMemoryRowsBatch, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
+import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, queryAlertMemoryTargeted, appendAlertMemoryRow, appendAlertMemoryRowsBatch, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
 import { checkRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { logFlagSweepRun, logBuildOptionsRun } from "./systemLogs.js";
 import { recordSweepRunTelemetry } from "./systemHealthWatchdog.js";
 import { isPlaceholderInvoice, isPlaceholderExpense, hasActiveCrmIntegration, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, isCreditNoteAlert } from "../utils/helpers.js";
@@ -889,7 +889,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
             if (isTimestampFreeType) {
               if (activeStaleEntries.length > 0) {
                 if (!sweepShared.memoryRows && acIdSweep) {
-                  sweepShared.memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+                  sweepShared.memoryRows = isSingleClientSweep && clientRows.length === 1 && clientRows[0]?.clientName
+                    ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName })
+                    : await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
                 }
                 const delayDays = autoLogType === "invoiceStaleUnsentChanges" ? clientInvPushDays : clientExpPushDays;
                 const selectedAlerts = selectEligibleStaleAutoLogAlerts_({
@@ -1153,7 +1155,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
         sweepShared.memoryEnsured = true;
       }
       if (!sweepShared.memoryRows) {
-        sweepShared.memoryRows = await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+        sweepShared.memoryRows = isSingleClientSweep && clientRows.length === 1 && clientRows[0]?.clientName
+          ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName })
+          : await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
       }
       const memoryRows = sweepShared.memoryRows;
       const handledHashes = getHandledFingerprintHashes_(memoryRows);
@@ -2160,8 +2164,25 @@ export async function handleRunFlagSweep(req, res, sheets) {
         categoriesRun: categoriesRunStr,
       });
       try {
-        const { collectAndPersistAlertsBurnInTelemetry } = await import("./alertsParityWatchdogService.js");
-        await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "post_sweep" });
+        await ensureRedisConnected(400).catch(() => { });
+        const burnInLastIso = redisClient?.isOpen
+          ? await redisClient.get("pulse:cron:alerts_burnin_last").catch(() => null)
+          : null;
+        const burnInRecent =
+          burnInLastIso &&
+          Number.isFinite(Date.parse(burnInLastIso)) &&
+          Date.now() - Date.parse(burnInLastIso) < 25 * 60 * 1000;
+        if (burnInRecent && flagsRaised === 0) {
+          console.log("  ⏭️ [post-sweep alerts parity] skipping redundant burn-in (ran <25m ago and 0 flags raised).");
+        } else {
+          const { collectAndPersistAlertsBurnInTelemetry } = await import("./alertsParityWatchdogService.js");
+          const burnInRes = /** @type {any} */ (
+            await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "post_sweep" })
+          );
+          if (redisClient?.isOpen && !burnInRes?.skipped) {
+            await redisClient.set("pulse:cron:alerts_burnin_last", new Date().toISOString(), { EX: 1800 }).catch(() => { });
+          }
+        }
       } catch (apErr) {
         console.warn("  ⚠️ [post-sweep alerts parity] warning:", apErr?.message || apErr);
       }
@@ -2489,7 +2510,9 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
   const buildStart = Date.now();
   try {
     await ensureAlertMemoryTab(sheets, acIdBuild);
-    const memoryRows = await readAlertMemory(sheets, acIdBuild, { bypassCache: true });
+    const memoryRows = await queryAlertMemoryTargeted(sheets, acIdBuild, {
+      statuses: ["cached", "pending_automation"],
+    });
 
     const pending = memoryRows.filter(isCachedDiscrepancyRowPendingRebuild_);
     console.log(`build_cached_alert_options: ${pending.length} rows pending options`);

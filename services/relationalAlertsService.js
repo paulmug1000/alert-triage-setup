@@ -350,12 +350,8 @@ async function resolveClientRow_(sb, { clientId = null, clientName = "" } = {}) 
   return data?.id ? data : null;
 }
 
-/**
- * Loads lightweight per-client FK lookup maps via paginated SQL selects.
- * Used during backfill, sweep shadow reconciliation, and dual-write mirroring.
- */
-export async function loadClientAlertEntityLookups(sb, clientId, { preloadedBundle = null } = {}) {
-  const empty = {
+function createEmptyAlertEntityLookups_() {
+  return {
     accInvByNumber: new Map(),
     jobInvByRef: new Map(),
     accDirByExtId: new Map(),
@@ -386,6 +382,483 @@ export async function loadClientAlertEntityLookups(sb, clientId, { preloadedBund
       crm_deal_id: new Set(),
     },
   };
+}
+
+function populateAlertEntityLookups_(target, {
+  jobs = [],
+  jobInvs = [],
+  jobExps = [],
+  retainerSeries = [],
+  retainerPeriods = [],
+  outgs = [],
+  contrs = [],
+  emps = [],
+  accInvs = [],
+  accDirs = [],
+  crmDeals = [],
+} = {}) {
+  const setUnambiguous_ = (map, key, id) => {
+    if (!key || !id) return;
+    if (!map.has(key)) map.set(key, id);
+    else if (map.get(key) !== id) map.set(key, null);
+  };
+
+  for (const j of jobs || []) {
+    if (j.id) {
+      target.liveIds.job_id.add(j.id);
+      target.liveIds.secondary_job_id.add(j.id);
+    }
+    const tab = normStr_(j.tab_type) === "pipeline" ? "pipeline" : "confirmed";
+    const code = normStr_(j.project_code);
+    const cust = normStr_(j.customer_name);
+    const name = normStr_(j.job_name);
+    const startNorm = normaliseForFingerprint(String(j.start_date || ""));
+    if (code) setUnambiguous_(target.jobByCode, `${tab}|${code}`, j.id);
+    if (cust && name) setUnambiguous_(target.jobByName, `${tab}|${cust}|${name}`, j.id);
+    if (cust && name && startNorm) {
+      setUnambiguous_(target.jobByNameAndStart, `${tab}|${cust}|${name}|${startNorm}`, j.id);
+    }
+    if (j.sheet_row_num != null) {
+      target.jobByRow.set(`${tab}|${Number(j.sheet_row_num)}`, j.id);
+      target.jobMetaByRow.set(`${tab}|${Number(j.sheet_row_num)}`, {
+        id: j.id,
+        cust,
+        name,
+        code,
+      });
+    }
+  }
+  for (const ji of jobInvs || []) {
+    if (ji.id) target.liveIds.job_invoice_id.add(ji.id);
+    const r = normRef_(ji.invoice_ref);
+    if (r) setUnambiguous_(target.jobInvByRef, r, ji.id);
+  }
+  for (const ji of jobInvs || []) {
+    const r = normRef_(ji.invoice_ref);
+    const stripped = stripRefPrefix_(r);
+    if (stripped && stripped !== r && /\d/.test(stripped)) {
+      setUnambiguous_(target.jobInvByRef, stripped, ji.id);
+    }
+  }
+  for (const je of jobExps || []) {
+    if (je.id) target.liveIds.job_expense_id.add(je.id);
+    const ext = normRef_(je.external_app_id);
+    if (ext && !target.jobExpByExtId.has(ext)) target.jobExpByExtId.set(ext, je.id);
+  }
+  for (const rs of retainerSeries || []) {
+    if (rs.id) target.liveIds.retainer_series_id.add(rs.id);
+  }
+  for (const rp of retainerPeriods || []) {
+    if (rp.id) target.liveIds.retainer_period_id.add(rp.id);
+  }
+  for (const o of outgs || []) {
+    if (o.id) target.liveIds.outgoing_item_id.add(o.id);
+    const n = normStr_(o.name);
+    if (n && !target.outgByName.has(n)) target.outgByName.set(n, o.id);
+  }
+  for (const c of contrs || []) {
+    if (c.id) target.liveIds.contractor_entry_id.add(c.id);
+    const ext = normRef_(c.external_app_id);
+    if (ext && !target.contrByExtId.has(ext)) target.contrByExtId.set(ext, c.id);
+  }
+  for (const e of emps || []) {
+    if (e.id) target.liveIds.employee_id.add(e.id);
+    const n = normStr_(e.employee_name);
+    if (n && !target.empByName.has(n)) target.empByName.set(n, e.id);
+  }
+  // Populate accInvByNumber with record_kind === "invoice" first, then other kinds (e.g. credit notes)
+  for (const ai of accInvs || []) {
+    if (ai.id) target.liveIds.accounting_invoice_id.add(ai.id);
+    if (normStr_(ai.record_kind) !== "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const ext = normRef_(ai.external_id);
+    if (no && !target.accInvByNumber.has(no)) target.accInvByNumber.set(no, ai.id);
+    if (ext && !target.accInvByNumber.has(ext)) target.accInvByNumber.set(ext, ai.id);
+  }
+  for (const ai of accInvs || []) {
+    if (normStr_(ai.record_kind) === "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const ext = normRef_(ai.external_id);
+    if (no && !target.accInvByNumber.has(no)) target.accInvByNumber.set(no, ai.id);
+    if (ext && !target.accInvByNumber.has(ext)) target.accInvByNumber.set(ext, ai.id);
+  }
+  // Fallback pass: index stripped numeric suffixes (e.g. "1193" -> "RV-1193") without clobbering exact matches
+  for (const ai of accInvs || []) {
+    if (normStr_(ai.record_kind) !== "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const stripped = stripRefPrefix_(no);
+    if (stripped && stripped !== no && /\d/.test(stripped) && !target.accInvByNumber.has(stripped)) {
+      target.accInvByNumber.set(stripped, ai.id);
+    }
+  }
+  for (const ai of accInvs || []) {
+    if (normStr_(ai.record_kind) === "invoice") continue;
+    const no = normRef_(ai.invoice_number);
+    const stripped = stripRefPrefix_(no);
+    if (stripped && stripped !== no && /\d/.test(stripped) && !target.accInvByNumber.has(stripped)) {
+      target.accInvByNumber.set(stripped, ai.id);
+    }
+  }
+  for (const ad of accDirs || []) {
+    if (ad.id) target.liveIds.accounting_direct_cost_id.add(ad.id);
+    const ext = normRef_(ad.external_id);
+    if (ext && !target.accDirByExtId.has(ext)) target.accDirByExtId.set(ext, ad.id);
+  }
+  const crmDealExts = [];
+  for (const d of crmDeals || []) {
+    if (d.id) target.liveIds.crm_deal_id.add(d.id);
+    const ext = normStr_(d.external_id);
+    const code = normStr_(d.project_code);
+    if (code) setUnambiguous_(target.crmByCode, code, d.id);
+    if (ext && !NON_UNIQUE_CRM_EXT_ID_RE.test(ext)) {
+      setUnambiguous_(target.crmByExtId, ext, d.id);
+      if (d.id) crmDealExts.push({ id: d.id, ext });
+    }
+  }
+  for (const { id, ext } of crmDealExts) {
+    if (target.crmByExtId.get(ext) === id) {
+      target.crmExtByDealId.set(id, ext);
+    }
+  }
+  return target;
+}
+
+function seedLiveIdsFromExistingAlert_(lookups, existing) {
+  if (!lookups?.liveIds || !existing) return;
+  for (const col of ALERT_ENTITY_FK_COLUMNS) {
+    const val = existing[col];
+    if (val && UUID_RE.test(String(val))) {
+      lookups.liveIds[col]?.add(val);
+    }
+  }
+}
+
+/**
+ * Targeted entity lookup helper for small-batch interactive alert mirrors (<= 50 rows).
+ * Avoids 11 full-table paginated scans while preserving exact FK binding and
+ * deleted-FK sanitization semantics (`Cat168.3`).
+ */
+async function loadTargetedAlertEntityLookups_(sb, clientId, alertInputs = []) {
+  const lookups = createEmptyAlertEntityLookups_();
+  if (!sb || !clientId || !UUID_RE.test(String(clientId))) return lookups;
+
+  const list = Array.isArray(alertInputs) ? alertInputs.filter((x) => x && typeof x === "object") : [];
+  if (list.length === 0) return lookups;
+
+  const explicitIds = {
+    job: new Set(),
+    job_invoice: new Set(),
+    job_expense: new Set(),
+    retainer_series: new Set(),
+    retainer_period: new Set(),
+    outgoing_item: new Set(),
+    contractor_entry: new Set(),
+    employee: new Set(),
+    accounting_invoice: new Set(),
+    accounting_direct_cost: new Set(),
+    crm_deal: new Set(),
+  };
+  const addUuid_ = (bucket, val) => {
+    const s = String(val ?? "").trim();
+    if (UUID_RE.test(s)) bucket.add(s);
+  };
+
+  const invRefsRaw = new Set();
+  const invRefsNorm = new Set();
+  const txIdsRaw = new Set();
+  const txIdsNorm = new Set();
+  const empNames = new Set();
+  const outgNames = new Set();
+  const crmExtIdsRaw = new Set();
+  let needsAccInvFallback = false;
+  let needsJobInvFallback = false;
+  let needsAccDirFallback = false;
+  let needsJobExpFallback = false;
+  let needsContrFallback = false;
+  let needsJobLookup = false;
+  let needsEmpLookup = false;
+  let needsOutgLookup = false;
+  let needsCrmLookup = false;
+
+  const addRefVariants_ = (rawSet, normSet, val) => {
+    const s = String(val ?? "").replace(/^'/, "").trim();
+    if (!s) return;
+    const strippedHash = s.replace(/^#/, "").trim();
+    const norm = strippedHash.toLowerCase();
+    rawSet.add(s);
+    if (strippedHash) rawSet.add(strippedHash);
+    if (norm) {
+      rawSet.add(norm);
+      rawSet.add(norm.toUpperCase());
+      normSet.add(norm);
+    }
+  };
+
+  for (const rawInput of list) {
+    const src = rawInput.dataSnapshot
+      ? { ...safeJsonParse_(rawInput.dataSnapshot, {}), ...rawInput }
+      : rawInput;
+    const em = src.entityMeta || {};
+    const meta = src.metadata || {};
+    const aType = String(src.flagType || src.alertType || src.type || "");
+    const isCrmDash = aType === "crmPipeDashDiscr" || aType === "crmConfDashDiscr";
+    const isCrmApp = aType === "crmPipeAppDiscr" || aType === "crmConfAppDiscr";
+
+    const jobId = em.jobId || meta.jobId || meta.jobUuid || src.jobId || src.jobUuid;
+    const secJobId = em.secondaryJobId || meta.secondaryJobId || meta.pipelineJobId || meta.pipelineJobUuid || src.secondaryJobId || src.pipelineJobId || src.pipelineJobUuid;
+    const jobInvId = em.jobInvoiceId || meta.jobInvoiceId || meta.invoiceUuid || src.jobInvoiceId || src.invoiceUuid;
+    const jobExpId = em.jobExpenseId || meta.jobExpenseId || meta.expenseUuid || src.jobExpenseId || src.expenseUuid;
+    const retSerId = em.retainerSeriesId || meta.retainerSeriesId || src.retainerSeriesId;
+    const retPerId = em.retainerPeriodId || meta.retainerPeriodId || src.retainerPeriodId;
+    const outgId = em.outgoingItemId || meta.outgoingItemId || meta.outgoingItemUuid || src.outgoingItemId || src.outgoingItemUuid;
+    const contrId = em.contractorEntryId || meta.contractorEntryId || src.contractorEntryId;
+    const empId = em.employeeId || meta.employeeId || meta.employeeUuid || src.employeeId || src.employeeUuid;
+    const accInvId = em.accountingInvoiceId || meta.accountingInvoiceId || src.accountingInvoiceId || (em.entityType === "accounting_invoice" || em.domain === "inv" ? em.accountingId : null);
+    const accDirId = em.accountingDirectCostId || (em.entityType === "accounting_direct_cost" || em.domain === "dir" ? em.accountingId : null);
+    const crmDealId = em.crmDealId || meta.crmDealId || src.crmDealId;
+
+    addUuid_(explicitIds.job, jobId);
+    addUuid_(explicitIds.job, secJobId);
+    addUuid_(explicitIds.job_invoice, jobInvId);
+    addUuid_(explicitIds.job_expense, jobExpId);
+    addUuid_(explicitIds.retainer_series, retSerId);
+    addUuid_(explicitIds.retainer_period, retPerId);
+    addUuid_(explicitIds.outgoing_item, outgId);
+    addUuid_(explicitIds.contractor_entry, contrId);
+    addUuid_(explicitIds.employee, empId);
+    addUuid_(explicitIds.accounting_invoice, accInvId);
+    addUuid_(explicitIds.accounting_direct_cost, accDirId);
+    addUuid_(explicitIds.crm_deal, crmDealId);
+
+    const invNoVal =
+      src.summary?.invoiceNo ||
+      src.invoiceNo ||
+      src.invoiceRef ||
+      src.creditNoteNumber ||
+      meta.invoiceNo ||
+      meta.invoiceRef ||
+      meta.creditNoteNumber ||
+      (src.type === "invoice" || src.sheetName === "InvComp" ? src.data?.accounting?.[5] : "");
+    if (invNoVal) {
+      addRefVariants_(invRefsRaw, invRefsNorm, invNoVal);
+      if (!UUID_RE.test(String(accInvId ?? "").trim())) needsAccInvFallback = true;
+      if (!UUID_RE.test(String(jobInvId ?? "").trim())) needsJobInvFallback = true;
+    }
+
+    const txIdVal =
+      src.summary?.transactionId ||
+      src.summary?.appId ||
+      src.appId ||
+      meta.appId ||
+      (src.type === "expense" || src.sheetName === "DirComp" ? src.data?.accounting?.[6] : "");
+    if (txIdVal) {
+      addRefVariants_(txIdsRaw, txIdsNorm, txIdVal);
+      if (!UUID_RE.test(String(accDirId ?? "").trim())) needsAccDirFallback = true;
+      if (!UUID_RE.test(String(jobExpId ?? "").trim())) needsJobExpFallback = true;
+      if (!UUID_RE.test(String(contrId ?? "").trim())) needsContrFallback = true;
+    }
+
+    const hasJobHint = Boolean(
+      meta.projectCode || src.projectCode ||
+      meta.jobName || src.jobName ||
+      src.crmJobName ||
+      meta.confirmedRow || meta.rowNum || src.confirmedRow || src.rowNum ||
+      (isCrmApp && (src.data?.sheetData?.[1] || src.data?.sheetData?.[2])) ||
+      (isCrmDash && (src.data?.sheetData?.[0] || src.data?.sheetData?.[2]))
+    );
+    const hasSecJobHint = Boolean(
+      meta.pipelineRow || src.pipelineRow || aType === "pipeline_confirmed_overlap"
+    );
+    if ((!UUID_RE.test(String(jobId ?? "").trim()) && hasJobHint) || (!UUID_RE.test(String(secJobId ?? "").trim()) && hasSecJobHint)) {
+      needsJobLookup = true;
+    }
+
+    const empNameVal = normStr_(meta.employeeName || src.employeeName || "");
+    if (!UUID_RE.test(String(empId ?? "").trim()) && empNameVal) {
+      empNames.add(empNameVal);
+      needsEmpLookup = true;
+    }
+
+    const outgNameVal = normStr_(meta.categoryName || meta.contractorName || src.categoryName || src.contractorName || "");
+    if (!UUID_RE.test(String(outgId ?? "").trim()) && outgNameVal) {
+      outgNames.add(outgNameVal);
+      needsOutgLookup = true;
+    }
+
+    const crmExtVal = String(meta.crmDealExternalId || src.crmDealExternalId || (isCrmDash ? em.entityKey : "") || "").replace(/^'/, "").trim();
+    if (!UUID_RE.test(String(crmDealId ?? "").trim()) && crmExtVal && !NON_UNIQUE_CRM_EXT_ID_RE.test(crmExtVal.toLowerCase())) {
+      crmExtIdsRaw.add(crmExtVal);
+      crmExtIdsRaw.add(crmExtVal.toLowerCase());
+      needsCrmLookup = true;
+    }
+  }
+
+  const queryByIds_ = (table, cols, idSet) => {
+    const ids = [...idSet];
+    if (ids.length === 0) return Promise.resolve({ data: [] });
+    return sb.from(table).select(cols).eq("client_id", clientId).in("id", ids);
+  };
+
+  const mergeRowsById_ = (...lists) => {
+    const seen = new Set();
+    const out = [];
+    for (const arr of lists) {
+      for (const r of arr || []) {
+        if (!r?.id || seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push(r);
+      }
+    }
+    return out;
+  };
+
+  const [
+    jobsRes,
+    jobInvsByIdRes,
+    jobInvsByRefRes,
+    jobExpsByIdRes,
+    jobExpsByExtRes,
+    retSeriesRes,
+    retPeriodsRes,
+    outgsRes,
+    contrsByIdRes,
+    contrsByExtRes,
+    empsRes,
+    accInvsByIdRes,
+    accInvsByNumRes,
+    accInvsByExtRes,
+    accDirsByIdRes,
+    accDirsByExtRes,
+    crmByIdRes,
+    crmByExtRes,
+  ] = await Promise.all([
+    needsJobLookup
+      ? fetchAllPagedRows(() =>
+          sb
+            .from("pulse_jobs")
+            .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date")
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+        )
+      : queryByIds_("pulse_jobs", "id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date", explicitIds.job),
+    queryByIds_("pulse_job_invoices", "id, invoice_ref", explicitIds.job_invoice),
+    needsJobInvFallback && invRefsRaw.size > 0
+      ? sb.from("pulse_job_invoices").select("id, invoice_ref").eq("client_id", clientId).in("invoice_ref", [...invRefsRaw]).limit(Math.max(100, invRefsRaw.size * 10))
+      : Promise.resolve({ data: [] }),
+    queryByIds_("pulse_job_expenses", "id, external_app_id", explicitIds.job_expense),
+    needsJobExpFallback && txIdsRaw.size > 0
+      ? sb.from("pulse_job_expenses").select("id, external_app_id").eq("client_id", clientId).in("external_app_id", [...txIdsRaw])
+      : Promise.resolve({ data: [] }),
+    queryByIds_("pulse_retainer_series", "id", explicitIds.retainer_series),
+    queryByIds_("pulse_retainer_periods", "id", explicitIds.retainer_period),
+    needsOutgLookup
+      ? fetchAllPagedRows(() =>
+          sb.from("pulse_outgoing_items").select("id, name, sheet_row_num").eq("client_id", clientId).order("id", { ascending: true })
+        )
+      : queryByIds_("pulse_outgoing_items", "id, name, sheet_row_num", explicitIds.outgoing_item),
+    queryByIds_("pulse_contractor_entries", "id, external_app_id", explicitIds.contractor_entry),
+    needsContrFallback && txIdsRaw.size > 0
+      ? sb.from("pulse_contractor_entries").select("id, external_app_id").eq("client_id", clientId).in("external_app_id", [...txIdsRaw])
+      : Promise.resolve({ data: [] }),
+    needsEmpLookup
+      ? fetchAllPagedRows(() =>
+          sb.from("pulse_employees").select("id, employee_name, sheet_row_num").eq("client_id", clientId).order("id", { ascending: true })
+        )
+      : queryByIds_("pulse_employees", "id, employee_name, sheet_row_num", explicitIds.employee),
+    queryByIds_("accounting_invoices", "id, invoice_number, external_id, record_kind", explicitIds.accounting_invoice),
+    needsAccInvFallback && invRefsRaw.size > 0
+      ? sb.from("accounting_invoices").select("id, invoice_number, external_id, record_kind").eq("client_id", clientId).in("invoice_number", [...invRefsRaw])
+      : Promise.resolve({ data: [] }),
+    needsAccInvFallback && invRefsRaw.size > 0
+      ? sb.from("accounting_invoices").select("id, invoice_number, external_id, record_kind").eq("client_id", clientId).in("external_id", [...invRefsRaw])
+      : Promise.resolve({ data: [] }),
+    queryByIds_("accounting_direct_costs", "id, external_id", explicitIds.accounting_direct_cost),
+    needsAccDirFallback && txIdsRaw.size > 0
+      ? sb.from("accounting_direct_costs").select("id, external_id").eq("client_id", clientId).in("external_id", [...txIdsRaw])
+      : Promise.resolve({ data: [] }),
+    queryByIds_("crm_deals_raw", "id, external_id, project_code", explicitIds.crm_deal),
+    needsCrmLookup && crmExtIdsRaw.size > 0
+      ? sb.from("crm_deals_raw").select("id, external_id, project_code").eq("client_id", clientId).in("external_id", [...crmExtIdsRaw])
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  let jobInvs = mergeRowsById_(jobInvsByIdRes?.data, jobInvsByRefRes?.data);
+  let accInvs = mergeRowsById_(accInvsByIdRes?.data, accInvsByNumRes?.data, accInvsByExtRes?.data);
+
+  populateAlertEntityLookups_(lookups, {
+    jobs: jobsRes?.data || [],
+    jobInvs,
+    jobExps: mergeRowsById_(jobExpsByIdRes?.data, jobExpsByExtRes?.data),
+    retainerSeries: retSeriesRes?.data || [],
+    retainerPeriods: retPeriodsRes?.data || [],
+    outgs: outgsRes?.data || [],
+    contrs: mergeRowsById_(contrsByIdRes?.data, contrsByExtRes?.data),
+    emps: empsRes?.data || [],
+    accInvs,
+    accDirs: mergeRowsById_(accDirsByIdRes?.data, accDirsByExtRes?.data),
+    crmDeals: mergeRowsById_(crmByIdRes?.data, crmByExtRes?.data),
+  });
+
+  // Fallback ONLY for invoice refs that didn't resolve via exact `.in()` (e.g. prefix/case mismatch like "1193" vs "RV-1193")
+  const fallbackPromises = [];
+  const unresolvedAccRef = needsAccInvFallback && [...invRefsNorm].some((r) => !lookups.accInvByNumber.has(r));
+  const unresolvedJobInvRef = needsJobInvFallback && [...invRefsNorm].some((r) => !lookups.jobInvByRef.has(r));
+  if (unresolvedAccRef) {
+    fallbackPromises.push(
+      fetchAllPagedRows(() =>
+        sb
+          .from("accounting_invoices")
+          .select("id, invoice_number, external_id, record_kind")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ).then((r) => ({ kind: "accInvs", data: r?.data || [] }))
+    );
+  }
+  if (unresolvedJobInvRef) {
+    fallbackPromises.push(
+      fetchAllPagedRows(() =>
+        sb
+          .from("pulse_job_invoices")
+          .select("id, invoice_ref")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ).then((r) => ({ kind: "jobInvs", data: r?.data || [] }))
+    );
+  }
+  if (fallbackPromises.length > 0) {
+    const fbResults = await Promise.all(fallbackPromises);
+    let extraAccInvs = accInvs;
+    let extraJobInvs = jobInvs;
+    for (const fb of fbResults) {
+      if (fb.kind === "accInvs") extraAccInvs = mergeRowsById_(extraAccInvs, fb.data);
+      if (fb.kind === "jobInvs") extraJobInvs = mergeRowsById_(extraJobInvs, fb.data);
+    }
+    const rebuilt = createEmptyAlertEntityLookups_();
+    populateAlertEntityLookups_(rebuilt, {
+      jobs: jobsRes?.data || [],
+      jobInvs: extraJobInvs,
+      jobExps: mergeRowsById_(jobExpsByIdRes?.data, jobExpsByExtRes?.data),
+      retainerSeries: retSeriesRes?.data || [],
+      retainerPeriods: retPeriodsRes?.data || [],
+      outgs: outgsRes?.data || [],
+      contrs: mergeRowsById_(contrsByIdRes?.data, contrsByExtRes?.data),
+      emps: empsRes?.data || [],
+      accInvs: extraAccInvs,
+      accDirs: mergeRowsById_(accDirsByIdRes?.data, accDirsByExtRes?.data),
+      crmDeals: mergeRowsById_(crmByIdRes?.data, crmByExtRes?.data),
+    });
+    return rebuilt;
+  }
+
+  return lookups;
+}
+
+/**
+ * Loads lightweight per-client FK lookup maps via paginated SQL selects.
+ * Used during backfill, sweep shadow reconciliation, and dual-write mirroring.
+ */
+export async function loadClientAlertEntityLookups(sb, clientId, { preloadedBundle = null } = {}) {
+  const empty = createEmptyAlertEntityLookups_();
   if (!sb || !clientId || !UUID_RE.test(String(clientId))) return empty;
 
   const bundleFlags =
@@ -503,132 +976,19 @@ export async function loadClientAlertEntityLookups(sb, clientId, { preloadedBund
     ),
   ]);
 
-  const setUnambiguous_ = (map, key, id) => {
-    if (!key || !id) return;
-    if (!map.has(key)) map.set(key, id);
-    else if (map.get(key) !== id) map.set(key, null);
-  };
-
-  for (const j of jobsRes?.data || []) {
-    if (j.id) {
-      empty.liveIds.job_id.add(j.id);
-      empty.liveIds.secondary_job_id.add(j.id);
-    }
-    const tab = normStr_(j.tab_type) === "pipeline" ? "pipeline" : "confirmed";
-    const code = normStr_(j.project_code);
-    const cust = normStr_(j.customer_name);
-    const name = normStr_(j.job_name);
-    const startNorm = normaliseForFingerprint(String(j.start_date || ""));
-    if (code) setUnambiguous_(empty.jobByCode, `${tab}|${code}`, j.id);
-    if (cust && name) setUnambiguous_(empty.jobByName, `${tab}|${cust}|${name}`, j.id);
-    if (cust && name && startNorm) {
-      setUnambiguous_(empty.jobByNameAndStart, `${tab}|${cust}|${name}|${startNorm}`, j.id);
-    }
-    if (j.sheet_row_num != null) {
-      empty.jobByRow.set(`${tab}|${Number(j.sheet_row_num)}`, j.id);
-      empty.jobMetaByRow.set(`${tab}|${Number(j.sheet_row_num)}`, {
-        id: j.id,
-        cust,
-        name,
-        code,
-      });
-    }
-  }
-  for (const ji of jobInvsRes?.data || []) {
-    if (ji.id) empty.liveIds.job_invoice_id.add(ji.id);
-    const r = normRef_(ji.invoice_ref);
-    if (r) setUnambiguous_(empty.jobInvByRef, r, ji.id);
-  }
-  for (const ji of jobInvsRes?.data || []) {
-    const r = normRef_(ji.invoice_ref);
-    const stripped = stripRefPrefix_(r);
-    if (stripped && stripped !== r && /\d/.test(stripped)) {
-      setUnambiguous_(empty.jobInvByRef, stripped, ji.id);
-    }
-  }
-  for (const je of jobExpsRes?.data || []) {
-    if (je.id) empty.liveIds.job_expense_id.add(je.id);
-    const ext = normRef_(je.external_app_id);
-    if (ext && !empty.jobExpByExtId.has(ext)) empty.jobExpByExtId.set(ext, je.id);
-  }
-  for (const rs of retainerSeriesRes?.data || []) {
-    if (rs.id) empty.liveIds.retainer_series_id.add(rs.id);
-  }
-  for (const rp of retainerPeriodsRes?.data || []) {
-    if (rp.id) empty.liveIds.retainer_period_id.add(rp.id);
-  }
-  for (const o of outgsRes?.data || []) {
-    if (o.id) empty.liveIds.outgoing_item_id.add(o.id);
-    const n = normStr_(o.name);
-    if (n && !empty.outgByName.has(n)) empty.outgByName.set(n, o.id);
-  }
-  for (const c of contrsRes?.data || []) {
-    if (c.id) empty.liveIds.contractor_entry_id.add(c.id);
-    const ext = normRef_(c.external_app_id);
-    if (ext && !empty.contrByExtId.has(ext)) empty.contrByExtId.set(ext, c.id);
-  }
-  for (const e of empsRes?.data || []) {
-    if (e.id) empty.liveIds.employee_id.add(e.id);
-    const n = normStr_(e.employee_name);
-    if (n && !empty.empByName.has(n)) empty.empByName.set(n, e.id);
-  }
-  // Populate accInvByNumber with record_kind === "invoice" first, then other kinds (e.g. credit notes)
-  const accInvs = accInvsRes?.data || [];
-  for (const ai of accInvs) {
-    if (ai.id) empty.liveIds.accounting_invoice_id.add(ai.id);
-    if (normStr_(ai.record_kind) !== "invoice") continue;
-    const no = normRef_(ai.invoice_number);
-    const ext = normRef_(ai.external_id);
-    if (no && !empty.accInvByNumber.has(no)) empty.accInvByNumber.set(no, ai.id);
-    if (ext && !empty.accInvByNumber.has(ext)) empty.accInvByNumber.set(ext, ai.id);
-  }
-  for (const ai of accInvs) {
-    if (normStr_(ai.record_kind) === "invoice") continue;
-    const no = normRef_(ai.invoice_number);
-    const ext = normRef_(ai.external_id);
-    if (no && !empty.accInvByNumber.has(no)) empty.accInvByNumber.set(no, ai.id);
-    if (ext && !empty.accInvByNumber.has(ext)) empty.accInvByNumber.set(ext, ai.id);
-  }
-  // Fallback pass: index stripped numeric suffixes (e.g. "1193" -> "RV-1193") without clobbering exact matches
-  for (const ai of accInvs) {
-    if (normStr_(ai.record_kind) !== "invoice") continue;
-    const no = normRef_(ai.invoice_number);
-    const stripped = stripRefPrefix_(no);
-    if (stripped && stripped !== no && /\d/.test(stripped) && !empty.accInvByNumber.has(stripped)) {
-      empty.accInvByNumber.set(stripped, ai.id);
-    }
-  }
-  for (const ai of accInvs) {
-    if (normStr_(ai.record_kind) === "invoice") continue;
-    const no = normRef_(ai.invoice_number);
-    const stripped = stripRefPrefix_(no);
-    if (stripped && stripped !== no && /\d/.test(stripped) && !empty.accInvByNumber.has(stripped)) {
-      empty.accInvByNumber.set(stripped, ai.id);
-    }
-  }
-  for (const ad of accDirsRes?.data || []) {
-    if (ad.id) empty.liveIds.accounting_direct_cost_id.add(ad.id);
-    const ext = normRef_(ad.external_id);
-    if (ext && !empty.accDirByExtId.has(ext)) empty.accDirByExtId.set(ext, ad.id);
-  }
-  const crmDealExts = [];
-  for (const d of crmRes?.data || []) {
-    if (d.id) empty.liveIds.crm_deal_id.add(d.id);
-    const ext = normStr_(d.external_id);
-    const code = normStr_(d.project_code);
-    if (code) setUnambiguous_(empty.crmByCode, code, d.id);
-    if (ext && !NON_UNIQUE_CRM_EXT_ID_RE.test(ext)) {
-      setUnambiguous_(empty.crmByExtId, ext, d.id);
-      if (d.id) crmDealExts.push({ id: d.id, ext });
-    }
-  }
-  for (const { id, ext } of crmDealExts) {
-    if (empty.crmByExtId.get(ext) === id) {
-      empty.crmExtByDealId.set(id, ext);
-    }
-  }
-
-  return empty;
+  return populateAlertEntityLookups_(empty, {
+    jobs: jobsRes?.data || [],
+    jobInvs: jobInvsRes?.data || [],
+    jobExps: jobExpsRes?.data || [],
+    retainerSeries: retainerSeriesRes?.data || [],
+    retainerPeriods: retainerPeriodsRes?.data || [],
+    outgs: outgsRes?.data || [],
+    contrs: contrsRes?.data || [],
+    emps: empsRes?.data || [],
+    accInvs: accInvsRes?.data || [],
+    accDirs: accDirsRes?.data || [],
+    crmDeals: crmRes?.data || [],
+  });
 }
 
 const ALERT_ENTITY_FK_COLUMNS = [
@@ -1982,6 +2342,13 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
     const nowIso = new Date().toISOString();
     const clientCache = new Map();
     const lookupCache = new Map();
+    const alertsByClientKey = new Map();
+    for (const alert of alerts) {
+      if (!alert?.clientName) continue;
+      const cKey = String(alert.clientName).trim().toLowerCase();
+      if (!alertsByClientKey.has(cKey)) alertsByClientKey.set(cKey, []);
+      alertsByClientKey.get(cKey).push(alert);
+    }
     const batch = [];
 
     for (const alert of alerts) {
@@ -1991,7 +2358,13 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
         const cl = await resolveClientRow_(sb, { clientName: alert.clientName });
         clientCache.set(cKey, cl);
         if (cl?.id && getClientAlertsExecMode(cl) !== "legacy") {
-          lookupCache.set(cl.id, await loadClientAlertEntityLookups(sb, cl.id));
+          const clAlerts = alertsByClientKey.get(cKey) || [alert];
+          lookupCache.set(
+            cl.id,
+            clAlerts.length <= 50
+              ? await loadTargetedAlertEntityLookups_(sb, cl.id, clAlerts)
+              : await loadClientAlertEntityLookups(sb, cl.id)
+          );
         }
       }
       const cl = clientCache.get(cKey);
@@ -2015,6 +2388,7 @@ export async function mirrorIgnoreAlertsToPulseAlerts({
           .maybeSingle();
         if (exMatch?.id) existing = exMatch;
       }
+      if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
       if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
         derived.subjectKey = existing.subject_key;
       }
@@ -2170,7 +2544,9 @@ export async function mirrorAcceptedAlertToPulseAlerts({
     if (alert && effClientName) {
       const cl = await resolveClientRow_(sb, { clientName: effClientName });
       if (!cl?.id || getClientAlertsExecMode(cl) === "legacy") return { skipped: true };
-      const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+      const lookups = await loadTargetedAlertEntityLookups_(sb, cl.id, [
+        { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
+      ]);
       const derived = deriveAlertSubjectAndCondition(
         { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
         {
@@ -2193,6 +2569,7 @@ export async function mirrorAcceptedAlertToPulseAlerts({
           .maybeSingle();
         if (exMatch?.id) existing = exMatch;
       }
+      if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
       if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
         derived.subjectKey = existing.subject_key;
       }
@@ -2298,7 +2675,9 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
     if (op === "snooze" && alert && (clientName || alert.clientName)) {
       const cl = await resolveClientRow_(sb, { clientName: clientName || alert.clientName });
       if (!cl?.id || getClientAlertsExecMode(cl) === "legacy") return { skipped: true };
-      const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+      const lookups = await loadTargetedAlertEntityLookups_(sb, cl.id, [
+        { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
+      ]);
       const derived = deriveAlertSubjectAndCondition(
         { ...alert, ...(fingerprintHash ? { fingerprintHash } : {}) },
         { clientId: cl.id, clientName: cl.client_name, entityLookups: lookups }
@@ -2315,6 +2694,7 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
           .maybeSingle();
         if (exMatch?.id) existing = exMatch;
       }
+      if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
       if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
         derived.subjectKey = existing.subject_key;
       }
@@ -2468,12 +2848,13 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
  * lookups (zero regex text scanning).
  */
 export async function mirrorReopenUnassignedToPulseAlerts({
+  sb: sbArg = null,
   clientName = "",
   invoiceNos = [],
   expenseIds = [],
 } = {}) {
   try {
-    const sb = getSupabaseAdmin();
+    const sb = sbArg || getSupabaseAdmin();
     if (!sb || !clientName) return { skipped: true };
     const schema = await checkPulseAlertsSchemaStatus(sb);
     if (!schema.alertsTableReady) return { skipped: true, reason: "schema_not_ready" };
@@ -2481,14 +2862,67 @@ export async function mirrorReopenUnassignedToPulseAlerts({
     const cl = await resolveClientRow_(sb, { clientName });
     if (!cl?.id) return { skipped: true };
 
-    const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+    const cleanInvoiceNos = (Array.isArray(invoiceNos) ? invoiceNos : [])
+      .map((no) => String(no || "").trim())
+      .filter(Boolean);
     const invIds = [];
-    const expSubjectKeys = [];
-    for (const no of invoiceNos || []) {
-      const k = normRef_(no);
-      const id = lookups.accInvByNumber.get(k);
-      if (id) invIds.push(id);
+    if (cleanInvoiceNos.length > 0) {
+      const rawVariants = new Set();
+      const normInvKeys = new Set();
+      for (const no of cleanInvoiceNos) {
+        const strippedHash = no.replace(/^#/, "").trim();
+        const k = normRef_(no);
+        rawVariants.add(no);
+        if (strippedHash) rawVariants.add(strippedHash);
+        if (k) {
+          rawVariants.add(k);
+          rawVariants.add(k.toUpperCase());
+          normInvKeys.add(k);
+        }
+      }
+      const [byNumRes, byExtRes] = await Promise.all([
+        sb
+          .from("accounting_invoices")
+          .select("id, invoice_number, external_id, record_kind")
+          .eq("client_id", cl.id)
+          .in("invoice_number", [...rawVariants]),
+        sb
+          .from("accounting_invoices")
+          .select("id, invoice_number, external_id, record_kind")
+          .eq("client_id", cl.id)
+          .in("external_id", [...rawVariants]),
+      ]);
+      const seenAccIds = new Set();
+      let matchedAccInvs = [];
+      for (const r of [...(byNumRes?.data || []), ...(byExtRes?.data || [])]) {
+        if (!r?.id || seenAccIds.has(r.id)) continue;
+        seenAccIds.add(r.id);
+        matchedAccInvs.push(r);
+      }
+      const tmpLookups = createEmptyAlertEntityLookups_();
+      populateAlertEntityLookups_(tmpLookups, { accInvs: matchedAccInvs });
+      if ([...normInvKeys].some((k) => !tmpLookups.accInvByNumber.has(k))) {
+        const { data: allAccInvs } = await fetchAllPagedRows(() =>
+          sb
+            .from("accounting_invoices")
+            .select("id, invoice_number, external_id, record_kind")
+            .eq("client_id", cl.id)
+            .order("id", { ascending: true })
+        );
+        const rebuiltLookups = createEmptyAlertEntityLookups_();
+        populateAlertEntityLookups_(rebuiltLookups, { accInvs: allAccInvs || [] });
+        for (const k of normInvKeys) {
+          const id = rebuiltLookups.accInvByNumber.get(k);
+          if (id) invIds.push(id);
+        }
+      } else {
+        for (const k of normInvKeys) {
+          const id = tmpLookups.accInvByNumber.get(k);
+          if (id) invIds.push(id);
+        }
+      }
     }
+    const expSubjectKeys = [];
     for (const eid of expenseIds || []) {
       const k = normRef_(eid);
       if (k) expSubjectKeys.push(`dir_tx:${k}`);
@@ -2591,35 +3025,12 @@ export async function syncAlertMemoryRowsToPulseAlerts({
     let totalMirrored = 0;
 
     for (const { cl, items } of groups.values()) {
-      const [lookups, existingRes] = await Promise.all([
-        loadClientAlertEntityLookups(sb, cl.id),
-        fetchAllPagedRows(() =>
-          sb
-            .from("pulse_alerts")
-            .select(buildPulseAlertSelectCols_(Boolean(modeMap.cachedOptionsReady)))
-            .eq("client_id", cl.id)
-            .order("id", { ascending: true })
-        ),
-      ]);
-      const existingRows = existingRes?.data || [];
-      const byTypeSubject = new Map();
-      const byTypeFp = new Map();
-      const byFp = new Map();
-      for (const ex of existingRows) {
-        byTypeSubject.set(`${ex.alert_type}|${ex.subject_key}`, ex);
-        if (ex.legacy_fingerprint_hash) {
-          byTypeFp.set(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`, ex);
-          if (!byFp.has(ex.legacy_fingerprint_hash)) byFp.set(ex.legacy_fingerprint_hash, ex);
-        }
-      }
+      const selectCols = buildPulseAlertSelectCols_(Boolean(modeMap.cachedOptionsReady));
+      const useTargetedPath = items.length <= 50;
 
-      const bestByKey = new Map();
-      const taskLinks = [];
-
-      for (const sbRow of items) {
+      // Pre-parse inputs so targeted FK lookup knows the exact UUIDs/refs needed
+      const parsedItems = items.map((sbRow) => {
         const fp = String(sbRow.fingerprint_hash || "").trim();
-        if (fp) updatedHashes.add(fp);
-
         const outerSnap = safeJsonParse_(sbRow.data_snapshot, {});
         const innerAlert = outerSnap?.alertData ? safeJsonParse_(outerSnap.alertData, {}) : {};
         const mergedAlertInput = {
@@ -2631,14 +3042,105 @@ export async function syncAlertMemoryRowsToPulseAlerts({
           fingerprintHash: fp,
           alertSummary: sbRow.alert_summary || "",
         };
+        return { sbRow, fp, outerSnap, mergedAlertInput };
+      });
 
-        const derived = deriveAlertSubjectAndCondition(mergedAlertInput, {
+      const uniqueFps = [...new Set(parsedItems.map((p) => p.fp).filter(Boolean))];
+      let lookups;
+      let existingRows = [];
+
+      if (useTargetedPath) {
+        const [targetedLookups, fpMatchRes] = await Promise.all([
+          loadTargetedAlertEntityLookups_(sb, cl.id, parsedItems.map((p) => p.mergedAlertInput)),
+          uniqueFps.length > 0
+            ? sb
+                .from("pulse_alerts")
+                .select(selectCols)
+                .eq("client_id", cl.id)
+                .in("legacy_fingerprint_hash", uniqueFps)
+                .limit(Math.max(100, uniqueFps.length * 5))
+            : Promise.resolve({ data: [] }),
+        ]);
+        lookups = targetedLookups;
+        existingRows = Array.isArray(fpMatchRes?.data) ? fpMatchRes.data : [];
+      } else {
+        const [fullLookups, existingRes] = await Promise.all([
+          loadClientAlertEntityLookups(sb, cl.id),
+          fetchAllPagedRows(() =>
+            sb
+              .from("pulse_alerts")
+              .select(selectCols)
+              .eq("client_id", cl.id)
+              .order("id", { ascending: true })
+          ),
+        ]);
+        lookups = fullLookups;
+        existingRows = existingRes?.data || [];
+      }
+
+      const byTypeSubject = new Map();
+      const byTypeFp = new Map();
+      const byFp = new Map();
+      for (const ex of existingRows) {
+        byTypeSubject.set(`${ex.alert_type}|${ex.subject_key}`, ex);
+        if (ex.legacy_fingerprint_hash) {
+          byTypeFp.set(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`, ex);
+          if (!byFp.has(ex.legacy_fingerprint_hash)) byFp.set(ex.legacy_fingerprint_hash, ex);
+        }
+      }
+
+      // Derive subjects once up front so targeted path can also check (alert_type, subject_key) hits
+      const derivedItems = parsedItems.map((p) => ({
+        ...p,
+        derived: deriveAlertSubjectAndCondition(p.mergedAlertInput, {
           clientId: cl.id,
           clientName: cl.clientName,
-          alertTypeOverride: sbRow.alert_type || "",
-          categoryOverride: sbRow.category || "",
+          alertTypeOverride: p.sbRow.alert_type || "",
+          categoryOverride: p.sbRow.category || "",
           entityLookups: lookups,
-        });
+        }),
+      }));
+
+      if (useTargetedPath) {
+        const missingTypes = new Set();
+        const missingSubjects = new Set();
+        for (const item of derivedItems) {
+          const matchedByFp = item.fp
+            ? (byTypeFp.get(`${item.derived.alertType}|${item.fp}`) || byFp.get(item.fp) || null)
+            : null;
+          if (!matchedByFp && item.derived.alertType && item.derived.subjectKey) {
+            missingTypes.add(item.derived.alertType);
+            missingSubjects.add(item.derived.subjectKey);
+          }
+        }
+        if (missingTypes.size > 0 && missingSubjects.size > 0) {
+          const { data: subjRows } = await sb
+            .from("pulse_alerts")
+            .select(selectCols)
+            .eq("client_id", cl.id)
+            .in("alert_type", [...missingTypes])
+            .in("subject_key", [...missingSubjects])
+            .limit(Math.max(100, missingTypes.size * missingSubjects.size * 2));
+          for (const ex of subjRows || []) {
+            if (!byTypeSubject.has(`${ex.alert_type}|${ex.subject_key}`)) {
+              existingRows.push(ex);
+              byTypeSubject.set(`${ex.alert_type}|${ex.subject_key}`, ex);
+            }
+            if (ex.legacy_fingerprint_hash) {
+              if (!byTypeFp.has(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`)) {
+                byTypeFp.set(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`, ex);
+              }
+              if (!byFp.has(ex.legacy_fingerprint_hash)) byFp.set(ex.legacy_fingerprint_hash, ex);
+            }
+          }
+        }
+      }
+
+      const bestByKey = new Map();
+      const taskLinks = [];
+
+      for (const { sbRow, fp, outerSnap, derived } of derivedItems) {
+        if (fp) updatedHashes.add(fp);
 
         // Match existing canonical row by bridged (alert_type, legacy_fingerprint_hash) first,
         // matching alertsParityWatchdogService.js verbatim so dual-key rows update in place.
@@ -2646,13 +3148,26 @@ export async function syncAlertMemoryRowsToPulseAlerts({
         const matchedBySubject = byTypeSubject.get(`${derived.alertType}|${derived.subjectKey}`) || null;
         const existing = matchedByFp || matchedBySubject || null;
 
+        if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
+
         if (existing?.subject_key && existing.subject_key !== derived.subjectKey) {
-          const ownedByOther = existingRows.some(
+          let ownedByOther = existingRows.some(
             (other) =>
               other !== existing &&
               other.alert_type === derived.alertType &&
               other.subject_key === existing.subject_key
           );
+          if (!ownedByOther && useTargetedPath && existing.id) {
+            const { data: collisionRow } = await sb
+              .from("pulse_alerts")
+              .select("id")
+              .eq("client_id", cl.id)
+              .eq("alert_type", derived.alertType)
+              .eq("subject_key", existing.subject_key)
+              .neq("id", existing.id)
+              .limit(1);
+            ownedByOther = Array.isArray(collisionRow) && collisionRow.length > 0;
+          }
           if (!ownedByOther) {
             derived.subjectKey = existing.subject_key;
           }
@@ -3406,7 +3921,7 @@ export async function upsertImmediateProactivePulseAlert({
     const cl = await resolveClientRow_(sb, { clientId, clientName });
     if (!cl?.id) return { skipped: true, reason: "client_not_found" };
 
-    const lookups = await loadClientAlertEntityLookups(sb, cl.id);
+    const lookups = await loadTargetedAlertEntityLookups_(sb, cl.id, [alert]);
     const derived = deriveAlertSubjectAndCondition(alert, {
       clientId: cl.id,
       clientName: cl.client_name,
@@ -3421,6 +3936,7 @@ export async function upsertImmediateProactivePulseAlert({
       .eq("subject_key", derived.subjectKey)
       .maybeSingle();
     if (exErr) throw new Error(exErr.message);
+    if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
 
     const nowIso = new Date().toISOString();
     const sameCondition = Boolean(existing?.handled_condition_hash && existing.handled_condition_hash === derived.conditionHash);

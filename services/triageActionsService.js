@@ -635,7 +635,7 @@ export function resolveVerifiedDeleteParentRowIdx_(tabRows, {
   return -1;
 }
 
-export async function handleAcceptOption(req, res, sheets, sessionUserArg = null) {
+export async function handleAcceptOption(req, res, sheetsArg = null, sessionUserArg = null) {
   const { alert, option, automationCommanderSheetId } = req.body;
   const updateJobRevenue = Boolean(req.body?.updateJobRevenue ?? option?.updateJobRevenue);
   const keepJobRevenue = Boolean(req.body?.keepJobRevenue ?? option?.keepJobRevenue);
@@ -658,7 +658,10 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
     console.log(`   Option: ${option.title}, matchType: ${option.matchType}`);
     console.log(`   recommendedActions:`, JSON.stringify(option.recommendedActions));
 
-    const sheets = await getSheetsClient();
+    let sheets = sheetsArg || null;
+    const getLazySheets_ = async () => (sheets || (sheets = await getSheetsClient()));
+    const supaControlPlaneActive = await isSupabaseControlPlaneActive().catch(() => false);
+    if (!supaControlPlaneActive) await getLazySheets_();
 
     // ── IGNORE - mark alert as ignored in AlertMemory ────────────────────
     if (option.matchType === "ignore") {
@@ -899,20 +902,24 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             25
           );
         }
-        await invalidatePmaClientCache(
-          directDelRes.clientSheetId || alert.clientId,
-          directDelRes.masterSheetId || alert.masterSheetId || alert.masterId || null,
-          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-        ).catch(() => { });
+        if (!directDelRes.didInvalidateCache) {
+          await invalidatePmaClientCache(
+            directDelRes.clientSheetId || alert.clientId,
+            directDelRes.masterSheetId || alert.masterSheetId || alert.masterId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          ).catch(() => { });
+        }
         return res.status(200).json({
           success: true,
           message: isAdminAcceptCaller
             ? `Cleared ${rowsToClear.length} row(s) from ${tabName} tab`
             : `Removed job from ${tabName}`,
           cellsWritten: directDelRes.clearedRowsCount || rowsToClear.length,
+          didInvalidateCache: true,
         });
       }
 
+      await getLazySheets_();
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
         range: `${tabName}!A1:${tabName === "Confirmed" ? "CR" : "AM"}5000`,
@@ -1144,19 +1151,23 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             expenseIds: directReopenExps,
           }).catch(() => { });
         }
-        await invalidatePmaClientCache(
-          directDelUpd.clientSheetId || alert.clientId,
-          directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
-          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-        ).catch(() => { });
+        if (!directDelUpd.didInvalidateCache) {
+          await invalidatePmaClientCache(
+            directDelUpd.clientSheetId || alert.clientId,
+            directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          ).catch(() => { });
+        }
         const extraJobLabel = delExtra.jobName || (isAdminAcceptCaller && directDelUpd.rowsToClear?.[0] ? `Row ${directDelUpd.rowsToClear[0]}` : "duplicate job");
         return res.status(200).json({
           success: true,
           message: `Deleted extra job "${extraJobLabel}" and adjusted invoice #${keepInv.invoiceNo} to £${directDelUpd.newAmountNum.toFixed(2)}`,
           cellsWritten: (directDelUpd.rowsToClear?.length || 1) + 1,
+          didInvalidateCache: true,
         });
       }
 
+      await getLazySheets_();
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
         range: "Confirmed!A1:BJ5000",
@@ -1361,6 +1372,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         transactionId: rawTxnId ? String(rawTxnId).trim() : "",
         mode: req.body.mode || option.outgoingsData.mode || "add_alongside",
       };
+      await getLazySheets_();
       const result = await writeOutgoingsExpense(sheets, alert.clientId, outgoingsData);
       console.log(`  ✅ Outgoings write complete: row ${result.sheetRow}, col ${result.colLetter}, £${result.prevValue} → £${result.newValue} (mode: ${result.mode})`);
 
@@ -1567,11 +1579,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             label: "handleAcceptOption(isCreateNew:direct)",
           });
         } catch (rErr) { }
-        await invalidatePmaClientCache(
-          directCreateTriage.clientSheetId || alert.clientId,
-          directCreateTriage.masterSheetId || alert.masterSheetId || alert.masterId || null,
-          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-        ).catch(() => { });
+        if (!directCreateTriage.didInvalidateCache) {
+          await invalidatePmaClientCache(
+            directCreateTriage.clientSheetId || alert.clientId,
+            directCreateTriage.masterSheetId || alert.masterSheetId || alert.masterId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          ).catch(() => { });
+        }
         appendTriageLogBackground_(sheets, automationCommanderSheetId, [
           new Date().toISOString(),
           sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
@@ -1617,6 +1631,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             : `Created new job "${option.jobName || option.clientName || "Job"}"`,
           cellsWritten: directCreateTriage.cellsWritten,
           ...(isAdminCallerCreate ? { newRow: directCreateTriage.newRow } : {}),
+          didInvalidateCache: true,
         });
       }
 
@@ -1626,6 +1641,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       const startRow = 2;
 
       // Read target tab across full width A1:CR5000 to find next available row safely
+      await getLazySheets_();
       const tabResp = await sheets.spreadsheets.values.get({
         spreadsheetId: alert.clientId,
         range: `${writeTab}!A1:CR5000`,
@@ -2127,11 +2143,13 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         fingerprintHash: splitFpHash,
       }).catch((e) => console.error("PMA log failed:", e));
 
-      await invalidatePmaClientCache(
-        splitRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
-        splitRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
-        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-      ).catch(() => { });
+      if (!splitRes.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          splitRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
+          splitRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+      }
 
       const splitDetailParts = [];
       if (splitRes.newJobsCreated > 0) {
@@ -2151,6 +2169,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         newJobsCreated: splitRes.newJobsCreated || 0,
         totalAllocated: splitRes.totalAllocated,
         cellsWritten: splitRes.cellsWritten,
+        didInvalidateCache: true,
         message: splitRes.isFullSplit
           ? `Placed split invoice across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}${splitDetailSuffix}`
           : `Placed £${splitRes.totalAllocated.toFixed(2)} across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}${splitDetailSuffix}; remaining lines remain open for assignment`,
@@ -2262,19 +2281,23 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
         userEmail: acceptDirectSessionUser?.email || "",
         fingerprintHash: fpHashFinal,
       }).catch(e => console.error("PMA log failed:", e));
-      await invalidatePmaClientCache(
-        directCellRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
-        directCellRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
-        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-      ).catch(() => { });
+      if (!directCellRes.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          directCellRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
+          directCellRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+      }
       const isAdminCallerFinal = Boolean(req.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
       return res.status(200).json({
         success: true,
         message: isAdminCallerFinal ? "Option accepted and applied" : "Option accepted and applied",
         cellsWritten: directCellRes.cellsWritten,
+        didInvalidateCache: true,
       });
     }
 
+    await getLazySheets_();
     const cellUpdates = [];
     if (Array.isArray(option?.cellUpdates) && option.cellUpdates.length > 0) {
       for (const u of option.cellUpdates) {
@@ -3281,7 +3304,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
   }
 }
 
-export async function handleDeleteJob(req, res, sheets) {
+export async function handleDeleteJob(req, res, sheetsArg = null) {
   // Blank out all cells for a job (parent + child rows) in the Confirmed or Pipeline tab.
   // NEVER deletes rows - only clears cell content.
   // Child rows: same client (col A) + same job name (col B) + no revenue (AG=32) + no direct costs (AH=33) + no start date (AL=37)
@@ -3293,7 +3316,10 @@ export async function handleDeleteJob(req, res, sheets) {
 
   try {
     console.log(`\n🗑️ DELETE_JOB for ${alert.clientName}: ${option.jobName}`);
-    const sheets = await getSheetsClient();
+    let sheets = sheetsArg || null;
+    const getLazySheets_ = async () => (sheets || (sheets = await getSheetsClient()));
+    const supaControlPlaneActive = await isSupabaseControlPlaneActive().catch(() => false);
+    if (!supaControlPlaneActive) await getLazySheets_();
 
     const isPipelineDelete =
       alert.mode === "Pipeline" ||
@@ -3459,11 +3485,13 @@ export async function handleDeleteJob(req, res, sheets) {
             25
           );
         }
-        await invalidatePmaClientCache(
-          clientSheetId || null,
-          directDel.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
-          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-        ).catch(() => { });
+        if (!directDel.didInvalidateCache) {
+          await invalidatePmaClientCache(
+            clientSheetId || null,
+            directDel.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+            ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+          ).catch(() => { });
+        }
 
         const isAdminCallerDelOk = Boolean(req.isSystemAuthorized || (req?._liveSessionUser || getSessionUser(req))?.isAdmin);
         return res.status(200).json({
@@ -3472,11 +3500,13 @@ export async function handleDeleteJob(req, res, sheets) {
             ? `Job "${deletedLabel}" blanked across ${directDel.clearedRowsCount} row(s) in ${tabName} tab`
             : `Removed job "${deletedLabel}"`,
           ...(isAdminCallerDelOk ? { rowsBlank: directDel.rowsToClear } : {}),
+          didInvalidateCache: true,
         });
       }
     }
 
     // Read A1:CR5000 so rows beyond 2000, moved rows, and invoice/expense slots for alert reopening are captured reliably
+    await getLazySheets_();
     const tabResp = await sheets.spreadsheets.values.get({
       spreadsheetId: clientSheetId,
       range: `${tabName}!A1:${tabName === "Confirmed" ? "CR" : "AM"}5000`,

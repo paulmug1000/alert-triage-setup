@@ -1,6 +1,6 @@
 // Extracted verbatim from services/triageAnalyzerService.js (Expense & CRM analysis branches).
 
-import { appendAlertMemoryRow, ensureAlertMemoryTab, findMemoryRow, readAlertMemory, updateAlertMemoryRow } from "./alertMemory.js";
+import { appendAlertMemoryRow, ensureAlertMemoryTab, findMemoryRow, queryAlertMemoryTargeted, updateAlertMemoryRow } from "./alertMemory.js";
 import { classifyExpenseCategory, findPipelineExpenseInfoMatches_, hasNonZeroMoney_, monthsWithinTolerance_, parseSheetOrJsDate_, syncRefreshedAlertOptionsToRedis_, withPipelineCheckedSnapshot_ } from "./triageShared.js";
 import { fetchJobRowsForDisplay, getCRMMatchingMode, getToleranceValues } from "./sharedHelpers.js";
 import { formatOutgoingsAssignmentMonth, getExpenseSourceTypeInfo, isFixedScheduleRetainer, isJobCostingStyle, isPlaceholderExpense, parseYearMonth } from "../utils/helpers.js";
@@ -1088,7 +1088,9 @@ export async function analyzeExpenseDiscrepancyBranch({
         );
         const expSummary1 = `Expense ${expenseDescription} £${expenseAmount} - ${alert.clientName}`;
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
-        const expMemRows1 = await readAlertMemory(sheets, automationCommanderSheetId);
+        const expMemRows1 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
+          hashes: [fingerprintHash],
+        });
         const expMemRow1 = findMemoryRow(expMemRows1, fingerprintHash);
         if (expMemRow1) {
           await updateAlertMemoryRow(sheets, automationCommanderSheetId, expMemRow1.rowIndex, { ...expMemRow1, alertType: resolvedExpAlertType, cachedOptionsJSON: JSON.stringify([tier1ExpOption]) });

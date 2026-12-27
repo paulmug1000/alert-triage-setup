@@ -2536,12 +2536,88 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
   }
 
   await preserveContractorEntriesPhase1Meta({ supabase, clientId: sbCtx.clientId, entriesToInsert: allEntriesToInsert });
+
+  // Snapshot existing rows before deletion so a failed insert can restore them
+  const prevSnapshotsById = new Map();
+  const snapTasks = [];
+  for (const p of validPayloads) {
+    if (Number.isInteger(p.rowNum) && Number.isInteger(p.colIdx)) {
+      snapTasks.push(async () => {
+        const { data: rows, error: snapErr } = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_contractor_entries")
+            .select("*")
+            .eq("client_id", sbCtx.clientId)
+            .eq("sheet_row_num", p.rowNum)
+            .eq("sheet_col_idx", p.colIdx)
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
+        if (snapErr) throw new Error(`Failed snapshotting contractor entries row ${p.rowNum} col ${p.colIdx}: ${snapErr.message}`);
+        for (const r of rows || []) {
+          if (r?.id) prevSnapshotsById.set(r.id, r);
+        }
+      });
+    }
+    const resolvedPeriodYm = String(p.periodYm || ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "").trim();
+    if (p.outgoingItemId && resolvedPeriodYm) {
+      snapTasks.push(async () => {
+        const { data: rows, error: snapErr } = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_contractor_entries")
+            .select("*")
+            .eq("client_id", sbCtx.clientId)
+            .eq("outgoing_item_id", p.outgoingItemId)
+            .eq("period_ym", resolvedPeriodYm)
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
+        if (snapErr) throw new Error(`Failed snapshotting contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${snapErr.message}`);
+        for (const r of rows || []) {
+          if (r?.id) prevSnapshotsById.set(r.id, r);
+        }
+      });
+    }
+  }
+  for (let i = 0; i < snapTasks.length; i += 10) {
+    await Promise.all(snapTasks.slice(i, i + 10).map((fn) => fn()));
+  }
+
   for (let i = 0; i < delTasks.length; i += 10) {
     await Promise.all(delTasks.slice(i, i + 10).map((fn) => fn()));
   }
-  for (let i = 0; i < allEntriesToInsert.length; i += 200) {
-    const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(allEntriesToInsert.slice(i, i + 200));
-    if (insErr) throw new Error(`Failed inserting contractor entries: ${insErr.message}`);
+
+  let insertedChunks = 0;
+  try {
+    for (let i = 0; i < allEntriesToInsert.length; i += 200) {
+      const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(allEntriesToInsert.slice(i, i + 200));
+      if (insErr) throw new Error(`Failed inserting contractor entries: ${insErr.message}`);
+      insertedChunks++;
+    }
+  } catch (insCatchErr) {
+    if (insertedChunks > 0) {
+      for (let i = 0; i < delTasks.length; i += 10) {
+        await Promise.all(
+          delTasks.slice(i, i + 10).map((fn) =>
+            fn().catch((rbDelErr) => {
+              console.warn("[relationalWorkspaceOutgoingsService] Rollback clear warning:", rbDelErr?.message || rbDelErr);
+            })
+          )
+        );
+      }
+    }
+    const prevRows = [...prevSnapshotsById.values()];
+    if (prevRows.length > 0) {
+      for (let i = 0; i < prevRows.length; i += 200) {
+        const { error: rbErr } = await supabase
+          .from("pulse_contractor_entries")
+          .upsert(prevRows.slice(i, i + 200), { onConflict: "id" });
+        if (rbErr) {
+          console.warn("[relationalWorkspaceOutgoingsService] Rollback restore warning:", rbErr.message);
+        }
+      }
+    }
+    throw insCatchErr;
   }
 }
 
@@ -3720,24 +3796,66 @@ export async function writeOutgoingsExpenseDirect({
       .eq("client_id", sbCtx.clientId);
     if (updErr) throw new Error(`Failed saving out-of-window Outgoings expense (${ymKey}): ${updErr.message}`);
 
-    const ceInserts = resultingBlocks.map((b, idx) => ({
-      client_id: sbCtx.clientId,
-      outgoing_item_id: matchedItem.id,
-      entry_type: "contractor",
-      sheet_row_num: sheetRow,
-      sheet_col_idx: null,
-      period_ym: ymKey,
-      block_order: idx,
-      external_app_id: String(b.appId || ""),
-      amount: parseFloat(String(b.amount)) || 0,
-      status: String(b.status || ""),
-      received_date: String(b.recDate || ""),
-      payment_date: String(b.payDate || ""),
-      description: String(b.description || ""),
-      is_placeholder: isPlaceholderExpense(b.appId, b.description, b.status),
-      raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(String(b.amount)) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
-    }));
+    const oowNonPhIds = [
+      ...new Set(
+        resultingBlocks
+          .filter((b) => b.appId && !isPlaceholderExpense(b.appId, b.description, b.status))
+          .map((b) => String(b.appId).trim())
+      ),
+    ];
+    const oowAccCostFkByExtId = new Map();
+    if (oowNonPhIds.length > 0) {
+      const variants = [...new Set(oowNonPhIds.flatMap((id) => [id, id.toLowerCase(), id.toUpperCase()]))];
+      for (let i = 0; i < variants.length; i += 200) {
+        const { data: fastRows, error: fastErr } = await supabase
+          .from("accounting_direct_costs")
+          .select("id, external_id")
+          .eq("client_id", sbCtx.clientId)
+          .in("external_id", variants.slice(i, i + 200));
+        if (fastErr) throw new Error(`Failed loading accounting_direct_costs FKs (${ymKey}): ${fastErr.message}`);
+        for (const r of fastRows || []) {
+          const k = String(r.external_id || "").trim().toLowerCase();
+          if (k) oowAccCostFkByExtId.set(k, r.id);
+        }
+      }
+    }
+
+    const ceInserts = resultingBlocks.map((b, idx) => {
+      const isPh = isPlaceholderExpense(b.appId, b.description, b.status);
+      const extIdStr = String(b.appId || "");
+      const extKeyLower = extIdStr.trim().toLowerCase();
+      return {
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        outgoing_item_id: matchedItem.id,
+        accounting_direct_cost_id: !isPh && extKeyLower ? (oowAccCostFkByExtId.get(extKeyLower) || null) : null,
+        entry_type: isPh ? "placeholder" : "bill",
+        sheet_row_num: sheetRow,
+        sheet_col_idx: null,
+        period_ym: ymKey,
+        block_order: idx,
+        external_app_id: extIdStr,
+        amount: parseFloat(String(b.amount)) || 0,
+        status: String(b.status || ""),
+        received_date: String(b.recDate || ""),
+        payment_date: String(b.payDate || ""),
+        description: String(b.description || ""),
+        is_placeholder: isPh,
+        raw_block: `{App ID: ${b.appId || ""}}{Amt: £${(parseFloat(String(b.amount)) || 0).toFixed(2)}}{Status: ${b.status || ""}}{Rec date: ${b.recDate || ""}}{Pay date: ${b.payDate || ""}}{Description: ${b.description || ""}}`,
+      };
+    });
     await preserveContractorEntriesPhase1Meta({ supabase, clientId: sbCtx.clientId, entriesToInsert: ceInserts });
+    const { data: prevOowRows, error: snapOowErr } = await fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_contractor_entries")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("outgoing_item_id", matchedItem.id)
+        .eq("period_ym", ymKey)
+        .order("id", { ascending: true })
+        .range(from, to)
+    );
+    if (snapOowErr) throw new Error(`Failed snapshotting out-of-window contractor entries (${ymKey}): ${snapOowErr.message}`);
     const { error: delCeErr } = await supabase
       .from("pulse_contractor_entries")
       .delete()
@@ -3747,7 +3865,19 @@ export async function writeOutgoingsExpenseDirect({
     if (delCeErr) throw new Error(`Failed clearing out-of-window contractor entries (${ymKey}): ${delCeErr.message}`);
     if (ceInserts.length > 0) {
       const { error: ceErr } = await supabase.from("pulse_contractor_entries").insert(ceInserts);
-      if (ceErr) throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
+      if (ceErr) {
+        if (Array.isArray(prevOowRows) && prevOowRows.length > 0) {
+          for (let i = 0; i < prevOowRows.length; i += 200) {
+            const { error: rbOowErr } = await supabase
+              .from("pulse_contractor_entries")
+              .upsert(prevOowRows.slice(i, i + 200), { onConflict: "id" });
+            if (rbOowErr) {
+              console.warn(`[relationalWorkspaceOutgoingsService] Rollback restore warning (${ymKey}):`, rbOowErr.message);
+            }
+          }
+        }
+        throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
+      }
     }
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
       notesChangedTabs: ["Outgoings"],

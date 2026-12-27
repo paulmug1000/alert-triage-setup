@@ -35,6 +35,7 @@ import {
 } from "./relationalAlertsService.js";
 import { isActiveClientRow } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import { yieldIfInteractiveTrafficActive_ } from "./masterEngineRecomputeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -566,6 +567,9 @@ export async function verifyRelationalAlertsParity({
 
   const results = [];
   for (const cl of targets) {
+    if (!clientName) {
+      await yieldIfInteractiveTrafficActive_();
+    }
     const mode = getClientAlertsExecMode(cl);
     try {
       const { data: memRows } = await fetchAllPagedRows(() =>

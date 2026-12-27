@@ -1204,18 +1204,72 @@ export function clearLastClientEditTimestamp(clientName) {
  * so a subsequent read on another serverless instance knows a direct DB edit
  * just occurred and skips synchronous Google Drive freshness probes.
  */
+const INTERACTIVE_TRAFFIC_KEY = "pulse:interactive_traffic_active";
+
+/**
+ * Lightweight fire-and-forget Redis signal so active background cron loops yield
+ * briefly while a human user is actively saving data. Never throws.
+ */
+export function markInteractiveTrafficActive_(ttlSecs = 8) {
+  try {
+    if (redisClient?.isOpen) {
+      const ex = Math.max(1, Math.min(30, Number(ttlSecs) || 8));
+      redisClient.set(INTERACTIVE_TRAFFIC_KEY, String(Date.now()), { EX: ex }).catch(() => {});
+    }
+  } catch { }
+}
+
+/**
+ * Checks whether interactive user traffic was seen in the last few seconds and
+ * yields briefly (bounded by `maxWaitMs`) so user requests keep Postgres headroom.
+ */
+export async function yieldIfInteractiveTrafficActive_({ maxWaitMs = 2500, pollMs = 400 } = {}) {
+  try {
+    if (!redisClient?.isOpen) return false;
+    const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 2500);
+    let yielded = false;
+    while (Date.now() < deadline) {
+      const active = await redisClient.get(INTERACTIVE_TRAFFIC_KEY).catch(() => null);
+      if (!active) return yielded;
+      yielded = true;
+      const sleepMs = Math.min(Math.max(50, Number(pollMs) || 400), Math.max(50, deadline - Date.now()));
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
+    return yielded;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleDeferredBgTask_(workFn, delayMs = 350) {
+  const runner = (async () => {
+    if (delayMs > 0) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    return await workFn();
+  })().catch((err) => {
+    console.warn("[scheduleDeferredBgTask_] background task warning:", err?.message || err);
+  });
+  try {
+    if (typeof waitUntil === "function") waitUntil(runner);
+  } catch { }
+  return runner;
+}
+
 export async function markClientRecentDirectEdit(clientName) {
   const key = String(clientName || "").trim().toLowerCase();
   if (!key) return;
   const redisKeySlug = key.replace(/[^a-z0-9_-]/g, "_");
   const now = Date.now();
   _lastClientEditTimestampMap.set(key, now);
+  markInteractiveTrafficActive_(8);
   try {
     if (!redisClient?.isOpen) {
       await ensureRedisConnected(200).catch(() => {});
     }
     if (redisClient?.isOpen) {
       await redisClient.set(`pulse:client_last_edit:${redisKeySlug}`, String(now), { EX: 15 }).catch(() => {});
+      redisClient.set(INTERACTIVE_TRAFFIC_KEY, String(now), { EX: 8 }).catch(() => {});
     }
   } catch { }
 }
@@ -1651,6 +1705,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     }
   }
   let p9Res = null;
+  let didInvalidateCache = false;
   if (!skipPureRelationalRecalc && !tabs.every((t) => t === "Report" || t === "DataForReport")) {
     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
     p9Res = await recalculateClientPureRelational({
@@ -1659,12 +1714,16 @@ export async function commitDirectRelationalProjectionToEngine_(
       persist: true,
       dirtyDomains: mapUpdatedClientTabsToDirtyDomains_(tabs),
     });
+    if (p9Res?.persisted === true) didInvalidateCache = true;
   }
-  await import("./cacheService.js")
-    .then(({ invalidatePmaClientCache }) =>
-      invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-    )
-    .catch(() => { });
+  if (!didInvalidateCache) {
+    await import("./cacheService.js")
+      .then(({ invalidatePmaClientCache }) =>
+        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
+      )
+      .catch(() => { });
+    didInvalidateCache = true;
+  }
   let nativeCompMod = null;
   if (ctx.masterComputeMode === "native") {
     nativeCompMod = await import("./nativeMasterComparisonService.js").catch(() => null);
@@ -1672,14 +1731,16 @@ export async function commitDirectRelationalProjectionToEngine_(
       nativeCompMod.invalidateClientNativeMasterCompCache(ctx.clientName);
     }
   }
-  if (
+  const compDomains =
     !skipComparisonRecompute &&
     (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
     Array.isArray(tabs)
-  ) {
-    const compDomains = mapClientTabsToMasterCompDomains_(tabs);
-    if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
-      const runCompTask_ = async () => {
+      ? mapClientTabsToMasterCompDomains_(tabs)
+      : false;
+  const shouldRunCompTask =
+    compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0);
+  const runCompTask_ = shouldRunCompTask
+    ? async () => {
         try {
           const { computeAndPersistNativeMasterComparisons } =
             nativeCompMod || (await import("./nativeMasterComparisonService.js"));
@@ -1690,18 +1751,9 @@ export async function commitDirectRelationalProjectionToEngine_(
         } catch (compErr) {
           console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
         }
-      };
-      if (deferComparisonRecompute && typeof waitUntil === "function") {
-        try {
-          waitUntil(runCompTask_());
-        } catch {
-          await runCompTask_();
-        }
-      } else {
-        await runCompTask_();
       }
-    }
-  }
+    : null;
+
   const commSyncDirtyDomains = Array.isArray(p9Res?.commSyncDirtyDomains) ? p9Res.commSyncDirtyDomains : [];
   const commSyncOutboundTabs = [];
   for (const d of commSyncDirtyDomains) {
@@ -1725,20 +1777,38 @@ export async function commitDirectRelationalProjectionToEngine_(
       ? refreshClientAlertsInBackground
       : process.env.VERCEL_ENV === "production"
   );
-  if (shouldRefreshAlerts && !skipPureRelationalRecalc && ctx.clientId && ctx.clientName) {
-    const alertRefreshPromise = import("./triageFlagSweepRunnerService.js")
-      .then(({ runSingleClientTriageAndProactiveRefresh }) =>
-        runSingleClientTriageAndProactiveRefresh({
-          clientId: ctx.clientId,
-          clientName: ctx.clientName,
-          triggerSource: "direct_edit",
-          skipIfDebounced: true,
-        })
-      )
-      .catch(() => { });
-    try {
-      if (typeof waitUntil === "function") waitUntil(alertRefreshPromise);
-    } catch { }
+  const runAlertRefreshTask_ =
+    shouldRefreshAlerts && !skipPureRelationalRecalc && ctx.clientId && ctx.clientName
+      ? async () => {
+          await import("./triageFlagSweepRunnerService.js")
+            .then(({ runSingleClientTriageAndProactiveRefresh }) =>
+              runSingleClientTriageAndProactiveRefresh({
+                clientId: ctx.clientId,
+                clientName: ctx.clientName,
+                triggerSource: "direct_edit",
+                skipIfDebounced: true,
+              })
+            )
+            .catch(() => { });
+        }
+      : null;
+
+  if (runCompTask_ && !deferComparisonRecompute) {
+    await runCompTask_();
+    if (runAlertRefreshTask_) {
+      scheduleDeferredBgTask_(runAlertRefreshTask_, 350);
+    }
+  } else if (runCompTask_ && runAlertRefreshTask_) {
+    // Chain comparison refresh -> single-client alert refresh inside one delayed waitUntil
+    // so HTTP 200 and AlertMemory updates finish first with zero contention.
+    scheduleDeferredBgTask_(async () => {
+      await runCompTask_();
+      await runAlertRefreshTask_();
+    }, 350);
+  } else if (runCompTask_) {
+    scheduleDeferredBgTask_(runCompTask_, 350);
+  } else if (runAlertRefreshTask_) {
+    scheduleDeferredBgTask_(runAlertRefreshTask_, 350);
   }
   return {
     grids: {},
@@ -1749,7 +1819,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     budgetRollups: p9Res?.inputs?.nbToFindRow?.budget_rollups || null,
     commSyncDirtyDomains,
     commSyncOutboundTabs,
-    didInvalidateCache: true,
+    didInvalidateCache,
   };
 }
 

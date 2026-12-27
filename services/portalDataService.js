@@ -7,7 +7,7 @@ import { formatCurrencyString, parseMoney, isNBToFindLabel } from "./deepDiveHel
 import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
-import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import {
   loadClientContinuousMetricSeries,
   buildPortalHomeAndPerformanceFromSeries,
@@ -1550,8 +1550,36 @@ export async function warmAllClientsPortalHomeCache({
   sheets = null,
   maxClientsPerRun = 25,
   minStaleAgeMs = 20 * 60 * 1000, // Refresh if missing or older than 20 minutes
+  onlyClientNames = null,
 } = {}) {
+  const lockKey = "pulse:cron:portal_warm_inflight";
+  let lockToken = "";
+  let heldLock = false;
   try {
+    let allowedSet = null;
+    if (Array.isArray(onlyClientNames) || onlyClientNames instanceof Set) {
+      allowedSet = new Set(
+        [...onlyClientNames]
+          .map((n) => String(n || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
+      if (allowedSet.size === 0) {
+        return { warmed: 0, skipped: 0, totalCandidates: 0 };
+      }
+    }
+
+    if (!redisClient?.isOpen) {
+      try { await ensureRedisConnected(400); } catch (_) { }
+    }
+    if (redisClient?.isOpen) {
+      lockToken = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+      const acquired = await redisClient.set(lockKey, lockToken, { NX: true, EX: 120 }).catch(() => null);
+      if (acquired !== "OK") {
+        return { warmed: 0, skipped: 0, skippedInflight: true };
+      }
+      heldLock = true;
+    }
+
     const activeSheets = sheets || null;
     const { clientsArray } = await getAllClients(activeSheets, { isAdmin: true }, false);
     if (!Array.isArray(clientsArray) || clientsArray.length === 0) {
@@ -1562,15 +1590,18 @@ export async function warmAllClientsPortalHomeCache({
     const now = Date.now();
 
     for (const c of clientsArray) {
+      if (allowedSet && !allowedSet.has(String(c.clientName || "").trim().toLowerCase())) {
+        continue;
+      }
       const cleanId = unwrapSheetId(extractSheetIdFromUrl(c.clientSheetId) || c.clientSheetId);
       if (!cleanId) continue;
       candidates.push({ clientName: c.clientName, cleanId });
     }
+    if (candidates.length === 0) {
+      return { warmed: 0, skipped: 0, totalCandidates: 0 };
+    }
 
     let existingPayloads = [];
-    if (!redisClient?.isOpen) {
-      try { await ensureRedisConnected(400); } catch (_) { }
-    }
     if (redisClient?.isOpen && candidates.length > 0) {
       try {
         const keys = candidates.map((c) => `pulse:portal:payload:${c.cleanId}`);
@@ -1604,8 +1635,12 @@ export async function warmAllClientsPortalHomeCache({
     const batch = toWarm.slice(0, maxClientsPerRun);
 
     let warmed = 0;
-    const CONCURRENCY = 2;
+    const CONCURRENCY = 1;
     for (let i = 0; i < batch.length; i += CONCURRENCY) {
+      if (i > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      await yieldIfInteractiveTrafficActive_();
       const slice = batch.slice(i, i + CONCURRENCY);
       await Promise.all(
         slice.map(async (item) => {
@@ -1625,5 +1660,12 @@ export async function warmAllClientsPortalHomeCache({
   } catch (err) {
     console.warn("[warmAllClientsPortalHomeCache] Error:", err?.message);
     return { warmed: 0, skipped: 0, error: err?.message };
+  } finally {
+    if (heldLock && lockToken && redisClient?.isOpen) {
+      const cur = await redisClient.get(lockKey).catch(() => null);
+      if (cur === lockToken) {
+        await redisClient.del(lockKey).catch(() => { });
+      }
+    }
   }
 }

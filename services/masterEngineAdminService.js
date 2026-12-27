@@ -3317,7 +3317,7 @@ export async function updateVirtualTabCellsFromInspector({
         });
       }
     }
-    await commitDirectRelationalProjectionToEngine_(ctx, [tabName]);
+    await commitDirectRelationalProjectionToEngine_(ctx, [tabName], { deferComparisonRecompute: true });
   }
 
   return {

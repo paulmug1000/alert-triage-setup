@@ -1,5 +1,6 @@
 // Split module from services/calcEngine/pureRelationalCalcEngine.js — verbatim extraction (no logic changes).
 
+import crypto from "crypto";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { checkStage3SchemaStatus } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
@@ -12,7 +13,7 @@ import { buildCanonicalStatementSkeletonRows, buildCanonicalVatSkeletonRows, bui
 import { colIdxForMonth36, toNumOrZero } from "./outgoingsCalc.js";
 import { NB_CASH_METRIC_KEYS } from "./nbCashSeriesCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
-import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
+import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isDagStateStale_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/calcEngine/pureRelationalRecalcRunner.js must never run in browser code.");
@@ -500,6 +501,48 @@ export async function deleteIdsInChunks_(
   }
 }
 
+function computeMetricSeriesScopeDigests_(desiredSeries, scopeList = []) {
+  const byScope = new Map();
+  for (const sc of scopeList) {
+    if (sc) byScope.set(sc, []);
+  }
+  for (const row of desiredSeries || []) {
+    const sc = row?.statement_scope;
+    if (!sc) continue;
+    let bucket = byScope.get(sc);
+    if (!bucket) {
+      bucket = [];
+      byScope.set(sc, bucket);
+    }
+    const numVal =
+      row.numeric_value === null || row.numeric_value === undefined
+        ? ""
+        : (() => {
+            const n = Number(row.numeric_value);
+            if (!Number.isFinite(n)) return "";
+            const norm = Math.abs(n) < 5e-7 ? 0 : n;
+            return norm.toFixed(6);
+          })();
+    bucket.push({
+      sortKey: `${row.metric_key || ""}\x1f${row.product_line_key || ""}\x1f${row.period_ym || ""}`,
+      payload: `${row.metric_key || ""}\x1f${row.product_line_key || ""}\x1f${row.period_ym || ""}\x1f${numVal}\x1f${String(row.text_value ?? "")}\x1f${row.row_index ?? ""}\x1f${String(row.line_label ?? "")}`,
+    });
+  }
+  const hashes = {};
+  const counts = {};
+  for (const [sc, items] of byScope.entries()) {
+    items.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
+    const h = crypto.createHash("sha256");
+    for (let i = 0; i < items.length; i++) {
+      if (i > 0) h.update("\x1e");
+      h.update(items[i].payload);
+    }
+    hashes[sc] = h.digest("hex");
+    counts[sc] = items.length;
+  }
+  return { hashes, counts };
+}
+
 async function persistStage5ContinuousArtifacts_({
   supabase,
   clientId,
@@ -513,6 +556,9 @@ async function persistStage5ContinuousArtifacts_({
   writeConcurrency = 4,
   deferDagStateCommit = false,
   skipWritesForAtomicRpc = false,
+  dagWasStale = false,
+  effectiveDirtyDomains = null,
+  forceRefreshHeaders = false,
 }) {
   const scopes = new Set();
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
@@ -569,14 +615,49 @@ async function persistStage5ContinuousArtifacts_({
 
   // Diff existing `pulse_metric_series` & `pulse_job_period_recognitions` in parallel so localized edits only touch deltas
   const scopeList = [...scopes];
+  const { hashes: nextScopeHashes, counts: nextScopeCounts } = computeMetricSeriesScopeDigests_(
+    desiredSeries,
+    scopeList
+  );
+  const prevStmtInputs =
+    inputs?._dagState?.statement_inputs && typeof inputs._dagState.statement_inputs === "object"
+      ? inputs._dagState.statement_inputs
+      : null;
+  const prevScopeHashes =
+    prevStmtInputs?.metricSeriesScopeHashes && typeof prevStmtInputs.metricSeriesScopeHashes === "object"
+      ? prevStmtInputs.metricSeriesScopeHashes
+      : null;
+  const prevScopeCounts =
+    prevStmtInputs?.metricSeriesScopeCounts && typeof prevStmtInputs.metricSeriesScopeCounts === "object"
+      ? prevStmtInputs.metricSeriesScopeCounts
+      : null;
+  const canUseScopeHashSkip = Boolean(
+    inputs?._dagState &&
+      !dagWasStale &&
+      !forceRefreshHeaders &&
+      Array.isArray(effectiveDirtyDomains) &&
+      effectiveDirtyDomains.length > 0 &&
+      String(inputs._dagState.fy_start_date || "") === String(result?.fyCalendar?.fyStartIso || "") &&
+      Number(inputs._dagState.fy_count || 0) === Number(result?.fyCalendar?.fyCount || 3) &&
+      prevScopeHashes
+  );
+  const scopesToFetch = canUseScopeHashSkip
+    ? scopeList.filter((sc) => !(prevScopeHashes[sc] && prevScopeHashes[sc] === nextScopeHashes[sc]))
+    : scopeList;
+  const scopesToFetchSet = new Set(scopesToFetch);
+  const desiredSeriesForDiff = canUseScopeHashSkip
+    ? desiredSeries.filter((row) => scopesToFetchSet.has(row.statement_scope))
+    : desiredSeries;
+
   const [existingSeries, existingRecs] = await Promise.all([
-    scopeList.length > 0
+    scopesToFetch.length > 0
       ? fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
           scenarioId,
-          scopes: scopeList,
+          scopes: scopesToFetch,
           selectCols:
             "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
           concurrency: readConcurrency,
+          expectedCountByScope: prevScopeCounts,
         })
       : Promise.resolve([]),
     needJobRecs
@@ -591,7 +672,7 @@ async function persistStage5ContinuousArtifacts_({
   ]);
 
   const desiredByKey = new Map();
-  for (const row of desiredSeries) {
+  for (const row of desiredSeriesForDiff) {
     desiredByKey.set(
       `${row.statement_scope}::${row.metric_key}::${row.product_line_key}::${row.period_ym}`,
       row
@@ -684,6 +765,14 @@ async function persistStage5ContinuousArtifacts_({
     prevStatementInputs: inputs._dagState?.statement_inputs,
     result,
   });
+  statementInputs.metricSeriesScopeHashes = {
+    ...(prevScopeHashes || {}),
+    ...nextScopeHashes,
+  };
+  statementInputs.metricSeriesScopeCounts = {
+    ...(prevScopeCounts || {}),
+    ...nextScopeCounts,
+  };
   const domainVectors = serializeDomainVectorsForDag_({ inputs, result });
   const packedDomainVectors = packDomainVectorsForStorage_(domainVectors);
   const dagPayload = {
@@ -922,6 +1011,7 @@ async function executeRecalculateClientPureRelational_({
   let pendingConsumed = false;
   let reachedCleanMark = false;
   let hadPreSyncError = false;
+  let dagWasStale = false;
   if (persist && lockHandle?.timedOut) {
     await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
     await markClientRelationalInputsDirty(clientId).catch(() => {});
@@ -936,7 +1026,11 @@ async function executeRecalculateClientPureRelational_({
     if (observedDirtySeq <= cleanSeqNow) {
       observedDirtySeq = await markClientRelationalInputsDirty(clientId).catch(() => observedDirtySeq);
     }
-    const pendingCrossLambda = await consumePendingDirtyDomains_(clientId).catch(() => ({ hasPending: false, domains: null }));
+    const [pendingCrossLambda, staleCheck] = await Promise.all([
+      consumePendingDirtyDomains_(clientId).catch(() => ({ hasPending: false, domains: null })),
+      isDagStateStale_(clientId).catch(() => false),
+    ]);
+    dagWasStale = Boolean(staleCheck);
     if (pendingCrossLambda?.hasPending) {
       pendingConsumed = true;
       effectiveDirtyDomains = mergeDirtyDomains_(effectiveDirtyDomains, pendingCrossLambda.domains);
@@ -2443,6 +2537,9 @@ async function executeRecalculateClientPureRelational_({
       writeConcurrency,
       deferDagStateCommit: true,
       skipWritesForAtomicRpc: true,
+      dagWasStale,
+      effectiveDirtyDomains,
+      forceRefreshHeaders,
     });
     const rawS5 = /** @type {any} */ (prepStage5)?.rawArtifacts || null;
     const totalCoreRows =
@@ -2546,6 +2643,9 @@ async function executeRecalculateClientPureRelational_({
             readConcurrency,
             writeConcurrency,
             deferDagStateCommit: true,
+            dagWasStale,
+            effectiveDirtyDomains,
+            forceRefreshHeaders,
           })
         : Promise.resolve({
             metricSeriesUpserted: 0,

@@ -38,6 +38,7 @@ import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.
 import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
 import { computeExpectedCashAdjustmentsForTaxType } from "./taxBillsService.js";
 import {
+  fetchPaginatedMetricSeriesByScopes,
   loadPureRelationalInputs,
   runPureRelationalCalculation,
 } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -477,6 +478,7 @@ export function verifyWeeklyMonthlyCashflowParity({
  * @param {any} [params.cashflowLineRows]
  * @param {number} [params.tolerance]
  * @param {number} [params.maxViolations]
+ * @param {boolean} [params.includeCalcSnapshot]
  */
 export async function verifyClientCashflowInvariants({
   supabase = null,
@@ -487,6 +489,7 @@ export async function verifyClientCashflowInvariants({
   cashflowLineRows = null,
   tolerance = 0.01,
   maxViolations = 15,
+  includeCalcSnapshot = false,
 } = {}) {
   const violations = [];
   const label = clientName || String(clientId || "unknown");
@@ -922,13 +925,11 @@ export async function verifyClientCashflowInvariants({
 
   // Persisted `pulse_metric_series` (`statement_scope = 'cashflow'`) full-horizon check (including FY4+ months 37..N)
   try {
-    const msCashRows = await fetchPagedByClient_(
-      supabase,
-      "pulse_metric_series",
-      "metric_key, row_index, period_ym, numeric_value",
-      clientId,
-      (q) => q.eq("scenario_id", "base").eq("statement_scope", "cashflow")
-    );
+    const msCashRows = await fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
+      scenarioId: "base",
+      scopes: ["cashflow"],
+      selectCols: "metric_key, row_index, period_ym, numeric_value",
+    });
     if (Array.isArray(msCashRows) && msCashRows.length > 0) {
       checksRun.push("persisted_metric_series_cashflow");
       const valByRowYm = new Map();
@@ -1072,11 +1073,99 @@ export async function verifyClientCashflowInvariants({
     for (const v of weeklyParity.violations) pushViolation(v);
   }
 
-  return {
-    ok: violations.length === 0,
-    violations,
-    checksRun,
+  return includeCalcSnapshot
+    ? {
+        ok: violations.length === 0,
+        violations,
+        checksRun,
+        calcResult: loadedResult,
+        windowOffsetMonths,
+      }
+    : {
+        ok: violations.length === 0,
+        violations,
+        checksRun,
+      };
+}
+
+/**
+ * Compares persisted 3-FY bridge statement/cashflow rows against a fresh
+ * pure-relational calculation snapshot to distinguish true stale outputs from
+ * non-financial metadata touches (e.g. `extra_fields._calcs` cache syncs).
+ *
+ * @param {object} [params]
+ * @param {any[]} [params.statementsRows]
+ * @param {any[]} [params.cashflowLineRows]
+ * @param {any} [params.calcResult]
+ * @param {number} [params.windowOffsetMonths]
+ * @param {number} [params.tolerance]
+ * @returns {{ driftCount: number, firstDiff: string }}
+ */
+export function countPersistedStatementsVsCalcDrift({
+  statementsRows = [],
+  cashflowLineRows = [],
+  calcResult = null,
+  windowOffsetMonths = 0,
+  tolerance = 0.05,
+} = {}) {
+  if (!calcResult) return { driftCount: 0, firstDiff: "" };
+  let driftCount = 0;
+  let firstDiff = "";
+  const winOffset = Math.max(0, Number(windowOffsetMonths) || 0);
+
+  const checkCell_ = (label, persistedVal, calcVal) => {
+    const pBlank = persistedVal === "" || persistedVal === null || persistedVal === undefined;
+    const cBlank = calcVal === "" || calcVal === null || calcVal === undefined;
+    if (pBlank && cBlank) return;
+    const pIsNum = !pBlank && isNumericValue_(persistedVal);
+    const cIsNum = !cBlank && isNumericValue_(calcVal);
+    if (!pIsNum && !cIsNum) return;
+    const pNum = pIsNum ? toNum_(persistedVal) : 0;
+    const cNum = cIsNum ? toNum_(calcVal) : 0;
+    if (Math.abs(pNum - cNum) > tolerance) {
+      driftCount++;
+      if (!firstDiff) {
+        firstDiff = `${label} persisted=${pNum.toFixed(2)} vs calc=${cNum.toFixed(2)}`;
+      }
+    }
   };
+
+  for (const sr of Array.isArray(statementsRows) ? statementsRows : []) {
+    const scope = String(sr?.statement_type || "").trim().toLowerCase();
+    const rn = Number(sr?.row_index);
+    if (!Number.isInteger(rn) || rn <= 1) continue;
+    let calcRow = null;
+    if (scope === "dashboard") {
+      if (rn > 54) continue;
+      calcRow = calcResult?.dashboardResult?.rows?.[`R${rn}`] || null;
+    } else if (scope === "performance") {
+      calcRow = calcResult?.performanceResult?.rows?.[`R${rn}`] || null;
+    } else {
+      continue;
+    }
+    if (!Array.isArray(calcRow)) continue;
+    const pers = [
+      ...(Array.isArray(sr.fy1_months) ? sr.fy1_months : []),
+      ...(Array.isArray(sr.fy2_months) ? sr.fy2_months : []),
+      ...(Array.isArray(sr.fy3_months) ? sr.fy3_months : []),
+    ];
+    for (let i = 0; i < Math.min(36, pers.length); i++) {
+      checkCell_(`${scope}!R${rn}@m${i}`, pers[i], calcRow[winOffset + i]);
+    }
+  }
+
+  for (const cr of Array.isArray(cashflowLineRows) ? cashflowLineRows : []) {
+    const rn = Number(cr?.row_index);
+    if (!Number.isInteger(rn)) continue;
+    const calcRow = calcResult?.cashResult?.rows?.[`R${rn}`] || null;
+    if (!Array.isArray(calcRow)) continue;
+    const pers = Array.isArray(cr.monthly_values) ? cr.monthly_values : [];
+    for (let i = 0; i < Math.min(36, pers.length); i++) {
+      checkCell_(`cashflow!R${rn}@m${i}`, pers[i], calcRow[winOffset + i]);
+    }
+  }
+
+  return { driftCount, firstDiff };
 }
 
 /**

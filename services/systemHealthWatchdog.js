@@ -34,7 +34,12 @@ import { isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { GLOBAL_EXECUTION_CONTROLS_KEY, normalizeGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_, readUiCrashTelemetryState, evaluateUiCrashEvents_ } from "./apiErrorTelemetryService.js";
-import { verifyClientCashflowInvariants, verifyClientMetricSeriesVsBridgeTablesParity } from "./cashflowInvariantsService.js";
+import { fetchPaginatedMetricSeriesByScopes } from "./calcEngine/pureRelationalCalcEngine.js";
+import {
+  countPersistedStatementsVsCalcDrift,
+  verifyClientCashflowInvariants,
+  verifyClientMetricSeriesVsBridgeTablesParity,
+} from "./cashflowInvariantsService.js";
 import { auditPhase12Stage4InputsAndBudgetIntegrity, auditPhase12Stage5MasterAndAutomatorsIntegrity, auditPhase12Stage6ReconIntegrity, auditPhase12Stage7EomAndSetupIntegrity, auditPhase12Stage8FirewallAndBridgeHealth } from "./systemHealthNotifierAndStageAudits.js";
 import { isActiveClientRow } from "../utils/helpers.js";
 
@@ -125,6 +130,40 @@ function parseTimestampMs_(val) {
   if (!val) return 0;
   const parsed = Date.parse(String(val));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+const PENDING_EPISODE_EVENTS = new Set([
+  "revived",
+  "resurfaced",
+  "created",
+  "backfilled_from_alert_memory",
+]);
+
+/**
+ * Resolves the start timestamp of a `pending_automation` alert's current
+ * episode so revived alerts are measured from their revival/detection time
+ * (`payload.detectedAt` / latest `pending_automation` transition) rather than
+ * an earlier auto-resolved episode's `first_seen_at`.
+ */
+export function resolvePendingAutomationEpisodeStartMs_(pa) {
+  const detectedAtMs = parseTimestampMs_(pa?.payload?.detectedAt);
+  let latestPendingTransitionMs = 0;
+  if (Array.isArray(pa?.history)) {
+    for (const entry of pa.history) {
+      if (
+        String(entry?.status || "") === "pending_automation" &&
+        PENDING_EPISODE_EVENTS.has(String(entry?.event || ""))
+      ) {
+        const atMs = parseTimestampMs_(entry?.at);
+        if (atMs > latestPendingTransitionMs) latestPendingTransitionMs = atMs;
+      }
+    }
+  }
+  return (
+    Math.max(detectedAtMs, latestPendingTransitionMs) ||
+    parseTimestampMs_(pa?.first_seen_at) ||
+    parseTimestampMs_(pa?.last_rechecked_at)
+  );
 }
 
 function escapeHtml_(str) {
@@ -1659,6 +1698,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
           let overdueSnoozedCount = 0;
           let overduePendingCount = 0;
           let corruptCachedOptionsCount = 0;
+          const candidateOverduePendingIds = [];
           for (const pa of cPulseAlerts || []) {
             if (pa?.job_id && !jobById.has(pa.job_id)) orphanFkCount++;
             if (pa?.secondary_job_id && !jobById.has(pa.secondary_job_id)) orphanFkCount++;
@@ -1686,7 +1726,29 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
                 const pendingBaseMs =
                   parseTimestampMs_(pa?.first_seen_at) || parseTimestampMs_(pa?.last_rechecked_at);
                 if (pendingBaseMs > 0 && telemetryNowMs - pendingBaseMs > 20 * 3600 * 1000) {
-                  overduePendingCount++;
+                  if (pa?.id) candidateOverduePendingIds.push(pa.id);
+                }
+              }
+            }
+          }
+          if (candidateOverduePendingIds.length > 0) {
+            for (let i = 0; i < candidateOverduePendingIds.length; i += 200) {
+              const idChunk = candidateOverduePendingIds.slice(i, i + 200);
+              const detailRes = await safeWatchdogQuery_(
+                () =>
+                  client
+                    .from("pulse_alerts")
+                    .select("id, first_seen_at, last_rechecked_at, payload, history")
+                    .eq("client_id", c.id)
+                    .in("id", idChunk),
+                { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_alerts_pending_episode" }
+              );
+              if (!detailRes?.error && Array.isArray(detailRes?.data)) {
+                for (const detailRow of detailRes.data) {
+                  const episodeStartMs = resolvePendingAutomationEpisodeStartMs_(detailRow);
+                  if (episodeStartMs > 0 && telemetryNowMs - episodeStartMs > 20 * 3600 * 1000) {
+                    overduePendingCount++;
+                  }
                 }
               }
             }
@@ -1940,6 +2002,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
         }
 
         if (stmtRows.length > 0) {
+          let pendingInputLagCandidate = null;
           if (!dagRes?.error && !dagRes?.data) {
             b.stage5HealthIssues.push({
               clientName: cName,
@@ -2012,11 +2075,17 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
                 detail: `DAG state lags statements by ${Math.round((latestStmtMs - dagMs) / 60000)} min`,
               });
             } else if (latestInputMs > 0 && dagMs > 0 && latestInputMs - dagMs > 2 * 60 * 60 * 1000) {
-              b.stage5HealthIssues.push({
-                clientName: cName,
-                kind: "stale_calc_dag_state",
-                detail: `DAG state lags ${latestInputLabel || "inputs"} by ${Math.round((latestInputMs - dagMs) / 60000)} min`,
-              });
+              const lagMinutes = Math.round((latestInputMs - dagMs) / 60000);
+              const label = latestInputLabel || "inputs";
+              if (!stage7Status?.dagSeqColsReady) {
+                b.stage5HealthIssues.push({
+                  clientName: cName,
+                  kind: "stale_calc_dag_state",
+                  detail: `DAG state lags ${label} by ${lagMinutes} min`,
+                });
+              } else {
+                pendingInputLagCandidate = { label, lagMinutes };
+              }
             }
           }
 
@@ -2053,18 +2122,16 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
               .map((m) => m.ym)
               .filter(Boolean);
             if (yms.length > 0) {
-              const msAllRes = await safeWatchdogQuery_(() =>
-                fetchAllPagedRows((from, to) =>
-                  client
-                    .from("pulse_metric_series")
-                    .select("statement_scope, row_index, period_ym, numeric_value")
-                    .eq("client_id", c.id)
-                    .eq("scenario_id", "base")
-                    .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
-                    .in("period_ym", yms)
-                    .order("id", { ascending: true })
-                    .range(from, to)
-                ),
+              const msAllRes = await safeWatchdogQuery_(
+                async () => ({
+                  data: await fetchPaginatedMetricSeriesByScopes(client, c.id, {
+                    scenarioId: "base",
+                    scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+                    selectCols: "statement_scope, row_index, period_ym, numeric_value",
+                    extraFilterFn: (q) => q.in("period_ym", yms),
+                  }),
+                  error: null,
+                }),
                 { telemetryErrors: b.telemetryErrors, clientName: cName, check: "metric_series_bridge_parity" }
               );
               if (!msAllRes?.error) {
@@ -2089,13 +2156,15 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
           }
 
           // L10: Cash compiler equivalence, zero-sum timing shifts & multi-FY roll-forward identities
+          let cfInvRes = null;
           if (cashRows.length > 0) {
-            const cfInvRes = await safeWatchdogQuery_(() =>
+            cfInvRes = await safeWatchdogQuery_(() =>
               verifyClientCashflowInvariants({
                 supabase: client,
                 clientId: c.id,
                 clientName: cName,
                 cashflowLineRows: cashRows,
+                includeCalcSnapshot: Boolean(pendingInputLagCandidate),
               }),
               { telemetryErrors: b.telemetryErrors, clientName: cName, check: "cashflow_invariants" }
             );
@@ -2105,6 +2174,47 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
                 kind: "cashflow_invariant_violation",
                 detail: cfInvRes.violations[0],
               });
+            }
+          }
+
+          // When Stage 7 durable sequences show clean (dirty <= clean), only report input timestamp lag
+          // if persisted statements/cashflow actually diverge from a fresh pure-relational calculation.
+          if (pendingInputLagCandidate) {
+            const calcSnap =
+              cfInvRes && (cfInvRes.calcResult || cfInvRes.error)
+                ? cfInvRes
+                : await safeWatchdogQuery_(
+                    () =>
+                      verifyClientCashflowInvariants({
+                        supabase: client,
+                        clientId: c.id,
+                        clientName: cName,
+                        cashflowLineRows: [],
+                        includeCalcSnapshot: true,
+                      }),
+                    { telemetryErrors: b.telemetryErrors, clientName: cName, check: "dag_input_lag_drift_verify" }
+                  );
+            if (calcSnap?.error || !calcSnap?.calcResult) {
+              b.stage5HealthIssues.push({
+                clientName: cName,
+                kind: "stale_calc_dag_state",
+                detail: `DAG state lags ${pendingInputLagCandidate.label} by ${pendingInputLagCandidate.lagMinutes} min`,
+              });
+            } else {
+              const driftCheck = countPersistedStatementsVsCalcDrift({
+                statementsRows: stmtRows,
+                cashflowLineRows: cashRows,
+                calcResult: calcSnap.calcResult,
+                windowOffsetMonths: calcSnap.windowOffsetMonths || 0,
+                tolerance: 0.05,
+              });
+              if (driftCheck.driftCount > 0) {
+                b.stage5HealthIssues.push({
+                  clientName: cName,
+                  kind: "stale_calc_dag_state",
+                  detail: `DAG state lags ${pendingInputLagCandidate.label} by ${pendingInputLagCandidate.lagMinutes} min (${driftCheck.driftCount} stale cell(s))`,
+                });
+              }
             }
           }
 

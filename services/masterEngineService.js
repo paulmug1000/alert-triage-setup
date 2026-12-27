@@ -47,6 +47,8 @@ export {
   getLastClientEditTimestamp,
   clearLastClientEditTimestamp,
   markClientRecentDirectEdit,
+  markInteractiveTrafficActive_,
+  yieldIfInteractiveTrafficActive_,
   commitDirectRelationalProjectionToEngine_,
   recomputeClientFormulasForBridge,
   recomputeClientFinancialsForDateRollover,

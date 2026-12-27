@@ -3856,7 +3856,9 @@ INSTRUCTIONS FOR USING THESE MATCHES:
 
       const tier1Summary = `${DocLabel} ${invoiceRef} ${m.client} - ${m.jobName}`;
       await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
-      const memRowsTier1 = await readAlertMemory(sheets, automationCommanderSheetId);
+      const memRowsTier1 = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, {
+        hashes: [fingerprintHash],
+      });
       const memRowTier1 = findMemoryRow(memRowsTier1, fingerprintHash);
       if (memRowTier1) {
         await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowTier1.rowIndex, { ...memRowTier1, cachedOptionsJSON: JSON.stringify([tier1Option]) });

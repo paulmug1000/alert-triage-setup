@@ -1015,12 +1015,18 @@ export function applySequenceErrorTrackingToScheduleFlags({
     prevFlags?.auto_paused_seqs && typeof prevFlags.auto_paused_seqs === "object"
       ? prevFlags.auto_paused_seqs
       : {};
+  const rawLastStatus =
+    prevFlags?.last_seq_status && typeof prevFlags.last_seq_status === "object"
+      ? prevFlags.last_seq_status
+      : {};
 
   const nextCounts = {};
   const nextPaused = {};
+  const nextLastStatus = {};
   for (const k of VALID_TRACKED_SEQS) {
     if (Number.isFinite(Number(rawCounts[k]))) nextCounts[k] = Math.max(0, Number(rawCounts[k]));
     if (rawPaused[k] && typeof rawPaused[k] === "object") nextPaused[k] = { ...rawPaused[k] };
+    if (rawLastStatus[k] && typeof rawLastStatus[k] === "object") nextLastStatus[k] = { ...rawLastStatus[k] };
   }
 
   const newlyPausedSeqs = [];
@@ -1030,24 +1036,36 @@ export function applySequenceErrorTrackingToScheduleFlags({
     if (outcome.hadError) {
       const nextCount = (Number(nextCounts[seq]) || 0) + 1;
       nextCounts[seq] = nextCount;
+      const errText = String(outcome.errorSummary || "Sequence failed").slice(0, 240);
+      nextLastStatus[seq] = {
+        status: "error",
+        failedAt: nowIso,
+        consecutiveErrors: nextCount,
+        lastError: errText,
+      };
       if (isAutomated && nextCount >= autoPauseThreshold) {
         if (!nextPaused[seq]) newlyPausedSeqs.push(seq);
         nextPaused[seq] = {
           pausedAt: nextPaused[seq]?.pausedAt || nowIso,
           consecutiveErrors: nextCount,
-          lastError: String(outcome.errorSummary || "Sequence failed").slice(0, 240),
+          lastError: errText,
           lastFailedAt: nowIso,
         };
       }
     } else {
       nextCounts[seq] = 0;
       delete nextPaused[seq];
+      nextLastStatus[seq] = {
+        status: "ok",
+        succeededAt: nowIso,
+      };
     }
   }
 
   return {
     consecutive_sync_errors: nextCounts,
     auto_paused_seqs: nextPaused,
+    last_seq_status: nextLastStatus,
     newlyPausedSeqs,
   };
 }
@@ -1416,6 +1434,7 @@ export async function runNativeMasterSync({
         in_flight_seqs: null,
         consecutive_sync_errors: errorTrackingFlags.consecutive_sync_errors,
         auto_paused_seqs: errorTrackingFlags.auto_paused_seqs,
+        last_seq_status: errorTrackingFlags.last_seq_status,
         ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
         ...(capturedCrmPreflightState ? { crm_preflight: capturedCrmPreflightState } : {}),
         ...(capturedExpPreflightState ? { exp_preflight: capturedExpPreflightState } : {}),
@@ -1533,6 +1552,7 @@ export async function runNativeMasterSync({
               in_flight_seqs: null,
               consecutive_sync_errors: errTrack.consecutive_sync_errors,
               auto_paused_seqs: errTrack.auto_paused_seqs,
+              last_seq_status: errTrack.last_seq_status,
             },
           })
           .eq("client_name", ctx.clientName);
@@ -2135,6 +2155,7 @@ export async function dispatchDueNativeMasterSyncs({
                     });
                     nextFlags.consecutive_sync_errors = clearedTrack.consecutive_sync_errors;
                     nextFlags.auto_paused_seqs = clearedTrack.auto_paused_seqs;
+                    nextFlags.last_seq_status = clearedTrack.last_seq_status;
                     await insertExecutionLogEntry(
                       { clientId: cRow.id, clientName: item.clientName, syncOrchestratorMode: "native" },
                       {
@@ -2162,6 +2183,7 @@ export async function dispatchDueNativeMasterSyncs({
                     });
                     nextFlags.consecutive_sync_errors = retryErrTrack.consecutive_sync_errors;
                     nextFlags.auto_paused_seqs = retryErrTrack.auto_paused_seqs;
+                    nextFlags.last_seq_status = retryErrTrack.last_seq_status;
                     nextFlags.crm_preflight = {
                       ...(nextFlags.crm_preflight || {}),
                       pendingRecomputeRetry: true,

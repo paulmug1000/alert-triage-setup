@@ -36,6 +36,7 @@ import { refreshHubSpotTokens } from "../../../services/hubspotService.js";
 import { refreshGoogleSheetTokens } from "../../../services/googleSheetService.js";
 import { refreshExcelTokens } from "../../../services/excelIntegrationService.js";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
@@ -54,6 +55,7 @@ import {
 } from "../../../services/userPermissions.js";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   if (req.method !== "GET" && req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }

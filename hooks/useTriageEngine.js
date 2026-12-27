@@ -38,6 +38,12 @@ export function useTriageEngine({
   invalidateCachedClientData,
   onRefreshTasks
 }) {
+  const isSysAdmin = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
+  const formatTriageErr = useCallback((rawMsg, fallback = "Something went wrong. Please try again.") => {
+    const msg = String(rawMsg || "").trim() || fallback;
+    return isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg);
+  }, [isSysAdmin]);
+
   const [sessionId, setSessionId] = useState("");
   const [totalAlerts, setTotalAlerts] = useState(0);
   const [noActionCount, setNoActionCount] = useState(0);
@@ -460,7 +466,7 @@ export function useTriageEngine({
       }
     } catch (err) {
       if (isMountedRef.current) {
-        setError(err.message);
+        setError(formatTriageErr(err?.message, "Failed to refresh alerts. Please try again."));
       }
     } finally {
       if (isMountedRef.current) {
@@ -541,7 +547,7 @@ export function useTriageEngine({
       }
     } catch (err) {
       if (isMountedRef.current) {
-        setError(err.message);
+        setError(formatTriageErr(err?.message, "Failed to load alerts. Please try again."));
       }
     } finally {
       if (isMountedRef.current) {
@@ -617,7 +623,7 @@ export function useTriageEngine({
       }
     } catch (err) {
       if (!isBg) {
-        setError("Failed to load from cache: " + err.message);
+        setError(`Failed to load from cache: ${formatTriageErr(err?.message, "Please try again.")}`);
       } else {
         console.warn("Background cache reload error:", err.message);
       }
@@ -780,7 +786,7 @@ export function useTriageEngine({
     } catch (err) {
       if (selectClientSeqRef.current !== seq) return;
       console.error(`❌ selectClient error: ${err.message}`);
-      setAcceptError(`Failed to select client: ${err.message}`);
+      setAcceptError(`Failed to select client: ${formatTriageErr(err?.message, "Please try again.")}`);
       console.error(err);
     } finally {
       if (selectClientSeqRef.current === seq) {

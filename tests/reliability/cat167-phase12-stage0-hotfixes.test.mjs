@@ -36,10 +36,14 @@ test("Cat167.1 (0A): masterEngineCore reads alerts_exec_mode with pre-0061 fallb
   assert.match(src, /alertsExecMode:\s*String\(row\.alerts_exec_mode/);
 });
 
-test("Cat167.2 (0A): triageSweepService wires accounting_cross_check_drift and cron isolates alerts parity", () => {
+test("Cat167.2 (0A): triageSweepService wires accounting_cross_check_drift and cron isolates alerts parity", async () => {
   const triageSrc = readSource("services/triageSweepService.js");
   assert.match(triageSrc, /checkAccountingCrossCheckDrift_/);
-  assert.match(triageSrc, /"accounting_cross_check_drift"/);
+  const { getStandardProactiveSweepTypes } = await import("../../services/triageFlagSweepRunnerService.js");
+  assert.ok(
+    getStandardProactiveSweepTypes().includes("accounting_cross_check_drift"),
+    "getStandardProactiveSweepTypes() must include accounting_cross_check_drift"
+  );
 
   const cronSrc = readSource("pages/api/cron.js");
   assert.match(cronSrc, /onlyAlertsParity=true/);

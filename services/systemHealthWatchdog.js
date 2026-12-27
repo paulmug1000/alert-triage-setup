@@ -35,6 +35,7 @@ import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_, readUiCrashTelemetryState, evaluateUiCrashEvents_ } from "./apiErrorTelemetryService.js";
 import { verifyClientCashflowInvariants, verifyClientMetricSeriesVsBridgeTablesParity } from "./cashflowInvariantsService.js";
 import { auditPhase12Stage4InputsAndBudgetIntegrity, auditPhase12Stage5MasterAndAutomatorsIntegrity, auditPhase12Stage6ReconIntegrity, auditPhase12Stage7EomAndSetupIntegrity, auditPhase12Stage8FirewallAndBridgeHealth } from "./systemHealthNotifierAndStageAudits.js";
+import { isActiveClientRow } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("systemHealthWatchdog is server-only.");
@@ -74,7 +75,8 @@ const INTEGRITY_TELEMETRY_MAX_AGE_MS = 180 * 60 * 1000;
 const DRIVE_LAG_GRACE_MS = 10 * 60 * 1000; // 10 minutes (one bridge sweep interval)
 const BLOAT_WARN_ROWS = 1000;
 const BLOAT_CRIT_ROWS = 4000;
-const CRITICAL_FORMULA_ERROR_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|NUM!)(?:\b|\s|\(|$)/i;
+export const CRITICAL_FORMULA_ERROR_RE =
+  /^#(?:REF!|ERROR!|NAME\?|VALUE!|NUM!|N\/A|DIV\/0!|NULL!|CALC!|SPILL!|GETTING_DATA)(?:$|[^A-Za-z0-9_])/i;
 const NON_CORE_LEGACY_ERROR_TABS = new Set(["DataForReport", "Report", "Monthly", "Welcome"]);
 
 let _healthSummaryCache = { value: null, expiresAt: 0 };
@@ -255,7 +257,7 @@ export function isTransientBridgeNetworkError_(errMsg) {
   return TRANSIENT_BRIDGE_NETWORK_RE.test(s);
 }
 
-function isTestWatchdogClient_(clientName) {
+export function isTestWatchdogClient_(clientName) {
   return /^(?:apptest|ayefour\s+design)$/i.test(String(clientName || "").trim());
 }
 
@@ -1011,10 +1013,35 @@ export function evaluateClientForensicInvariants_({
   };
 }
 
-async function safeWatchdogQuery_(fn) {
+function isBenignOptionalSchemaErr_(err) {
+  if (!err) return false;
+  const code = String(err.code || "");
+  if (code === "42P01" || code === "PGRST205" || code === "42703") return true;
+  const msg = String(err.message || err);
+  return /does not exist|schema cache|could not find the (?:table|column)/i.test(msg);
+}
+
+export async function safeWatchdogQuery_(fn, meta = null) {
   try {
-    return await fn();
-  } catch (_) {
+    const res = await fn();
+    if (res && res.error && res.error !== true && !isBenignOptionalSchemaErr_(res.error)) {
+      if (Array.isArray(meta?.telemetryErrors) && meta.telemetryErrors.length < 25) {
+        meta.telemetryErrors.push({
+          clientName: String(meta.clientName || "ALL"),
+          check: String(meta.check || "watchdog_query"),
+          error: String(res.error?.message || res.error).slice(0, 200),
+        });
+      }
+    }
+    return res;
+  } catch (err) {
+    if (!isBenignOptionalSchemaErr_(err) && Array.isArray(meta?.telemetryErrors) && meta.telemetryErrors.length < 25) {
+      meta.telemetryErrors.push({
+        clientName: String(meta.clientName || "ALL"),
+        check: String(meta.check || "watchdog_query"),
+        error: String(err?.message || err).slice(0, 200),
+      });
+    }
     return { data: null, error: true };
   }
 }
@@ -1094,8 +1121,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     if (row?.client_name) setupByName.set(String(row.client_name).trim().toLowerCase(), row);
   }
   const activeClients = (clientsRes?.data || []).filter((c) => {
-    const effStatus = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-    if (effStatus !== "live") return false;
+    if (!isActiveClientRow(c)) return false;
     const key = String(c.client_name || "").trim().toLowerCase();
     return Boolean(key) && !isClientRecordInSetupMode(c, setupByName.get(key));
   });
@@ -1660,7 +1686,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                 .select("id, fy_start_date, fy_count, computed_at, updated_at")
                 .eq("client_id", c.id)
                 .eq("scenario_id", "base")
-                .maybeSingle()
+                .maybeSingle(),
+              { telemetryErrors, clientName: cName, check: "pulse_calc_dag_states" }
             ),
             safeWatchdogQuery_(() =>
               client
@@ -1669,7 +1696,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                 .eq("client_id", c.id)
                 .eq("scenario_id", "base")
                 .ilike("text_value", "#%")
-                .limit(20)
+                .limit(20),
+              { telemetryErrors, clientName: cName, check: "pulse_metric_series_errors" }
             ),
             hasNonBlankJobs
               ? safeWatchdogQuery_(() =>
@@ -1678,7 +1706,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                     .select("id")
                     .eq("client_id", c.id)
                     .eq("scenario_id", "base")
-                    .limit(1)
+                    .limit(1),
+                  { telemetryErrors, clientName: cName, check: "pulse_job_period_recognitions" }
                 )
               : Promise.resolve({ skipped: true }),
             safeWatchdogQuery_(() =>
@@ -1687,7 +1716,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                 .select("period_ym, category, supplier_desc")
                 .eq("client_id", c.id)
                 .or("category.ilike.#%,supplier_desc.ilike.#%")
-                .limit(10)
+                .limit(10),
+              { telemetryErrors, clientName: cName, check: "pulse_outgoing_period_transactions" }
             ),
             safeWatchdogQuery_(() =>
               client
@@ -1695,7 +1725,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                 .select("month_key, account_name, amount")
                 .eq("client_id", c.id)
                 .ilike("account_name", "#%")
-                .limit(20)
+                .limit(20),
+              { telemetryErrors, clientName: cName, check: "pulse_pl_adjustments" }
             ),
             ...STAGE5_CORE_SCOPES.map((scope) =>
               safeWatchdogQuery_(() =>
@@ -1705,7 +1736,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                   .eq("client_id", c.id)
                   .eq("scenario_id", "base")
                   .eq("statement_scope", scope)
-                  .limit(1)
+                  .limit(1),
+                { telemetryErrors, clientName: cName, check: `pulse_metric_series_${scope}` }
               )
             ),
           ]);
@@ -1798,14 +1830,16 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                         .in("period_ym", yms)
                         .order("id", { ascending: true })
                         .range(from, to)
-                    )
+                    ),
+                    { telemetryErrors, clientName: cName, check: "metric_series_bridge_parity" }
                   ),
                   safeWatchdogQuery_(() =>
                     client
                       .from("pulse_vat_schedules")
                       .select("row_index, fy1_months, fy2_months, fy3_months")
                       .eq("client_id", c.id)
-                      .limit(100)
+                      .limit(100),
+                    { telemetryErrors, clientName: cName, check: "pulse_vat_schedules_parity" }
                   ),
                 ]);
                 if (!msAllRes?.error && !vatAllRes?.error) {
@@ -1837,7 +1871,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                   clientId: c.id,
                   clientName: cName,
                   cashflowLineRows: cashRows,
-                })
+                }),
+                { telemetryErrors, clientName: cName, check: "cashflow_invariants" }
               );
               if (cfInvRes && !cfInvRes.error && cfInvRes.ok === false && Array.isArray(cfInvRes.violations) && cfInvRes.violations.length > 0) {
                 stage5HealthIssues.push({
@@ -1852,7 +1887,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
             const crmToolLower = String(tkiRes?.data?.crm_tool || "").trim().toLowerCase();
             if (["excel", "google sheet", "googlesheet"].includes(crmToolLower)) {
               const extCrmRes = await safeWatchdogQuery_(() =>
-                client.from("pulse_external_crm_rows").select("id").eq("client_id", c.id).limit(1)
+                client.from("pulse_external_crm_rows").select("id").eq("client_id", c.id).limit(1),
+                { telemetryErrors, clientName: cName, check: "pulse_external_crm_rows" }
               );
               if (!extCrmRes?.error && (!Array.isArray(extCrmRes?.data) || extCrmRes.data.length === 0)) {
                 wipedFormulaIssues.push({ clientName: cName, tab: "ExternalCRM", kind: "unhydrated_external_crm_rows" });
@@ -1873,14 +1909,16 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                   .from("pulse_employees")
                   .select("id, sheet_row_num, employee_name")
                   .eq("client_id", c.id)
-                  .range(0, 999)
+                  .range(0, 999),
+                { telemetryErrors, clientName: cName, check: "bridge_cap_employees" }
               ),
               safeWatchdogQuery_(() =>
                 client
                   .from("pulse_outgoing_items")
                   .select("id, section, sheet_row_num, name, is_system_row")
                   .eq("client_id", c.id)
-                  .range(0, 999)
+                  .range(0, 999),
+                { telemetryErrors, clientName: cName, check: "bridge_cap_outgoings" }
               ),
               safeWatchdogQuery_(() =>
                 client
@@ -1888,7 +1926,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
                   .select("id, sheet_row_num, name")
                   .eq("client_id", c.id)
                   .is("sheet_row_num", null)
-                  .limit(50)
+                  .limit(50),
+                { telemetryErrors, clientName: cName, check: "bridge_cap_budget" }
               ),
             ]);
 
@@ -2006,11 +2045,12 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       for (const c of activeClients) {
         const cName = c.client_name;
         const [empM, outgM, budM, cnM] = await Promise.all([
-          safeWatchdogQuery_(() => client.from("pulse_employees").select("id, metadata").eq("client_id", c.id).limit(500)),
-          safeWatchdogQuery_(() => client.from("pulse_outgoing_items").select("id, metadata").eq("client_id", c.id).limit(500)),
-          safeWatchdogQuery_(() => client.from("pulse_budget_items").select("id, metadata").eq("client_id", c.id).limit(500)),
+          safeWatchdogQuery_(() => client.from("pulse_employees").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_emp_meta" }),
+          safeWatchdogQuery_(() => client.from("pulse_outgoing_items").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_outg_meta" }),
+          safeWatchdogQuery_(() => client.from("pulse_budget_items").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_bud_meta" }),
           safeWatchdogQuery_(() =>
-            client.from("accounting_invoices").select("id, credit_note_meta").eq("client_id", c.id).eq("record_kind", "invoice").limit(500)
+            client.from("accounting_invoices").select("id, credit_note_meta").eq("client_id", c.id).eq("record_kind", "invoice").limit(500),
+            { telemetryErrors, clientName: cName, check: "p12s2_cn_meta" }
           ),
         ]);
         let badCount = 0;
@@ -2029,12 +2069,14 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     );
     const [legacyBdRes, relBalRes] = await Promise.all([
       safeWatchdogQuery_(() =>
-        client.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200)
+        client.from("system_config").select("key, value").like("key", "cash_bank_breakdowns:%").limit(200),
+        { telemetryErrors, clientName: "ALL", check: "p12s2_legacy_breakdowns" }
       ),
       safeWatchdogQuery_(() =>
         fetchAllPagedRows((from, to) =>
           client.from("pulse_cash_bank_balances").select("client_id, period_ym").order("id", { ascending: true }).range(from, to)
-        )
+        ),
+        { telemetryErrors, clientName: "ALL", check: "p12s2_cash_bank_balances" }
       ),
     ]);
     const existingBalKeys = new Set(
@@ -2598,10 +2640,10 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   }
 
   // 3. Master sync failures (`pulse_execution_logs`) & overdue `sync_schedules`
-  const syncFailures = filterActiveSyncFailures_({
+  const syncFailures = [...filterActiveSyncFailures_({
     execLogs: execLogRes?.data || [],
     liveClientNames,
-  });
+  })];
 
   const overdueSyncs = [];
   const autoPausedSyncs = [];
@@ -2615,6 +2657,10 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
       const autoPausedMap =
         s?.flags?.auto_paused_seqs && typeof s.flags.auto_paused_seqs === "object"
           ? s.flags.auto_paused_seqs
+          : {};
+      const lastSeqStatusMap =
+        s?.flags?.last_seq_status && typeof s.flags.last_seq_status === "object"
+          ? s.flags.last_seq_status
           : {};
       const tkiFreqs = tkiFreqsByName.get(key) || null;
       const pairs = [
@@ -2633,6 +2679,24 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
               : `${name} (${label}: auto-paused after ${errs} errors)`
           );
           continue;
+        }
+        const seqStatus = lastSeqStatusMap?.[seqKey];
+        if (seqStatus && seqStatus.status === "error") {
+          const failedMs = parseTimestampMs_(seqStatus.failedAt);
+          const lastRunMs = parseTimestampMs_(lastIso);
+          const notAfterResume = !automationsResumedMs || !failedMs || failedMs >= automationsResumedMs;
+          const stillLatest = !lastRunMs || !failedMs || lastRunMs <= failedMs + 1000;
+          if (notAfterResume && stillLatest) {
+            const labelLower = label.toLowerCase();
+            const alreadyListed = syncFailures.some(
+              (f) => f.startsWith(`${name} (`) && f.toLowerCase().includes(labelLower)
+            );
+            if (!alreadyListed) {
+              syncFailures.push(
+                `${name} (${label}: ${String(seqStatus.lastError || "last run failed").trim().slice(0, 80)})`
+              );
+            }
+          }
         }
         const parsedFreq = parseScheduleIntervalMs_(freqVal);
         if (!parsedFreq) continue;
@@ -3167,7 +3231,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     (d) =>
       d &&
       !d.isTestClient &&
-      !/^apptest$/i.test(String(d.clientName || "").trim()) &&
+      !isTestWatchdogClient_(d.clientName) &&
       !d.bridgePendingSync
   );
   if (burnInDrifts.length > 0) {

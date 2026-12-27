@@ -553,6 +553,19 @@ export function buildPayrollValidationReport({
           message: `${impEmp.name}: employer pension is ${fmtMoney(erPen)} with £0.00 employee pension. This is expected for salary sacrifice or employer-only schemes; otherwise please verify.`,
         });
       }
+
+      const prevGross = Number(prev?.grossPay ?? prev?.salary) || 0;
+      const curGross = Number(impEmp.salary) || 0;
+      if (prevGross >= 500 && curGross > 0 && (curGross >= prevGross * 3 || curGross <= prevGross * 0.25)) {
+        validationWarnings.push({
+          code: "gross_pay_continuity_spike",
+          severity: "advisory",
+          employeeName: impEmp.name,
+          previousGrossPay: round2(prevGross),
+          importedGrossPay: round2(curGross),
+          message: `${impEmp.name}: gross pay changed sharply from ${fmtMoney(prevGross)} last month to ${fmtMoney(curGross)}. Please verify there was no decimal shift or misread amount.`,
+        });
+      }
     }
 
     return {
@@ -601,6 +614,59 @@ export function buildPayrollValidationReport({
           message,
         });
       }
+    }
+  }
+
+  // Prior-month missing employee continuity check (advisory only)
+  if (priorMonthByEmployee) {
+    const presentIds = new Set();
+    const presentNames = new Set();
+    for (const imp of importedEmployees || []) {
+      if (imp?.employeeUuid) presentIds.add(String(imp.employeeUuid));
+      const n = String(imp?.name || imp?.mappedName || "").trim().toLowerCase();
+      if (n) presentNames.add(n);
+    }
+    for (const raw of normalizedRawEmployees) {
+      const n1 = String(raw?.mappedName || "").trim().toLowerCase();
+      const n2 = String(raw?.originalName || "").trim().toLowerCase();
+      if (n1) presentNames.add(n1);
+      if (n2) presentNames.add(n2);
+    }
+
+    const priorEntries =
+      priorMonthByEmployee instanceof Map
+        ? [...priorMonthByEmployee.entries()]
+        : typeof priorMonthByEmployee === "object"
+          ? Object.entries(priorMonthByEmployee)
+          : [];
+    const seenMissingKeys = new Set();
+    for (const [key, val] of priorEntries) {
+      if (!val || typeof val !== "object") continue;
+      if (val.endDate || val.isLeaver) continue;
+      const prevGross = Number(val.grossPay ?? val.salary) || 0;
+      if (!(prevGross > 0.01)) continue;
+      const keyStr = String(key || "").trim();
+      const keyLower = keyStr.toLowerCase();
+      const valName = String(val.name || val.employeeName || keyStr).trim();
+      const valNameLower = valName.toLowerCase();
+      if (
+        presentIds.has(keyStr) ||
+        (val.employeeUuid && presentIds.has(String(val.employeeUuid))) ||
+        presentNames.has(keyLower) ||
+        (valNameLower && presentNames.has(valNameLower))
+      ) {
+        continue;
+      }
+      const dedupeKey = valNameLower || keyLower;
+      if (!dedupeKey || seenMissingKeys.has(dedupeKey)) continue;
+      seenMissingKeys.add(dedupeKey);
+      validationWarnings.push({
+        code: "missing_prior_employee",
+        severity: "advisory",
+        employeeName: valName,
+        previousGrossPay: round2(prevGross),
+        message: `${valName}: paid ${fmtMoney(prevGross)} last month but not included in this payroll upload. Confirm whether they have left or were omitted.`,
+      });
     }
   }
 

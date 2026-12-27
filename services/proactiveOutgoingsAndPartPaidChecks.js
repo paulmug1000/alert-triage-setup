@@ -133,6 +133,7 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
     if (!data.length && !gasLocks) return alerts;
 
     const errorRegex = /error:\s*([^\n\r]+)/i;
+    const secondaryFailureRegex = /\b((?:oauth\s+token\s+(?:expired|revoked|invalid)|token\s+refresh\s+failed|http\s+(?:401|403|429|5\d\d)\b|unhandled\s+exception|exception:|fatal:|failed\s+to\s+(?:pull|sync|fetch|refresh|authenticate|connect|write|load))[^\n\r]*)/i;
     const errorsBySignature = new Map();
 
     const normalizeSignature = (text) =>
@@ -180,7 +181,7 @@ export async function checkAutoLogErrors_(clientName, masterSheetId, sharedData)
         }
       } else {
         const combinedText = `${summary}\n${details}`;
-        const match = combinedText.match(errorRegex);
+        const match = combinedText.match(errorRegex) || combinedText.match(secondaryFailureRegex);
         if (match && match[1]?.trim()) {
           rawErrorText = match[1].trim();
         }

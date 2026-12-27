@@ -8,6 +8,7 @@ import {
 import { issueMobileOAuthTicket } from "../../../../../services/mobileAuthService";
 import { resolveCanonicalOAuthHost } from "../../../../../utils/helpers";
 import { sanitizeAuthReturnTo } from "../../../../../utils/portalUrlState";
+import { recordApi500Event } from "../../../../../services/apiErrorTelemetryService";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -267,6 +268,14 @@ export default async function handler(req, res) {
     return;
   } catch (err) {
     console.error("❌ Microsoft OAuth callback exception:", err?.message || err);
+    await recordApi500Event({
+      status: 500,
+      method: req.method || "GET",
+      route: req.url || "/api/auth/oauth/microsoft/callback",
+      action: "oauth_callback",
+      error: err?.message || "Microsoft OAuth callback failed",
+      role: "OAuthCallback",
+    }).catch(() => {});
     res.redirect(`${authBasePath}?auth_error=oauth_callback_failed`);
     return;
   }

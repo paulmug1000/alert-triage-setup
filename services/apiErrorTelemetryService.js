@@ -38,6 +38,8 @@ const MAX_IN_MEMORY_EVENTS = 25;
 const SAFE_ACTION_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 const UUID_SEGMENT_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const LONG_TOKEN_SEGMENT_RE = /(?:^|\/)[A-Za-z0-9_-]{24,}(?=\/|$)/g;
+const UI_SAFE_QUERY_KEYS = new Set(["nav", "view", "tab", "section"]);
+const SAFE_QUERY_VAL_RE = /^[a-zA-Z0-9_-]{1,40}$/;
 
 const _resTelemetryState = new WeakMap();
 const _inMemoryFallbackEvents = [];
@@ -185,6 +187,139 @@ function parseTimestampMs_(val) {
 }
 
 /**
+ * Normalizes a browser route pathname while preserving safe navigation query keys
+ * (`nav`, `view`, `tab`, `section`) and stripping all other query params/tokens.
+ */
+export function normalizeUiRoute_(rawUrl) {
+  const full = String(rawUrl || "/").split("#")[0].trim();
+  const qIdx = full.indexOf("?");
+  const pathname = normalizeApiRoute_(qIdx === -1 ? full : full.slice(0, qIdx));
+  if (qIdx === -1) return pathname;
+  const rawQuery = full.slice(qIdx + 1);
+  if (!rawQuery) return pathname;
+  const safePairs = [];
+  const params = new URLSearchParams(rawQuery);
+  for (const [k, v] of params.entries()) {
+    const lk = String(k || "").trim().toLowerCase();
+    const sv = String(v || "").trim();
+    if (UI_SAFE_QUERY_KEYS.has(lk) && SAFE_QUERY_VAL_RE.test(sv)) {
+      safePairs.push(`${lk}=${encodeURIComponent(sv)}`);
+      if (safePairs.length >= 3) break;
+    }
+  }
+  return safePairs.length > 0 ? `${pathname}?${safePairs.join("&")}`.slice(0, 160) : pathname;
+}
+
+/**
+ * Strips URLs, query strings, emails, and tokens from a JS error stack and keeps
+ * up to the top 2 frames for Watchdog diagnostics.
+ */
+export function sanitizeUiStackTop_(rawStack) {
+  if (!rawStack) return "";
+  const lines = String(rawStack)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const frameLines = lines.filter((l) => /^at\s+/i.test(l) || /@/.test(l)).slice(0, 2);
+  const chosen = frameLines.length > 0 ? frameLines : lines.slice(0, 2);
+  return chosen
+    .map((line) =>
+      line
+        .replace(/https?:\/\/[^\s):]+/gi, (m) => {
+          const base = m.split("?")[0].split("#")[0];
+          const seg = base.split("/").pop() || "bundle";
+          return seg.slice(0, 48);
+        })
+        .replace(/webpack-internal:\/\/\/[^\s):]+/gi, (m) => (m.split("/").pop() || "module").slice(0, 48))
+        .replace(/\?[^\s):]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter(Boolean)
+    .join(" | ")
+    .slice(0, 180);
+}
+
+/**
+ * Pushes a serialized event (plus any drained L1 fallback events from an earlier
+ * Redis disconnect) into a bounded Redis list using pipelined `multi()` when available.
+ */
+async function flushRingBufferToRedis_(redisKey, maxItems, ttlSecs, l1Buffer, normalizedEvent, opName) {
+  const drained = l1Buffer.length > 0 ? l1Buffer.splice(0, l1Buffer.length) : [];
+  // Keep chronological newest-first order: push drained oldest-first, then new event last (becomes index 0).
+  const batch = [...drained.reverse(), normalizedEvent];
+  const serializedBatch = batch.map((e) => JSON.stringify(e));
+
+  try {
+    await withRedisTimeout(async () => {
+      if (typeof redisClient.multi === "function") {
+        const tx = redisClient.multi();
+        for (const s of serializedBatch) {
+          tx.lPush(redisKey, s);
+        }
+        if (typeof tx.lTrim === "function") {
+          tx.lTrim(redisKey, 0, maxItems - 1);
+        }
+        if (typeof tx.expire === "function") {
+          tx.expire(redisKey, ttlSecs);
+        }
+        await tx.exec();
+      } else {
+        for (const s of serializedBatch) {
+          await redisClient.lPush(redisKey, s);
+        }
+        const tailOps = [];
+        if (typeof redisClient.lTrim === "function") {
+          tailOps.push(redisClient.lTrim(redisKey, 0, maxItems - 1));
+        }
+        if (typeof redisClient.expire === "function") {
+          tailOps.push(redisClient.expire(redisKey, ttlSecs));
+        }
+        if (tailOps.length > 0) await Promise.all(tailOps);
+      }
+    }, 1500, opName);
+    return true;
+  } catch (err) {
+    // Restore drained items newest-first so transient Redis errors do not drop telemetry
+    for (let i = batch.length - 1; i >= 0; i--) {
+      l1Buffer.unshift(batch[i]);
+    }
+    if (l1Buffer.length > MAX_IN_MEMORY_EVENTS) {
+      l1Buffer.length = MAX_IN_MEMORY_EVENTS;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Wraps a background `waitUntil` promise so unhandled rejections are logged and
+ * recorded in API 5xx telemetry rather than failing silently.
+ */
+export function trackBackgroundPromise(promise, meta = {}) {
+  const tracked = Promise.resolve(promise).catch(async (err) => {
+    const errMsg = err?.message ? String(err.message) : String(err || "Background task failed");
+    console.error(`[BackgroundTask] ${meta.route || "/api/background"} [${meta.action || "waitUntil"}]:`, errMsg);
+    await recordApi500Event(
+      {
+        status: 500,
+        method: meta.method || "BG",
+        route: meta.route || "/api/background",
+        action: meta.action || "waitUntil",
+        error: errMsg,
+        role: meta.role || "System/Background",
+      },
+      { forceRecord: Boolean(meta.forceRecord) }
+    ).catch(() => {});
+  });
+  if (typeof waitUntil === "function") {
+    try {
+      waitUntil(tracked);
+    } catch (_) {}
+  }
+  return tracked;
+}
+
+/**
  * Persists a single sanitized API 5xx telemetry event into Redis (or bounded L1 fallback).
  */
 export async function recordApi500Event(event, { forceRecord = false } = {}) {
@@ -208,16 +343,14 @@ export async function recordApi500Event(event, { forceRecord = false } = {}) {
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen && typeof redisClient.lPush === "function") {
-      const serialized = JSON.stringify(normalized);
-      await withRedisTimeout(async () => {
-        await redisClient.lPush(API_500_EVENTS_REDIS_KEY, serialized);
-        if (typeof redisClient.lTrim === "function") {
-          await redisClient.lTrim(API_500_EVENTS_REDIS_KEY, 0, API_500_MAX_EVENTS - 1);
-        }
-        if (typeof redisClient.expire === "function") {
-          await redisClient.expire(API_500_EVENTS_REDIS_KEY, API_500_TTL_SECS);
-        }
-      }, 1500, "api_500_record");
+      await flushRingBufferToRedis_(
+        API_500_EVENTS_REDIS_KEY,
+        API_500_MAX_EVENTS,
+        API_500_TTL_SECS,
+        _inMemoryFallbackEvents,
+        normalized,
+        "api_500_record"
+      );
       return true;
     }
 
@@ -431,13 +564,17 @@ export function installApi500TelemetryHook(req, res, sessionUser = undefined) {
     if (!shouldRecordApi500Response_(status, payload)) return;
     if (!isApi500TelemetryEnabled()) return;
 
+    const rawUnmasked =
+      typeof res._rawTelemetryError === "string" && res._rawTelemetryError.trim()
+        ? sanitizeApi500ErrorMessage_(res._rawTelemetryError)
+        : "";
     const event = {
       at: new Date().toISOString(),
       status,
       method: String(req?.method || "GET").toUpperCase(),
       route: normalizeApiRoute_(req?.url || ""),
       action: extractSafeAction_(req),
-      error: extractErrorFromPayload_(payload) || sanitizeApi500ErrorMessage_(fallbackReason),
+      error: rawUnmasked || extractErrorFromPayload_(payload) || sanitizeApi500ErrorMessage_(fallbackReason),
       role: resolveCallerRole_(req, state.sessionUser),
       release: SYSTEM_VERSION,
     };
@@ -483,9 +620,10 @@ export async function recordUiCrashEvent(event, { forceRecord = false } = {}) {
 
   const normalized = {
     at: event?.at ? String(event.at) : new Date().toISOString(),
-    route: normalizeApiRoute_(event?.route || "/"),
+    route: normalizeUiRoute_(event?.route || "/"),
     component: sanitizeApi500ErrorMessage_(event?.component || "").slice(0, 80),
     error: sanitizeApi500ErrorMessage_(event?.error || "UI render error"),
+    stack: sanitizeUiStackTop_(event?.stack || ""),
     role: String(event?.role || "Anonymous").trim().slice(0, 32) || "Anonymous",
     release: String(event?.release || SYSTEM_VERSION).trim().slice(0, 24),
   };
@@ -493,16 +631,14 @@ export async function recordUiCrashEvent(event, { forceRecord = false } = {}) {
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen && typeof redisClient.lPush === "function") {
-      const serialized = JSON.stringify(normalized);
-      await withRedisTimeout(async () => {
-        await redisClient.lPush(UI_CRASH_EVENTS_REDIS_KEY, serialized);
-        if (typeof redisClient.lTrim === "function") {
-          await redisClient.lTrim(UI_CRASH_EVENTS_REDIS_KEY, 0, UI_CRASH_MAX_EVENTS - 1);
-        }
-        if (typeof redisClient.expire === "function") {
-          await redisClient.expire(UI_CRASH_EVENTS_REDIS_KEY, UI_CRASH_TTL_SECS);
-        }
-      }, 1500, "ui_crash_record");
+      await flushRingBufferToRedis_(
+        UI_CRASH_EVENTS_REDIS_KEY,
+        UI_CRASH_MAX_EVENTS,
+        UI_CRASH_TTL_SECS,
+        _inMemoryUiCrashEvents,
+        normalized,
+        "ui_crash_record"
+      );
       return true;
     }
 
@@ -618,8 +754,9 @@ export function evaluateUiCrashEvents_({
   let latestOverallAt = "";
 
   for (const ev of recent) {
-    const route = normalizeApiRoute_(ev.route || "/");
+    const route = normalizeUiRoute_(ev.route || "/");
     const errText = sanitizeApi500ErrorMessage_(ev.error || "UI render error");
+    const stackText = sanitizeUiStackTop_(ev.stack || "");
     const label = `${route}`;
 
     if (ev.atMs >= latestOverallMs) {
@@ -634,6 +771,7 @@ export function evaluateUiCrashEvents_({
         count: 0,
         latestAtMs: 0,
         latestError: "",
+        latestStack: "",
         component: "",
       };
       groupMap.set(label, grp);
@@ -642,6 +780,7 @@ export function evaluateUiCrashEvents_({
     if (ev.atMs >= grp.latestAtMs) {
       grp.latestAtMs = ev.atMs;
       grp.latestError = errText;
+      if (stackText) grp.latestStack = stackText;
       if (ev.component) grp.component = sanitizeApi500ErrorMessage_(ev.component).slice(0, 80);
     }
   }
@@ -650,11 +789,13 @@ export function evaluateUiCrashEvents_({
     (a, b) => b.count - a.count || b.latestAtMs - a.latestAtMs
   );
   const totalCount = recent.length;
+  const pagingCount = recent.filter((ev) => String(ev.role || "").trim() !== "Anonymous").length;
   const distinctRoutes = groups.length;
-  const isCritical = totalCount >= 3;
+  const isCritical = pagingCount >= 3;
   const topSamples = groups.slice(0, 4).map((g) => {
     const compPart = g.component ? ` (${g.component})` : "";
-    return `${g.label}${compPart} ×${g.count} — ${g.latestError}`;
+    const stackPart = g.latestStack && !g.latestError.includes(g.latestStack) ? ` [${g.latestStack}]` : "";
+    return `${g.label}${compPart} ×${g.count} — ${g.latestError}${stackPart}`;
   });
   const remainder = groups.length > 4 ? ` (+${groups.length - 4} more)` : "";
   const windowHours = Math.max(1, Math.round(lookbackMs / 3600000));

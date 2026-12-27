@@ -160,7 +160,10 @@ function enforceStackCaps() {
   }
 
   while (toasts.length > MAX_TOTAL_TOASTS) {
-    const idx = toasts.findIndex((t) => t.type !== TOAST_TYPES.LOADING);
+    let idx = toasts.findIndex((t) => t.type !== TOAST_TYPES.LOADING && t.type !== TOAST_TYPES.ERROR);
+    if (idx === -1) {
+      idx = toasts.findIndex((t) => t.type !== TOAST_TYPES.LOADING);
+    }
     if (idx === -1) break;
     const [removed] = toasts.splice(idx, 1);
     clearTimer(removed.id);

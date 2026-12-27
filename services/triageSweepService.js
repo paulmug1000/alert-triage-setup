@@ -45,6 +45,13 @@ const PROACTIVE_NUMERIC_REVIVAL_FIELDS = [
   { key: "unreceivedAmount", label: "unreceived amount" },
   { key: "childExp", label: "child expenses" },
   { key: "expectedForRow", label: "expected total" },
+  { key: "shortfall", label: "tax pot shortfall" },
+  { key: "worstBalance", label: "lowest projected cash balance" },
+  { key: "remainingCredit", label: "unallocated credit balance" },
+  { key: "amount", label: "unreconciled gap amount" },
+  { key: "balanceAmount", label: "remaining part-paid balance" },
+  { key: "forecastEmployerCost", label: "forecast employer cost" },
+  { key: "maxAbsVariance", label: "accounting cross-check variance" },
 ];
 
 function parseProactiveNumericVal_(val) {
@@ -1032,14 +1039,15 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
             const effClient = Boolean(f.clientMismatch) && !isInvRuleIgnore("clientMismatch");
             const effAmount = Boolean(f.amountMismatch) && !isInvRuleIgnore("invAmtMismatch");
             const effSentDate = Boolean(f.sentDateMismatch) && !isInvRuleIgnore("sentDateMismatch");
+            const effDupInv = Boolean(f.duplicateInvNo) && !isInvRuleIgnore("duplicateInvNo");
             const effPayDate = Boolean(f.payDateMismatch) && !isInvRuleIgnore("fullyPaidMismatch");
             const effStatus = Boolean(f.statusMismatch) && !isInvRuleIgnore("statusMismatch");
-            if (!effMissing && !effClient && !effAmount && !effSentDate && !effPayDate && !effStatus) {
+            if (!effMissing && !effClient && !effAmount && !effSentDate && !effDupInv && !effPayDate && !effStatus) {
               continue;
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
-            if (effMissing && !effClient && !effAmount && !effSentDate && !effPayDate && !effStatus) {
+            if (effMissing && !effClient && !effAmount && !effSentDate && !effDupInv && !effPayDate && !effStatus) {
               const matchedDbForIgn = dRow.accounting_id ? dbInvById.get(dRow.accounting_id) : null;
               if (
                 findIgnoredAccountingItemMatch(
@@ -1068,7 +1076,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               .map((val, idx) => String(formatCellForDisplay("master", "InvComp", row0, 12 + idx, val) ?? ""));
             const flags = [
               effMissing ? "1" : "", effClient ? "1" : "", effAmount ? "1" : "",
-              effSentDate ? "1" : "", f.duplicateInvNo ? "1" : "", effPayDate ? "1" : "", effStatus ? "1" : "",
+              effSentDate ? "1" : "", effDupInv ? "1" : "", effPayDate ? "1" : "", effStatus ? "1" : "",
             ];
             /** @type {any} */
             const alert = {
@@ -1282,7 +1290,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
         const sentSerial = toSerialOrNull(row[6]);
         if (sentSerial !== null && sentSerial < invPreStartCutoff) continue;
       }
-      const hasDiscrepancy = [18, 19, 20, 21, 23, 24].some((idx) => String(row[idx] || "").trim() === "1");
+      const hasDiscrepancy = [18, 19, 20, 21, 22, 23, 24].some((idx) => String(row[idx] || "").trim() === "1");
       if (hasDiscrepancy) {
         const alert = {
           type: "invoice",
@@ -1404,18 +1412,19 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
           for (const dRow of dirDisc?.rows || []) {
             const f = dRow.discrepancy_flags || {};
             const effMissing = Boolean(f.missing) && !isExpRuleIgnore("missingCost");
+            const effDupAppId = Boolean(f.duplicateAppId) && !isExpRuleIgnore("duplicateAppId");
             const effDesc = Boolean(f.descMismatch) && !isExpRuleIgnore("descrMismatch");
             const effNet = Boolean(f.netMismatch) && !isExpRuleIgnore("amountMismatch");
             const effVat = Boolean(f.vatMismatch) && !isExpRuleIgnore("vatMismatch");
             const effRec = Boolean(f.recDateMismatch) && !isExpRuleIgnore("recDateMismatch");
             const effPay = Boolean(f.payDateMismatch) && !isExpRuleIgnore("payDateMismatch");
             const effStatus = Boolean(f.statusMismatch) && !isExpRuleIgnore("statusMismatch");
-            if (!effMissing && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
+            if (!effMissing && !effDupAppId && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
               continue;
             }
             const app = dRow.app_snapshot || {};
             const p = dRow.pulse_snapshot || {};
-            if (effMissing && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
+            if (effMissing && !effDupAppId && !effDesc && !effNet && !effVat && !effRec && !effPay && !effStatus) {
               if (
                 findIgnoredAccountingItemMatch(ignoredDcLookup, {
                   id: dRow.accounting_id,
@@ -1452,7 +1461,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
               p.net ?? "", p.vat ?? "", p.recDate ?? "", p.paidDate ?? "", p.status ?? "", p.source ?? "",
             ].map((val, idx) => String(formatCellForDisplay("master", "DirComp", row0, 23 + idx, val) ?? ""));
             const flags = [
-              effMissing ? "1" : "", f.duplicateAppId ? "1" : "", effDesc ? "1" : "", effNet ? "1" : "",
+              effMissing ? "1" : "", effDupAppId ? "1" : "", effDesc ? "1" : "", effNet ? "1" : "",
               effVat ? "1" : "", effRec ? "1" : "", effPay ? "1" : "", effStatus ? "1" : "",
             ];
             const sourceType = String(app.sourceType || "").trim();
@@ -1543,7 +1552,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
     for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
       const row = rows[rowIdx];
       if (!row || row.length === 0) continue;
-      const hasDiscrepancy = [40, 42, 43, 44, 45, 46, 47].some((idx) => String(row[idx] || "").trim() === "1");
+      const hasDiscrepancy = [40, 41, 42, 43, 44, 45, 46, 47].some((idx) => String(row[idx] || "").trim() === "1");
       if (hasDiscrepancy) {
         const accounting = (() => { const s = row.slice(0, 10); while (s.length < 10) s.push(""); return s; })();
         const { flagType, expenseCategoryType } = classifyExpenseCategory(

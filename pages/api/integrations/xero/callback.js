@@ -22,6 +22,7 @@ import { DEFAULT_AC_SHEET_ID, matchesClientName } from "../../../../services/use
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
@@ -275,6 +276,14 @@ export default async function handler(req, res) {
 
   } catch (err) {
     console.error("Xero OAuth callback processing error:", err);
+    await recordApi500Event({
+      status: 500,
+      method: req.method || "GET",
+      route: req.url || "/api/integrations/xero/callback",
+      action: "oauth_callback",
+      error: err?.message || "OAuth callback failed",
+      role: "OAuthCallback",
+    }).catch(() => {});
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
     return res.redirect(`${returnUrl}${separator}integration=xero&status=error&message=${encodeURIComponent(initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "Connection failed") : "Connection failed. Please try again.")}${clientParam}`);

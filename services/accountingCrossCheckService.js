@@ -386,11 +386,14 @@ export async function loadClientCrossCheckSignoffs(clientId, { clientName = "", 
 
   const cfgKey = `${SIGNOFF_SYSTEM_CONFIG_PREFIX}${normalizeConfigClientKey_(clientId, clientName)}`;
   if (!cfgKey || cfgKey === SIGNOFF_SYSTEM_CONFIG_PREFIX) return [];
-  const { data: cfgRow } = await sb
+  const { data: cfgRow, error: cfgErr } = await sb
     .from("system_config")
     .select("value")
     .eq("key", cfgKey)
     .maybeSingle();
+  if (cfgErr) {
+    throw new Error(`cross-check signoffs fallback query failed: ${cfgErr.message}`);
+  }
   if (!cfgRow?.value) return [];
   try {
     const parsed = typeof cfgRow.value === "string" ? JSON.parse(cfgRow.value) : cfgRow.value;

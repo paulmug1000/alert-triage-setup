@@ -26,6 +26,7 @@ import { refreshCapsuleTokens, getCapsuleAccountInfo } from "../../../services/c
 import { refreshCloseTokens, getCloseAccountInfo } from "../../../services/closeService.js";
 import { refreshHubSpotTokens, getHubSpotAccountInfo } from "../../../services/hubspotService.js";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
@@ -37,6 +38,7 @@ export const config = {
 };
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   res.setHeader("Cache-Control", "private, no-store");
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed" });

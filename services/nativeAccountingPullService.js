@@ -3835,6 +3835,21 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     };
   }
 
+  if (existingCostCount >= 10 && recentData.length === 0 && !options.allowEmptyWipe) {
+    const errMsg = `Accounting direct cost pull returned 0 rows against ${existingCostCount} existing rows; aborting to prevent wiping accounting_direct_costs.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_direct_costs",
+          tabName: NATIVE_COST_CONFIG.TARGET_SHEET_NAME,
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    throw new Error(errMsg);
+  }
+
   if (existingCostCount >= 20 && recentData.length < existingCostCount * 0.25 && !options.allowEmptyWipe) {
     const errMsg = `Accounting direct cost pull returned only ${recentData.length} rows vs ${existingCostCount} existing rows (<25%); aborting partial truncation.`;
     import("./systemHealthWatchdog.js")

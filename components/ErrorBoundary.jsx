@@ -3,6 +3,67 @@ import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 
 const REPORTED_CRASH_KEYS = new Set();
 const MAX_REPORTED_CRASH_KEYS = 20;
+const CHUNK_ERR_RE = /ChunkLoadError|Loading chunk \d+ failed|Failed to fetch dynamically imported module/i;
+const BENIGN_NOISE_RE = /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i;
+const SAFE_ROUTE_QUERY_KEYS = new Set(["nav", "view", "tab", "section"]);
+const SAFE_ROUTE_QUERY_VAL_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+export function buildSafeClientRoute() {
+  if (typeof window === "undefined") return "/";
+  const pathname = String(window.location?.pathname || "/").slice(0, 120);
+  const rawSearch = String(window.location?.search || "");
+  if (!rawSearch) return pathname;
+  try {
+    const params = new URLSearchParams(rawSearch);
+    const safePairs = [];
+    for (const [k, v] of params.entries()) {
+      const lk = String(k || "").trim().toLowerCase();
+      const sv = String(v || "").trim();
+      if (SAFE_ROUTE_QUERY_KEYS.has(lk) && SAFE_ROUTE_QUERY_VAL_RE.test(sv)) {
+        safePairs.push(`${lk}=${encodeURIComponent(sv)}`);
+        if (safePairs.length >= 3) break;
+      }
+    }
+    return safePairs.length > 0 ? `${pathname}?${safePairs.join("&")}`.slice(0, 160) : pathname;
+  } catch {
+    return pathname;
+  }
+}
+
+/**
+ * @param {{ message?: string, componentStackTop?: string, stack?: string, source?: string }} [opts]
+ */
+export function reportClientRuntimeError({ message = "", componentStackTop = "", stack = "", source = "boundary" } = {}) {
+  if (typeof window === "undefined") return;
+  const msg = String(message || "UI runtime error").trim();
+  if (!msg || CHUNK_ERR_RE.test(msg) || BENIGN_NOISE_RE.test(msg)) return;
+  if (msg === "Script error." && !stack) return;
+
+  const route = buildSafeClientRoute();
+  const dedupeKey = `${source}::${route}::${msg.slice(0, 80)}`;
+  if (REPORTED_CRASH_KEYS.has(dedupeKey)) return;
+  if (REPORTED_CRASH_KEYS.size >= MAX_REPORTED_CRASH_KEYS) {
+    const oldest = REPORTED_CRASH_KEYS.values().next().value;
+    if (oldest !== undefined) REPORTED_CRASH_KEYS.delete(oldest);
+  }
+  REPORTED_CRASH_KEYS.add(dedupeKey);
+
+  try {
+    fetch("/api/client-error", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      keepalive: true,
+      body: JSON.stringify({
+        route,
+        message: msg.slice(0, 180),
+        componentStackTop: String(componentStackTop || "").slice(0, 120),
+        stack: String(stack || "").slice(0, 600),
+      }),
+    }).catch(() => {});
+  } catch {
+    // Non-blocking crash beacon
+  }
+}
 
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -14,7 +75,7 @@ export default class ErrorBoundary extends React.Component {
     const msg = error?.message ? String(error.message) : "An unexpected error occurred.";
     const isChunkError =
       error?.name === "ChunkLoadError" ||
-      /ChunkLoadError|Loading chunk \d+ failed|Failed to fetch dynamically imported module/i.test(msg);
+      CHUNK_ERR_RE.test(msg);
     return {
       hasError: true,
       errorMessage: msg,
@@ -28,35 +89,19 @@ export default class ErrorBoundary extends React.Component {
     const msg = error?.message ? String(error.message) : "UI render error";
     const isChunkError =
       error?.name === "ChunkLoadError" ||
-      /ChunkLoadError|Loading chunk \d+ failed|Failed to fetch dynamically imported module/i.test(msg);
+      CHUNK_ERR_RE.test(msg);
     if (isChunkError) return;
-    const route = String(window.location?.pathname || "/").slice(0, 160);
-    const dedupeKey = `${route}::${msg.slice(0, 80)}`;
-    if (REPORTED_CRASH_KEYS.has(dedupeKey)) return;
-    if (REPORTED_CRASH_KEYS.size >= MAX_REPORTED_CRASH_KEYS) {
-      const oldest = REPORTED_CRASH_KEYS.values().next().value;
-      if (oldest !== undefined) REPORTED_CRASH_KEYS.delete(oldest);
-    }
-    REPORTED_CRASH_KEYS.add(dedupeKey);
     const componentStackTop = String(errorInfo?.componentStack || "")
       .trim()
       .split("\n")[0]
       ?.trim()
       .slice(0, 120) || "";
-    try {
-      fetch("/api/client-error", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        keepalive: true,
-        body: JSON.stringify({
-          route,
-          message: msg.slice(0, 180),
-          componentStackTop,
-        }),
-      }).catch(() => {});
-    } catch {
-      // Non-blocking crash beacon
-    }
+    reportClientRuntimeError({
+      message: msg,
+      componentStackTop,
+      stack: error?.stack || "",
+      source: "boundary",
+    });
   }
 
   componentDidUpdate(prevProps) {

@@ -26,6 +26,30 @@ export const PARITY_STAGES = [
     }),
   },
   {
+    id: "metric_series_bridge",
+    phase: "Series",
+    label: "3-FY statement vs portal metric series parity",
+    description: "Compares 3-FY SQL bridge tables (Performance, Dashboard, GP, VAT, Cash) against portal pulse_metric_series.",
+    action: "verify_metric_series_bridge_parity",
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
+  {
+    id: "p12_stage_audits",
+    phase: "Audits",
+    label: "Relational schema, FK & bridge health audits",
+    description: "Runs Phase 12 Stage 4 to 8 read-only integrity audits across inputs, comparisons, recon, EoM, and Sheet Bridge health.",
+    action: "verify_phase12_stage_audits",
+    buildPayload: ({ clientName, scope }) => ({
+      allClients: scope !== "selected",
+      onlyActive: scope === "active",
+      clientName,
+    }),
+  },
+  {
     id: "alerts_shadow",
     phase: "Alerts",
     label: "Alerts shadow parity (21-day burn-in)",

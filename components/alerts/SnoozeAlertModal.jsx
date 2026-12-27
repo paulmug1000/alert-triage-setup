@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import ErrorBoundary from "../ErrorBoundary";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useTasks } from "../../contexts/TaskContext";
@@ -134,16 +135,24 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
         }
         if (taskModalNote.trim()) {
-          await fetch("/api/triage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "add_alert_note",
-              fingerprintHash: snoozeModalEditMeta.fingerprintHash,
-              clientName: taskModalAlert.clientName || "",
-              noteText: taskModalNote.trim(),
-            }),
-          }).catch(() => {});
+          try {
+            const noteRes = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "add_alert_note",
+                fingerprintHash: snoozeModalEditMeta.fingerprintHash,
+                clientName: taskModalAlert.clientName || "",
+                noteText: taskModalNote.trim(),
+              }),
+            });
+            const noteData = await noteRes.json().catch(() => ({}));
+            if (!noteRes.ok || noteData?.success === false) {
+              toast.error(cleanText(noteData?.error || "Snooze updated, but the note could not be saved."));
+            }
+          } catch (noteErr) {
+            toast.error(cleanText(noteErr?.message || "Snooze updated, but the note could not be saved."));
+          }
         }
         const { shortDate } = formatSnoozeFeedback({ snoozedUntil });
         closeModal();
@@ -190,10 +199,18 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
       recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
 
       if (snoozedUntil && data.fingerprintHash && !data.snoozedHandled) {
-        await fetch("/api/triage", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "snooze_task", fingerprintHash: data.fingerprintHash, snoozedUntil }),
-        }).catch(() => {});
+        try {
+          const snoozeRes = await fetch("/api/triage", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "snooze_task", fingerprintHash: data.fingerprintHash, snoozedUntil }),
+          });
+          const snoozeData = await snoozeRes.json().catch(() => ({}));
+          if (!snoozeRes.ok || snoozeData?.success === false) {
+            toast.error(cleanText(snoozeData?.error || "Alert saved, but the snooze date could not be applied."));
+          }
+        } catch (snoozeErr) {
+          toast.error(cleanText(snoozeErr?.message || "Alert saved, but the snooze date could not be applied."));
+        }
       }
 
       const snoozeFeedback = formatSnoozeFeedback({ snoozedUntil });
@@ -439,6 +456,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
 
   return (
     <div style={{ ...styles.modalOverlay, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), overscrollBehavior: "contain" }} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
+      <ErrorBoundary fallbackTitle="Unable to display dialog" isAdmin={isAdmin} onReset={closeModal}>
       <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : "90vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
         <h3 style={styles.modalTitle}>{isEditingExisting ? "Update snooze" : "Snooze alert"}</h3>
         <p style={styles.modalSubtitle}>
@@ -535,6 +553,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           </button>
         </div>
       </div>
+      </ErrorBoundary>
     </div>
   );
 }

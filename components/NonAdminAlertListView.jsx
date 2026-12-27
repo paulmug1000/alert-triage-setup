@@ -566,7 +566,18 @@ export default function NonAdminAlertListView({
             sessionId: sessionId || "",
             resolution: `Salary forecast mismatch resolved (${resolutionAction})`,
           }),
-        }).catch(() => { });
+        })
+          .then(async (resolveRes) => {
+            const resolveData = await resolveRes.json().catch(() => ({}));
+            if (!resolveRes.ok || resolveData?.success === false) {
+              console.warn("resolve_proactive_alert failed:", resolveData?.error || resolveRes.status);
+              toast.warning("Salary forecast updated, but the alert could not be cleared automatically.");
+            }
+          })
+          .catch((resolveErr) => {
+            console.warn("resolve_proactive_alert network error:", resolveErr?.message || resolveErr);
+            toast.warning("Salary forecast updated, but the alert could not be cleared automatically.");
+          });
       }
 
       const successLabel = resolutionAction === "zero_out"

@@ -688,6 +688,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
   recipientOverride = "",
   dryRunEmail = false,
   sendMailFn = null,
+  precomputedReport = null,
 } = {}) {
   const sb = injectedSb || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
@@ -697,7 +698,10 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     return { skipped: true, reason: "schema_not_ready" };
   }
 
-  const report = await verifyRelationalAlertsParity({ onlyActive: true, supabase: sb });
+  const report =
+    precomputedReport && precomputedReport.parityReport
+      ? precomputedReport
+      : await verifyRelationalAlertsParity({ onlyActive: true, supabase: sb });
   const sampleMismatches = [];
   for (const r of report.parityReport.results || []) {
     if (!r.matched || r.error) {

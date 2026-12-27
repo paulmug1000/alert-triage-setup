@@ -191,19 +191,6 @@ async function run() {
   console.log(`\n🔍 Stage Live Fleet Sweep (${activeClients.length} active client(s), read-only --dry-run)`);
 
   const liveConcurrency = Math.max(1, Number(process.env.PULSE_LIVE_VERIFY_CONCURRENCY) || 5);
-  // Kick off pulse_metric_series pagination immediately so it overlaps with L1-L11.
-  const metricSeriesPromise = fetchAllPagedRows((from, to) =>
-    sb
-      .from("pulse_metric_series")
-      .select("client_id, statement_scope, row_index, period_ym, numeric_value")
-      .in("client_id", activeIds)
-      .eq("scenario_id", "base")
-      .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
-  // Prevent unhandled rejection if an earlier check throws before L12 awaits it.
-  metricSeriesPromise.catch(() => {});
 
   const [
     jobs,
@@ -633,14 +620,6 @@ async function run() {
   {
     const bad = [];
     try {
-      const msRes = await metricSeriesPromise;
-      if (msRes?.error) throw new Error(`pulse_metric_series query failed: ${msRes.error.message}`);
-      const msByClient = new Map();
-      for (const r of msRes?.data || []) {
-        if (!r?.client_id) continue;
-        if (!msByClient.has(r.client_id)) msByClient.set(r.client_id, []);
-        msByClient.get(r.client_id).push(r);
-      }
       const stmtByClient = new Map();
       for (const r of statements) {
         if (!r?.client_id) continue;
@@ -659,21 +638,39 @@ async function run() {
         if (!cashByClient.has(r.client_id)) cashByClient.set(r.client_id, []);
         cashByClient.get(r.client_id).push(r);
       }
-      for (const c of activeClients) {
+      const l12PerClient = await mapWithConcurrency(activeClients, liveConcurrency, async (c) => {
         const cached = cachedCalcByClientId.get(c.id) || null;
         const bridgeCal = cached?.result?.bridgeFyCalendar || cached?.result?.fyCalendar || null;
+        const yms = (Array.isArray(bridgeCal?.months) ? bridgeCal.months : [])
+          .slice(0, 36)
+          .map((m) => String(m?.ym || "").trim())
+          .filter(Boolean);
+        const msRes = await fetchAllPagedRows((from, to) => {
+          let q = sb
+            .from("pulse_metric_series")
+            .select("client_id, statement_scope, row_index, period_ym, numeric_value")
+            .eq("client_id", c.id)
+            .eq("scenario_id", "base")
+            .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"]);
+          if (yms.length > 0) q = q.in("period_ym", yms);
+          return q.order("id", { ascending: true }).range(from, to);
+        });
+        if (msRes?.error) {
+          return [`${c.client_name}: pulse_metric_series query failed: ${msRes.error.message}`];
+        }
         const res = verifyClientMetricSeriesVsBridgeTablesParity({
           clientName: c.client_name,
           bridgeFyCalendar: bridgeCal,
           statementsRows: stmtByClient.get(c.id) || [],
           cashflowLineRows: cashByClient.get(c.id) || [],
           vatScheduleRows: vatByClient.get(c.id) || [],
-          metricSeriesRows: msByClient.get(c.id) || [],
+          metricSeriesRows: msRes?.data || [],
           tolerance: 0.02,
         });
-        if (!res.ok) {
-          for (const v of res.violations) bad.push(v);
-        }
+        return res.ok ? [] : res.violations;
+      });
+      for (const violations of l12PerClient) {
+        for (const v of violations) bad.push(v);
       }
     } catch (err) {
       bad.push(`ALL: L12 fatal: ${err?.message || String(err)}`);

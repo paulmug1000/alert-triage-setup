@@ -14,6 +14,25 @@ if (typeof window !== "undefined") {
   throw new Error("systemHealthWatchdog is server-only.");
 }
 
+function extractIncidentScopeSignature_(iss) {
+  const detail = String(iss?.detail || "").trim();
+  const segments = detail
+    .split(/[;.\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const tokens = new Set();
+  for (const seg of segments) {
+    const lead = seg.split(/[:(—]/)[0]?.trim().toLowerCase() || "";
+    const cleaned = lead
+      .replace(/\b\d+(?:\.\d+)?\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|ms|s|sec|secs)\s*(?:ago)?\b/gi, "")
+      .replace(/\b\d+\b/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned) tokens.add(cleaned.slice(0, 60));
+  }
+  return [...tokens].sort().join("|").slice(0, 240);
+}
+
 /**
  * Runs at the start of `/api/cron`: checks all watchdog health gates, deduplicates
  * incident notifications in `system_config`, and emails the admin on new/reminder
@@ -37,7 +56,7 @@ export async function checkAndNotifySystemHealth({
   const nowIso = summary.checkedAt || new Date(now).toISOString();
   const REMINDER_COOLDOWN_MS = 6 * 3600 * 1000;
 
-  let prevState = { activeIncidents: {}, transientCounts: {} };
+  let prevState = { activeIncidents: {}, transientCounts: {}, pendingResolvedTitles: [] };
   if (sb) {
     try {
       const { data: cfgRow } = await sb
@@ -49,6 +68,9 @@ export async function checkAndNotifySystemHealth({
         prevState = {
           activeIncidents: { ...(cfgRow.value.activeIncidents || {}) },
           transientCounts: { ...(cfgRow.value.transientCounts || {}) },
+          pendingResolvedTitles: Array.isArray(cfgRow.value.pendingResolvedTitles)
+            ? [...cfgRow.value.pendingResolvedTitles].slice(0, 20)
+            : [],
         };
       }
     } catch (err) {
@@ -65,16 +87,24 @@ export async function checkAndNotifySystemHealth({
     const count = (Number(prevState.transientCounts?.[iss.id]) || 0) + 1;
     nextTransientCounts[iss.id] = count;
     const prevInc = prevState.activeIncidents?.[iss.id] || null;
+    const scopeSig = extractIncidentScopeSignature_(iss);
+    const prevScopeSig = String(prevInc?.scopeSig || "");
     const shouldNotifyByRule = iss.immediateEmail || iss.needsEmail || count >= 2;
     const lastNotifiedMs = parseTimestampMs_(prevInc?.lastNotifiedAt);
     const cooldownElapsed = !lastNotifiedMs || (now - lastNotifiedMs) >= REMINDER_COOLDOWN_MS;
+    const escalated =
+      Boolean(prevInc?.lastNotifiedAt) &&
+      ((prevInc.severity !== "critical" && iss.severity === "critical") ||
+        (prevScopeSig && scopeSig && prevScopeSig !== scopeSig && scopeSig.length > prevScopeSig.length));
 
-    if (shouldNotifyByRule && cooldownElapsed) {
+    if (shouldNotifyByRule && (cooldownElapsed || escalated)) {
       issuesToNotify.push(iss);
       nextActiveIncidents[iss.id] = {
         id: iss.id,
         title: iss.title,
         severity: iss.severity,
+        isTestClient: Boolean(iss.isTestClient),
+        scopeSig,
         firstDetectedAt: prevInc?.firstDetectedAt || nowIso,
         lastNotifiedAt: nowIso,
       };
@@ -83,12 +113,16 @@ export async function checkAndNotifySystemHealth({
         ...prevInc,
         title: iss.title,
         severity: iss.severity,
+        isTestClient: Boolean(iss.isTestClient),
+        scopeSig: scopeSig || prevScopeSig,
       };
     } else {
       nextActiveIncidents[iss.id] = {
         id: iss.id,
         title: iss.title,
         severity: iss.severity,
+        isTestClient: Boolean(iss.isTestClient),
+        scopeSig,
         firstDetectedAt: nowIso,
         lastNotifiedAt: null,
       };
@@ -96,13 +130,30 @@ export async function checkAndNotifySystemHealth({
   }
 
   const resolvedIncidents = [];
+  const resolvedCriticalProd = [];
   for (const [prevId, prevInc] of Object.entries(prevState.activeIncidents || {})) {
     if (!currentIssueIds.has(prevId) && prevInc?.lastNotifiedAt) {
-      resolvedIncidents.push(prevInc.title || prevId);
+      const label = prevInc.title || prevId;
+      resolvedIncidents.push(label);
+      if (prevInc.severity === "critical" && !prevInc.isTestClient) {
+        resolvedCriticalProd.push(label);
+      }
     }
   }
 
-  const shouldSendEmail = issuesToNotify.length > 0 || (summary.issues.length === 0 && resolvedIncidents.length > 0);
+  const combinedResolved = [
+    ...new Set([...prevState.pendingResolvedTitles, ...resolvedIncidents].filter(Boolean)),
+  ].slice(0, 20);
+  const activeCriticalProdCount = summary.issues.filter(
+    (i) => i.severity === "critical" && !i.isTestClient
+  ).length;
+  const shouldSendCriticalRecovery =
+    resolvedCriticalProd.length > 0 && activeCriticalProdCount === 0;
+  const shouldSendEmail =
+    issuesToNotify.length > 0 ||
+    (summary.issues.length === 0 && combinedResolved.length > 0) ||
+    shouldSendCriticalRecovery;
+  const nextPendingResolvedTitles = shouldSendEmail ? [] : combinedResolved;
   let emailed = false;
   let emailSubject = "";
   let emailText = "";
@@ -125,18 +176,22 @@ export async function checkAndNotifySystemHealth({
       } else {
         emailSubject = `Pulse system monitor: ${prodIssuesToNotify.length} pipeline ${prodIssuesToNotify.length === 1 ? "issue" : "issues"} detected`;
       }
-    } else {
+    } else if (summary.issues.length === 0) {
       emailSubject = "Pulse system monitor: all pipeline issues resolved";
+    } else {
+      emailSubject = "Pulse system monitor: critical pipeline issues resolved";
     }
 
     emailHtml = buildWatchdogEmailHtml_({
       issues: issuesToNotify.length > 0 ? issuesToNotify : [],
-      resolvedIds: resolvedIncidents,
+      resolvedIds: combinedResolved,
       checkedAt: nowIso,
       appUrl,
     });
     const textHeader = issuesToNotify.length === 0
-      ? `Pulse system monitor: all previously notified issues resolved as of ${nowIso}.`
+      ? summary.issues.length === 0
+        ? `Pulse system monitor: all previously notified issues resolved as of ${nowIso}.`
+        : `Pulse system monitor: critical pipeline issues resolved as of ${nowIso} (minor or test-client warnings remain).`
       : prodIssuesToNotify.length === 0 && testIssuesToNotify.length > 0
         ? `Pulse system monitor (test client): all live production clients are healthy. Detected ${testIssuesToNotify.length} test client issue(s) at ${nowIso}:`
         : `Pulse system monitor detected ${issuesToNotify.length} issue(s) at ${nowIso}:`;
@@ -147,8 +202,32 @@ export async function checkAndNotifySystemHealth({
           .map((i) => `- [${i.isTestClient ? "test client" : i.severity}] ${i.title}: ${i.detail}`)
           .join("\n")
         : textHeader) +
-      (resolvedIncidents.length > 0 ? `\n\nResolved: ${resolvedIncidents.join(", ")}` : "") +
+      (combinedResolved.length > 0 ? `\n\nResolved: ${combinedResolved.join(", ")}` : "") +
       `\n\nOpen Pulse Management Area: ${appUrl}/pma`;
+
+    if (!dryRunEmail) {
+      const webhookUrl = String(process.env.WATCHDOG_ALERT_WEBHOOK_URL || "").trim();
+      if (/^https:\/\//i.test(webhookUrl)) {
+        try {
+          await fetch(webhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+            body: JSON.stringify({
+              subject: emailSubject,
+              text: emailText,
+              healthy: summary.healthy,
+              checkedAt: nowIso,
+              issues: issuesToNotify,
+              resolved: combinedResolved,
+            }),
+          });
+        } catch (whErr) {
+          console.warn("[checkAndNotifySystemHealth] Alert webhook warning:", whErr?.message || whErr);
+        }
+      }
+    }
 
     if (!dryRunEmail && emailPass && recipient) {
       const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
@@ -168,7 +247,7 @@ export async function checkAndNotifySystemHealth({
         details: {
           checkedAt: nowIso,
           issues: issuesToNotify.map((i) => ({ id: i.id, severity: i.severity, title: i.title, detail: i.detail })),
-          resolved: resolvedIncidents,
+          resolved: combinedResolved,
         },
       }).catch(() => { });
     } else if (!recipient) {
@@ -186,6 +265,7 @@ export async function checkAndNotifySystemHealth({
           healthy: summary.healthy,
           activeIncidents: nextActiveIncidents,
           transientCounts: nextTransientCounts,
+          pendingResolvedTitles: nextPendingResolvedTitles,
         },
         description: "Deduplication and cooldown state for Pulse system health watchdog alerts",
         updated_by: "System (Cron)",
@@ -201,7 +281,7 @@ export async function checkAndNotifySystemHealth({
   return {
     ...summary,
     notifiedIssuesCount: issuesToNotify.length,
-    resolvedIncidents,
+    resolvedIncidents: combinedResolved,
     emailed,
     emailSubject,
     emailText,

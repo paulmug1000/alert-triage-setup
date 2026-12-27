@@ -1771,7 +1771,11 @@ async function fetchExternalGoogleSheetCrm_({
   }
 
   const normHead = (h) => String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const resolveGoogleKeyIndices_ = (hdrs) => {
+  const isConfiguredHeader_ = (val) => {
+    const s = String(val || "").trim().toLowerCase();
+    return Boolean(s) && s !== "none" && s !== "n/a" && s !== "-- none / not in sheet --";
+  };
+  const resolveGoogleKeyIndices_ = (hdrs, { strictIncoming = false } = {}) => {
     let c = -1;
     let j = -1;
     let r = -1;
@@ -1781,14 +1785,23 @@ async function fetchExternalGoogleSheetCrm_({
     if (!Array.isArray(hdrs) || hdrs.length === 0) {
       return { client: -1, job: -1, rev: -1, start: -1, end: -1, like: -1 };
     }
+    let configuredClient = "";
+    let configuredJob = "";
     if (matchColsStr) {
-      const keyIndices = matchColsStr.split(",").map((name) => {
-        const n = name.trim();
-        if (!n || n.toLowerCase() === "none" || n.toLowerCase() === "n/a") return -1;
+      const splitNames = matchColsStr.split(",").map((name) => name.trim());
+      configuredClient = isConfiguredHeader_(splitNames[0]) ? splitNames[0] : "";
+      configuredJob = isConfiguredHeader_(splitNames[1]) ? splitNames[1] : "";
+      const keyIndices = splitNames.map((n) => {
+        if (!isConfiguredHeader_(n)) return -1;
         const cleanName = normHead(n);
         return hdrs.findIndex((h) => normHead(h) === cleanName);
       });
       [c, j, r, s, e, l] = keyIndices;
+      if (strictIncoming && ((configuredClient && c === -1) || (configuredJob && j === -1))) {
+        throw new Error(
+          `Could not find required Client ('${configuredClient || "Client"}') and Job ('${configuredJob || "Job"}') columns in Google Sheet headers.`
+        );
+      }
     }
     if (c === -1) c = hdrs.findIndex((h) => /^(?:client|lead|org|company|customer)/i.test(normHead(h)));
     if (j === -1) j = hdrs.findIndex((h, i) => i !== c && /^(?:job|deal|opportunity|task|title|name|nature)/i.test(normHead(h)));
@@ -1796,12 +1809,17 @@ async function fetchExternalGoogleSheetCrm_({
     if (s === -1) s = hdrs.findIndex((h) => /^(?:start|month|target|live|date)/i.test(normHead(h)));
     if (e === -1) e = hdrs.findIndex((h, i) => i !== s && /^(?:end|close|completion)/i.test(normHead(h)));
     if (l === -1) l = hdrs.findIndex((h) => /^(?:status|stage|milestone|prob|likelihood)/i.test(normHead(h)));
-    if (c === -1) c = 0;
-    if (j === -1) j = Math.min(1, hdrs.length - 1);
+    if (strictIncoming && (c === -1 || j === -1)) {
+      throw new Error("Could not find required Client and Job columns in Google Sheet headers.");
+    }
+    if (!strictIncoming) {
+      if (c === -1) c = 0;
+      if (j === -1) j = Math.min(1, hdrs.length - 1);
+    }
     return { client: c, job: j, rev: r, start: s, end: e, like: l };
   };
 
-  const inKeyIdx = resolveGoogleKeyIndices_(rawHeaders);
+  const inKeyIdx = resolveGoogleKeyIndices_(rawHeaders, { strictIncoming: true });
   const bridgeData = Array.isArray(existingBridgeGrid) ? existingBridgeGrid : [];
   const bridgeHeaders = bridgeData.length > 0 ? bridgeData[0] : [];
   const brKeyIdx = resolveGoogleKeyIndices_(bridgeHeaders);

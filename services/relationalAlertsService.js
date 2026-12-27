@@ -937,6 +937,13 @@ const PROACTIVE_NUMERIC_REVIVAL_FIELDS = [
   { key: "unreceivedAmount", label: "unreceived amount" },
   { key: "childExp", label: "child expenses" },
   { key: "expectedForRow", label: "expected total" },
+  { key: "shortfall", label: "tax pot shortfall" },
+  { key: "worstBalance", label: "lowest projected cash balance" },
+  { key: "remainingCredit", label: "unallocated credit balance" },
+  { key: "amount", label: "unreconciled gap amount" },
+  { key: "balanceAmount", label: "remaining part-paid balance" },
+  { key: "forecastEmployerCost", label: "forecast employer cost" },
+  { key: "maxAbsVariance", label: "accounting cross-check variance" },
 ];
 
 function parseProactiveNumericVal_(val) {
@@ -1670,18 +1677,37 @@ export async function reconcileClientPulseAlerts(
           situationChanged = !(fpMatchesExisting || condMatchesExisting);
         }
 
+        const reviewAfterYmd = String(existing.review_after_date || oldPayload?.reviewAfterDate || "").trim().slice(0, 10);
+        const todayYmd = String(nowIso || "").slice(0, 10);
+        let revivedByReviewDate = false;
+        if (
+          !situationChanged &&
+          (existing.status === "ignored" || existing.ignore_reason) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(reviewAfterYmd) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) &&
+          reviewAfterYmd <= todayYmd
+        ) {
+          situationChanged = true;
+          revivedByReviewDate = true;
+          revivalChanges = [`ignore review date reached (${reviewAfterYmd})`];
+        }
+
         if (situationChanged) {
           const prevIgnore = existing.ignore_reason
             ? {
                 ignoreReason: existing.ignore_reason,
-                changeReason:
-                  derived.category === "discrepancy"
+                changeReason: revivedByReviewDate
+                  ? `ignore review date reached (${reviewAfterYmd})`
+                  : derived.category === "discrepancy"
                     ? buildDiscrepancyIgnoreChangeReason_(oldPayload, alert, derived)
                     : "underlying data updated",
               }
             : existing.previous_ignore_reason;
           if (prevIgnore) {
             snapshotClean.previousIgnoreReason = prevIgnore;
+          }
+          if (revivedByReviewDate) {
+            delete snapshotClean.reviewAfterDate;
           }
           if (derived.category === "discrepancy" && existing.status === "accepted" && !existing.ignore_reason) {
             existing.was_accepted = true;
@@ -3358,10 +3384,26 @@ export async function upsertImmediateProactivePulseAlert({
 
     const nowIso = new Date().toISOString();
     const sameCondition = Boolean(existing?.handled_condition_hash && existing.handled_condition_hash === derived.conditionHash);
-    const nextStatus =
-      existing?.status === "snoozed" && sameCondition
-        ? "snoozed"
-        : "active";
+    let preserveExistingState = false;
+    let nextStatus = "active";
+    if (existing?.status === "snoozed" && sameCondition) {
+      const snoozeMs = existing.snoozed_until ? Date.parse(existing.snoozed_until) : NaN;
+      if (!existing.snoozed_until || (Number.isFinite(snoozeMs) && snoozeMs > Date.now())) {
+        nextStatus = "snoozed";
+        preserveExistingState = true;
+      }
+    } else if ((existing?.status === "ignored" || existing?.status === "accepted") && sameCondition) {
+      const figEval = evaluateProactiveAcceptedSituationChange_(alert, existing?.payload || {});
+      const revYmd = String(existing?.review_after_date || existing?.payload?.reviewAfterDate || "").trim().slice(0, 10);
+      const revExpired =
+        existing.status === "ignored" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(revYmd) &&
+        revYmd <= nowIso.slice(0, 10);
+      if (!figEval.situationChanged && !revExpired) {
+        nextStatus = existing.status;
+        preserveExistingState = true;
+      }
+    }
 
     const rawPayload = buildRowFromDerived_(derived, {
       status: nextStatus,
@@ -3370,12 +3412,22 @@ export async function upsertImmediateProactivePulseAlert({
       first_seen_at: existing?.first_seen_at || nowIso,
       last_seen_at: nowIso,
       last_rechecked_at: nowIso,
-      handled_condition_hash: nextStatus === "active" ? null : (existing?.handled_condition_hash || null),
-      actioned_at: nextStatus === "active" ? null : (existing?.actioned_at || null),
-      action_taken: nextStatus === "active" ? "" : (existing?.action_taken || ""),
+      handled_condition_hash: preserveExistingState ? (existing?.handled_condition_hash || null) : null,
+      ignore_reason: preserveExistingState ? (existing?.ignore_reason || "") : "",
+      review_after_date: preserveExistingState ? (existing?.review_after_date || "") : "",
+      actioned_at: preserveExistingState ? (existing?.actioned_at || null) : null,
+      actioned_by_email: preserveExistingState ? (existing?.actioned_by_email || "") : "",
+      actioned_by_name: preserveExistingState ? (existing?.actioned_by_name || "") : "",
+      action_kind: preserveExistingState ? (existing?.action_kind || "") : "",
+      action_taken: preserveExistingState ? (existing?.action_taken || "") : "",
+      snoozed_until: preserveExistingState ? (existing?.snoozed_until || null) : null,
       history: appendHistoryEntry_(existing?.history, {
         at: nowIso,
-        event: existing ? "reopened_by_automation" : "created_by_automation",
+        event: preserveExistingState
+          ? "refreshed_by_automation"
+          : existing
+            ? "reopened_by_automation"
+            : "created_by_automation",
         by: "automation",
       }),
     });
@@ -3385,6 +3437,51 @@ export async function upsertImmediateProactivePulseAlert({
       .from("pulse_alerts")
       .upsert([cleanPayload], { onConflict: "client_id,alert_type,subject_key" });
     if (upsErr) throw new Error(upsErr.message);
+
+    // Mirror to legacy alert_memory when tenant still reads from legacy/shadow
+    if (getClientAlertsExecMode(cl) !== "relational_only" && derived.legacyFingerprintHash) {
+      const legacyStatusMap = {
+        active: "cached",
+        snoozed: "task",
+        ignored: "ignored",
+        accepted: "accepted",
+        pending_automation: "pending_automation",
+      };
+      const mappedLegacyStatus = legacyStatusMap[nextStatus] || "cached";
+      const { data: existingAm, error: amSelErr } = await sb
+        .from("alert_memory")
+        .select("first_seen, ignore_reason, cached_options_json")
+        .eq("fingerprint_hash", derived.legacyFingerprintHash)
+        .maybeSingle();
+      if (amSelErr) {
+        console.warn("[relationalAlertsService] alert_memory mirror select warning:", amSelErr.message);
+      } else {
+        const { error: amUpsErr } = await sb
+          .from("alert_memory")
+          .upsert(
+            [
+              {
+                fingerprint_hash: derived.legacyFingerprintHash,
+                alert_type: derived.alertType,
+                client_name: cl.client_name,
+                alert_summary: cleanPayload.alert_summary,
+                cached_options_json: existingAm?.cached_options_json || "",
+                status: mappedLegacyStatus,
+                ignore_reason: preserveExistingState ? (cleanPayload.ignore_reason || existingAm?.ignore_reason || "") : "",
+                first_seen: existingAm?.first_seen || nowIso,
+                last_seen: nowIso,
+                last_rechecked: nowIso,
+                data_snapshot: JSON.stringify(cleanPayload.payload || alert),
+                category: derived.category,
+              },
+            ],
+            { onConflict: "fingerprint_hash" }
+          );
+        if (amUpsErr) {
+          console.warn("[relationalAlertsService] alert_memory mirror upsert warning:", amUpsErr.message);
+        }
+      }
+    }
 
     return { skipped: false, upserted: true, status: nextStatus, subjectKey: derived.subjectKey };
   } catch (err) {

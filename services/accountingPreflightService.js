@@ -322,10 +322,11 @@ export async function probeExternalAccountingFingerprint({
 
       const bills = billsRes.status === 304 ? [] : billsRes.data?.Invoices;
       const banks = bankRes.status === 304 ? [] : bankRes.data?.BankTransactions;
-      if (!Array.isArray(bills) || !Array.isArray(banks) || !Array.isArray(jnls)) {
+      const billCns = billCnRes.status === 304 ? [] : billCnRes.data?.CreditNotes;
+      if (!Array.isArray(bills) || !Array.isArray(banks) || !Array.isArray(jnls) || !Array.isArray(billCns)) {
         return { ok: false, reason: "xero_exp_malformed" };
       }
-      if (bills.length >= 100 || banks.length >= 100 || jnls.length >= 100) {
+      if (bills.length >= 100 || banks.length >= 100 || jnls.length >= 100 || billCns.length >= 100) {
         return { ok: false, reason: "xero_delta_page_full" };
       }
 
@@ -341,12 +342,16 @@ export async function probeExternalAccountingFingerprint({
         ...jnls.map(
           (j) => `jnl:${j.ManualJournalID || ""}@${j.UpdatedDateUTC || ""}:${j.Status || ""}`
         ),
+        ...billCns.map(
+          (c) =>
+            `cn:${c.CreditNoteID || ""}@${c.UpdatedDateUTC || ""}:${c.Status || ""}:${c.Total ?? ""}:${c.RemainingCredit ?? ""}`
+        ),
       ].sort();
       const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
       return {
         ok: true,
         tool: "Xero",
-        fingerprint: `xero:exp:${tenantId}:since=${imsHeader}:b=${bills.length}:t=${banks.length}:j=${jnlTag || jnls.length}:h=${sigHash}`,
+        fingerprint: `xero:exp:${tenantId}:since=${imsHeader}:b=${bills.length}:t=${banks.length}:j=${jnlTag || jnls.length}:c=${billCns.length}:h=${sigHash}`,
       };
     }
 

@@ -16,6 +16,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { preloadClientRelationalProactiveBundle, isInvoicePlaceholderActiveFromBundle, isExpensePlaceholderActiveFromBundle, runRelationalProactiveChecksForClient } from "./relationalProactiveService.js";
+import { ALERT_TYPE_MANIFEST } from "./relationalAlertsIdentityService.js";
 import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
 import { setTriageRefreshStatus, readAutoUpdatesClientRows_, AUTOLOG_TYPE_PATTERNS, isValidFrequency, readRecentAutoLogEntries_, evaluateAutomationStatus_, isMissingItemAlertForPipelineCheck_, hasPipelineOrEmptyMissingOptions_ } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
@@ -25,6 +26,22 @@ import { clearSweepRunProgress_, dispatchAsyncChainStep, evaluateProactiveAccept
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/triageFlagSweepRunnerService.js must never run in browser code.");
+}
+
+const FAST_PROACTIVE_TYPES_SET = new Set([
+  "autolog_error",
+  "infinite_loop",
+  "crm_sync_blocked",
+  "crm_data_auto_corrected",
+  "crm_override_conflict",
+  "crm_override_superseded",
+  "crm_override_stale",
+]);
+
+export function getStandardProactiveSweepTypes() {
+  return Object.values(ALERT_TYPE_MANIFEST)
+    .filter((entry) => entry.category === "proactive" && !FAST_PROACTIVE_TYPES_SET.has(entry.alertType))
+    .map((entry) => entry.alertType);
 }
 
 export async function isInvoicePlaceholderStillActive_(line, clientSheetId, sharedData, sheets) {
@@ -1018,18 +1035,18 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 checkQuarantinedPLCategories_(client.clientName, client.masterSheetId, sharedData, sheets),
                 (hasInvoice || hasExpense) ? checkPartPaidBalances_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
                 checkSalaryForecastInActualMonth_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets),
-                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId),
-                checkAccountingCrossCheckDrift_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
+                checkExternalSheetSyncErrors_(sbCtx?.clientId || null, client.clientName, client.clientSheetId, client.masterSheetId, { sharedData }),
+                checkAccountingCrossCheckDrift_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
                 hasInvoice ? checkUnallocatedCreditNotes_(client.clientName, client.clientSheetId, client.masterSheetId, sharedData, sheets) : Promise.resolve([]),
-                checkUnlinkedCommissionPayees_(sbCtx?.clientId || null, client.clientName),
-                checkPayableCommissionsOnClientPayment_(sbCtx?.clientId || null, client.clientName),
-                checkStaleCashReconCarryovers_(sbCtx?.clientId || null, client.clientName),
-                checkUnconfiguredInitialTaxPlaceholders_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkSubZeroCashDips_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkTaxPotShortfalls_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkPendingYeJournals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkFixedDepreciationActuals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName }),
-                checkClosedMonthDateChanges_({ clientId: sbCtx?.clientId || null, clientName: client.clientName })
+                checkUnlinkedCommissionPayees_(sbCtx?.clientId || null, client.clientName, { sharedData }),
+                checkPayableCommissionsOnClientPayment_(sbCtx?.clientId || null, client.clientName, { sharedData }),
+                checkStaleCashReconCarryovers_(sbCtx?.clientId || null, client.clientName, { sharedData }),
+                checkUnconfiguredInitialTaxPlaceholders_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
+                checkSubZeroCashDips_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
+                checkTaxPotShortfalls_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
+                checkPendingYeJournals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
+                checkFixedDepreciationActuals_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData }),
+                checkClosedMonthDateChanges_({ clientId: sbCtx?.clientId || null, clientName: client.clientName, sharedData })
               ];
 
               const proResults = await Promise.all(proChecks);
@@ -1059,17 +1076,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           }
 
           if (fetchSuccess) {
-            const proactiveTypes = [
-              "retainer_invoice", "crm_wipe", "revenue_mismatch", "direct_costs_mismatch",
-              "pipeline_confirmed_overlap", "retainer_shrink_blocked", "uninvoiced_new_job", "uninvoiced_revenue",
-              "deleted_invoice", "job_structure_error", "deleted_expense", "unreceived_expenses",
-              "stale_unrecon_gap", "retroactive_outgoings_update",
-              "unmapped_pl_category", "part_paid_balance",
-              "salary_forecast_in_actual_month", "external_sheet_sync_error", "accounting_cross_check_drift",
-              "unallocated_credit_note", "unlinked_commission_payee", "commission_payable_on_payment",
-              "stale_cash_recon_carryover", "unconfigured_initial_tax_placeholder", "sub_zero_cash_dip", "tax_pot_shortfall",
-              "ye_journal_review", "fixed_depreciation_actuals_detected", "closed_month_date_change"
-            ];
+            const proactiveTypes = getStandardProactiveSweepTypes();
 
             const groupedProactive = {};
             proactiveTypes.forEach(t => groupedProactive[t] = []);
@@ -1709,18 +1716,42 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     if (isAutoLogTimestampNewer_(alert.timestamp, oldSnap.timestamp)) situationChanged = true;
                   }
                 }
-                // 4. Proactive state alerts: key figures changed compared to acknowledged snapshot (evaluated for accepted state)
-                else if (item.category === "proactive" && exRow.status === "accepted") {
+                // 4. Proactive state alerts: key figures changed compared to handled snapshot (both accepted and ignored)
+                else if (item.category === "proactive" && (exRow.status === "accepted" || exRow.status === "ignored")) {
                   const evalRes = evaluateProactiveAcceptedSituationChange_(alert, oldSnap, { isLegacyMatch });
                   situationChanged = evalRes.situationChanged;
                   revivalChanges = evalRes.changes;
+                }
+
+                // 5. Ignored alerts with an expired reviewAfterDate resurface automatically
+                const reviewAfterYmd = String(oldSnap?.reviewAfterDate || "").trim().slice(0, 10);
+                const todayYmd = String(detectedAtIso || "").slice(0, 10);
+                let revivedByReviewDate = false;
+                if (
+                  !situationChanged &&
+                  (exRow.status === "ignored" || exRow.ignoreReason) &&
+                  /^\d{4}-\d{2}-\d{2}$/.test(reviewAfterYmd) &&
+                  /^\d{4}-\d{2}-\d{2}$/.test(todayYmd) &&
+                  reviewAfterYmd <= todayYmd
+                ) {
+                  situationChanged = true;
+                  revivedByReviewDate = true;
+                  revivalChanges = [`ignore review date reached (${reviewAfterYmd})`];
                 }
 
                 if (situationChanged) {
                   const clientMeta = clientMetaMap.get(item.clientName);
                   const newStatus = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
                   const prevIgnore = await findPreviousIgnoreReason(memoryRows, alert);
-                  alertForSnapshot.previousIgnoreReason = prevIgnore || (exRow.ignoreReason ? { ignoreReason: exRow.ignoreReason, changeReason: "underlying data updated" } : null);
+                  const ignoreChangeReason = revivedByReviewDate
+                    ? `ignore review date reached (${reviewAfterYmd})`
+                    : (revivalChanges.length > 0 ? revivalChanges.join("; ") : "underlying data updated");
+                  alertForSnapshot.previousIgnoreReason = prevIgnore
+                    ? { ...prevIgnore, ...(revivedByReviewDate ? { changeReason: ignoreChangeReason } : {}) }
+                    : (exRow.ignoreReason ? { ignoreReason: exRow.ignoreReason, changeReason: ignoreChangeReason } : null);
+                  if (revivedByReviewDate) {
+                    delete alertForSnapshot.reviewAfterDate;
+                  }
                   if (item.category === "proactive" && exRow.status === "accepted") {
                     const prevAckAt = oldSnap.actionedAt || oldSnap.resolvedAt || exRow.lastSeen || "";
                     const prevAckBy = oldSnap.actionedByName || oldSnap.actionedByEmail || "";
@@ -1737,11 +1768,13 @@ export async function handleRunFlagSweep(req, res, sheets) {
                     _previousFingerprintHash: exRow.fingerprintHash,
                     fingerprintHash: alert._fingerprint,
                     status: newStatus,
+                    ignoreReason: "",
                     alertSummary: summary,
                     lastRechecked: detectedAtIso,
                     dataSnapshot: JSON.stringify(alertForSnapshot)
                   }, { skipPulseAlertsMirror: true });
                   exRow.status = newStatus;
+                  exRow.ignoreReason = "";
                   exRow.fingerprintHash = alert._fingerprint;
                   flagsRaised++;
                   raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "revived" });

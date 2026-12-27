@@ -22,12 +22,18 @@ import { checkStaleUnreconGapExpenses_ } from "./proactiveOutgoingsAndPartPaidCh
 import { evaluateClosedMonthDateChangeImpact } from "../utils/jobRecognitionScheduleEngine.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 
+function markProactiveCheckFailed_(sharedData, alertType) {
+  if (sharedData?._failedProactiveTypes instanceof Set && alertType) {
+    sharedData._failedProactiveTypes.add(alertType);
+  }
+}
+
 /**
  * Proactive check: raises alerts whenever an external Google Sheet cell link
  * failed to sync (missing permissions, renamed tab, invalid/blank/formula error cell).
  * Last synced values on the job remain preserved until resolved.
  */
-export async function checkExternalSheetSyncErrors_(clientId, clientName, clientSheetId, masterSheetId) {
+export async function checkExternalSheetSyncErrors_(clientId, clientName, clientSheetId, masterSheetId, { sharedData = null } = {}) {
   const alerts = [];
   if (!clientId) return alerts;
   try {
@@ -86,6 +92,7 @@ export async function checkExternalSheetSyncErrors_(clientId, clientName, client
       });
     }
   } catch (e) {
+    markProactiveCheckFailed_(sharedData, "external_sheet_sync_error");
     console.warn(`Error in checkExternalSheetSyncErrors_ for ${clientName}:`, e?.message || e);
   }
   return alerts;
@@ -102,7 +109,7 @@ export async function checkExternalSheetSyncErrors_(clientId, clientName, client
  *   - Closing bank balance vs Balance Sheet
  *   - Dividends vs Balance Sheet equity movement
  */
-export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameArg) {
+export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameArg, { sharedData: optSharedData = null } = {}) {
   const alerts = [];
   const clientId =
     clientIdOrObj && typeof clientIdOrObj === "object"
@@ -112,6 +119,10 @@ export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameA
     clientIdOrObj && typeof clientIdOrObj === "object"
       ? (clientIdOrObj.clientName || clientNameArg || "")
       : (clientNameArg || "");
+  const sharedData =
+    (clientIdOrObj && typeof clientIdOrObj === "object" ? clientIdOrObj.sharedData : null) ||
+    optSharedData ||
+    null;
   if (!clientId) return alerts;
   try {
     const {
@@ -119,7 +130,7 @@ export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameA
       evaluateClientAccountingCrossCheck,
       CROSS_CHECK_TOLERANCE,
     } = await import("./accountingCrossCheckService.js");
-    const signoffs = await loadClientCrossCheckSignoffs(clientId, { clientName }).catch(() => null);
+    const signoffs = await loadClientCrossCheckSignoffs(clientId, { clientName });
     if (Array.isArray(signoffs) && signoffs.length === 0) {
       return alerts;
     }
@@ -247,6 +258,7 @@ export async function checkAccountingCrossCheckDrift_(clientIdOrObj, clientNameA
       }
     }
   } catch (e) {
+    markProactiveCheckFailed_(sharedData, "accounting_cross_check_drift");
     console.warn(`Error in checkAccountingCrossCheckDrift_ for ${clientName}:`, e?.message || e);
   }
   return alerts;
@@ -1730,7 +1742,10 @@ export async function checkUnallocatedCreditNotes_(
             .order("id", { ascending: true }),
         1000
       );
-      if (fetchErr || !Array.isArray(fetched)) return [];
+      if (fetchErr || !Array.isArray(fetched)) {
+        markProactiveCheckFailed_(sharedData, "unallocated_credit_note");
+        return [];
+      }
       rows = fetched;
     }
 
@@ -1879,6 +1894,7 @@ export async function checkUnallocatedCreditNotes_(
       });
     }
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "unallocated_credit_note");
     console.warn(`Error in checkUnallocatedCreditNotes_ for ${clientName}:`, err?.message || err);
   }
 
@@ -1893,7 +1909,7 @@ export async function checkUnallocatedCreditNotes_(
 export async function checkUnlinkedCommissionPayees_(
   clientId,
   clientName,
-  { supabase: supabaseOverride = null } = {}
+  { supabase: supabaseOverride = null, sharedData = null } = {}
 ) {
   const alerts = [];
   const sb = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
@@ -1924,7 +1940,11 @@ export async function checkUnlinkedCommissionPayees_(
         .range(from, to)
     );
 
-    if (unlErr || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
+    if (unlErr) {
+      markProactiveCheckFailed_(sharedData, "unlinked_commission_payee");
+      return alerts;
+    }
+    if (!Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
       return alerts;
     }
 
@@ -2127,6 +2147,7 @@ export async function checkUnlinkedCommissionPayees_(
       });
     }
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "unlinked_commission_payee");
     console.warn(`Error in checkUnlinkedCommissionPayees_ for ${clientName}:`, err?.message || err);
   }
 
@@ -2141,7 +2162,7 @@ export async function checkUnlinkedCommissionPayees_(
 export async function checkPayableCommissionsOnClientPayment_(
   clientId,
   clientName,
-  { supabase: supabaseOverride = null } = {}
+  { supabase: supabaseOverride = null, sharedData = null } = {}
 ) {
   const alerts = [];
   const sb = supabaseOverride || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
@@ -2176,7 +2197,11 @@ export async function checkPayableCommissionsOnClientPayment_(
         .range(from, to)
     );
 
-    if (agrErr || !Array.isArray(agrRows) || agrRows.length === 0) {
+    if (agrErr) {
+      markProactiveCheckFailed_(sharedData, "commission_payable_on_payment");
+      return alerts;
+    }
+    if (!Array.isArray(agrRows) || agrRows.length === 0) {
       return alerts;
     }
 
@@ -2194,7 +2219,11 @@ export async function checkPayableCommissionsOnClientPayment_(
         .in("commission_id", commIds)
     );
 
-    if (instErr || !Array.isArray(instRows) || instRows.length === 0) {
+    if (instErr) {
+      markProactiveCheckFailed_(sharedData, "commission_payable_on_payment");
+      return alerts;
+    }
+    if (!Array.isArray(instRows) || instRows.length === 0) {
       return alerts;
     }
 
@@ -2429,6 +2458,7 @@ export async function checkPayableCommissionsOnClientPayment_(
       );
     });
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "commission_payable_on_payment");
     console.warn(`Error in checkPayableCommissionsOnClientPayment_ for ${clientName}:`, err?.message || err);
   }
 
@@ -2441,7 +2471,7 @@ export async function checkPayableCommissionsOnClientPayment_(
  * Xero/QuickBooks (`stale_cash_recon_carryover`).
  * Strictly pure-relational and pre-`0057` safe.
  */
-export async function checkStaleCashReconCarryovers_(clientId, clientName = "") {
+export async function checkStaleCashReconCarryovers_(clientId, clientName = "", { sharedData = null } = {}) {
   const alerts = [];
   if (!clientId || !isSupabaseConfigured()) return alerts;
 
@@ -2458,7 +2488,11 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "") 
       .eq("source_kind", "recon_carryover")
       .eq("is_active", true)
       .limit(500);
-    if (cErr || !Array.isArray(carryRows) || carryRows.length === 0) return alerts;
+    if (cErr) {
+      markProactiveCheckFailed_(sharedData, "stale_cash_recon_carryover");
+      return alerts;
+    }
+    if (!Array.isArray(carryRows) || carryRows.length === 0) return alerts;
 
     const candidates = carryRows.filter((row) => {
       const m = row?.metadata && typeof row.metadata === "object" ? row.metadata : {};
@@ -2488,7 +2522,10 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "") 
         .in("month_key", monthKeys)
         .order("id", { ascending: true })
     );
-    if (unrecRes.error) return alerts;
+    if (unrecRes.error) {
+      markProactiveCheckFailed_(sharedData, "stale_cash_recon_carryover");
+      return alerts;
+    }
 
     const liveByMonth = new Map();
     for (const ur of unrecRes.data || []) {
@@ -2577,6 +2614,7 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "") 
       });
     }
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "stale_cash_recon_carryover");
     console.warn(`Error in checkStaleCashReconCarryovers_ for ${clientName}:`, err?.message || err);
   }
 
@@ -2648,6 +2686,7 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
   tenantKeyInfo = null,
   isSetupClient = false,
   nowYm = "",
+  sharedData = null,
 } = {}) {
   const alerts = [];
   if (!clientId || isSetupClient) return alerts;
@@ -2659,7 +2698,7 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
     let tki = tenantKeyInfo;
     if (!tki) {
       const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-      tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+      tki = await loadTenantKeyInfo(clientId, { supabase: sb });
     }
     if (!tki?.fy_start_date) return alerts;
     const taxMethod = String(tki.tax_payment_method || "Standard").trim().toLowerCase();
@@ -2707,28 +2746,26 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
           .eq("statement_scope", "cashflow")
           .in("metric_key", ["R19", "R20", "R21", "R22", "R36"])
           .order("period_ym", { ascending: true })
-      ).catch(() => ({ data: [] })),
+      ),
       sb
         .from("pulse_tax_bills")
         .select("tax_type, period_key, default_due_ym, actual_amount, status, source")
-        .eq("client_id", clientId)
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
+        .eq("client_id", clientId),
       sb
         .from("pulse_cash_adjustments")
         .select("sheet_row_num, period_ym, formula, raw_value, numeric_value")
         .eq("client_id", clientId)
-        .in("sheet_row_num", [19, 20, 22])
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
+        .in("sheet_row_num", [19, 20, 22]),
       sb
         .from("pulse_vat_schedules")
         .select("row_index, fy1_months, fy_months_by_index")
         .eq("client_id", clientId)
-        .in("row_index", [32, 34])
-        .then((r) => (r.error ? { data: [] } : r))
-        .catch(() => ({ data: [] })),
+        .in("row_index", [32, 34]),
     ]);
+    if (seriesRes?.error || billsRes?.error || cashAdjRes?.error || vatSchedRes?.error) {
+      const firstErr = seriesRes?.error || billsRes?.error || cashAdjRes?.error || vatSchedRes?.error;
+      throw new Error(firstErr?.message || "Tax placeholder dependency query failed");
+    }
 
     const rows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
     const byYm = new Map();
@@ -2891,6 +2928,7 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       },
     });
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "unconfigured_initial_tax_placeholder");
     console.warn(`Error in checkUnconfiguredInitialTaxPlaceholders_ for ${clientName}:`, err?.message || err);
   }
 
@@ -3117,6 +3155,7 @@ export async function checkSubZeroCashDips_({
   clientId = null,
   clientName = "",
   isSetupClient = false,
+  sharedData = null,
 } = {}) {
   if (!clientId || isSetupClient || !isSupabaseConfigured()) return [];
 
@@ -3124,11 +3163,12 @@ export async function checkSubZeroCashDips_({
     const sb = supabase || getSupabaseAdmin();
     if (!sb) return [];
 
-    const { data: clRow } = await sb
+    const { data: clRow, error: clErr } = await sb
       .from("clients")
       .select("id, status")
       .eq("id", clientId)
       .maybeSingle();
+    if (clErr) throw new Error(clErr.message || "clients query failed");
     const st = String(clRow?.status || "active").trim().toLowerCase();
     if (["inactive", "archived", "setup", "offboarded"].includes(st)) return [];
 
@@ -3137,7 +3177,7 @@ export async function checkSubZeroCashDips_({
         clientId,
         clientName,
         isSeniorUser: true,
-      }).catch(() => null),
+      }),
       fetchAllPagedRows(() =>
         sb
           .from("pulse_metric_series")
@@ -3147,8 +3187,9 @@ export async function checkSubZeroCashDips_({
           .eq("statement_scope", "cashflow")
           .in("metric_key", ["R19", "R20", "R21", "R22", "R34", "R36", "R76"])
           .order("period_ym", { ascending: true })
-      ).catch(() => ({ data: [] })),
+      ),
     ]);
+    if (seriesRes?.error) throw new Error(seriesRes.error.message || "pulse_metric_series query failed");
 
     const confirmedWeekly = weekly?.modelsByBasis?.confirmed || weekly || null;
     const weightedWeekly = weekly?.modelsByBasis?.weighted || weekly || null;
@@ -3161,6 +3202,7 @@ export async function checkSubZeroCashDips_({
       monthlySeriesRows: Array.isArray(seriesRes?.data) ? seriesRes.data : [],
     });
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "sub_zero_cash_dip");
     console.warn(`Error in checkSubZeroCashDips_ for ${clientName}:`, err?.message || err);
     return [];
   }
@@ -3255,6 +3297,7 @@ export async function checkTaxPotShortfalls_({
   clientId = null,
   clientName = "",
   isSetupClient = false,
+  sharedData = null,
 } = {}) {
   if (!clientId || isSetupClient || !isSupabaseConfigured()) return [];
 
@@ -3262,16 +3305,17 @@ export async function checkTaxPotShortfalls_({
     const sb = supabase || getSupabaseAdmin();
     if (!sb) return [];
 
-    const { data: clRow } = await sb
+    const { data: clRow, error: clErr } = await sb
       .from("clients")
       .select("id, status")
       .eq("id", clientId)
       .maybeSingle();
+    if (clErr) throw new Error(clErr.message || "clients query failed");
     const st = String(clRow?.status || "active").trim().toLowerCase();
     if (["inactive", "archived", "setup", "offboarded"].includes(st)) return [];
 
     const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-    const tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+    const tki = await loadTenantKeyInfo(clientId, { supabase: sb });
     const isTransfersMode = String(tki?.tax_payment_method || "Standard")
       .trim()
       .toLowerCase()
@@ -3279,7 +3323,7 @@ export async function checkTaxPotShortfalls_({
     if (!isTransfersMode) return [];
 
     const { getClientCashBankBreakdowns } = await import("./cashBankBreakdownService.js");
-    const bankBd = await getClientCashBankBreakdowns(clientName).catch(() => null);
+    const bankBd = await getClientCashBankBreakdowns(clientName);
     const bdMonths = bankBd?.months && typeof bankBd.months === "object"
       ? Object.keys(bankBd.months).sort()
       : [];
@@ -3306,7 +3350,7 @@ export async function checkTaxPotShortfalls_({
       clientId,
       clientName,
       clientSheetId: "",
-    }).catch(() => null);
+    });
     if (!taxSchedule) return [];
 
     const configuredTaxReserveAccounts = (
@@ -3325,7 +3369,7 @@ export async function checkTaxPotShortfalls_({
       asOfYm: latestBdYm,
       configuredTaxReserveAccounts,
       isTransfersMode: true,
-    }).catch(() => null);
+    });
 
     const adequacy = computeTaxPotAdequacySummary({
       taxSchedule,
@@ -3344,6 +3388,7 @@ export async function checkTaxPotShortfalls_({
       currencySymbol: tki?.currency_symbol || "£",
     });
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "tax_pot_shortfall");
     console.warn(`Error in checkTaxPotShortfalls_ for ${clientName}:`, err?.message || err);
     return [];
   }
@@ -3363,6 +3408,7 @@ export async function checkPendingYeJournals_({
   plLinesOverride = null,
   outgoingItemsOverride = null,
   treatmentsOverride = null,
+  sharedData = null,
 } = {}) {
   try {
     if (!clientId || !clientName || isSetupClient) return [];
@@ -3370,7 +3416,7 @@ export async function checkPendingYeJournals_({
     let rows = Array.isArray(treatmentsOverride) ? treatmentsOverride : null;
     if (rows === null) {
       const { loadClientYeJournalTreatments } = await import("./yeJournalTreatmentsService.js");
-      rows = await loadClientYeJournalTreatments({ clientId, clientName }, { supabase: sb }).catch(() => []);
+      rows = await loadClientYeJournalTreatments({ clientId, clientName }, { supabase: sb });
     }
     const rawPending = (rows || []).filter((r) => r && String(r.treatment || "").toLowerCase() === "pending");
     if (rawPending.length === 0) return [];
@@ -3496,6 +3542,7 @@ export async function checkPendingYeJournals_({
     }
     return alerts;
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "ye_journal_review");
     console.warn(`Error in checkPendingYeJournals_ for ${clientName}:`, err?.message || err);
     return [];
   }
@@ -3517,6 +3564,7 @@ export async function checkFixedDepreciationActuals_({
   plLinesOverride = null,
   yeTreatmentsOverride = null,
   nowYm = "",
+  sharedData = null,
 } = {}) {
   if (!clientId || !clientName || isSetupClient) return [];
 
@@ -3526,7 +3574,7 @@ export async function checkFixedDepreciationActuals_({
 
     const connCfg =
       connectorConfig ||
-      (sb ? await loadTenantConnectorConfig({ clientId, clientName }, { supabase: sb }).catch(() => ({})) : {});
+      (sb ? await loadTenantConnectorConfig({ clientId, clientName }, { supabase: sb }) : {});
 
     const normDep = normalizeDepreciationTreatmentConfig(connCfg?.depreciation_treatment, {
       plCompSeedColsAtoE: connCfg?.pl_comp_meta?.seedColsAtoE,
@@ -3539,7 +3587,7 @@ export async function checkFixedDepreciationActuals_({
     let tki = tenantKeyInfo;
     if (!tki && sb) {
       const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-      tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+      tki = await loadTenantKeyInfo(clientId, { supabase: sb });
     }
 
     let plLines = Array.isArray(plLinesOverride) ? plLinesOverride : null;
@@ -3551,7 +3599,8 @@ export async function checkFixedDepreciationActuals_({
           .eq("client_id", clientId)
           .order("sheet_row_num", { ascending: true })
           .order("id", { ascending: true })
-      ).catch(() => ({ data: [] }));
+      );
+      if (plRes?.error) throw new Error(plRes.error.message || "accounting_pl_lines query failed");
       plLines = Array.isArray(plRes?.data) ? plRes.data : [];
     }
 
@@ -3561,7 +3610,7 @@ export async function checkFixedDepreciationActuals_({
       yeRows = await loadClientYeJournalTreatments(
         { clientId, clientName },
         { supabase: sb, connectorConfig: connCfg }
-      ).catch(() => []);
+      );
     }
 
     const excludedJournalDepreciationByYm = Object.create(null);
@@ -3628,6 +3677,7 @@ export async function checkFixedDepreciationActuals_({
       },
     ];
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "fixed_depreciation_actuals_detected");
     console.warn(`Error in checkFixedDepreciationActuals_ for ${clientName}:`, err?.message || err);
     return [];
   }
@@ -3719,6 +3769,7 @@ export async function checkClosedMonthDateChanges_({
   clientName = "",
   relBundle = null,
   tenantKeyInfo = null,
+  sharedData = null,
 } = {}) {
   try {
     let cid = clientId;
@@ -3730,8 +3781,13 @@ export async function checkClosedMonthDateChanges_({
     if (!cid) return [];
 
     let candidateJobs = [];
-    if (Array.isArray(relBundle?.jobsRows)) {
-      candidateJobs = relBundle.jobsRows.filter(
+    const bundleJobs = Array.isArray(relBundle?.jobsRows)
+      ? relBundle.jobsRows
+      : Array.isArray(relBundle?.confirmedJobs)
+        ? relBundle.confirmedJobs
+        : null;
+    if (bundleJobs) {
+      candidateJobs = bundleJobs.filter(
         (j) =>
           String(j?.tab_type || "").toLowerCase() === "confirmed" &&
           j?.extra_fields?._pendingClosedMonthDateAlert
@@ -3746,6 +3802,7 @@ export async function checkClosedMonthDateChanges_({
           .order("id", { ascending: true })
       );
       if (error) {
+        markProactiveCheckFailed_(sharedData, "closed_month_date_change");
         console.warn(`[checkClosedMonthDateChanges_] query warning for ${clientName}:`, error.message);
         return [];
       }
@@ -3802,6 +3859,7 @@ export async function checkClosedMonthDateChanges_({
     }
     return alerts;
   } catch (err) {
+    markProactiveCheckFailed_(sharedData, "closed_month_date_change");
     console.warn(`Error in checkClosedMonthDateChanges_ for ${clientName}:`, err?.message || err);
     return [];
   }

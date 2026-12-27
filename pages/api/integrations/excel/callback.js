@@ -13,6 +13,7 @@ import { saveIntegrationTokens, getIntegrationTokens } from "../../../../service
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../../../../services/masterEngineService.js";
 
 function parseCookies(cookieHeader) {
@@ -243,6 +244,14 @@ export default async function handler(req, res) {
 
   } catch (err) {
     console.error("Excel OAuth callback error:", err);
+    await recordApi500Event({
+      status: 500,
+      method: req.method || "GET",
+      route: req.url || "/api/integrations/excel/callback",
+      action: "oauth_callback",
+      error: err?.message || "OAuth callback failed",
+      role: "OAuthCallback",
+    }).catch(() => {});
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
     return res.redirect(`${returnUrl}${separator}integration=excel&status=error&message=${encodeURIComponent(initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "Connection failed") : "Connection failed. Please try again.")}${clientParam}`);

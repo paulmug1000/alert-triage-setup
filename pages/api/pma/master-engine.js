@@ -1,4 +1,5 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -205,6 +206,7 @@ const CRON_ALLOWED_ACTIONS = new Set([
 ]);
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = String(req.headers.authorization || "").trim();
   const headerSecret = String(req.headers["x-cron-secret"] || "").trim();
@@ -1898,6 +1900,168 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, updated, status });
     }
 
+    if (action === "verify_metric_series_bridge_parity") {
+      const allClients = Boolean(req.body?.allClients);
+      const onlyActive = req.body?.onlyActive !== false;
+      const sb = getSupabaseAdmin();
+      if (!sb) return res.status(503).json({ success: false, error: "Supabase is not configured." });
+      const { fetchAllPagedRows } = await import("../../../services/supabaseClient.js");
+      const { verifyClientMetricSeriesVsBridgeTablesParity } = await import("../../../services/cashflowInvariantsService.js");
+      const { computeDualFyCalendars } = await import("../../../services/tenantKeyInfoService.js");
+      const { isActiveClientRow } = await import("../../../utils/helpers.js");
+      const { isClientRecordInSetupMode } = await import("../../../services/masterSyncEngine.js");
+
+      const [clRes, setupRes] = await Promise.all([
+        sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true }),
+        sb.from("client_setup_state").select("client_name, setup_status"),
+      ]);
+      if (clRes.error) return res.status(500).json({ success: false, error: clRes.error.message });
+      const setupByName = new Map((setupRes.data || []).map((r) => [String(r.client_name || "").trim().toLowerCase(), r]));
+      const targets = (clRes.data || []).filter((c) => {
+        const key = String(c.client_name || "").trim().toLowerCase();
+        if (!key) return false;
+        if (!allClients && cleanClient) return matchesClientName(c.client_name, cleanClient);
+        if (isClientRecordInSetupMode(c, setupByName.get(key))) return false;
+        if (onlyActive && !isActiveClientRow(c)) return false;
+        return true;
+      });
+
+      const results = [];
+      let matchedClientsCount = 0;
+      let mismatchClientsCount = 0;
+      let errorClientsCount = 0;
+      for (const c of targets) {
+        try {
+          const [tkiRes, stmtRes, cashRes, vatRes] = await Promise.all([
+            sb.from("tenant_key_info").select("fy_start_date, fy_count, sheet_fy_start_date").eq("client_id", c.id).maybeSingle(),
+            sb.from("pulse_financial_statements").select("statement_type, row_index, fy1_months, fy2_months, fy3_months").eq("client_id", c.id).limit(500),
+            sb.from("pulse_cashflow_lines").select("row_index, monthly_values").eq("client_id", c.id).limit(500),
+            sb.from("pulse_vat_schedules").select("row_index, fy1_months, fy2_months, fy3_months").eq("client_id", c.id).limit(200),
+          ]);
+          const tki = tkiRes.data;
+          if (!tki?.fy_start_date) {
+            results.push({ clientName: c.client_name, matched: true, mismatchCount: 0, sampleMismatches: [] });
+            matchedClientsCount++;
+            continue;
+          }
+          const dual = computeDualFyCalendars(tki);
+          const bridgeCal = dual?.bridgeFyCalendar || dual?.pulseFyCalendar;
+          const yms = (Array.isArray(bridgeCal?.months) ? bridgeCal.months : []).slice(0, 36).map((m) => m.ym).filter(Boolean);
+          const msRes = yms.length > 0
+            ? await fetchAllPagedRows((from, to) =>
+                sb
+                  .from("pulse_metric_series")
+                  .select("statement_scope, row_index, period_ym, numeric_value")
+                  .eq("client_id", c.id)
+                  .eq("scenario_id", "base")
+                  .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
+                  .in("period_ym", yms)
+                  .order("id", { ascending: true })
+                  .range(from, to)
+              )
+            : { data: [] };
+          if (msRes.error) throw new Error(msRes.error.message);
+          const check = verifyClientMetricSeriesVsBridgeTablesParity({
+            clientName: c.client_name,
+            bridgeFyCalendar: bridgeCal,
+            statementsRows: stmtRes.data || [],
+            cashflowLineRows: cashRes.data || [],
+            vatScheduleRows: vatRes.data || [],
+            metricSeriesRows: msRes.data || [],
+            tolerance: 0.02,
+          });
+          if (check.ok) {
+            matchedClientsCount++;
+            results.push({ clientName: c.client_name, matched: true, mismatchCount: 0, sampleMismatches: [] });
+          } else {
+            mismatchClientsCount++;
+            results.push({
+              clientName: c.client_name,
+              matched: false,
+              mismatchCount: Number(check.diffCount || check.violations?.length || 1),
+              sampleMismatches: (check.violations || []).slice(0, 5),
+            });
+          }
+        } catch (err) {
+          errorClientsCount++;
+          results.push({ clientName: c.client_name, matched: false, mismatchCount: 0, error: err?.message || String(err) });
+        }
+      }
+
+      return res.status(200).json({
+        success: errorClientsCount === 0,
+        parityReport: {
+          clientsChecked: results.length,
+          matchedClientsCount,
+          mismatchClientsCount,
+          errorClientsCount,
+          results,
+        },
+      });
+    }
+
+    if (action === "verify_phase12_stage_audits") {
+      const allClients = Boolean(req.body?.allClients);
+      const sb = getSupabaseAdmin();
+      if (!sb) return res.status(503).json({ success: false, error: "Supabase is not configured." });
+      const {
+        auditPhase12Stage4InputsAndBudgetIntegrity,
+        auditPhase12Stage5MasterAndAutomatorsIntegrity,
+        auditPhase12Stage6ReconIntegrity,
+        auditPhase12Stage7EomAndSetupIntegrity,
+        auditPhase12Stage8FirewallAndBridgeHealth,
+      } = await import("../../../services/systemHealthNotifierAndStageAudits.js");
+      const [s4, s5, s6, s7, s8] = await Promise.all([
+        auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: sb }),
+        auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb }),
+        auditPhase12Stage6ReconIntegrity({ supabase: sb }),
+        auditPhase12Stage7EomAndSetupIntegrity({ supabase: sb }),
+        auditPhase12Stage8FirewallAndBridgeHealth({ supabase: sb }),
+      ]);
+      const byClient = new Map();
+      /** @type {Array<[string, any]>} */
+      const stageList = [
+        ["stage4_inputs", s4],
+        ["stage5_master", s5],
+        ["stage6_recon", s6],
+        ["stage7_eom", s7],
+        ["stage8_bridge", s8],
+      ];
+      for (const [label, auditRes] of stageList) {
+        for (const r of auditRes?.results || []) {
+          const name = String(r?.clientName || "").trim();
+          if (!name) continue;
+          if (!allClients && cleanClient && !matchesClientName(name, cleanClient)) continue;
+          if (!byClient.has(name)) byClient.set(name, { clientName: name, matched: true, mismatchCount: 0, sampleMismatches: [] });
+        }
+        for (const iss of auditRes?.issues || []) {
+          const name = String(iss?.clientName || "").trim();
+          if (!name) continue;
+          if (!allClients && cleanClient && !matchesClientName(name, cleanClient)) continue;
+          const cur = byClient.get(name) || { clientName: name, matched: true, mismatchCount: 0, sampleMismatches: [] };
+          cur.matched = false;
+          cur.mismatchCount += 1;
+          if (cur.sampleMismatches.length < 5) {
+            cur.sampleMismatches.push(`${label}: ${JSON.stringify(iss).slice(0, 140)}`);
+          }
+          byClient.set(name, cur);
+        }
+      }
+      const results = [...byClient.values()].sort((a, b) => a.clientName.localeCompare(b.clientName));
+      const matchedClientsCount = results.filter((r) => r.matched).length;
+      const mismatchClientsCount = results.filter((r) => !r.matched).length;
+      return res.status(200).json({
+        success: true,
+        parityReport: {
+          clientsChecked: results.length,
+          matchedClientsCount,
+          mismatchClientsCount,
+          errorClientsCount: 0,
+          results,
+        },
+      });
+    }
+
     if (action === "verify_relational_alerts_parity") {
       const allClients = Boolean(req.body?.allClients);
       const onlyActive = req.body?.onlyActive !== false;
@@ -1912,6 +2076,7 @@ export default async function handler(req, res) {
       ) {
         const burnRes = await collectAndPersistAlertsBurnInTelemetry({
           triggerSource: "pma_parity_suite",
+          ...(allClients && onlyActive ? { precomputedReport: result } : {}),
         }).catch(() => null);
         if (burnRes && !burnRes.skipped) {
           result.burnInStatus = burnRes;

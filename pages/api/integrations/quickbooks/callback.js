@@ -20,6 +20,7 @@ import { resolveSupabaseSheetContext } from "../../../../services/masterEngineSe
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
 import { isSupabaseControlPlaneActive } from "../../../../services/supabaseClient.js";
+import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -222,6 +223,14 @@ export default async function handler(req, res) {
 
   } catch (err) {
     console.error("QuickBooks OAuth callback processing error:", err);
+    await recordApi500Event({
+      status: 500,
+      method: req.method || "GET",
+      route: req.url || "/api/integrations/quickbooks/callback",
+      action: "oauth_callback",
+      error: err?.message || "OAuth callback failed",
+      role: "OAuthCallback",
+    }).catch(() => {});
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
     const safeErr = initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "QuickBooks authorization failed") : "Connection failed. Please try again.";

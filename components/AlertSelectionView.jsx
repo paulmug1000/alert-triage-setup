@@ -1456,16 +1456,53 @@ export default function AlertSelectionView({
       }));
 
       if (sessionId && selectedClient) {
+        const prevClientSnapshot = clientsWithFlags.find(c => c.clientName === selectedClient.clientName);
+        const prevCount = prevClientSnapshot?.alertCounts?.[na.flagType];
+        const prevFlag = prevClientSnapshot?.flags?.[na.flagType];
+        const rollbackNoAction = () => {
+          const restored = new Set(resolvedNoActionFlagsRef.current);
+          restored.delete(alertId);
+          resolvedNoActionFlagsRef.current = restored;
+          setResolvedNoActionFlags(prev => {
+            if (!prev.has(alertId)) return prev;
+            const next = new Set(prev);
+            next.delete(alertId);
+            return next;
+          });
+          setClientsWithFlags(prev => prev.map(c => {
+            if (c.clientName !== selectedClient?.clientName) return c;
+            const updatedCounts = { ...c.alertCounts };
+            const updatedFlags = { ...c.flags };
+            if (prevCount !== undefined) updatedCounts[na.flagType] = prevCount;
+            if (prevFlag !== undefined) updatedFlags[na.flagType] = prevFlag;
+            return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
+          }));
+          toast.error("Could not mark alert as resolved. Please try again.");
+        };
+
         fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "resolve_noaction_flag", sessionId, ...(selectedClient.clientId ? { clientId: selectedClient.clientId } : {}), clientName: selectedClient.clientName, flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId }),
-        }).catch(() => { });
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data?.success === false) {
+              console.warn("resolve_noaction_flag failed:", data?.error || res.status);
+              rollbackNoAction();
+            }
+          })
+          .catch((err) => {
+            console.warn("resolve_noaction_flag network error:", err?.message || err);
+            rollbackNoAction();
+          });
 
         if (isLastOfType) {
           fetch("/api/triage", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "update_session_flags", sessionId, clientName: selectedClient.clientName, clearedFlagKeys: [na.flagType] }),
-          }).catch(() => { });
+          }).catch((err) => {
+            console.warn("update_session_flags failed:", err?.message || err);
+          });
         }
       }
 
@@ -1512,7 +1549,19 @@ export default function AlertSelectionView({
             sessionId: sessionId || "",
             resolution,
           }),
-        }).catch(() => {});
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data?.success === false) {
+              const rawMsg = data?.error || "Could not mark alert as resolved. Please try again.";
+              console.warn("resolve_proactive_alert failed:", rawMsg);
+              toast.error(isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg));
+            }
+          })
+          .catch((err) => {
+            console.warn("resolve_proactive_alert network error:", err?.message || err);
+            toast.error("Could not mark alert as resolved. Please try again.");
+          });
         if (sessionId) {
           fetch("/api/triage", {
             method: "POST",

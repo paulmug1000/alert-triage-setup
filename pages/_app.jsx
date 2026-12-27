@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import Head from "next/head";
 import { useRouter } from "next/router";
 import { Kumbh_Sans } from "next/font/google";
-import ErrorBoundary from "../components/ErrorBoundary";
+import ErrorBoundary, { reportClientRuntimeError } from "../components/ErrorBoundary";
 import ModalEscapeHost from "../components/ModalEscapeHost";
 import ToastHost from "../components/ToastHost";
 import MobileNativeRuntime from "../components/mobile/MobileNativeRuntime";
@@ -31,6 +31,34 @@ export default function App({ Component, pageProps }) {
   }, []);
 
   // Eagerly preload and pin brand logos in memory so PMA <-> Pulse transitions paint instantaneously
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleWindowError = (event) => {
+      const err = event?.error;
+      reportClientRuntimeError({
+        message: err?.message || event?.message || "Unhandled window error",
+        stack: err?.stack || "",
+        componentStackTop: event?.filename ? `${String(event.filename).split("/").pop()}:${event?.lineno || 0}` : "",
+        source: "window.error",
+      });
+    };
+    const handleUnhandledRejection = (event) => {
+      const reason = event?.reason;
+      const msg = reason?.message || (typeof reason === "string" ? reason : "Unhandled promise rejection");
+      reportClientRuntimeError({
+        message: msg,
+        stack: reason?.stack || "",
+        source: "unhandledrejection",
+      });
+    };
+    window.addEventListener("error", handleWindowError);
+    window.addEventListener("unhandledrejection", handleUnhandledRejection);
+    return () => {
+      window.removeEventListener("error", handleWindowError);
+      window.removeEventListener("unhandledrejection", handleUnhandledRejection);
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (Array.isArray(window.__PULSE_PRELOADED_LOGOS__) && window.__PULSE_PRELOADED_LOGOS__.length > 0) {

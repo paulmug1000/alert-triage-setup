@@ -376,6 +376,8 @@ async function renameKeyedTenantTables_({
   summary,
 }) {
   let coreUpdatedViaRpc = false;
+  let coreRpcVersion = 0;
+  const rpcUpdatedTablesSet = new Set();
   if (typeof sb.rpc === "function") {
     const rpcRes = await sb.rpc("rename_tenant_client_core_tx", {
       p_client_id: clientRow.id,
@@ -386,9 +388,13 @@ async function renameKeyedTenantTables_({
     });
     if (!rpcRes?.error) {
       coreUpdatedViaRpc = true;
+      coreRpcVersion = Number(rpcRes?.data?.rpc_version || 1);
       const updatedList = Array.isArray(rpcRes?.data?.updated_tables) ? rpcRes.data.updated_tables : ["clients"];
       for (const tbl of updatedList) {
-        if (tbl && !summary.tablesUpdated.includes(tbl)) summary.tablesUpdated.push(tbl);
+        if (tbl) {
+          rpcUpdatedTablesSet.add(tbl);
+          if (!summary.tablesUpdated.includes(tbl)) summary.tablesUpdated.push(tbl);
+        }
       }
     } else {
       const msg = String(rpcRes.error?.message || "");
@@ -597,13 +603,18 @@ async function renameKeyedTenantTables_({
     if (!summary.tablesUpdated.includes(table)) summary.tablesUpdated.push(table);
   }
 
-  // Phase 2-6D relational tables keyed by client_id / client_name
-  if (!coreUpdatedViaRpc) {
+  // Phase 2-6D relational tables keyed by client_id / client_name.
+  // Also runs as a safety backfill when v1 RPC (migration 0079) executed before migration 0080 is applied.
+  if (!coreUpdatedViaRpc || coreRpcVersion < 2) {
     const seenRelTables = new Set(CLIENT_NAME_ONLY_TABLES);
-    for (const { table, keyedBy } of RELATIONAL_BACKUP_TABLES) {
-      if (keyedBy && keyedBy !== "client_id") continue;
+    const tablesToSweep = [
+      ...RELATIONAL_BACKUP_TABLES.filter((t) => !t.keyedBy || t.keyedBy === "client_id").map((t) => t.table),
+      "pulse_tax_transfers",
+    ];
+    for (const table of tablesToSweep) {
       if (seenRelTables.has(table)) continue;
       seenRelTables.add(table);
+      if (coreUpdatedViaRpc && rpcUpdatedTablesSet.has(table)) continue;
       const { error: relErr } = await sb
         .from(table)
         .update({ client_name: newClientName })

@@ -629,6 +629,19 @@ export default async function handler(req, res) {
     const cronStartMs = Date.now();
     console.log(`\n🕐 CRON (${triggerSource}): Starting background triage pipeline via runBackgroundTriageRefresh...`);
     try {
+      // Fail-safe watchdog check runs FIRST (before recording the new webhook heartbeat)
+      // so stalled cron gaps (>75m) are observed accurately before updating lastWebhookReceivedAt.
+      try {
+        const watchdogRes = await checkAndNotifySystemHealth();
+        if (!watchdogRes.healthy) {
+          console.warn(
+            `⚠️ CRON Watchdog: ${watchdogRes.issues.length} active system issue(s) (emailed=${Boolean(watchdogRes.emailed)}).`
+          );
+        }
+      } catch (wdErr) {
+        console.warn("⚠️ CRON: Non-fatal error in checkAndNotifySystemHealth:", wdErr.message);
+      }
+
       // Record webhook reception in Supabase system_config if configured
       try {
         const sb = getSupabaseAdmin();
@@ -643,6 +656,7 @@ export default async function handler(req, res) {
               key: "supabase_cron_clock",
               value: {
                 ...(cfgRow.value || {}),
+                previousWebhookReceivedAt: cfgRow.value?.lastWebhookReceivedAt || null,
                 lastWebhookReceivedAt: new Date().toISOString(),
                 lastWebhookSource: triggerSource,
               },
@@ -653,18 +667,6 @@ export default async function handler(req, res) {
           }
         }
       } catch (_) { }
-
-      // Fail-safe watchdog check runs FIRST so downstream timeouts can never suppress alerting
-      try {
-        const watchdogRes = await checkAndNotifySystemHealth();
-        if (!watchdogRes.healthy) {
-          console.warn(
-            `⚠️ CRON Watchdog: ${watchdogRes.issues.length} active system issue(s) (emailed=${Boolean(watchdogRes.emailed)}).`
-          );
-        }
-      } catch (wdErr) {
-        console.warn("⚠️ CRON: Non-fatal error in checkAndNotifySystemHealth:", wdErr.message);
-      }
 
       const execControls = await getGlobalExecutionControls({ bypassCache: true });
 
@@ -1761,6 +1763,15 @@ export default async function handler(req, res) {
         }
       } catch (abErr) {
         console.warn("⚠️ CRON: Non-fatal error in alerts burn-in telemetry:", abErr?.message || abErr);
+      }
+
+      const pingUrl = String(process.env.WATCHDOG_HEARTBEAT_PING_URL || "").trim();
+      if (/^https:\/\//i.test(pingUrl)) {
+        await fetch(pingUrl, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(5000),
+        }).catch((e) => console.warn("[CRON] Heartbeat ping warning:", e?.message || e));
       }
 
       console.log(`✅ CRON: Pipeline complete`);

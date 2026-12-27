@@ -1296,8 +1296,7 @@ export async function getExternalSheetLinkErrorsForClient(clientId) {
       .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error || !Array.isArray(page)) {
-      if (from === 0) return [];
-      break;
+      throw new Error(`external_sheet_sync_error query failed: ${error?.message || "invalid response"}`);
     }
     data.push(...page);
     if (page.length < PAGE_SIZE) break;

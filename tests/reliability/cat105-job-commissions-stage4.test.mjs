@@ -569,7 +569,7 @@ test("Cat105.5: checkUnlinkedCommissionPayees_ groups unlinked agreements, class
   assert.equal(restrictedView.jobTotalsByJobId.j1.totalEffectiveCommission, 500);
 });
 
-test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipelines, Rule 11 sentence case/no emojis, Rule 13/15 safety)", () => {
+test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipelines, Rule 11 sentence case/no emojis, Rule 13/15 safety)", async () => {
   const mustHaveUnlinkedRedaction = [
     "services/alertState.js",
     "services/triageShared.js",
@@ -590,7 +590,15 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
 
   const sweepSrc = readModuleFamilySource(ROOT, "services/triageSweepService.js");
   assert.ok(sweepSrc.includes("checkPayableCommissionsOnClientPayment_"), "triageSweepService must call checkPayableCommissionsOnClientPayment_");
-  assert.ok(sweepSrc.includes('"commission_payable_on_payment"'), "triageSweepService must include commission_payable_on_payment in proactiveTypes");
+  assert.ok(
+    sweepSrc.includes('"commission_payable_on_payment"') || sweepSrc.includes("getStandardProactiveSweepTypes()"),
+    "triageSweepService must include commission_payable_on_payment via proactiveTypes or getStandardProactiveSweepTypes()"
+  );
+  const { getStandardProactiveSweepTypes } = await import("../../services/triageFlagSweepRunnerService.js");
+  assert.ok(
+    getStandardProactiveSweepTypes().includes("commission_payable_on_payment"),
+    "getStandardProactiveSweepTypes() must include commission_payable_on_payment"
+  );
 
   const crmAutoSrc = fs.readFileSync(path.join(ROOT, "services/automators/pureCrmAutomatorService.js"), "utf8");
   assert.ok(crmAutoSrc.includes("reconcileClientCrmCommissions"), "pureCrmAutomatorService must call reconcileClientCrmCommissions");

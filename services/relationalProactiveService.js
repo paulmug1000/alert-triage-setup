@@ -52,6 +52,7 @@ import {
   checkCRMWipe_,
   checkCrmSyncBlocked_,
   checkCrmIllegalDataCorrections_,
+  checkCrmOverrides_,
   checkRevenueMismatch_,
   checkDirectCostsMismatch_,
   checkPipelineConfirmedOverlap_,
@@ -1749,6 +1750,7 @@ export async function runRelationalProactiveChecksForClient(
     infiniteLoopAlerts,
     crmSyncBlockedAlerts,
     crmCorrectionAlerts,
+    crmOverrideAlerts,
     retainerInvAlerts,
     crmWipeAlerts,
     revMismatchAlerts,
@@ -1786,6 +1788,7 @@ export async function runRelationalProactiveChecksForClient(
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
     hasCRM ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     hasCRM ? checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    hasCRM ? checkCrmOverrides_(clientName, masterSheetId, { clientId: ctx?.clientId, crmTool: relBundle?.tenantKeyInfo?.crm_tool || "" }) : Promise.resolve({ conflict: [], superseded: [], stale: [] }),
     checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     hasCRM ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRevenueMismatch_(clientName, clientSheetId, sharedData),
@@ -1806,21 +1809,22 @@ export async function runRelationalProactiveChecksForClient(
     checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets),
     (hasInvoice || hasExpense) ? checkPartPaidBalances_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
     checkSalaryForecastInActualMonth_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
-    checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId),
-    checkAccountingCrossCheckDrift_(ctx?.clientId, clientName),
+    checkExternalSheetSyncErrors_(ctx?.clientId, clientName, clientSheetId, masterSheetId, { sharedData }),
+    checkAccountingCrossCheckDrift_({ clientId: ctx?.clientId, clientName, sharedData }),
     hasInvoice ? checkUnallocatedCreditNotes_(clientName, clientSheetId, masterSheetId, sharedData, sheets) : Promise.resolve([]),
-    checkUnlinkedCommissionPayees_(ctx?.clientId, clientName),
-    checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName),
-    checkStaleCashReconCarryovers_(ctx?.clientId, clientName),
-    checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName }),
-    checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName }),
-    checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName }),
+    checkUnlinkedCommissionPayees_(ctx?.clientId, clientName, { sharedData }),
+    checkPayableCommissionsOnClientPayment_(ctx?.clientId, clientName, { sharedData }),
+    checkStaleCashReconCarryovers_(ctx?.clientId, clientName, { sharedData }),
+    checkUnconfiguredInitialTaxPlaceholders_({ clientId: ctx?.clientId, clientName, sharedData }),
+    checkSubZeroCashDips_({ clientId: ctx?.clientId, clientName, sharedData }),
+    checkTaxPotShortfalls_({ clientId: ctx?.clientId, clientName, sharedData }),
     checkPendingYeJournals_({
       clientId: ctx?.clientId,
       clientName,
       tenantKeyInfo: relBundle.tenantKeyInfo,
       plLinesOverride: relBundle.accountingPlLines,
       outgoingItemsOverride: relBundle.outgoingItems,
+      sharedData,
     }),
     checkFixedDepreciationActuals_({
       clientId: ctx?.clientId,
@@ -1828,12 +1832,14 @@ export async function runRelationalProactiveChecksForClient(
       tenantKeyInfo: relBundle.tenantKeyInfo,
       connectorConfig: relBundle.connectorConfig,
       plLinesOverride: relBundle.accountingPlLines,
+      sharedData,
     }),
     checkClosedMonthDateChanges_({
       clientId: ctx?.clientId,
       clientName,
       relBundle,
       tenantKeyInfo: relBundle.tenantKeyInfo,
+      sharedData,
     }),
   ]);
 
@@ -1880,6 +1886,9 @@ export async function runRelationalProactiveChecksForClient(
     infinite_loop: infiniteLoopAlerts || [],
     crm_sync_blocked: crmSyncBlockedAlerts || [],
     crm_data_auto_corrected: crmCorrectionAlerts || [],
+    crm_override_conflict: crmOverrideAlerts?.conflict || [],
+    crm_override_superseded: crmOverrideAlerts?.superseded || [],
+    crm_override_stale: crmOverrideAlerts?.stale || [],
   };
 
   return {
@@ -1888,7 +1897,16 @@ export async function runRelationalProactiveChecksForClient(
     sharedData,
     fastByType,
     standardAlerts,
-    allAlerts: [...autoLogErrAlerts, ...infiniteLoopAlerts, ...crmSyncBlockedAlerts, ...crmCorrectionAlerts, ...standardAlerts],
+    allAlerts: [
+      ...autoLogErrAlerts,
+      ...infiniteLoopAlerts,
+      ...crmSyncBlockedAlerts,
+      ...crmCorrectionAlerts,
+      ...(crmOverrideAlerts?.conflict || []),
+      ...(crmOverrideAlerts?.superseded || []),
+      ...(crmOverrideAlerts?.stale || []),
+      ...standardAlerts,
+    ],
   };
 }
 
@@ -2037,6 +2055,13 @@ async function evaluateLegacyProactiveForClient_(sheets, ctx, { hasCRM, hasInvoi
     checkAutoLogInfiniteLoops_(clientName, masterSheetId, sharedData),
     effHasCrm ? checkCrmSyncBlocked_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     effHasCrm ? checkCrmIllegalDataCorrections_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
+    effHasCrm
+      ? checkCrmOverrides_(clientName, masterSheetId, { clientId: ctx?.clientId, crmTool }).then((ov) => [
+          ...(ov?.conflict || []),
+          ...(ov?.superseded || []),
+          ...(ov?.stale || []),
+        ])
+      : Promise.resolve([]),
     checkRetainerInvoices_(clientName, clientSheetId, masterSheetId, sharedData, sheets),
     effHasCrm ? checkCRMWipe_(clientName, masterSheetId, sharedData) : Promise.resolve([]),
     checkRevenueMismatch_(clientName, clientSheetId, sharedData),

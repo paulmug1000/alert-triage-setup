@@ -423,11 +423,20 @@ export function installSheetIdBoundary(req, res, sessionUser = null) {
         !Array.isArray(nextPayload) &&
         typeof nextPayload.error === "string"
       ) {
+        const statusCode = Number(res.statusCode || 200);
+        if (statusCode >= 500 && nextPayload.error.trim()) {
+          Object.defineProperty(res, "_rawTelemetryError", {
+            value: nextPayload.error,
+            configurable: true,
+            enumerable: false,
+            writable: true,
+          });
+        }
         const sanitizedErr = sanitizeNonAdminServerErrorMessage(
           nextPayload.error,
-          Number(res.statusCode || 200) >= 500 ? "An unexpected error occurred." : "Request failed."
+          statusCode >= 500 ? "An unexpected error occurred." : "Request failed."
         );
-        if (Number(res.statusCode || 200) >= 500 && sanitizedErr !== "An unexpected error occurred.") {
+        if (statusCode >= 500 && sanitizedErr !== "An unexpected error occurred.") {
           nextPayload = { ...nextPayload, error: "An unexpected error occurred." };
         } else if (sanitizedErr !== nextPayload.error) {
           nextPayload = { ...nextPayload, error: sanitizedErr };

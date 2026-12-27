@@ -884,9 +884,19 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     suppressOutgoingsUpdateAutoLog = false,
   } = {}
 ) {
-  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
+  let shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
   if (shouldLock) {
-    await acquireSequenceLock(ctx, "outgoings", nowDate).catch(() => {});
+    const lockRes = await acquireSequenceLock(ctx, "outgoings", nowDate).catch(() => null);
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        updated: 0,
+        error: "The outgoings automation sequence is already running for this client.",
+      };
+    }
+    shouldLock = Boolean(lockRes?.ok);
   }
   try {
   const repo =

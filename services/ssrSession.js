@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, decodeRedisPayload } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
+import { recordApi500Event } from "./apiErrorTelemetryService.js";
 import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser } from "../utils/helpers.js";
 import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
 
@@ -535,7 +536,17 @@ export async function getSsrInitialPmaData(sessionUser) {
           }
           if (rawClients || rawIntegrations) _l1CachedAt = now;
         }
-      } catch { }
+      } catch (ssrRedisErr) {
+        console.warn("[SSR] PMA Redis preload failed:", ssrRedisErr?.message || ssrRedisErr);
+        recordApi500Event({
+          status: 500,
+          method: "SSR",
+          route: "/pma",
+          action: "getSsrInitialPmaData",
+          error: ssrRedisErr?.message || String(ssrRedisErr),
+          role: sessionUser?.role || "SSR",
+        }).catch(() => {});
+      }
     }
     if (!rawClients || !Array.isArray(rawClients.clientsArray) || rawClients.clientsArray.length === 0 || rawClients.clientsArray.some((c) => !c?.clientId)) {
       const sbFallback = await Promise.race([
@@ -862,7 +873,16 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       initialPerformanceData: safePerfData,
       selectedSetupConfig: maskResponseSheetIdsForUser(safeSelectedSetupConfig, sessionUser),
     };
-  } catch {
+  } catch (ssrErr) {
+    console.warn("[SSR] Portal initial data preload failed:", ssrErr?.message || ssrErr);
+    recordApi500Event({
+      status: 500,
+      method: "SSR",
+      route: "/pulse",
+      action: "getSsrInitialPortalData",
+      error: ssrErr?.message || String(ssrErr),
+      role: sessionUser?.role || "SSR",
+    }).catch(() => {});
     return {
       initialClients: null,
       initialSelectedClient: null,

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { makeSyntheticUuid, makeClientRowRecord } from "./fixtures/format-v2-snapshots.mjs";
+import { makeSyntheticUuid, makeClientRowRecord, buildPureRelationalPhase9TenantFixture } from "./fixtures/format-v2-snapshots.mjs";
 
 const { SYSTEM_VERSION } = await import("../../config/version.js");
 const {
@@ -21,6 +21,9 @@ const {
 } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { resetStage7SchemaStatusCache } = await import("../../services/stage7SchemaStatus.js");
 const { resetPulseAlertsSchemaStatusCache } = await import("../../services/pulseAlertsSchemaStatus.js");
+const { resetApPhase1SchemaStatusCache } = await import("../../services/apTimingAndAllocationsSchemaStatus.js");
+const { reconcileClientOperatingInputsFromGrids } = await import("../../services/relationalInputsService.js");
+const { invalidateSheetContextCache, resolveSupabaseSheetContext } = await import("../../services/masterEngineService.js");
 
 function wrapSupabaseWithOrderSpy(rawSb) {
   const orderCalls = [];
@@ -111,17 +114,33 @@ function buildCashRowsFromCalc(clientId, calcResult) {
   return rows;
 }
 
-test("cat236.1: SYSTEM_VERSION >= 3.133 and static contract removes .order('id') on pulse_metric_series in watchdog and live fleet verifier", () => {
-  assert.ok(Number(SYSTEM_VERSION) >= 3.133, `Expected SYSTEM_VERSION >= 3.133, got ${SYSTEM_VERSION}`);
+test("cat236.1: SYSTEM_VERSION >= 3.135 and static contract removes .order('id') on pulse_metric_series and normalizes contractor inserts", () => {
+  assert.ok(Number(SYSTEM_VERSION) >= 3.135, `Expected SYSTEM_VERSION >= 3.135, got ${SYSTEM_VERSION}`);
   const appRoot = process.cwd();
   for (const rel of [
     "services/systemHealthWatchdog.js",
     "services/cashflowInvariantsService.js",
     "scripts/verify-stage-live-fleet.mjs",
+    "pages/api/pma/master-engine.js",
+    "services/weeklyCashflowEngine.js",
+    "services/pipelineSnapshotsService.js",
+    "services/proactiveAdvisoryAndActionChecks.js",
+    "services/taxSetupService.js",
   ]) {
     const src = fs.readFileSync(path.join(appRoot, rel), "utf8");
     assert.match(src, /fetchPaginatedMetricSeriesByScopes/, `${rel} must use fetchPaginatedMetricSeriesByScopes`);
+    assert.doesNotMatch(
+      src,
+      /\.from\(\s*["']pulse_metric_series["']\s*\)[\s\S]{0,400}\.order\(\s*["']id["']/,
+      `${rel} must not paginate pulse_metric_series with .order("id")`
+    );
   }
+  const reconSrc = fs.readFileSync(path.join(appRoot, "services/relationalInputsReconcileAndParityService.js"), "utf8");
+  const preserveIdx = reconSrc.indexOf("preserveContractorEntriesPhase1Meta({");
+  const deleteObsIdx = reconSrc.indexOf('supabase.from("pulse_contractor_entries").delete()');
+  const insertIdx = reconSrc.indexOf('supabase.from("pulse_contractor_entries").insert(toInsert');
+  assert.ok(preserveIdx > 0, "relationalInputsReconcileAndParityService.js must call preserveContractorEntriesPhase1Meta");
+  assert.ok(preserveIdx < deleteObsIdx && preserveIdx < insertIdx, "preserveContractorEntriesPhase1Meta must run before deleting obsIds and inserting toInsert");
 });
 
 test("cat236.2: watchdog & cashflowInvariantsService paginate pulse_metric_series via composite index order across >1000 rows and still detect real drift", async () => {
@@ -551,4 +570,118 @@ test("cat236.4: Check #2d uses current pending_automation episode start (payload
   );
   const stuckIssue = tel.pulseAlertsIntegrityIssues.find((i) => i.clientName === "StuckAlert Co");
   assert.ok(stuckIssue && stuckIssue.overduePendingCount === 1, "Alert stuck >20h in pending_automation must be flagged overdue");
+});
+
+test("cat236.5: reconcileClientOperatingInputsFromGrids normalizes NOT NULL AP columns and preserves override metadata on mixed pulse_contractor_entries inserts", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const row19Id = makeSyntheticUuid(236519);
+  const existingEntryId = makeSyntheticUuid(236521);
+  const billAppId = "bill-alloc-1";
+  const phAppId = "PLACE-EXP-May-26-0001";
+  const billNote1 = `{App ID: ${billAppId}}{Amt: 600}{Status: Authorised}{Rec date: 10-May-26}{Pay date: 28-Jul-26}{Description: Contractor A}`;
+  const billNote2 = `{App ID: ${billAppId}}{Amt: 400}{Status: Authorised}{Rec date: 10-May-26}{Pay date: 28-Jul-26}{Description: Contractor A}`;
+  const phNote = `{App ID: ${phAppId}}{Amt: 250}{Status: Planned}{Rec date: 15-May-26}{Pay date: 28-Jul-26}{Description: Placeholder}`;
+  const combinedNote = `${billNote1}\n\n${billNote2}\n\n${phNote}`;
+
+  fixture.tables.pulse_outgoing_items = [
+    {
+      id: row19Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      section: "contractor",
+      sort_order: 19,
+      sheet_row_num: 19,
+      name: "Contractor A",
+      vat_applicable: "No",
+      invoice_timing: "Next",
+      payment_timing: "Next",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: { "7": 1250 },
+      monthly_ym_amounts: { "2026-05": 1250 },
+      fy_totals: {},
+      raw_scalars: { "0": "Contractor A", "1": "No", "2": "Next", "3": "Next", "4": 1 },
+      custom_formulas: {},
+      cell_notes: { "7": combinedNote },
+      field_formulas: {},
+      field_notes: { "ym:2026-05": combinedNote },
+    },
+  ];
+  fixture.tables.pulse_contractor_entries = [
+    {
+      id: existingEntryId,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      outgoing_item_id: row19Id,
+      accounting_direct_cost_id: null,
+      entry_type: "bill",
+      sheet_row_num: 19,
+      sheet_col_idx: 7,
+      fy_index: 1,
+      month_index: 1,
+      period_ym: "2026-05",
+      block_order: 0,
+      external_app_id: billAppId,
+      amount: 600,
+      status: "Authorised",
+      received_date: "10-May-26",
+      payment_date: "28-Jul-26",
+      description: "Contractor A",
+      is_placeholder: false,
+      raw_block: billNote1,
+      custom_formula: "",
+      accounting_line_ids: ["L1"],
+      override_payment_date: "2026-06-15",
+      override_note: "Early run",
+      override_status: "active",
+      override_set_by: "admin@pulse.test",
+      override_set_at: "2026-12-01T00:00:00.000Z",
+      payment_date_source: "override",
+      terms_due_date: "2026-07-28",
+      commitment_id: null,
+    },
+  ];
+
+  resetOfflineHarness({ supabaseSeed: fixture.tables });
+  resetApPhase1SchemaStatusCache();
+  invalidateSheetContextCache();
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const headerRow = new Array(48).fill("");
+  headerRow[6] = "Apr 26";
+  headerRow[7] = "May 26";
+  const outgValues = Array.from({ length: 112 }, () => new Array(48).fill(""));
+  outgValues[0] = headerRow;
+  outgValues[18][0] = "Contractor A";
+  outgValues[18][1] = "No";
+  outgValues[18][2] = "Next";
+  outgValues[18][3] = "Next";
+  outgValues[18][4] = 1;
+  outgValues[18][7] = 1250;
+  const outgNotesValues = Array.from({ length: 112 }, () => new Array(48).fill(""));
+  outgNotesValues[0] = headerRow;
+  outgNotesValues[18][7] = combinedNote;
+
+  await reconcileClientOperatingInputsFromGrids(ctx, ["Outgoings", "OutgNotes"], {
+    deferClientMetadataUpdate: true,
+    skipNotesFkSync: true,
+    preloadedGrids: {
+      Outgoings: { values_grid: outgValues, formulas_grid: outgValues, notes_grid: { "18:7": combinedNote } },
+      OutgNotes: { values_grid: outgNotesValues, formulas_grid: outgNotesValues, notes_grid: {} },
+    },
+  });
+
+  const sb = globalThis.__pulseOfflineSupabase;
+  const rowsAfter = sb.__getRows("pulse_contractor_entries");
+  assert.equal(rowsAfter.length, 3, "Expected existing row + 2 inserted rows (second bill split + placeholder)");
+
+  const insertedBill = rowsAfter.find((r) => r.external_app_id === billAppId && r.id !== existingEntryId);
+  const insertedPh = rowsAfter.find((r) => r.external_app_id === phAppId);
+  assert.ok(insertedBill && insertedPh, "Expected both inserted bill split and placeholder rows");
+
+  assert.deepEqual(insertedBill.accounting_line_ids, ["L1"], "Inserted bill split must preserve accounting_line_ids");
+  assert.equal(insertedBill.override_payment_date, "2026-06-15", "Inserted bill split must preserve override_payment_date");
+  assert.deepEqual(insertedPh.accounting_line_ids, [], "Inserted placeholder must emit uniform empty array accounting_line_ids");
+  assert.equal(insertedPh.override_payment_date, "", "Inserted placeholder must emit uniform empty string override_payment_date");
 });

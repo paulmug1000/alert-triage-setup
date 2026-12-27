@@ -1907,7 +1907,7 @@ export default async function handler(req, res) {
       const onlyActive = req.body?.onlyActive !== false;
       const sb = getSupabaseAdmin();
       if (!sb) return res.status(503).json({ success: false, error: "Supabase is not configured." });
-      const { fetchAllPagedRows } = await import("../../../services/supabaseClient.js");
+      const { fetchPaginatedMetricSeriesByScopes } = await import("../../../services/calcEngine/pureRelationalCalcEngine.js");
       const { verifyClientMetricSeriesVsBridgeTablesParity } = await import("../../../services/cashflowInvariantsService.js");
       const { computeDualFyCalendars } = await import("../../../services/tenantKeyInfoService.js");
       const { isActiveClientRow } = await import("../../../utils/helpers.js");
@@ -1949,27 +1949,21 @@ export default async function handler(req, res) {
           const dual = computeDualFyCalendars(tki);
           const bridgeCal = dual?.bridgeFyCalendar || dual?.pulseFyCalendar;
           const yms = (Array.isArray(bridgeCal?.months) ? bridgeCal.months : []).slice(0, 36).map((m) => m.ym).filter(Boolean);
-          const msRes = yms.length > 0
-            ? await fetchAllPagedRows((from, to) =>
-                sb
-                  .from("pulse_metric_series")
-                  .select("statement_scope, row_index, period_ym, numeric_value")
-                  .eq("client_id", c.id)
-                  .eq("scenario_id", "base")
-                  .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
-                  .in("period_ym", yms)
-                  .order("id", { ascending: true })
-                  .range(from, to)
-              )
-            : { data: [] };
-          if (msRes.error) throw new Error(msRes.error.message);
+          const msRows = yms.length > 0
+            ? await fetchPaginatedMetricSeriesByScopes(sb, c.id, {
+                scenarioId: "base",
+                scopes: ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"],
+                selectCols: "statement_scope, row_index, period_ym, numeric_value",
+                extraFilterFn: (q) => q.in("period_ym", yms),
+              })
+            : [];
           const check = verifyClientMetricSeriesVsBridgeTablesParity({
             clientName: c.client_name,
             bridgeFyCalendar: bridgeCal,
             statementsRows: stmtRes.data || [],
             cashflowLineRows: cashRes.data || [],
             vatScheduleRows: vatRes.data || [],
-            metricSeriesRows: msRes.data || [],
+            metricSeriesRows: msRows,
             tolerance: 0.02,
           });
           if (check.ok) {

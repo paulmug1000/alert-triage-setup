@@ -1153,10 +1153,17 @@ export function extractFixedRetainerPeriodsForJob({
   invoicesForJob = [],
   expensesForJob = [],
   existingPeriods = null,
+  includeLifecycleCols = null,
 }) {
   if (!job || !isFixedScheduleRetainerJob(job, seriesById)) {
     return { periods: [], invoicePeriodLinks: [], expensePeriodLinks: [] };
   }
+
+  const shouldIncludeLifecycleCols =
+    includeLifecycleCols === null
+      ? Array.isArray(existingPeriods) &&
+        existingPeriods.some((ep) => ep && Object.prototype.hasOwnProperty.call(ep, "rate_tier_id"))
+      : Boolean(includeLifecycleCols);
 
   const existingPeriodByIdx = new Map();
   const existingPeriodByYm = new Map();
@@ -1500,17 +1507,19 @@ export function extractFixedRetainerPeriodsForJob({
       likelihood_pct: Object.prototype.hasOwnProperty.call(childCols, "39")
         ? parseNullableLikelihood_(childCols["39"])
         : null,
-      ...(matchedExistingPeriod && Object.prototype.hasOwnProperty.call(matchedExistingPeriod, "rate_tier_id")
+      ...(shouldIncludeLifecycleCols
         ? {
-            rate_tier_id: matchedExistingPeriod.rate_tier_id ?? null,
-            period_status: matchedExistingPeriod.period_status || "active",
-            is_manual_override: Boolean(
-              matchedExistingPeriod.is_manual_override ||
-                (preservedUnifiedLifecycle &&
-                  ((hasExplicitChildRev && Math.abs(parseNumericOrDefault_(childCols["32"], 0) - (Number(matchedExistingPeriod.revenue) || 0)) > 0.01) ||
-                    (hasExplicitChildDc && Math.abs(parseNumericOrDefault_(childCols["33"], 0) - (Number(matchedExistingPeriod.direct_costs) || 0)) > 0.01)))
-            ),
-            billing_group_key: String(matchedExistingPeriod.billing_group_key || ""),
+            rate_tier_id: matchedExistingPeriod ? (matchedExistingPeriod.rate_tier_id ?? null) : null,
+            period_status: matchedExistingPeriod ? (matchedExistingPeriod.period_status || "active") : "active",
+            is_manual_override: matchedExistingPeriod
+              ? Boolean(
+                  matchedExistingPeriod.is_manual_override ||
+                    (preservedUnifiedLifecycle &&
+                      ((hasExplicitChildRev && Math.abs(parseNumericOrDefault_(childCols["32"], 0) - (Number(matchedExistingPeriod.revenue) || 0)) > 0.01) ||
+                        (hasExplicitChildDc && Math.abs(parseNumericOrDefault_(childCols["33"], 0) - (Number(matchedExistingPeriod.direct_costs) || 0)) > 0.01)))
+                )
+              : false,
+            billing_group_key: matchedExistingPeriod ? String(matchedExistingPeriod.billing_group_key || "") : "",
           }
         : {}),
       field_formulas: fieldFormulas,

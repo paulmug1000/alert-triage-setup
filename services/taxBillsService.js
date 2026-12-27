@@ -1756,7 +1756,6 @@ async function prepareTaxBillsCashSyncPlan_(
           },
           raw_row: rawRow,
         };
-        if (cur?.id) rowOut.id = cur.id;
         vatPayload.push(rowOut);
       }
       vatPlaceholderTouched = true;

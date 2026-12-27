@@ -16,6 +16,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { fetchPaginatedMetricSeriesByScopes } from "./calcEngine/pureRelationalCalcEngine.js";
 import { computeFyCalendar, loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { checkPipelineSnapshotsSchemaStatus } from "./pipelineSnapshotsSchemaStatus.js";
 import { memoryCache } from "./cacheService.js";
@@ -510,23 +511,17 @@ export async function loadClientNbToFindCoverageSummary({
     .eq("client_id", clientId)
     .maybeSingle();
 
-  const seriesRows = [];
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
-      .from("pulse_metric_series")
-      .select("id, metric_key, period_ym, numeric_value")
-      .eq("client_id", clientId)
-      .eq("scenario_id", "base")
-      .eq("statement_scope", "dashboard")
-      .eq("product_line_key", "")
-      .in("metric_key", ["R5", "R6"])
-      .in("period_ym", fyYms)
-      .order("id", { ascending: true })
-      .range(from, from + PAGE - 1);
-    if (error) break;
-    if (Array.isArray(data) && data.length > 0) seriesRows.push(...data);
-    if (!Array.isArray(data) || data.length < PAGE) break;
+  let seriesRows = [];
+  try {
+    seriesRows = await fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
+      scenarioId: "base",
+      scopes: ["dashboard"],
+      selectCols: "id, metric_key, period_ym, numeric_value",
+      extraFilterFn: (q) =>
+        q.eq("product_line_key", "").in("metric_key", ["R5", "R6"]).in("period_ym", fyYms),
+    });
+  } catch {
+    seriesRows = [];
   }
 
   let pipelineInFyWeighted = 0;

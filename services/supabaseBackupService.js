@@ -1597,11 +1597,11 @@ export async function restoreClientSnapshot({
       }
       for (let i = 0; i < stamped.length; i += 200) {
         const chunk = stamped.slice(i, i + 200);
-        let { error: insErr } = await sb.from(table).insert(chunk);
+        let { error: insErr } = await sb.from(table).insert(chunk, { defaultToNull: false });
         if (insErr && i === 0 && /duplicate key/i.test(String(insErr.message || ""))) {
           const { error: retryDelErr } = await sb.from(table).delete().eq("client_id", clientId);
           if (retryDelErr) throw new Error(`Format v2 restore duplicate-key cleanup failed on ${table}: ${retryDelErr.message}`);
-          const retryInsRes = await sb.from(table).insert(chunk);
+          const retryInsRes = await sb.from(table).insert(chunk, { defaultToNull: false });
           insErr = retryInsRes.error;
         }
         if (insErr) {

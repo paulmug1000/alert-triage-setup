@@ -528,7 +528,6 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     );
 
     return {
-      ...(prev?.id ? { id: prev.id } : {}),
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || jobRow.client_name || "",
       tab_type: tabType,

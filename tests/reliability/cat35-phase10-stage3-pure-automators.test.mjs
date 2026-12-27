@@ -1372,7 +1372,7 @@ test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from 
   const invChain1Id = makeSyntheticUuid(9961);
   const invChain2Id = makeSyntheticUuid(9962);
   const invChain3Id = makeSyntheticUuid(9963);
-  await harness.supabase.from("pulse_job_invoices").insert([
+  const { error: chainInsErr } = await harness.supabase.from("pulse_job_invoices").insert([
     {
       id: invChain1Id,
       client_id: fixture.clientId,
@@ -1385,6 +1385,8 @@ test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from 
       send_date: "1-May-26",
       days_to_pay: 30,
       status: "Planned",
+      custom_formulas: {},
+      semantic_formulas: {},
       raw_cells: [1000, "", "1-May-26", 30, "Planned", "", ""],
     },
     {
@@ -1420,6 +1422,7 @@ test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from 
       raw_cells: [1000, "", "1-Jan-26", 30, "Planned", "", ""],
     },
   ]);
+  assert.equal(chainInsErr, null, "Chained invoice fixture insert must succeed");
   invalidateSheetContextCache(fixture.clientName);
 
   await syncRelationalJobCustomFormulasDirect_(harness.supabase, ctx, ["Confirmed"]);

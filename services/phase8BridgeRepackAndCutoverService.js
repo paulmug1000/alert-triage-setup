@@ -1543,12 +1543,14 @@ export async function repackClientBridgeLayoutMap(
       ) {
         repackedJobs++;
         jobPatches.push({
-          ...job,
-          sheet_row_num: nextJobRow,
-          sheet_child_row_count: p.childRowCount,
-          custom_formulas: rwJobF.map,
-          field_formulas: jobSplit.fieldFormulas,
-          field_notes: jobSplit.fieldNotes,
+          id: job.id,
+          patch: {
+            sheet_row_num: nextJobRow,
+            sheet_child_row_count: p.childRowCount,
+            custom_formulas: rwJobF.map,
+            field_formulas: jobSplit.fieldFormulas,
+            field_notes: jobSplit.fieldNotes,
+          },
         });
       }
 
@@ -1608,8 +1610,10 @@ export async function repackClientBridgeLayoutMap(
         });
         if (rwRp.changed) {
           periodPatches.push({
-            ...rp,
-            metadata: { ...(rp.metadata || {}), sheetCellFormulas: rwRp.map },
+            id: rp.id,
+            patch: {
+              metadata: { ...(rp.metadata || {}), sheetCellFormulas: rwRp.map },
+            },
           });
         }
         desiredEntityKeys.add(`retainer_period:${rp.id}`);
@@ -1668,13 +1672,15 @@ export async function repackClientBridgeLayoutMap(
           JSON.stringify(inv.field_notes || {}) !== JSON.stringify(invSplit.fieldNotes)
         ) {
           invPatches.push({
-            ...inv,
-            row_offset: ip.rowOffset,
-            slot_index: ip.slotIndex,
-            slot_order: orderIdx,
-            custom_formulas: rwInv.map,
-            field_formulas: invSplit.fieldFormulas,
-            field_notes: invSplit.fieldNotes,
+            id: inv.id,
+            patch: {
+              row_offset: ip.rowOffset,
+              slot_index: ip.slotIndex,
+              slot_order: orderIdx,
+              custom_formulas: rwInv.map,
+              field_formulas: invSplit.fieldFormulas,
+              field_notes: invSplit.fieldNotes,
+            },
           });
         }
         desiredEntityKeys.add(`job_invoice:${inv.id}`);
@@ -1733,13 +1739,15 @@ export async function repackClientBridgeLayoutMap(
           JSON.stringify(exp.field_notes || {}) !== JSON.stringify(expSplit.fieldNotes)
         ) {
           expPatches.push({
-            ...exp,
-            row_offset: ep.rowOffset,
-            slot_index: ep.slotIndex,
-            slot_order: orderIdx,
-            custom_formulas: rwExp.map,
-            field_formulas: expSplit.fieldFormulas,
-            field_notes: expSplit.fieldNotes,
+            id: exp.id,
+            patch: {
+              row_offset: ep.rowOffset,
+              slot_index: ep.slotIndex,
+              slot_order: orderIdx,
+              custom_formulas: rwExp.map,
+              field_formulas: expSplit.fieldFormulas,
+              field_notes: expSplit.fieldNotes,
+            },
           });
         }
         desiredEntityKeys.add(`job_expense:${exp.id}`);
@@ -1762,21 +1770,45 @@ export async function repackClientBridgeLayoutMap(
       });
     }
 
-    for (let i = 0; i < jobPatches.length; i += 200) {
-      const { error: uErr } = await supabase.from("pulse_jobs").upsert(jobPatches.slice(i, i + 200), { onConflict: "id" });
-      if (uErr) throw new Error(`Failed upserting pulse_jobs during repack: ${uErr.message}`);
+    for (let i = 0; i < jobPatches.length; i += 20) {
+      const results = await Promise.all(
+        jobPatches.slice(i, i + 20).map((item) =>
+          supabase.from("pulse_jobs").update(item.patch).eq("client_id", ctx.clientId).eq("id", item.id)
+        )
+      );
+      for (const { error: uErr } of results) {
+        if (uErr) throw new Error(`Failed upserting pulse_jobs during repack: ${uErr.message}`);
+      }
     }
-    for (let i = 0; i < periodPatches.length; i += 200) {
-      const { error: uErr } = await supabase.from("pulse_retainer_periods").upsert(periodPatches.slice(i, i + 200), { onConflict: "id" });
-      if (uErr) throw new Error(`Failed upserting pulse_retainer_periods during repack: ${uErr.message}`);
+    for (let i = 0; i < periodPatches.length; i += 20) {
+      const results = await Promise.all(
+        periodPatches.slice(i, i + 20).map((item) =>
+          supabase.from("pulse_retainer_periods").update(item.patch).eq("client_id", ctx.clientId).eq("id", item.id)
+        )
+      );
+      for (const { error: uErr } of results) {
+        if (uErr) throw new Error(`Failed upserting pulse_retainer_periods during repack: ${uErr.message}`);
+      }
     }
-    for (let i = 0; i < invPatches.length; i += 200) {
-      const { error: uErr } = await supabase.from("pulse_job_invoices").upsert(invPatches.slice(i, i + 200), { onConflict: "id" });
-      if (uErr) throw new Error(`Failed upserting pulse_job_invoices during repack: ${uErr.message}`);
+    for (let i = 0; i < invPatches.length; i += 20) {
+      const results = await Promise.all(
+        invPatches.slice(i, i + 20).map((item) =>
+          supabase.from("pulse_job_invoices").update(item.patch).eq("client_id", ctx.clientId).eq("id", item.id)
+        )
+      );
+      for (const { error: uErr } of results) {
+        if (uErr) throw new Error(`Failed upserting pulse_job_invoices during repack: ${uErr.message}`);
+      }
     }
-    for (let i = 0; i < expPatches.length; i += 200) {
-      const { error: uErr } = await supabase.from("pulse_job_expenses").upsert(expPatches.slice(i, i + 200), { onConflict: "id" });
-      if (uErr) throw new Error(`Failed upserting pulse_job_expenses during repack: ${uErr.message}`);
+    for (let i = 0; i < expPatches.length; i += 20) {
+      const results = await Promise.all(
+        expPatches.slice(i, i + 20).map((item) =>
+          supabase.from("pulse_job_expenses").update(item.patch).eq("client_id", ctx.clientId).eq("id", item.id)
+        )
+      );
+      for (const { error: uErr } of results) {
+        if (uErr) throw new Error(`Failed upserting pulse_job_expenses during repack: ${uErr.message}`);
+      }
     }
 
     const staleIds = [...layoutByKey.entries()]

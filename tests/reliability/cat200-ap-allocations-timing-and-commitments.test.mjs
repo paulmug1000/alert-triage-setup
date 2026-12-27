@@ -19,6 +19,7 @@ import {
   preserveContractorEntriesPhase1Meta,
 } from "../../services/apTimingAndAllocationsSchemaStatus.js";
 import { syncOutgoingsContractorEntriesForCells_ } from "../../services/relationalWorkspaceOutgoingsService.js";
+import { extractFixedRetainerPeriodsForJob } from "../../services/phase8BridgeLayoutService.js";
 import {
   computeCommitmentMonthlyAmount,
   buildCommitmentPlaceholderAppId,
@@ -746,4 +747,158 @@ test("Cat200.8: preserveContractorEntriesPhase1Meta & syncOutgoingsContractorEnt
   assert.equal(afterRollback.length, 2, "Rollback must restore previously deleted rows when insert fails");
   assert.ok(afterRollback.some((r) => r.external_app_id === "existing-1"));
   assert.ok(afterRollback.some((r) => r.external_app_id === "new-2"));
+});
+
+test("Cat200.9: in-memory-supabase strictSchema enforces PostgREST union-of-keys NOT NULL on batch insert/upsert", async () => {
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const sb = createInMemorySupabase(
+    {
+      pulse_contractor_entries: [],
+      pulse_retainer_periods: [],
+      pulse_vat_schedules: [],
+    },
+    { strictSchema: true }
+  );
+
+  // Heterogeneous NOT NULL column `accounting_line_ids` on multi-row .insert() must fail with 23502
+  const insRes = await sb.from("pulse_contractor_entries").insert([
+    { client_id: clientId, client_name: "Test", sheet_row_num: 13, sheet_col_idx: 6, accounting_line_ids: ["1"] },
+    { client_id: clientId, client_name: "Test", sheet_row_num: 13, sheet_col_idx: 7 },
+  ]);
+  assert.equal(insRes.error?.code, "23502");
+  assert.match(insRes.error?.message || "", /null value in column "accounting_line_ids"/);
+
+  // Heterogeneous NOT NULL column `period_status` on multi-row .upsert() must fail with 23502
+  const jobId = "22222222-2222-4222-8222-222222222222";
+  const upsRes = await sb.from("pulse_retainer_periods").upsert(
+    [
+      { client_id: clientId, client_name: "Test", job_id: jobId, period_index: 0, period_status: "active" },
+      { client_id: clientId, client_name: "Test", job_id: jobId, period_index: 1 },
+    ],
+    { onConflict: "job_id,period_index" }
+  );
+  assert.equal(upsRes.error?.code, "23502");
+  assert.match(upsRes.error?.message || "", /null value in column "period_status"/);
+
+  // Heterogeneous `id` on multi-row .upsert() must fail with 23502
+  const idRes = await sb.from("pulse_vat_schedules").upsert(
+    [
+      { id: "33333333-3333-4333-8333-333333333333", client_id: clientId, client_name: "Test", row_index: 32 },
+      { client_id: clientId, client_name: "Test", row_index: 33 },
+    ],
+    { onConflict: "client_id,row_index" }
+  );
+  assert.equal(idRes.error?.code, "23502");
+  assert.match(idRes.error?.message || "", /null value in column "id"/);
+
+  // Explicit { defaultToNull: false } bypasses PostgREST NULL fill
+  const bypassRes = await sb.from("pulse_vat_schedules").upsert(
+    [
+      { id: "33333333-3333-4333-8333-333333333333", client_id: clientId, client_name: "Test", row_index: 32 },
+      { client_id: clientId, client_name: "Test", row_index: 33 },
+    ],
+    { onConflict: "client_id,row_index", defaultToNull: false }
+  );
+  assert.equal(bypassRes.error, null);
+
+  // Uniform conflict-key upsert preserves existing row UUID and defaults new row UUID
+  const uniformVat = await sb.from("pulse_vat_schedules").upsert(
+    [
+      { client_id: clientId, client_name: "Test", row_index: 32, scheme: "accrual" },
+      { client_id: clientId, client_name: "Test", row_index: 34, scheme: "cash" },
+    ],
+    { onConflict: "client_id,row_index" }
+  );
+  assert.equal(uniformVat.error, null);
+  const vatRows = sb.__getRows("pulse_vat_schedules");
+  assert.equal(vatRows.find((r) => r.row_index === 32)?.id, "33333333-3333-4333-8333-333333333333");
+  assert.ok(vatRows.find((r) => r.row_index === 34)?.id);
+});
+
+test("Cat200.10: extractFixedRetainerPeriodsForJob & conflict-key upserts stay key-uniform under strictSchema", async () => {
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const seriesId = "22222222-2222-4222-8222-222222222222";
+  const jobId = "33333333-3333-4333-8333-333333333333";
+  const newJobId = "44444444-4444-4444-8444-444444444444";
+
+  const job = {
+    id: jobId,
+    client_id: clientId,
+    client_name: "Test Co",
+    tab_type: "confirmed",
+    retainer_series_id: seriesId,
+    customer_name: "Acme",
+    job_name: "Monthly Retainer",
+    job_type: "Retainer",
+    start_date: "01-Jan-26",
+    revenue: 1000,
+    direct_costs: 0,
+    sheet_child_row_count: 2,
+    extra_fields: {
+      "1:0": "Acme",
+      "1:1": "Monthly Retainer",
+      "2:0": "Acme",
+      "2:1": "Monthly Retainer",
+    },
+    custom_formulas: {},
+    cell_notes: {},
+  };
+  const seriesById = new Map([[seriesId, { id: seriesId, series_type: "fixed", billing_interval_months: 1, base_revenue: 1000 }]]);
+  const existingPeriods = [
+    {
+      id: "55555555-5555-4555-8555-555555555555",
+      client_id: clientId,
+      job_id: jobId,
+      period_index: 0,
+      period_ym: "2026-01",
+      rate_tier_id: "66666666-6666-4666-8666-666666666666",
+      period_status: "paused",
+      is_manual_override: true,
+      billing_group_key: "grp-1",
+    },
+  ];
+  const invoicesForJob = [
+    { id: "i1", row_offset: 1, slot_index: 0, send_date: "28-Jan-26", amount: 1000 },
+    { id: "i2", row_offset: 2, slot_index: 0, send_date: "28-Feb-26", amount: 1000 },
+  ];
+
+  // Extending existing retainer: period 0 matches DB row, period 1 is brand new
+  const ext = extractFixedRetainerPeriodsForJob({ job, seriesById, invoicesForJob, existingPeriods });
+  assert.equal(ext.periods.length, 2);
+  assert.deepEqual(Object.keys(ext.periods[0]).sort(), Object.keys(ext.periods[1]).sort());
+  assert.equal(ext.periods[0].period_status, "paused");
+  assert.equal(ext.periods[0].is_manual_override, true);
+  assert.equal(ext.periods[0].billing_group_key, "grp-1");
+  assert.equal(ext.periods[1].rate_tier_id, null);
+  assert.equal(ext.periods[1].period_status, "active");
+  assert.equal(ext.periods[1].is_manual_override, false);
+  assert.equal(ext.periods[1].billing_group_key, "");
+
+  // New sibling job with existingPeriods: [] and explicit includeLifecycleCols: true
+  const newJobExt = extractFixedRetainerPeriodsForJob({
+    job: {
+      ...job,
+      id: newJobId,
+      sheet_child_row_count: 1,
+      extra_fields: { "1:0": "Acme", "1:1": "Monthly Retainer" },
+    },
+    seriesById,
+    invoicesForJob: [{ id: "i3", row_offset: 1, slot_index: 0, send_date: "28-Jan-26", amount: 1000 }],
+    existingPeriods: [],
+    includeLifecycleCols: true,
+  });
+  assert.deepEqual(Object.keys(newJobExt.periods[0]).sort(), Object.keys(ext.periods[0]).sort());
+
+  const sb = createInMemorySupabase({ pulse_retainer_periods: existingPeriods }, { strictSchema: true });
+  const { error: upErr } = await sb
+    .from("pulse_retainer_periods")
+    .upsert([...ext.periods, ...newJobExt.periods], { onConflict: "job_id,period_index" });
+  assert.equal(upErr, null);
+  assert.equal(sb.__getRows("pulse_retainer_periods").length, 3);
+
+  // Guard against reintroducing conditional `id` on conflict-key upserts
+  const unifiedSrc = fs.readFileSync(path.resolve("services/unifiedRetainerService.js"), "utf8");
+  assert.ok(!unifiedSrc.includes("...(prev?.id ? { id: prev.id } : {})"), "unifiedRetainerService must not conditionally attach id on periodPayloads upsert");
+  const taxBillsSrc = fs.readFileSync(path.resolve("services/taxBillsService.js"), "utf8");
+  assert.ok(!taxBillsSrc.includes("if (cur?.id) rowOut.id = cur.id;"), "taxBillsService must not conditionally attach id on vatPayload upsert");
 });

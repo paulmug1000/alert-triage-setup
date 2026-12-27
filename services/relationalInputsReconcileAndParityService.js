@@ -17,7 +17,11 @@ import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSch
 import { checkOutgoingFyVisibilitySchemaStatus } from "./outgoingFyVisibilitySchemaStatus.js";
 import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
-import { checkApPhase1SchemaStatus, isMissingApPhase1SchemaError } from "./apTimingAndAllocationsSchemaStatus.js";
+import {
+  checkApPhase1SchemaStatus,
+  isMissingApPhase1SchemaError,
+  preserveContractorEntriesPhase1Meta,
+} from "./apTimingAndAllocationsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { loadClientEmployeeTermsBundle } from "./employeeTermsAndDividendsSchemaStatus.js";
 import { collapseInboundEmployeesFromSalariesSheetBridge, employeeNeedsTermsBridgeExpansion } from "./sheetBridge/employeeTermsBridgeCodec.js";
@@ -872,6 +876,13 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         return true;
       })
       .map((e) => e.id);
+    if (toInsert.length > 0) {
+      await preserveContractorEntriesPhase1Meta({
+        supabase,
+        clientId: ctx.clientId,
+        entriesToInsert: toInsert,
+      });
+    }
     for (let i = 0; i < obsIds.length; i += 200) {
       const { error } = await supabase.from("pulse_contractor_entries").delete().in("id", obsIds.slice(i, i + 200));
       if (error) throw new Error(`Failed deleting pulse_contractor_entries: ${error.message}`);

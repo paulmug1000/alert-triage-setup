@@ -377,6 +377,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const allowUnmigratedRpc = Boolean(options.allowUnmigratedRpc);
   const schemaObj = strictSchema ? getMigrationSchema() : null;
   const schemaTables = schemaObj ? schemaObj.tables : null;
+  const schemaColumnTypes = schemaObj ? schemaObj.columnTypes : null;
   const schemaFunctions = schemaObj ? schemaObj.functions : null;
   const tables = new Map();
   const conflictIndexes = new Map();
@@ -437,6 +438,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       selectOpts: {},
       hasSelectChain: false,
       payload: null,
+      insertOpts: {},
       upsertOpts: {},
       filters: [],
       plainEqFilters: [],
@@ -561,19 +563,46 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             }
           }
         }
-        if (state.op === "upsert" && Array.isArray(state.payload) && state.payload.length > 1) {
-          const someHasId = state.payload.some((x) => x && x.id !== undefined);
-          const someMissingId = state.payload.some((x) => !x || x.id === undefined);
-          if (someHasId && someMissingId) {
-            return {
-              data: null,
-              error: {
-                message: `null value in column "id" of relation "${state.table}" violates not-null constraint`,
-                code: "23502",
-              },
-              count: null,
-              status: 400,
-            };
+        if (
+          (state.op === "insert" || state.op === "upsert") &&
+          Array.isArray(state.payload) &&
+          state.payload.length > 1
+        ) {
+          const mutOpts = state.op === "upsert" ? state.upsertOpts : state.insertOpts;
+          if (mutOpts?.defaultToNull !== false) {
+            const colTypesMap = schemaColumnTypes?.get(String(state.table || "").toLowerCase()) || null;
+            const unionKeys = new Set();
+            for (const item of state.payload) {
+              if (!item || typeof item !== "object") continue;
+              for (const k of Object.keys(item)) {
+                if (item[k] !== undefined) unionKeys.add(k);
+              }
+            }
+            for (const key of unionKeys) {
+              const keyLower = String(key).trim().toLowerCase();
+              const isNotNull =
+                keyLower === "id" ||
+                (colTypesMap ? colTypesMap.get(keyLower)?.nullable === false : false);
+              if (!isNotNull) continue;
+              const missing = state.payload.some(
+                (x) =>
+                  !x ||
+                  typeof x !== "object" ||
+                  !Object.prototype.hasOwnProperty.call(x, key) ||
+                  x[key] === undefined
+              );
+              if (missing) {
+                return {
+                  data: null,
+                  error: {
+                    message: `null value in column "${key}" of relation "${state.table}" violates not-null constraint`,
+                    code: "23502",
+                  },
+                  count: null,
+                  status: 400,
+                };
+              }
+            }
           }
         }
       }
@@ -967,9 +996,10 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         }
         return builder;
       },
-      insert(payload) {
+      insert(payload, opts = {}) {
         state.op = "insert";
         state.payload = payload;
+        state.insertOpts = opts || {};
         return builder;
       },
       upsert(payload, opts = {}) {

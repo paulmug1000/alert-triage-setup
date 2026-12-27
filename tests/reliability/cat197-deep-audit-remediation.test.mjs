@@ -91,7 +91,11 @@ test("Cat195.3: Fail-closed accounting pulls, sequence locks, broken signatures/
   assert.ok(custStatsSrc.includes("upsertTenantKeyInfo(") && custStatsSrc.includes("if (!upRes?.ok)"));
 
   const bridgeSrc = readRel("services/clientSheetBridgeService.js");
-  assert.ok(bridgeSrc.includes('import("./pulseAlertsSchemaStatus.js")'), "Retainer guard must import checkPulseAlertsSchemaStatus from pulseAlertsSchemaStatus.js");
+  const retainerGuardSrc = readRel("services/sheetBridge/retainerInboundGuard.js");
+  assert.ok(
+    retainerGuardSrc.includes('import("../pulseAlertsSchemaStatus.js")'),
+    "Retainer guard must import checkPulseAlertsSchemaStatus from pulseAlertsSchemaStatus.js"
+  );
   assert.ok(bridgeSrc.includes("const chunkSize = 24;"));
 
   const committerSrc = readRel("services/sheetBridge/sheetBridgeInboundCommitter.js");

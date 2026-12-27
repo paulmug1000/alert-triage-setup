@@ -30,7 +30,10 @@ import {
   monthStartSerial,
   parseDateToExcelSerial,
 } from "./calcEngine/jobVectors.js";
-import { isClientMetricSeriesDirty } from "./calcEngine/pureRelationalCalcEngine.js";
+import {
+  fetchPaginatedMetricSeriesByScopes,
+  isClientMetricSeriesDirty,
+} from "./calcEngine/pureRelationalCalcEngine.js";
 import { loadClientContinuousMetricSeries } from "./metricSeriesService.js";
 import {
   extractOutgoingCashSchedule,
@@ -4078,17 +4081,16 @@ export async function buildClientWeeklyCashflow(
       }
       return withMeta;
     }).catch(() => ({ data: [] })),
-    fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_metric_series")
-        .select("metric_key, row_index, period_ym, numeric_value, text_value")
-        .eq("client_id", cid)
-        .eq("scenario_id", "base")
-        .eq("statement_scope", "cashflow")
-        .order("period_ym", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, to)
-    ).catch(() => ({ data: [] })),
+    fetchPaginatedMetricSeriesByScopes(supabase, cid, {
+      scenarioId: "base",
+      scopes: ["cashflow"],
+      selectCols: "metric_key, row_index, period_ym, numeric_value, text_value",
+    })
+      .then((rows) => ({
+        data: rows.sort((a, b) => String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""))),
+        error: null,
+      }))
+      .catch(() => ({ data: [] })),
     fetchAllPagedRows((from, to) =>
       supabase
         .from("bank_recon_items")

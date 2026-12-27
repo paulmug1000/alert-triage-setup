@@ -42,7 +42,8 @@ import { deriveCalendarFyLabelFromEndYm } from "../utils/fyLabelHelper.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { calculateUkTieredCorpTax } from "../utils/helpers.js";
 import { computeUkCorporationTaxAnnual, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
-import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { fetchPaginatedMetricSeriesByScopes } from "./calcEngine/pureRelationalCalcEngine.js";
 import { checkPhase12Stage2SchemaStatus, extractYear0BreakdownFromRow } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, checkPhase9FoundationSchemaStatus, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
 import { compileA1FormulaToSemantic } from "./semanticFormulaService.js";
@@ -186,16 +187,17 @@ export async function autoSeedInitialTaxEstimatesFromYear0_({
         .from("pulse_tax_bills")
         .select("tax_type, period_key, default_due_ym, actual_amount, status, source")
         .eq("client_id", clientId),
-      fetchAllPagedRows(() =>
-        sb
-          .from("pulse_metric_series")
-          .select("metric_key, period_ym, numeric_value")
-          .eq("client_id", clientId)
-          .eq("scenario_id", "base")
-          .eq("statement_scope", "vat")
-          .in("metric_key", ["R8", "R22"])
-          .order("period_ym", { ascending: true })
-      ),
+      fetchPaginatedMetricSeriesByScopes(sb, clientId, {
+        scenarioId: "base",
+        scopes: ["vat"],
+        selectCols: "metric_key, period_ym, numeric_value",
+        extraFilterFn: (q) => q.in("metric_key", ["R8", "R22"]),
+      })
+        .then((rows) => ({
+          data: rows.sort((a, b) => String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""))),
+          error: null,
+        }))
+        .catch((error) => ({ data: null, error })),
     ]);
 
     if (!tki?.fy_start_date) return { seeded: false, reason: "no_fy_start" };

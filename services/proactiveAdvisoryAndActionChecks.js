@@ -6,6 +6,7 @@ import { scheduleWaitUntil_, resolveSingleProactiveAlertInMemoryAndCache } from 
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
+import { fetchPaginatedMetricSeriesByScopes } from "./calcEngine/pureRelationalCalcEngine.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
@@ -2737,16 +2738,17 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
     const vatSchemeIsCash = String(tki.vat_payment_scheme || "Accrual").trim().toLowerCase().includes("cash");
 
     const [seriesRes, billsRes, cashAdjRes, vatSchedRes] = await Promise.all([
-      fetchAllPagedRows(() =>
-        sb
-          .from("pulse_metric_series")
-          .select("metric_key, period_ym, numeric_value, text_value")
-          .eq("client_id", clientId)
-          .eq("scenario_id", "base")
-          .eq("statement_scope", "cashflow")
-          .in("metric_key", ["R19", "R20", "R21", "R22", "R36"])
-          .order("period_ym", { ascending: true })
-      ),
+      fetchPaginatedMetricSeriesByScopes(sb, clientId, {
+        scenarioId: "base",
+        scopes: ["cashflow"],
+        selectCols: "metric_key, period_ym, numeric_value, text_value",
+        extraFilterFn: (q) => q.in("metric_key", ["R19", "R20", "R21", "R22", "R36"]),
+      })
+        .then((rows) => ({
+          data: rows.sort((a, b) => String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""))),
+          error: null,
+        }))
+        .catch((error) => ({ data: null, error })),
       sb
         .from("pulse_tax_bills")
         .select("tax_type, period_key, default_due_ym, actual_amount, status, source")
@@ -3178,16 +3180,17 @@ export async function checkSubZeroCashDips_({
         clientName,
         isSeniorUser: true,
       }),
-      fetchAllPagedRows(() =>
-        sb
-          .from("pulse_metric_series")
-          .select("metric_key, period_ym, numeric_value, text_value")
-          .eq("client_id", clientId)
-          .eq("scenario_id", "base")
-          .eq("statement_scope", "cashflow")
-          .in("metric_key", ["R19", "R20", "R21", "R22", "R34", "R36", "R76"])
-          .order("period_ym", { ascending: true })
-      ),
+      fetchPaginatedMetricSeriesByScopes(sb, clientId, {
+        scenarioId: "base",
+        scopes: ["cashflow"],
+        selectCols: "metric_key, period_ym, numeric_value, text_value",
+        extraFilterFn: (q) => q.in("metric_key", ["R19", "R20", "R21", "R22", "R34", "R36", "R76"]),
+      })
+        .then((rows) => ({
+          data: rows.sort((a, b) => String(a?.period_ym || "").localeCompare(String(b?.period_ym || ""))),
+          error: null,
+        }))
+        .catch((error) => ({ data: null, error })),
     ]);
     if (seriesRes?.error) throw new Error(seriesRes.error.message || "pulse_metric_series query failed");
 

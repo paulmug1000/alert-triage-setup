@@ -3370,6 +3370,9 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
     }
   }
 
+  const hasRetainerLifecycleCols = (existingPeriods || []).some(
+    (ep) => ep && Object.prototype.hasOwnProperty.call(ep, "rate_tier_id")
+  );
   const desiredPeriods = [];
   const jobOffsetToPeriodIdx = new Map();
   for (const { tabName, sourceJob } of plannedJobsMeta) {
@@ -3382,6 +3385,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
       invoicesForJob: sourceJob.invoices,
       expensesForJob: sourceJob.expenses,
       existingPeriods: (existingPeriods || []).filter((ep) => ep.job_id === jobRec.id),
+      includeLifecycleCols: hasRetainerLifecycleCols,
     });
     if (periods.length > 0) {
       const sortedP = [...periods].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
@@ -3420,7 +3424,10 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         .from("pulse_retainer_periods")
         .upsert(periodPayloads.slice(i, i + 200), { onConflict: "job_id,period_index" })
         .select("id, job_id, period_index, tab_type, metadata");
-      if (!pErr && Array.isArray(upPeriods)) {
+      if (pErr) {
+        throw new Error(`Failed upserting pulse_retainer_periods (${ctx.clientName}): ${pErr.message}`);
+      }
+      if (Array.isArray(upPeriods)) {
         for (const r of upPeriods) {
           periodIdByJobIdx.set(`${r.job_id}:${r.period_index}`, r.id);
           desiredPeriodLayoutMeta.push(r);

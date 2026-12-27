@@ -2892,7 +2892,7 @@ export function checkRevenueMismatchFromEntities_(clientName, sharedData) {
             } = entry;
             if (jobEndFinite && periodStartDate > jobEndDate) continue;
             const cbBd = sumEntityInvBreakdown_(cb.invoices);
-            if (isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, cb.invoices, today)) continue;
+            if (isFutureOrUnstartedDraftRetainerPeriod_(periodStartDate, cb.invoices, today) && !mixedLines?.isMixedRetainerInvoice) continue;
             const isFxPeriod = hasForeignCurrencyRetainerInvoice_(cb.invoices, job.customerName, fxIndex, baseCurrency);
             const periodTolerance = isFxPeriod
               ? Math.max(TOLERANCE, r2(periodTarget.targetRevenue * FX_RETAINER_TOLERANCE_PCT))

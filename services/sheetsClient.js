@@ -248,15 +248,25 @@ function normalizeCredentialObject_(raw, defaultPool = "all") {
     scopes: SCOPES,
   });
 
+  let _rawSheets = null;
+  let _rawDrive = null;
+  let _rawSlides = null;
+
   return {
     id: `${projectId}:${clientEmail}`,
     projectId,
     email: clientEmail,
     pool: ["interactive", "background", "all"].includes(pool) ? pool : "all",
     auth,
-    rawSheets: google.sheets({ version: "v4", auth }),
-    rawDrive: google.drive({ version: "v3", auth }),
-    rawSlides: google.slides({ version: "v1", auth }),
+    get rawSheets() {
+      return _rawSheets || (_rawSheets = google.sheets({ version: "v4", auth }));
+    },
+    get rawDrive() {
+      return _rawDrive || (_rawDrive = google.drive({ version: "v3", auth }));
+    },
+    get rawSlides() {
+      return _rawSlides || (_rawSlides = google.slides({ version: "v1", auth }));
+    },
     cooldownUntil: 0,
   };
 }
@@ -543,72 +553,53 @@ function createPooledSheetsClient_(poolType = "interactive") {
     return runAgainstPool();
   };
 
-  // Build lightweight proxy preserving full google.sheets("v4") interface
-  const primarySheets = getPoolEntries_()[0].rawSheets;
-  const spProxy = Object.create(primarySheets.spreadsheets);
-
-  Object.defineProperty(spProxy, "get", {
-    value: (params, ...rest) => executeCall("spreadsheets", "get", true, params, rest),
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-  Object.defineProperty(spProxy, "batchUpdate", {
-    value: (params, ...rest) => executeCall("spreadsheets", "batchUpdate", false, params, rest),
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  if (primarySheets.spreadsheets.sheets) {
-    const sheetsSubProxy = Object.create(primarySheets.spreadsheets.sheets);
-    Object.defineProperty(sheetsSubProxy, "copyTo", {
-      value: (params, ...rest) => executeCall("sheets", "copyTo", false, params, rest),
-      writable: true,
-      configurable: true,
-      enumerable: true,
+  // Build lightweight lazy proxy preserving full google.sheets("v4") interface without eager OAuth/client construction
+  const makeLazyProxy_ = (overrides, getTargetFn) =>
+    new Proxy(overrides, {
+      get(target, prop, receiver) {
+        if (Object.prototype.hasOwnProperty.call(target, prop)) {
+          return Reflect.get(target, prop, receiver);
+        }
+        if (prop === "then" || typeof prop === "symbol") {
+          return Reflect.get(target, prop, receiver);
+        }
+        const fallback = getTargetFn();
+        if (!fallback) return undefined;
+        const val = fallback[prop];
+        return typeof val === "function" ? val.bind(fallback) : val;
+      },
     });
-    Object.defineProperty(spProxy, "sheets", {
-      value: sheetsSubProxy,
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  }
 
-  const valuesProxy = Object.create(primarySheets.spreadsheets.values);
-  for (const method of ["get", "batchGet"]) {
-    Object.defineProperty(valuesProxy, method, {
-      value: (params, ...rest) => executeCall("values", method, true, params, rest),
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  }
-  for (const method of ["update", "append", "batchUpdate", "clear", "batchClear"]) {
-    Object.defineProperty(valuesProxy, method, {
-      value: (params, ...rest) => executeCall("values", method, false, params, rest),
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  }
-
-  Object.defineProperty(spProxy, "values", {
-    value: valuesProxy,
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  const clientProxy = Object.create(primarySheets);
-  Object.defineProperty(clientProxy, "spreadsheets", {
-    value: spProxy,
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-  return clientProxy;
+  const valuesOverrides = {
+    get: (params, ...rest) => executeCall("values", "get", true, params, rest),
+    batchGet: (params, ...rest) => executeCall("values", "batchGet", true, params, rest),
+    update: (params, ...rest) => executeCall("values", "update", false, params, rest),
+    append: (params, ...rest) => executeCall("values", "append", false, params, rest),
+    batchUpdate: (params, ...rest) => executeCall("values", "batchUpdate", false, params, rest),
+    clear: (params, ...rest) => executeCall("values", "clear", false, params, rest),
+    batchClear: (params, ...rest) => executeCall("values", "batchClear", false, params, rest),
+  };
+  const valuesProxy = makeLazyProxy_(
+    valuesOverrides,
+    () => getPoolEntries_()[0].rawSheets.spreadsheets.values
+  );
+  const sheetsSubProxy = makeLazyProxy_(
+    { copyTo: (params, ...rest) => executeCall("sheets", "copyTo", false, params, rest) },
+    () => getPoolEntries_()[0].rawSheets.spreadsheets.sheets
+  );
+  const spProxy = makeLazyProxy_(
+    {
+      get: (params, ...rest) => executeCall("spreadsheets", "get", true, params, rest),
+      batchUpdate: (params, ...rest) => executeCall("spreadsheets", "batchUpdate", false, params, rest),
+      values: valuesProxy,
+      sheets: sheetsSubProxy,
+    },
+    () => getPoolEntries_()[0].rawSheets.spreadsheets
+  );
+  return makeLazyProxy_(
+    { spreadsheets: spProxy },
+    () => getPoolEntries_()[0].rawSheets
+  );
 }
 
 const _pooledClientsByType = new Map();

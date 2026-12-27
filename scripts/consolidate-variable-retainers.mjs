@@ -474,7 +474,11 @@ async function main() {
         .map((p) => String(p.period_ym || "").trim())
         .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
         .sort()[0] || "";
-      const fromYm = earliestPeriodYm || parseJobDateToYmdParts(s.start_date)?.ym || "2026-01";
+      const startDateYm = parseJobDateToYmdParts(s.start_date)?.ym || "";
+      const fromYm =
+        earliestPeriodYm && startDateYm
+          ? (earliestPeriodYm < startDateYm ? earliestPeriodYm : startDateYm)
+          : (startDateYm || earliestPeriodYm || "2026-01");
       const tId = crypto.randomUUID();
       tierPayloadsToInsert.push({
         id: tId,

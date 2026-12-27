@@ -2929,7 +2929,7 @@ export function checkRetainerScheduleAnomaliesFromEntities_(clientName, sharedDa
       let hasOverbilledRevMismatch = false;
       for (const entry of schedule.entries) {
         if (jobEndFinite && entry.periodStartDate > jobEndDate) continue;
-        if (isFutureOrUnstartedDraftRetainerPeriod_(entry.periodStartDate, entry.cb.invoices, today)) continue;
+        if (isFutureOrUnstartedDraftRetainerPeriod_(entry.periodStartDate, entry.cb.invoices, today) && !entry.mixedLines?.isMixedRetainerInvoice) continue;
         const cbBd = sumEntityInvBreakdown_(entry.cb.invoices);
         const isFxPeriod = hasForeignCurrencyRetainerInvoice_(entry.cb.invoices, job.customerName, fxIndex, baseCurrency);
         const periodTol = isFxPeriod

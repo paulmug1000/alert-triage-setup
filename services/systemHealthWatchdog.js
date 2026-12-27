@@ -30,7 +30,7 @@ import { checkStage7SchemaStatus } from "./stage7SchemaStatus.js";
 import { getClientAlertsExecMode } from "./relationalAlertsService.js";
 import { readSequenceLocksFromFlags, parseSequenceLockTimestampMs, SEQUENCE_LOCK_FORCE_CLEAR_MS } from "./automators/sequenceLockService.js";
 import { computeDualFyCalendars } from "./tenantKeyInfoService.js";
-import { isVirtualSupabaseSheetId } from "./masterEngineService.js";
+import { isVirtualSupabaseSheetId, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { GLOBAL_EXECUTION_CONTROLS_KEY, normalizeGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 import { readApi500TelemetryState, evaluateApi500Events_, readUiCrashTelemetryState, evaluateUiCrashEvents_ } from "./apiErrorTelemetryService.js";
@@ -117,6 +117,7 @@ async function runWatchdogWithConcurrency_(items, limit, fn) {
   const worker = async () => {
     while (cursor < items.length) {
       const idx = cursor++;
+      await yieldIfInteractiveTrafficActive_();
       results[idx] = await fn(items[idx], idx);
     }
   };

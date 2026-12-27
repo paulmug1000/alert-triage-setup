@@ -2278,7 +2278,9 @@ export async function handleDebugTriageState(req, res, sheets) {
   if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
   try {
     await ensureAlertMemoryTab(sheets, acId);
-    const allMemoryRows = await readAlertMemory(sheets, acId);
+    const allMemoryRows = clientName
+      ? await queryAlertMemoryTargeted(sheets, acId, { clientName })
+      : await readAlertMemory(sheets, acId);
     const clientMemory = clientName ? allMemoryRows.filter(r => r.clientName === clientName) : allMemoryRows;
     const memorySummary = clientMemory
       .filter(r => r.alertType !== "flag_cleared")
@@ -2455,7 +2457,7 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
   const sb = getSupabaseAdmin();
   if (!acId && !supaControlPlane) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
   try {
-    const memoryRows = await readAlertMemory(sheets, acId);
+    const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { statuses: ["ignored"] });
     const ignoredRows = memoryRows.filter(r => r.status === "ignored");
     if (ignoredRows.length === 0) return res.status(200).json({ success: true, updated: 0, message: "No ignored rows to update" });
 

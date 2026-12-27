@@ -145,7 +145,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
           sessionId: req.body.sessionId || null,
         }).catch(() => { });
       }
-      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directAssignExp.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
+      if (!directAssignExp.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directAssignExp.masterSheetId, ["outgoings", "jobs"]).catch(() => { });
+      }
       const bgExpAssign = (async () => {
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
@@ -689,7 +691,9 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
           retainerFollowUpWarning = fRes.error || "Failed updating retainer period direct cost.";
         }
       }
-      await invalidatePmaClientCache(sheetIdClean, masterIdClean || directExpRes.masterSheetId, ["outgoings", "jobs", "retainers", "cash"]).catch(() => { });
+      if (!directExpRes.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, masterIdClean || directExpRes.masterSheetId, ["outgoings", "jobs", "retainers", "cash"]).catch(() => { });
+      }
       const tenantClient = directExpRes.clientName || req.body.clientName || "";
       const incomingExpId = String(expense?.transactionId || expense?.appId || "").trim();
       const incomingIsReal = !deleteSlot && incomingExpId && !isPlaceholderExpense(incomingExpId, expense?.description || "", expense?.status || "");
@@ -714,13 +718,6 @@ export async function handleUpdateExpenseSlot(req, res, sheets) {
         }).catch(() => { });
       }
       const bgExpLog = (async () => {
-        if (tenantClient && replacedRealExp) {
-          await import("./masterSyncEngine.js")
-            .then(({ recomputeClientComparisonsInSupabase }) =>
-              recomputeClientComparisonsInSupabase(sheets, tenantClient)
-            )
-            .catch(() => { });
-        }
         const endClient = req.body.endClientName || directExpRes.endClient || "";
         const job = req.body.jobName || directExpRes.jobName || "";
         const jobIdentifier = (endClient && job) ? `"${endClient} - ${job}"` : `"${job || endClient || `Row ${directExpRes.rowNum}`}"`;
@@ -1191,11 +1188,13 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       invoiceUuid: invoiceUuid || null,
     });
     if (directAssignInv?.handled) {
-      await invalidatePmaClientCache(
-        sheetIdClean,
-        masterSheetId || directAssignInv.masterSheetId,
-        ["invoices", "jobs", "retainers", "cash"]
-      ).catch(() => { });
+      if (!directAssignInv.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          sheetIdClean,
+          masterSheetId || directAssignInv.masterSheetId,
+          ["invoices", "jobs", "retainers", "cash"]
+        ).catch(() => { });
+      }
       const endClient = directAssignInv.endClient || jobClient || "";
       const effectiveJob = directAssignInv.jobName || jobName || "";
       const jobIdentifier = (endClient && effectiveJob) ? `"${endClient} - ${effectiveJob}"` : `"${effectiveJob || endClient || "Job"}"`;
@@ -2148,7 +2147,9 @@ export async function handleMoveInvoiceToJob(req, res, sheets) {
       }
       const invAmt = parseFloat(invoice.amount) || 0;
       const invRef = stripSheetTextEscape(invoice.invoiceNo || invoice.ref || "");
-      await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
+      if (!directMoveRes.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, masterSheetId || directMoveRes.masterSheetId, ["invoices", "jobs", "retainers", "cash"]).catch(() => { });
+      }
       const bgMoveLog = (async () => {
         const tenantClient = directMoveRes.clientName || req.body.clientName || "";
         await logPmaActivity(sheets, {
@@ -2651,16 +2652,11 @@ export async function handleMoveExpenseToJob(req, res, sheets) {
       const expAmt = Math.round((parseFloat(String(expense.amount ?? "").replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
       const expLabel = String(expense.description || expense.transactionId || "Expense").trim();
       const effectiveMasterId = masterIdClean || directMoveRes.masterSheetId || "";
-      await invalidatePmaClientCache(sheetIdClean, effectiveMasterId, ["outgoings", "jobs", "retainers", "cash", "views"]).catch(() => { });
+      if (!directMoveRes.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, effectiveMasterId, ["outgoings", "jobs", "retainers", "cash", "views"]).catch(() => { });
+      }
       const bgMoveLog = (async () => {
         const tenantClient = directMoveRes.clientName || req.body.clientName || "";
-        if (tenantClient) {
-          await import("./masterSyncEngine.js")
-            .then(({ recomputeClientComparisonsInSupabase }) =>
-              recomputeClientComparisonsInSupabase(sheets, tenantClient)
-            )
-            .catch(() => { });
-        }
         await logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
           clientName: tenantClient,

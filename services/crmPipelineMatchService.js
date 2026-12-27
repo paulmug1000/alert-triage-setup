@@ -5,7 +5,7 @@
 
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, scheduleDeferredBgTask_ } from "./masterEngineService.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
 import { updateClientChecklistTask } from "./setupService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -460,9 +460,13 @@ export async function applyBlankCodePipelineMatches({
     }
 
     if (supaCtx?.masterMode === "supabase") {
-      await recomputeClientComparisonsInSupabase(activeSheets, cleanClientName).catch((err) => {
-        console.warn(`[crmPipelineMatchService] Supabase recompute warning for ${cleanClientName}:`, err.message);
-      });
+      scheduleDeferredBgTask_(
+        () =>
+          recomputeClientComparisonsInSupabase(activeSheets, cleanClientName).catch((err) => {
+            console.warn(`[crmPipelineMatchService] Supabase recompute warning for ${cleanClientName}:`, err.message);
+          }),
+        350
+      );
     }
   }
 

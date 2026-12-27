@@ -16,11 +16,7 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getPrimaryRawGoogleClients, withRetry } from "./sheetsClient.js";
-import {
-  resolveSupabaseSheetContext,
-  isVirtualSupabaseSheetId,
-  colIdx0ToLetter,
-} from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId, colIdx0ToLetter, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { getLatestBridgeSourceUpdatedAtMs_ } from "./clientSheetBridgeService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
@@ -267,6 +263,9 @@ export async function runLiveGoogleSheetsParityCheck({
 
   for (let i = 0; i < targets.length; i++) {
     const c = targets[i];
+    if (!clientName) {
+      await yieldIfInteractiveTrafficActive_();
+    }
     if (i > 0 && delayBetweenClientsMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayBetweenClientsMs));
     }

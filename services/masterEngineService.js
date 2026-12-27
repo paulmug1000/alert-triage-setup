@@ -49,6 +49,7 @@ export {
   markClientRecentDirectEdit,
   markInteractiveTrafficActive_,
   yieldIfInteractiveTrafficActive_,
+  scheduleDeferredBgTask_,
   commitDirectRelationalProjectionToEngine_,
   recomputeClientFormulasForBridge,
   recomputeClientFinancialsForDateRollover,

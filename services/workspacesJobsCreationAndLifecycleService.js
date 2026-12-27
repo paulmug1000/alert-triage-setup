@@ -1575,11 +1575,13 @@ export async function handleDeleteDirectJob(req, res, sheets) {
       const newSigs = (directDel.rowsToClear || []).map((r) => `${Number(r)}:${delClientLower}:${delJobLower}`);
       memoryCache.set(delCacheKey, Array.from(new Set([...prevDel, ...newSigs])), 15);
 
-      await invalidatePmaClientCache(
-        sheetIdClean,
-        directDel.masterSheetId || null,
-        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-      ).catch(() => { });
+      if (!directDel.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          sheetIdClean,
+          directDel.masterSheetId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+      }
 
       if (targetTab === "Confirmed" && (directDel.clientName || clientName)) {
         const delInvNos = (directDel.unassignedInvoices || []).map((u) => u?.invoiceNo).filter(Boolean);
@@ -1593,11 +1595,6 @@ export async function handleDeleteDirectJob(req, res, sheets) {
             expenseIds: delExpIds,
           }).catch(() => { });
         }
-        try {
-          waitUntil(
-            recomputeClientComparisonsInSupabase(sheets, directDel.clientName || clientName).catch(() => { })
-          );
-        } catch (_) { }
       }
 
       logPmaActivity(sheets, {
@@ -1615,7 +1612,7 @@ export async function handleDeleteDirectJob(req, res, sheets) {
         },
       }).catch((e) => console.error("PMA log failed:", e));
 
-      return res.status(200).json({ success: true, unassignedInvoices: directDel.unassignedInvoices });
+      return res.status(200).json({ success: true, unassignedInvoices: directDel.unassignedInvoices, didInvalidateCache: true });
     }
 
     const anchor = jobUuid

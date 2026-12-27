@@ -29,6 +29,7 @@ import {
   invalidateMasterEngineCache,
   flushImmediateAndScheduleBackgroundClientRecomputes,
   markClientRecentDirectEdit,
+  yieldIfInteractiveTrafficActive_,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmTabFieldLocks } from "../utils/crmSyncPermissions.js";
@@ -988,6 +989,7 @@ export async function syncAllExternalSheetLinks({
   const resolvedValues = new Map(); // `${job.id}:${fieldType}` -> { ok, value, error }
 
   for (const [extId, tasks] of byExternalSpreadsheet.entries()) {
+    await yieldIfInteractiveTrafficActive_();
     const uniqueRanges = Array.from(new Set(tasks.map((t) => t.range)));
     const rangeData = new Map();
     let batchFailed = false;
@@ -1259,6 +1261,7 @@ export async function syncAllExternalSheetLinks({
   }
 
   for (const cl of dirtyValueClients.values()) {
+    await yieldIfInteractiveTrafficActive_();
     const ctx = await resolveSupabaseSheetContext({ spreadsheetId: cl.client_sheet_id, clientName: cl.client_name }).catch(() => ({
       clientId: cl.id,
       clientName: cl.client_name,

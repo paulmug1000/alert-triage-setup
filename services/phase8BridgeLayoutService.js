@@ -1137,6 +1137,16 @@ export function isFixedScheduleRetainerJob(job, seriesById = null) {
  * retainer's legacy child-row `extra_fields` (`1..sheet_child_row_count`) and
  * matches child invoices/expenses to each `retainer_period_id` candidate.
  */
+function addMonthsToYm_(ym, deltaMonths) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
+  if (!m) return "";
+  const total = parseInt(m[1], 10) * 12 + (parseInt(m[2], 10) - 1) + Number(deltaMonths || 0);
+  if (!Number.isFinite(total) || total < 0) return "";
+  const yr = Math.floor(total / 12);
+  const mo = (total % 12) + 1;
+  return `${yr}-${String(mo).padStart(2, "0")}`;
+}
+
 export function extractFixedRetainerPeriodsForJob({
   job,
   seriesById = null,
@@ -1151,20 +1161,40 @@ export function extractFixedRetainerPeriodsForJob({
   const existingPeriodByIdx = new Map();
   const existingPeriodByYm = new Map();
   const existingPeriodBySourceOff = new Map();
+  const existingYmSeen = new Set();
+  let existingHasDuplicateYm = false;
   for (const ep of Array.isArray(existingPeriods) ? existingPeriods : []) {
     if (!ep) continue;
     if (ep.period_index !== null && ep.period_index !== undefined && Number.isInteger(Number(ep.period_index))) {
       existingPeriodByIdx.set(Number(ep.period_index), ep);
     }
     const epYm = String(ep.period_ym || "").trim();
-    if (/^\d{4}-\d{2}$/.test(epYm) && !existingPeriodByYm.has(epYm)) {
-      existingPeriodByYm.set(epYm, ep);
+    if (/^\d{4}-\d{2}$/.test(epYm)) {
+      if (existingYmSeen.has(epYm)) existingHasDuplicateYm = true;
+      existingYmSeen.add(epYm);
+      if (!existingPeriodByYm.has(epYm)) {
+        existingPeriodByYm.set(epYm, ep);
+      }
     }
     const srcOff = Number(ep?.metadata?.sourceRowOffset);
     if (Number.isInteger(srcOff) && srcOff >= 1 && !existingPeriodBySourceOff.has(srcOff)) {
       existingPeriodBySourceOff.set(srcOff, ep);
     }
   }
+
+  const seriesRec =
+    job.retainer_series_id && seriesById instanceof Map
+      ? seriesById.get(job.retainer_series_id) || null
+      : null;
+  const parentStartYm =
+    parseDateYearMonth_(job.start_date) ||
+    parseDateYearMonth_(seriesRec?.start_date) ||
+    "";
+  const intervalMonths = Math.max(1, Number(seriesRec?.billing_interval_months) || 1);
+  const baseRev = parseNumericOrDefault_(job.revenue ?? seriesRec?.base_revenue, 0);
+  const usedPeriodYms = new Set();
+  let lastAssignedYm = "";
+  let cumulativeContractMonths = 0;
 
   const childCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
   const extra = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
@@ -1325,11 +1355,24 @@ export function extractFixedRetainerPeriodsForJob({
       (existingByIdx && (existingByIdx.metadata?.unifiedPeriodAnchor === true || existingByIdx.start_date)
         ? existingByIdx
         : null);
+    const contractScheduledYm = parentStartYm ? addMonthsToYm_(parentStartYm, cumulativeContractMonths) : "";
+    const rowInvYm = parseDateYearMonth_(primaryInv?.send_date) || "";
+    const existingNonUnifiedYmCandidate = !existingHasDuplicateYm
+      ? String(existingByOff?.period_ym || existingByIdx?.period_ym || "").trim()
+      : "";
+    const existingNonUnifiedYm =
+      /^\d{4}-\d{2}$/.test(existingNonUnifiedYmCandidate) && !usedPeriodYms.has(existingNonUnifiedYmCandidate)
+        ? existingNonUnifiedYmCandidate
+        : "";
+    const unifiedCandidateYm = String(existingUnifiedCandidate?.period_ym || "").trim();
+    const explicitStartYm = parseDateYearMonth_(periodStartRaw) || "";
     const tentativeYm =
       explicitAnchorYm ||
-      parseDateYearMonth_(periodStartRaw) ||
-      String(existingUnifiedCandidate?.period_ym || "").trim() ||
-      parseDateYearMonth_(primaryInv?.send_date) ||
+      explicitStartYm ||
+      (unifiedCandidateYm && !existingHasDuplicateYm ? unifiedCandidateYm : "") ||
+      existingNonUnifiedYm ||
+      (contractScheduledYm && !usedPeriodYms.has(contractScheduledYm) ? contractScheduledYm : "") ||
+      (rowInvYm && !usedPeriodYms.has(rowInvYm) ? rowInvYm : "") ||
       "";
     const matchedExistingPeriod =
       (explicitAnchorYm ? existingPeriodByYm.get(explicitAnchorYm) : null) ||
@@ -1337,11 +1380,37 @@ export function extractFixedRetainerPeriodsForJob({
       existingByIdx ||
       (tentativeYm ? existingPeriodByYm.get(tentativeYm) : null) ||
       null;
-    const derivedYm =
+    let derivedYm =
       explicitAnchorYm ||
       tentativeYm ||
-      String(matchedExistingPeriod?.period_ym || "").trim() ||
+      (!existingHasDuplicateYm ? String(matchedExistingPeriod?.period_ym || "").trim() : "") ||
       "";
+    if (!derivedYm || usedPeriodYms.has(derivedYm)) {
+      let cand = contractScheduledYm || (lastAssignedYm ? addMonthsToYm_(lastAssignedYm, intervalMonths) : rowInvYm);
+      for (let step = 0; step < 240 && cand && usedPeriodYms.has(cand); step++) {
+        cand = addMonthsToYm_(cand, 1);
+      }
+      if (cand) derivedYm = cand;
+    }
+    if (derivedYm) {
+      usedPeriodYms.add(derivedYm);
+      lastAssignedYm = derivedYm;
+    }
+    const rowFeeSum = rowInvs.reduce(
+      (s, i) => s + Math.max(0, parseNumericOrDefault_(i?.amount, 0) - parseNumericOrDefault_(i?.of_which_recharged, 0)),
+      0
+    );
+    if (intervalMonths > 1) {
+      cumulativeContractMonths += intervalMonths;
+    } else if (
+      baseRev > 0 &&
+      rowFeeSum > baseRev * 1.5 &&
+      Math.abs(rowFeeSum - Math.round(rowFeeSum / baseRev) * baseRev) <= Math.max(1.0, baseRev * 0.02)
+    ) {
+      cumulativeContractMonths += Math.max(1, Math.min(12, Math.round(rowFeeSum / baseRev)));
+    } else {
+      cumulativeContractMonths += 1;
+    }
     const preservedStartDate =
       parseCellDateText_(periodStartRaw) ||
       String(unifiedAnchorMeta?.startDate || "").trim() ||

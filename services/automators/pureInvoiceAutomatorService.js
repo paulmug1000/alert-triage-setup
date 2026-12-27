@@ -76,6 +76,7 @@ import {
   applyJobInvoiceLineIdsToMemory,
   extractJobInvoiceLineIds,
 } from "../invoiceLineAllocationsSchemaStatus.js";
+import { analyzeRetainerInvoiceMixedLines_ } from "../proactiveEntityChecks.js";
 import {
   calculateDaysBetween_,
   calculateRevenueSplit_,
@@ -4067,11 +4068,36 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
       } else if (!isSplitOrPartPaid && !isPartPaidSlot && !item.isDuplicate && item.flags["Inv amt mismatch?"] && !isInvIgnored("Inv amt mismatch?")) {
         const curAmt = parseMoneyLocal_(inv.amount);
         const targetAmt = round2_(srcNet);
-        if (Math.abs(curAmt - targetAmt) > 0.01) {
-          inv.amount = targetAmt;
-          clearInvoiceAmountFormulas_(inv);
-          slotDirty = true;
-          changeDetails.push(`Amount: ${curAmt} -> ${targetAmt}`);
+        const amtDelta = Math.abs(curAmt - targetAmt);
+        if (amtDelta > 0.01) {
+          const isFixedRetainerChild = Number(inv.row_offset) > 0 && isFixedRetainerJob_(repo, loc.job);
+          const feeBudget = isFixedRetainerChild ? round2_(parseMoneyLocal_(loc.job.revenue)) : 0;
+          const nonZeroAcctLines = getNonZeroLineItems_(invoiceData.lineItems);
+          const ownedLineIds = extractJobInvoiceLineIds(inv);
+          const hasNewlyAddedAcctLine =
+            ownedLineIds.length > 0 &&
+            nonZeroAcctLines.some((li) => li.lineId && !ownedLineIds.includes(li.lineId));
+          const mixedAnalysis =
+            isFixedRetainerChild && feeBudget > 0 && targetAmt > feeBudget + 1.0
+              ? analyzeRetainerInvoiceMixedLines_(invoiceData.lineItems, feeBudget)
+              : null;
+
+          if (autoTick && hasNewlyAddedAcctLine) {
+            logs.push(
+              `[Confirmed] Held expanded invoice ${canonicalRef} on ${loc.job.customer_name} | ${loc.job.job_name}: new accounting line(s) added (£${curAmt.toFixed(2)} -> £${targetAmt.toFixed(2)}); split in Triage.`
+            );
+          } else if (autoTick && mixedAnalysis?.isMixedRetainerInvoice) {
+            logs.push(
+              `[Confirmed] Held mixed retainer invoice ${canonicalRef} on ${loc.job.customer_name} | ${loc.job.job_name}: £${targetAmt.toFixed(2)} splits into £${mixedAnalysis.retainerTotal.toFixed(2)} retainer + £${mixedAnalysis.extraTotal.toFixed(2)} extra; split in Triage.`
+            );
+          } else if (autoTick && amtDelta >= 0.05) {
+            // Do not piggyback a >= £0.05 amount overwrite onto another flag update during automated sync
+          } else {
+            inv.amount = targetAmt;
+            clearInvoiceAmountFormulas_(inv);
+            slotDirty = true;
+            changeDetails.push(`Amount: ${curAmt} -> ${targetAmt}`);
+          }
         }
       }
 

@@ -2612,6 +2612,7 @@ export async function reconcileJobPureEntityAdapter_({
     normRes: combinedNormRes,
     mutRes,
     notesDidChange,
+    didInvalidateCache: Boolean(persisted?.didInvalidateCache),
   };
 }
 

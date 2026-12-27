@@ -893,15 +893,6 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
             }).catch(() => { });
           }
         }
-        if (tabName === "Confirmed" && alert?.clientName) {
-          scheduleWaitUntil_(
-            () =>
-              import("./masterSyncEngine.js")
-                .then(({ recomputeClientComparisonsInSupabase }) => recomputeClientComparisonsInSupabase(sheets, alert.clientName))
-                .catch(() => { }),
-            25
-          );
-        }
         if (!directDelRes.didInvalidateCache) {
           await invalidatePmaClientCache(
             directDelRes.clientSheetId || alert.clientId,
@@ -2195,16 +2186,6 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
           : sanitizeSpreadsheetTerms(directCellRes.error);
         return res.status(directCellRes.statusCode).json({ success: false, error: errText });
       }
-      if (directCellRes.writeTab === "Outgoings" && alert.masterSheetId) {
-        const pullPromise = handleFireOutgoingsPull({
-          body: {
-            clientSheetId: alert.clientId,
-            masterSheetId: alert.masterSheetId,
-            clientName: alert.clientName,
-          }
-        }, { status: () => ({ json: () => { } }) }, sheets).catch(() => { });
-        try { waitUntil(pullPromise); } catch (_) { }
-      }
       const timestamp = new Date().toISOString();
       const alertAmount = alert.summary?.amount || alert.data?.amount || alert.data?.revenue || "";
       appendTriageLogBackground_(sheets, automationCommanderSheetId, [
@@ -3473,17 +3454,6 @@ export async function handleDeleteJob(req, res, sheetsArg = null) {
               expenseIds: directDelExpIds,
             }).catch(() => { });
           }
-        }
-        if (tabName === "Confirmed" && alert?.clientName) {
-          scheduleWaitUntil_(
-            () =>
-              import("./masterSyncEngine.js")
-                .then(({ recomputeClientComparisonsInSupabase }) =>
-                  recomputeClientComparisonsInSupabase(sheets, alert.clientName)
-                )
-                .catch(() => { }),
-            25
-          );
         }
         if (!directDel.didInvalidateCache) {
           await invalidatePmaClientCache(

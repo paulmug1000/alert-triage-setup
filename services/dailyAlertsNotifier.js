@@ -2,7 +2,7 @@ import { SYSTEM_VERSION } from "../config/version.js";
 import { getSharedMailTransporter } from "./mailTransport.js";
 import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
-import { readAlertMemory, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
+import { readAlertMemory, queryAlertMemoryTargeted, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
 import { getSheetsClient, getPrimaryRawGoogleClients, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
@@ -556,7 +556,7 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
     if (supabaseActive || (sheets && acId)) {
       await ensureAlertMemoryTab(sheets, acId);
       const [memoryRows, excludedFallbackSet] = await Promise.all([
-        readAlertMemory(sheets, acId),
+        queryAlertMemoryTargeted(sheets, acId, { statuses: ["cached"] }),
         getExcludedClientNamesSet({ bypassCache: true }).catch(() => new Set()),
       ]);
       allAlerts = filterAlertMemoryRowsForDigestFallback(memoryRows, excludedFallbackSet);

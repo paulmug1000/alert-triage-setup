@@ -1241,7 +1241,7 @@ export async function yieldIfInteractiveTrafficActive_({ maxWaitMs = 2500, pollM
   }
 }
 
-function scheduleDeferredBgTask_(workFn, delayMs = 350) {
+export function scheduleDeferredBgTask_(workFn, delayMs = 350) {
   const runner = (async () => {
     if (delayMs > 0) {
       await new Promise((r) => setTimeout(r, delayMs));

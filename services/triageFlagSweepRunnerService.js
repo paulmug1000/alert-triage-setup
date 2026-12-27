@@ -13,7 +13,7 @@ import { safeCompareSecret } from "./authService.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
-import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { preloadClientRelationalProactiveBundle, isInvoicePlaceholderActiveFromBundle, isExpensePlaceholderActiveFromBundle, runRelationalProactiveChecksForClient } from "./relationalProactiveService.js";
 import { ALERT_TYPE_MANIFEST } from "./relationalAlertsIdentityService.js";
@@ -491,6 +491,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
     for (let chunkClientIdx = 0; chunkClientIdx < clientChunk.length; chunkClientIdx++) {
       const client = clientChunk[chunkClientIdx];
+      if (!isSingleClientSweep) {
+        await yieldIfInteractiveTrafficActive_();
+      }
       if (client.setupMode) {
         console.log(`  ⏭️ Skipping ${client.clientName} during automated flag sweep (client is in setup mode).`);
         continue;
@@ -1168,6 +1171,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
       // Auto-resolve any legacy/cached CRM discrepancy rows for clients without active CRM integration
       for (const client of clientChunk) {
+        if (!isSingleClientSweep) {
+          await yieldIfInteractiveTrafficActive_();
+        }
         if (!client._sweepFetchFailed && !client._hasActiveCrm && !client.setupMode) {
           const clientCrmDiscrepancyRows = memoryRows.filter(r =>
             r.clientName === client.clientName &&
@@ -2075,6 +2081,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
               itemsByClient.get(cn).push(swItem);
             }
             for (const cl of clientChunk) {
+              if (!isSingleClientSweep) {
+                await yieldIfInteractiveTrafficActive_();
+              }
               if (!cl || cl._sweepFetchFailed) continue;
               const clItems = itemsByClient.get(cl.clientName) || [];
               if (clItems.length === 0 && cl._hasActiveCrm) continue;

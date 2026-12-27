@@ -482,6 +482,7 @@ export async function assignInvoiceToJobDirect({
     masterSheetId: sbCtx.masterSheetId,
     endClient: reconcRes.job.customer_name || "",
     jobName: reconcRes.job.job_name || "",
+    didInvalidateCache: Boolean(reconcRes?.didInvalidateCache),
   };
 }
 
@@ -743,6 +744,7 @@ export async function assignExpenseToJobDirect({
     masterSheetId: sbCtx.masterSheetId,
     endClient: reconcRes.job.customer_name || "",
     jobName: reconcRes.job.job_name || "",
+    didInvalidateCache: Boolean(reconcRes?.didInvalidateCache),
   };
 }
 
@@ -1098,7 +1100,7 @@ export async function moveInvoiceToJobDirect({
     },
   });
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
+  const moveInvCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
     deferComparisonRecompute: true,
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
@@ -1133,6 +1135,7 @@ export async function moveInvoiceToJobDirect({
     targetPlaceholderAdjustment,
     sourceNormalizedSlots,
     targetNormalizedSlots,
+    didInvalidateCache: Boolean(moveInvCommitRes?.didInvalidateCache),
     updatedTargetRevenue: updateTargetRevenue ? tm.effectiveTargetRevenue : undefined,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
@@ -1477,7 +1480,7 @@ export async function moveExpenseToJobDirect({
     },
   });
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
+  const moveExpCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
     deferComparisonRecompute: true,
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
@@ -1513,6 +1516,7 @@ export async function moveExpenseToJobDirect({
     masterSheetId: sbCtx.masterSheetId,
     targetJobName: freshTgtJob?.job_name || tgtResolved.job.job_name || "",
     sourceJobName: srcResolved.job.job_name || "",
+    didInvalidateCache: Boolean(moveExpCommitRes?.didInvalidateCache),
   };
 }
 
@@ -1820,8 +1824,9 @@ export async function createJobFromInvoiceDirect({
   if (invErr) throw new Error(`Failed inserting initial invoice on new job: ${invErr.message}`);
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: true });
+  let createFromInvCommitRes = null;
   if (!skipCommit) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
+    createFromInvCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
   }
 
   return {
@@ -1832,6 +1837,7 @@ export async function createJobFromInvoiceDirect({
     backgroundProvisioning: false,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
+    didInvalidateCache: Boolean(createFromInvCommitRes?.didInvalidateCache),
   };
 }
 
@@ -2866,6 +2872,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
     ...(reconcRes.mutRes?.updatedDirectCosts !== undefined ? { updatedDirectCosts: reconcRes.mutRes.updatedDirectCosts } : {}),
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
+    didInvalidateCache: Boolean(reconcRes?.didInvalidateCache),
   };
 }
 
@@ -3168,7 +3175,7 @@ export async function moveAccountingItemToJobDirect({
       },
     });
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    const moveJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
       deferComparisonRecompute: true,
       ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"], allowClearAllNotesTabs: ["Confirmed"] } : {}),
     });
@@ -3203,6 +3210,7 @@ export async function moveAccountingItemToJobDirect({
       ...(keepJobBudget ? { keptJobBudget: true } : {}),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
+      didInvalidateCache: Boolean(moveJobCommitRes?.didInvalidateCache),
       ...(await (async () => {
         if (
           (itemType === "directCost" && updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) ||
@@ -3415,7 +3423,7 @@ export async function moveAccountingItemToJobDirect({
     await syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, updatedCellsForEntries, ogHeaderRow);
     await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [...touchedCols]);
 
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed", "Outgoings", "OutgNotes"], {
+    const moveOutgCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed", "Outgoings", "OutgNotes"], {
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: ["Outgoings"],
       deferComparisonRecompute: true,
@@ -3450,6 +3458,7 @@ export async function moveAccountingItemToJobDirect({
       ...(keepJobBudget ? { keptJobBudget: true } : {}),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
+      didInvalidateCache: Boolean(moveOutgCommitRes?.didInvalidateCache),
       ...(await (async () => {
         if (updatePeriodDirectCost && newPeriodDirectCosts !== undefined && newPeriodDirectCosts !== null) {
           const { applyFixedRetainerPlacementFollowUpDirect } = await import("./relationalRetainersService.js");

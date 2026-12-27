@@ -19,7 +19,7 @@ import { promisify } from "util";
 import { createHash, randomUUID } from "crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
-import { invalidateMasterEngineCache } from "./masterEngineService.js";
+import { invalidateMasterEngineCache, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { getDriveClient, getServiceAccountPoolEmails } from "./sheetsClient.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
 
@@ -2032,6 +2032,7 @@ export async function runDailyAutoBackupSweep({
       }
 
       try {
+        await yieldIfInteractiveTrafficActive_();
         const snap = await createClientSnapshot({
           clientName,
           triggerType: "daily_auto",

@@ -1951,8 +1951,15 @@ export function buildRevenueOrBudgetWrites_(group, itemType, { updateJobRevenue 
   return { writes, updatedRevenue, updatedDirectCosts };
 }
 
-async function invalidatePortalAndPmaCaches_(cleanClientSheetId, cleanMasterSheetId, scopes) {
-  await invalidatePmaClientCache(cleanClientSheetId, cleanMasterSheetId || null, scopes).catch(() => { });
+async function invalidatePortalAndPmaCaches_(
+  cleanClientSheetId,
+  cleanMasterSheetId,
+  scopes,
+  { skipPmaInvalidation = false } = {}
+) {
+  if (!skipPmaInvalidation) {
+    await invalidatePmaClientCache(cleanClientSheetId, cleanMasterSheetId || null, scopes).catch(() => { });
+  }
   if (redisClient?.isOpen) {
     await redisClient
       .del([
@@ -2077,7 +2084,7 @@ export async function batchAssignOrUnassignJobItems({
       "jobs",
       "retainers",
       "cash",
-    ]);
+    ], { skipPmaInvalidation: Boolean(directBatchRes.didInvalidateCache) });
 
     await Promise.all([
       directBatchRes.resolvedAlertKeys?.length > 0
@@ -2103,13 +2110,6 @@ export async function batchAssignOrUnassignJobItems({
     ]);
 
     const bgTasks = (async () => {
-      if (tenantClient) {
-        await import("./masterSyncEngine.js")
-          .then(({ recomputeClientComparisonsInSupabase }) =>
-            recomputeClientComparisonsInSupabase(sheets, tenantClient)
-          )
-          .catch(() => { });
-      }
       const mClient = directBatchRes.matchedJobClient || targetJob?.client || "";
       const mJobName = directBatchRes.matchedJobName || targetJob?.jobName || "";
       const jobLabel = mClient ? `"${mClient} - ${mJobName}"` : `"${mJobName}"`;
@@ -2643,16 +2643,11 @@ export async function moveAccountingItemToJob({
     const cacheScopes = directMoveCat.movedFrom === "outgoings"
       ? ["outgoings", "jobs", "views", "cash"]
       : ["invoices", "outgoings", "jobs", "retainers", "cash"];
-    await invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, cacheScopes);
+    await invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, cacheScopes, {
+      skipPmaInvalidation: Boolean(directMoveCat.didInvalidateCache),
+    });
 
     const bgTasks = (async () => {
-      if (tenantClient) {
-        await import("./masterSyncEngine.js")
-          .then(({ recomputeClientComparisonsInSupabase }) =>
-            recomputeClientComparisonsInSupabase(sheets, tenantClient)
-          )
-          .catch(() => { });
-      }
       if (directMoveCat.movedFrom === "outgoings") {
         const expPayload = directMoveCat.expPayload || {};
         const summary = `Moved direct cost "${expPayload.displayDescription || expPayload.description || expPayload.appId}" from Contractors (${directMoveCat.contractorName || "Contractors"}) to "${directMoveCat.targetJobName}"`;

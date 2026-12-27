@@ -289,12 +289,20 @@ export default async function handler(req, res) {
   }
 
   if (onlyExternalSheetLinks) {
+    const skipExtWait = Boolean(
+      forceAll ||
+      req.body?.forceExternalSheetLinks === true ||
+      req.query?.forceExternalSheetLinks === "true"
+    );
     const isolatedExtTask = (async () => {
       try {
         const extControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!extControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping external Google Sheet links sync (global Automations toggle is off).");
           return;
+        }
+        if (!skipExtWait) {
+          await waitForMasterSyncQuietWindow_({ maxWaitMs: 20_000 });
         }
         const extRes = await syncAllExternalSheetLinks();
         await ensureRedisConnected().catch(() => { });
@@ -513,8 +521,14 @@ export default async function handler(req, res) {
   }
 
   if (onlyPhase9BurnIn) {
+    const skipPhase9Wait = Boolean(
+      req.body?.forcePhase9BurnIn === true || req.query?.forcePhase9BurnIn === "true"
+    );
     const isolatedBurnInTask = (async () => {
       try {
+        if (!skipPhase9Wait) {
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+        }
         const burnInRes = await collectAndPersistPhase9BurnInTelemetry();
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {

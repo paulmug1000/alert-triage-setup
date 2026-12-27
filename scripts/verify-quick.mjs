@@ -2,10 +2,11 @@
  * ============================================================================
  * FAST INCREMENTAL VERIFIER (scripts/verify-quick.mjs)
  * ============================================================================
- * Intermediate feedback loop (~5-8s) for small edits:
- *   1. check:static + verify:audit:contracts in parallel
- *   2. ESLint on modified/untracked files under pages/components/hooks/contexts/services/utils/config
- *   3. Targeted reliability tests (CLI args, or modified/untracked *.test.mjs)
+ * Intermediate feedback loop (~8-15s warm) for small edits:
+ *   1. check:static (--skip-types), check:types, verify:audit:contracts in parallel
+ *   2. ESLint (--max-warnings 0) on modified/untracked files (or HEAD~1..HEAD)
+ *   3. Targeted reliability tests (CLI args, directly modified tests, or
+ *      reverse-dependency-selected tests for modified app/script/SQL files)
  *
  * Note: Always run `npm run verify:stage:offline` before final handoff/cutover.
  *
@@ -18,9 +19,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { SPLIT_MODULE_FAMILIES } from "../tests/reliability/helpers/readSplitSource.mjs";
 
 const LINT_ROOT_PREFIXES = ["pages/", "components/", "hooks/", "contexts/", "services/", "utils/", "config/"];
-const LINT_EXT_RE = /\.(?:js|jsx|ts|tsx)$/i;
+const LINT_EXT_RE = /\.(?:js|jsx|mjs|ts|tsx)$/i;
+const DEP_GRAPH_SCAN_DIRS = [
+  "services",
+  "utils",
+  "pages",
+  "components",
+  "hooks",
+  "contexts",
+  "config",
+  "scripts",
+  "tests/reliability",
+  "supabase/migrations",
+];
+const CODE_EXT_RE = /\.(?:js|jsx|mjs)$/i;
+const REL_IMPORT_RE =
+  /(?:\bfrom\s+["'](\.[^"']+)["']|\bimport\s*(?:\(\s*)?["'](\.[^"']+)["']|\brequire\s*\(\s*["'](\.[^"']+)["']\s*\))/g;
+const LITERAL_REPO_PATH_RE =
+  /["'`]((?:services|components|pages|utils|hooks|contexts|config|scripts|supabase\/migrations)\/[A-Za-z0-9_./-]+\.(?:js|jsx|mjs|sql))["'`]/g;
 
 function resolveAppRoot() {
   if (fs.existsSync(path.join(process.cwd(), "scripts", "run-tests.mjs"))) {
@@ -33,36 +52,366 @@ function resolveAppRoot() {
   throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
 }
 
-function getGitChangedAppPaths(appRoot) {
-  const res = spawnSync("git", ["-C", appRoot, "status", "--porcelain", "-u"], {
-    encoding: "utf8",
-  });
-  if (res.status !== 0 || !res.stdout) return [];
+function walkRepoFiles(appRoot, relDir, out) {
+  const absDir = path.join(appRoot, relDir);
+  if (!fs.existsSync(absDir)) return;
+  for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+    if (ent.name === "node_modules" || ent.name === ".next" || ent.name.startsWith(".")) continue;
+    const rel = path.posix.join(relDir.replace(/\\/g, "/"), ent.name);
+    if (ent.isDirectory()) {
+      walkRepoFiles(appRoot, rel, out);
+    } else if (CODE_EXT_RE.test(ent.name) || ent.name.endsWith(".sql")) {
+      out.push(rel);
+    }
+  }
+}
 
+function computeDepGraphFingerprint(appRoot, relFiles) {
+  let maxMtime = 0;
+  let totalSize = 0;
+  for (const rel of relFiles) {
+    try {
+      const st = fs.statSync(path.join(appRoot, rel));
+      const m = Math.trunc(st.mtimeMs);
+      if (m > maxMtime) maxMtime = m;
+      totalSize += st.size;
+    } catch {
+      // ignore missing race
+    }
+  }
+  return `${relFiles.length}:${maxMtime}:${totalSize}`;
+}
+
+/**
+ * Resolve a relative import specifier to a repo-relative path inside `fileSet`.
+ * @param {string} fromRel
+ * @param {string} spec
+ * @param {Set<string>} fileSet
+ * @returns {string | null}
+ */
+function resolveRelativeRel(fromRel, spec, fileSet) {
+  const baseDir = path.posix.dirname(fromRel);
+  const raw = path.posix.normalize(path.posix.join(baseDir, spec));
+  const candidates = [
+    raw,
+    `${raw}.js`,
+    `${raw}.jsx`,
+    `${raw}.mjs`,
+    `${raw}/index.js`,
+    `${raw}/index.jsx`,
+    `${raw}/index.mjs`,
+  ];
+  for (const c of candidates) {
+    if (fileSet.has(c)) return c;
+  }
+  return null;
+}
+
+/**
+ * Build or load cached reverse-dependency index connecting app/script/SQL files
+ * to `tests/reliability/*.test.mjs`.
+ * @param {string} appRoot
+ */
+function loadOrBuildTestDepGraph(appRoot) {
+  /** @type {string[]} */
+  const allFiles = [];
+  for (const d of DEP_GRAPH_SCAN_DIRS) {
+    walkRepoFiles(appRoot, d, allFiles);
+  }
+  allFiles.sort();
+
+  const fingerprint = computeDepGraphFingerprint(appRoot, allFiles);
+  const cachePath = path.join(appRoot, ".next", "cache", "test-dep-graph.json");
+  try {
+    if (fs.existsSync(cachePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+      if (parsed && parsed.v === 1 && parsed.fingerprint === fingerprint) {
+        return parsed;
+      }
+    }
+  } catch {
+    // fall through to rebuild
+  }
+
+  const fileSet = new Set(allFiles);
+  /** @type {Record<string, string[]>} */
+  const reverseImporters = {};
+  /** @type {Record<string, string[]>} */
+  const testDirectTargets = {};
+  /** @type {string[]} */
+  const schemaTests = [];
+  const allTestFiles = [];
+
+  const addEdge = (targetRel, importerRel) => {
+    if (!targetRel || !importerRel || targetRel === importerRel) return;
+    let list = reverseImporters[targetRel];
+    if (!list) {
+      list = [];
+      reverseImporters[targetRel] = list;
+    }
+    if (!list.includes(importerRel)) list.push(importerRel);
+  };
+
+  for (const rel of allFiles) {
+    if (!CODE_EXT_RE.test(rel)) continue;
+    let src = "";
+    try {
+      src = fs.readFileSync(path.join(appRoot, rel), "utf8");
+    } catch {
+      continue;
+    }
+
+    const isTestFile = rel.startsWith("tests/reliability/") && rel.endsWith(".test.mjs");
+    if (isTestFile) {
+      allTestFiles.push(rel);
+      /** @type {Set<string>} */
+      const targets = new Set();
+      REL_IMPORT_RE.lastIndex = 0;
+      let m;
+      while ((m = REL_IMPORT_RE.exec(src)) !== null) {
+        const spec = m[1] || m[2] || m[3];
+        if (!spec) continue;
+        const resolved = resolveRelativeRel(rel, spec, fileSet);
+        if (resolved && !resolved.startsWith("tests/reliability/")) {
+          targets.add(resolved);
+        }
+      }
+      LITERAL_REPO_PATH_RE.lastIndex = 0;
+      while ((m = LITERAL_REPO_PATH_RE.exec(src)) !== null) {
+        const lit = m[1];
+        if (fileSet.has(lit)) {
+          targets.add(lit);
+        }
+      }
+      testDirectTargets[rel] = [...targets];
+      if (
+        src.includes("strictSchema") ||
+        src.includes("parseSupabaseMigrationsSchema") ||
+        src.includes("database.gen.d.ts")
+      ) {
+        schemaTests.push(rel);
+      }
+    } else if (!rel.startsWith("tests/")) {
+      REL_IMPORT_RE.lastIndex = 0;
+      let m;
+      while ((m = REL_IMPORT_RE.exec(src)) !== null) {
+        const spec = m[1] || m[2] || m[3];
+        if (!spec) continue;
+        const resolved = resolveRelativeRel(rel, spec, fileSet);
+        if (resolved) addEdge(resolved, rel);
+      }
+    }
+  }
+
+  /** @type {Record<string, string[]>} */
+  const splitChildToParents = {};
+  for (const [parentRel, members] of Object.entries(SPLIT_MODULE_FAMILIES)) {
+    for (const memberRel of members) {
+      if (memberRel === parentRel) continue;
+      if (!splitChildToParents[memberRel]) splitChildToParents[memberRel] = [];
+      if (!splitChildToParents[memberRel].includes(parentRel)) {
+        splitChildToParents[memberRel].push(parentRel);
+      }
+    }
+  }
+
+  const graph = {
+    v: 1,
+    fingerprint,
+    reverseImporters,
+    testDirectTargets,
+    splitChildToParents,
+    schemaTests,
+    allTestFiles,
+  };
+
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const tmp = `${cachePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(graph), "utf8");
+    try {
+      fs.renameSync(tmp, cachePath);
+    } catch {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup
+      }
+    }
+  } catch {
+    // ignore read-only fs
+  }
+
+  return graph;
+}
+
+/**
+ * Determine affected `tests/reliability/*.test.mjs` files for a list of changed paths.
+ * Always keeps directly modified test files; caps auto-selected indirect tests to `maxAutoTests`.
+ * @param {string} appRoot
+ * @param {string[]} changedRelPaths
+ * @param {{ maxAutoTests?: number }} [options]
+ * @returns {{ tests: string[], directTests: string[], autoSelectedCount: number, capped: boolean, totalAutoMatches: number }}
+ */
+export function resolveAffectedReliabilityTests(appRoot, changedRelPaths, { maxAutoTests = 20 } = {}) {
+  const normalized = (Array.isArray(changedRelPaths) ? changedRelPaths : [])
+    .map((p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, ""))
+    .filter(Boolean);
+
+  if (normalized.length === 0) {
+    return { tests: [], directTests: [], autoSelectedCount: 0, capped: false, totalAutoMatches: 0 };
+  }
+
+  const directTestsSet = new Set(
+    normalized.filter((rel) => rel.startsWith("tests/reliability/") && rel.endsWith(".test.mjs"))
+  );
+
+  const nonTestChanges = normalized.filter((rel) => !rel.startsWith("tests/reliability/"));
+  if (nonTestChanges.length === 0) {
+    const directTests = [...directTestsSet].sort();
+    return { tests: directTests, directTests, autoSelectedCount: 0, capped: false, totalAutoMatches: 0 };
+  }
+
+  const graph = loadOrBuildTestDepGraph(appRoot);
+  /** @type {Map<string, number>} */
+  const reachedDepth = new Map();
+  /** @type {Array<{ rel: string, depth: number }>} */
+  const queue = [];
+  let qIdx = 0;
+
+  const enqueue = (rel, depth) => {
+    if (!rel) return;
+    const prev = reachedDepth.get(rel);
+    if (prev !== undefined && prev <= depth) return;
+    reachedDepth.set(rel, depth);
+    queue.push({ rel, depth });
+  };
+
+  let sqlOrTypesChanged = false;
+  for (const rel of nonTestChanges) {
+    enqueue(rel, 0);
+    if (rel.startsWith("supabase/migrations/") || rel === "types/database.gen.d.ts") {
+      sqlOrTypesChanged = true;
+    }
+    const splitParents = graph.splitChildToParents[rel];
+    if (Array.isArray(splitParents)) {
+      for (const parentRel of splitParents) enqueue(parentRel, 0);
+    }
+  }
+
+  // BFS up the reverse-import graph (bounded to 4 hops to avoid dragging in the entire repo via helpers.js)
+  const MAX_HOPS = 4;
+  while (qIdx < queue.length) {
+    const { rel, depth } = queue[qIdx++];
+    if (depth >= MAX_HOPS) continue;
+    const importers = graph.reverseImporters[rel];
+    if (Array.isArray(importers)) {
+      for (const imp of importers) {
+        enqueue(imp, depth + 1);
+      }
+    }
+    const splitParents = graph.splitChildToParents[rel];
+    if (Array.isArray(splitParents)) {
+      for (const parentRel of splitParents) {
+        enqueue(parentRel, depth);
+      }
+    }
+  }
+
+  /** @type {Map<string, number>} */
+  const candidateDepth = new Map();
+  const markCandidate = (testRel, depth) => {
+    if (directTestsSet.has(testRel)) return;
+    const prev = candidateDepth.get(testRel);
+    if (prev === undefined || depth < prev) {
+      candidateDepth.set(testRel, depth);
+    }
+  };
+
+  for (const [testRel, targets] of Object.entries(graph.testDirectTargets)) {
+    for (const targetRel of targets) {
+      const d = reachedDepth.get(targetRel);
+      if (d !== undefined) {
+        markCandidate(testRel, d + 1);
+      }
+    }
+  }
+
+  if (sqlOrTypesChanged) {
+    const dbTypesTest = "tests/reliability/cat205-checkjs-and-generated-db-types.test.mjs";
+    if (graph.allTestFiles.includes(dbTypesTest)) {
+      markCandidate(dbTypesTest, 1);
+    }
+    for (const st of graph.schemaTests) {
+      markCandidate(st, 2);
+    }
+  }
+
+  const sortedAuto = [...candidateDepth.entries()]
+    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+    .map(([t]) => t);
+  const capped = sortedAuto.length > maxAutoTests;
+  const selectedAuto = capped ? sortedAuto.slice(0, maxAutoTests) : sortedAuto;
+  const directTests = [...directTestsSet].sort();
+
+  return {
+    tests: [...directTests, ...selectedAuto],
+    directTests,
+    autoSelectedCount: selectedAuto.length,
+    capped,
+    totalAutoMatches: sortedAuto.length,
+  };
+}
+
+function getGitChangedAppPaths(appRoot) {
   const relPrefixRes = spawnSync("git", ["-C", appRoot, "rev-parse", "--show-prefix"], {
     encoding: "utf8",
   });
   const gitPrefix = relPrefixRes.status === 0 ? String(relPrefixRes.stdout || "").trim() : "";
 
-  const files = [];
-  for (const rawLine of res.stdout.split(/\r?\n/)) {
-    if (!rawLine || rawLine.length < 4) continue;
-    const statusCode = rawLine.slice(0, 2);
-    if (statusCode.includes("D")) continue;
-    let filePath = rawLine.slice(3).trim();
+  const normalizeGitFile = (rawPath) => {
+    let filePath = String(rawPath || "").trim().replace(/^"+|"+$/g, "").replace(/\\/g, "/");
     if (filePath.includes(" -> ")) {
       filePath = filePath.split(" -> ").pop().trim();
     }
-    filePath = filePath.replace(/^"+|"+$/g, "").replace(/\\/g, "/");
     if (gitPrefix && filePath.startsWith(gitPrefix)) {
       filePath = filePath.slice(gitPrefix.length);
     }
     const abs = path.join(appRoot, filePath);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      files.push(filePath);
+    if (filePath && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      return filePath;
+    }
+    return null;
+  };
+
+  const res = spawnSync("git", ["-C", appRoot, "status", "--porcelain", "-u"], {
+    encoding: "utf8",
+  });
+  const files = [];
+  if (res.status === 0 && res.stdout) {
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      if (!rawLine || rawLine.length < 4) continue;
+      const statusCode = rawLine.slice(0, 2);
+      if (statusCode.includes("D")) continue;
+      const norm = normalizeGitFile(rawLine.slice(3));
+      if (norm) files.push(norm);
     }
   }
-  return files;
+
+  // Fallback for clean working trees right after a local commit
+  if (files.length === 0) {
+    const diffRes = spawnSync("git", ["-C", appRoot, "diff", "--name-only", "HEAD~1..HEAD"], {
+      encoding: "utf8",
+    });
+    if (diffRes.status === 0 && diffRes.stdout) {
+      for (const rawLine of diffRes.stdout.split(/\r?\n/)) {
+        const norm = normalizeGitFile(rawLine);
+        if (norm) files.push(norm);
+      }
+    }
+  }
+
+  return [...new Set(files)];
 }
 
 function runTask({ name, cmd, args, cwd, env }) {
@@ -108,17 +457,32 @@ async function main() {
   const lintFiles = changedFiles.filter(
     (rel) => LINT_ROOT_PREFIXES.some((p) => rel.startsWith(p)) && LINT_EXT_RE.test(rel)
   );
-  const targetTests =
-    cliTests.length > 0
-      ? cliTests
-      : changedFiles.filter((rel) => rel.startsWith("tests/reliability/") && rel.endsWith(".test.mjs"));
+
+  let targetTests = [];
+  if (cliTests.length > 0) {
+    targetTests = cliTests;
+  } else {
+    const depRes = resolveAffectedReliabilityTests(appRoot, changedFiles);
+    targetTests = depRes.tests;
+    if (depRes.capped) {
+      console.log(
+        `INFO  test selector capped indirect tests at ${depRes.autoSelectedCount}/${depRes.totalAutoMatches} (direct: ${depRes.directTests.length})`
+      );
+    }
+  }
 
   const wallStart = performance.now();
   const tasks = [
     {
       name: "check:static",
       cmd: process.execPath,
-      args: [path.join(appRoot, "scripts", "check-stage-static-guards.mjs")],
+      args: [path.join(appRoot, "scripts", "check-stage-static-guards.mjs"), "--skip-types"],
+      cwd: appRoot,
+    },
+    {
+      name: "check:types",
+      cmd: process.execPath,
+      args: [path.join(appRoot, "scripts", "lib", "checkJsTypeGuards.mjs")],
       cwd: appRoot,
     },
     {
@@ -139,6 +503,8 @@ async function main() {
         "--cache",
         "--cache-location",
         path.join(appRoot, ".next", "cache", "eslint", ".quick_cache"),
+        "--max-warnings",
+        "0",
         ...lintFiles,
       ],
       cwd: appRoot,
@@ -156,7 +522,7 @@ async function main() {
       env: { ...process.env, PULSE_OFFLINE_GATE_DEDUPE: "1" },
     });
   } else {
-    console.log("SKIP  test (no test args or modified *.test.mjs files)");
+    console.log("SKIP  test (no test args or affected *.test.mjs files)");
   }
 
   const results = await Promise.all(tasks.map(runTask));
@@ -180,4 +546,9 @@ async function main() {
   process.exit(results.some((r) => r.code !== 0) ? 1 : 0);
 }
 
-main();
+const isDirectCli = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]).endsWith("verify-quick.mjs")
+);
+if (isDirectCli) {
+  main();
+}

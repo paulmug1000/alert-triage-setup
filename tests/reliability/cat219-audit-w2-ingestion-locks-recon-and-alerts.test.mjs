@@ -533,6 +533,14 @@ test("Cat219 W2 (v3.120): fixed-retainer expense overflow folding, nested MIN() 
     {
       tokenOverride: { accessToken: "tok-ms" },
       keyInfoOverride: kiExcel,
+      existingGridOverride: [
+        ["Client", "Job", "Value", "Start", "End", "Prob", "System ID (Do Not Edit)"],
+        ["Channel 4 ", "Strategy ", 5833.333333, "1-Feb-27", "18-May-27", 0.5, "uuid-c4-1"],
+      ],
+      bridgeGridOverride: [
+        ["Client", "Job", "Value", "Start", "End", "Prob", "System ID (Do Not Edit)"],
+        ["Channel 4 ", "Strategy ", 5833.333333, "1-Feb-27", "18-May-27", 0.5, "uuid-c4-1"],
+      ],
       persistToDb: false,
       fetchImpl: async () => {
         const payload = {
@@ -553,6 +561,7 @@ test("Cat219 W2 (v3.120): fixed-retainer expense overflow folding, nested MIN() 
     }
   );
   assert.equal(crmRes.success, true, crmRes.lastError || JSON.stringify(crmRes));
+  assert.equal(crmRes.dataChanged, true);
   assert.equal(crmRes.nextGrid[1][0], "Channel 4");
   assert.equal(crmRes.nextGrid[1][1], "Strategy");
   assert.equal(crmRes.nextGrid[1][2], 5833.333333);

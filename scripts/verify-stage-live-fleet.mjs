@@ -96,6 +96,30 @@ function isStrictIsoDate(val) {
   return typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
 }
 
+/**
+ * Bounded concurrency mapper preserving deterministic input order.
+ * @template T, R
+ * @param {T[]} items
+ * @param {number} limit
+ * @param {(item: T, index: number) => Promise<R>} worker
+ * @returns {Promise<R[]>}
+ */
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workerCount = Math.min(items.length, Math.max(1, limit));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
 function runChildStep(label, args) {
   console.log(`\n▶ Running ${label}: node ${args.join(" ")}`);
   const res = spawnSync(process.execPath, args, {
@@ -165,6 +189,21 @@ async function run() {
   };
 
   console.log(`\n🔍 Stage Live Fleet Sweep (${activeClients.length} active client(s), read-only --dry-run)`);
+
+  const liveConcurrency = Math.max(1, Number(process.env.PULSE_LIVE_VERIFY_CONCURRENCY) || 5);
+  // Kick off pulse_metric_series pagination immediately so it overlaps with L1-L11.
+  const metricSeriesPromise = fetchAllPagedRows((from, to) =>
+    sb
+      .from("pulse_metric_series")
+      .select("client_id, statement_scope, row_index, period_ym, numeric_value")
+      .in("client_id", activeIds)
+      .eq("scenario_id", "base")
+      .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  // Prevent unhandled rejection if an earlier check throws before L12 awaits it.
+  metricSeriesPromise.catch(() => {});
 
   const [
     jobs,
@@ -393,8 +432,8 @@ async function run() {
   const cachedCalcByClientId = new Map();
   {
     const pureClients = activeClients;
-    const bad = [];
-    for (const c of pureClients) {
+    const outcomes = await mapWithConcurrency(pureClients, liveConcurrency, async (c) => {
+      const logs = [];
       try {
         const { inputs, result } = await recalculateClientPureRelational({
           clientId: c.id,
@@ -445,21 +484,28 @@ async function run() {
               if (useLegacyRetainerSlot1) {
                 notes.push(`Fixed-retainer multi-slot/credit-note recognition ready for v5 recalc`);
               }
-              console.log(
+              logs.push(
                 `   ℹ️ [L8] ${c.client_name}: pre-cutover stored snapshot (dv.v=${storedDagV}) matches legacy baseline (0 drift); ${cmp.diffCount} cell(s) (${notes.join("; ")}).`
               );
             }
           }
           if (!verifiedPreCutoverBaseline) {
             const first = cmp.diffs[0];
-            bad.push(
-              `${c.client_name}: ${cmp.diffCount} cell drift(s) (first=${first.tab}!R${first.rowNum}@${first.period} exp=${first.expected} act=${first.actual})`
-            );
+            return {
+              logs,
+              error: `${c.client_name}: ${cmp.diffCount} cell drift(s) (first=${first.tab}!R${first.rowNum}@${first.period} exp=${first.expected} act=${first.actual})`,
+            };
           }
         }
+        return { logs, error: null };
       } catch (err) {
-        bad.push(`${c.client_name}: recalc error: ${err?.message || String(err)}`);
+        return { logs, error: `${c.client_name}: recalc error: ${err?.message || String(err)}` };
       }
+    });
+    const bad = [];
+    for (const o of outcomes) {
+      for (const l of o.logs) console.log(l);
+      if (o.error) bad.push(o.error);
     }
     recordCheck("L8", `Pure-relational 2nd-pass idempotency (${pureClients.length} client(s))`, bad);
   }
@@ -496,8 +542,7 @@ async function run() {
       if (!cashRowsByClientId.has(r.client_id)) cashRowsByClientId.set(r.client_id, []);
       cashRowsByClientId.get(r.client_id).push(r);
     }
-    const bad = [];
-    for (const c of activeClients) {
+    const perClient = await mapWithConcurrency(activeClients, liveConcurrency, async (c) => {
       try {
         const cached = cachedCalcByClientId.get(c.id) || null;
         const invRes = await verifyClientCashflowInvariants({
@@ -509,13 +554,12 @@ async function run() {
           cashflowLineRows: cashRowsByClientId.get(c.id) || [],
           tolerance: 0.01,
         });
-        if (!invRes.ok) {
-          for (const v of invRes.violations) bad.push(v);
-        }
+        return invRes.ok ? [] : invRes.violations;
       } catch (err) {
-        bad.push(`${c.client_name}: L10 error: ${err?.message || String(err)}`);
+        return [`${c.client_name}: L10 error: ${err?.message || String(err)}`];
       }
-    }
+    });
+    const bad = perClient.flat();
     recordCheck("L10", `Cash compiler equivalence, zero-sum shifts & multi-FY identities (${activeClients.length} client(s))`, bad);
   }
 
@@ -539,11 +583,11 @@ async function run() {
           bad.push(`${iss.clientName}: ${parts.join(", ")}`);
         }
       }
-      for (const c of activeClients) {
+      const l11PerClient = await mapWithConcurrency(activeClients, liveConcurrency, async (c) => {
         try {
           const ctx = await mes.resolveSupabaseSheetContext({ clientId: c.id, clientName: c.client_name });
           const bundle = await rms.preloadClientRelationalMasterBundle(ctx, { tables: ["crmDeals"] });
-          if (!bundle?.crmDeals?.length) continue;
+          if (!bundle?.crmDeals?.length) return null;
           const crmList = await rms.reconstructRelationalMasterTabFromBundle(bundle, "CRMList", ctx);
           const sortedDeals = [...bundle.crmDeals]
             .filter((d) => Array.isArray(d.raw_row) && d.raw_row.some((v) => v !== "" && v !== null && v !== undefined))
@@ -569,11 +613,15 @@ async function run() {
             }
           }
           if (mismatchCount > 0) {
-            bad.push(`${c.client_name}: ${mismatchCount} crm_deals_raw vs CRMList mismatch(es) (${sample})`);
+            return `${c.client_name}: ${mismatchCount} crm_deals_raw vs CRMList mismatch(es) (${sample})`;
           }
+          return null;
         } catch (err) {
-          bad.push(`${c.client_name}: L11 CRMList parity error: ${err?.message || String(err)}`);
+          return `${c.client_name}: L11 CRMList parity error: ${err?.message || String(err)}`;
         }
+      });
+      for (const msg of l11PerClient) {
+        if (msg) bad.push(msg);
       }
     } catch (err) {
       bad.push(`ALL: L11 fatal: ${err?.message || String(err)}`);
@@ -585,16 +633,7 @@ async function run() {
   {
     const bad = [];
     try {
-      const msRes = await fetchAllPagedRows((from, to) =>
-        sb
-          .from("pulse_metric_series")
-          .select("client_id, statement_scope, row_index, period_ym, numeric_value")
-          .in("client_id", activeIds)
-          .eq("scenario_id", "base")
-          .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
-          .order("id", { ascending: true })
-          .range(from, to)
-      );
+      const msRes = await metricSeriesPromise;
       if (msRes?.error) throw new Error(`pulse_metric_series query failed: ${msRes.error.message}`);
       const msByClient = new Map();
       for (const r of msRes?.data || []) {

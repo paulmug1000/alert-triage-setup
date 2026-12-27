@@ -125,13 +125,15 @@ export function shadowedNoFalsePositive(cond) {
     );
     assert.equal(shadowFalsePos.length, 0, `Unexpected false positive on shadowed block vars: ${JSON.stringify(shadowFalsePos)}`);
 
-    // Real repository must have 0 AST violations
-    const repoScan = scanAstCallAndReturnShapes(ROOT);
-    assert.equal(
-      repoScan.violations.length,
-      0,
-      `Expected 0 AST violations in live repo, got ${repoScan.violations.length}: ${JSON.stringify(repoScan.violations.slice(0, 5))}`
-    );
+    // Real repository must have 0 AST violations (deduped inside offline/quick gate runs)
+    if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+      const repoScan = scanAstCallAndReturnShapes(ROOT);
+      assert.equal(
+        repoScan.violations.length,
+        0,
+        `Expected 0 AST violations in live repo, got ${repoScan.violations.length}: ${JSON.stringify(repoScan.violations.slice(0, 5))}`
+      );
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

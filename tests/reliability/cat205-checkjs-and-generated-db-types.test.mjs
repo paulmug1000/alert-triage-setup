@@ -44,6 +44,7 @@ test("cat205: SYSTEM_VERSION bumped to >= 3.090 and types/database.gen.d.ts matc
 
 test("cat205: real repository passes global checkJs: true across ALL >= 860 files with 0 violations", () => {
   assert.ok(CHECKJS_ENFORCED_FILES.length >= 12);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE === "1") return;
   const res = runCheckJsTypeGuards(ROOT);
   assert.ok(
     res.checkedFiles.length >= 860,

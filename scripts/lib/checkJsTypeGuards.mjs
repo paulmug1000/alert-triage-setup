@@ -256,33 +256,59 @@ export function runCheckJsTypeGuards(
       })
     : ts.createProgram(rootAbsFiles, compilerOptions);
 
-  // Call diagnostics directly on the BuilderProgram (NOT `.getProgram()`)
-  // so TypeScript populates `semanticDiagnosticsPerFile` in `.tsbuildinfo`
-  // and warm runs reuse cached diagnostics for untouched files.
-  for (const rel of filesToReport) {
-    const abs = path.join(appRoot, rel);
-    const sf = program.getSourceFile(abs);
-    if (!sf) continue;
-    const diags = [
-      ...program.getSyntacticDiagnostics(sf),
-      ...program.getSemanticDiagnostics(sf),
-    ];
-    for (const d of diags) {
-      const line =
-        d.file && d.start != null
-          ? d.file.getLineAndCharacterOfPosition(d.start).line + 1
-          : 1;
-      violations.push({
-        rule: "TS_CHECKJS_ERROR",
-        file: rel,
-        line,
-        message: `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`,
-      });
+  // Use `getSemanticDiagnostics()` (no arg) / `getSemanticDiagnosticsOfNextAffectedFile()`
+  // on the BuilderProgram (NOT per-file `program.getSemanticDiagnostics(sf)`) and
+  // call `emitBuildInfo(writeFileAtomic)` so TypeScript 5.9 drains `changeFileSet`
+  // and caches per-file semantic diagnostics in `.tsbuildinfo`.
+  const reportedAbsSet = new Set(filesToReport.map((rel) => path.resolve(appRoot, rel).toLowerCase()));
+  const relByAbsLower = new Map(filesToReport.map((rel) => [path.resolve(appRoot, rel).toLowerCase(), rel]));
+
+  /** @type {ts.Diagnostic[]} */
+  const collectedDiags = [];
+  if (useIncremental && typeof /** @type {ts.EmitAndSemanticDiagnosticsBuilderProgram} */ (program).getSemanticDiagnosticsOfNextAffectedFile === "function") {
+    const builder = /** @type {ts.EmitAndSemanticDiagnosticsBuilderProgram & { emitBuildInfo?: (writeFile?: ts.WriteFileCallback) => ts.EmitResult }} */ (program);
+    while (builder.getSemanticDiagnosticsOfNextAffectedFile()) {
+      // Drain affected files so `semanticDiagnosticsPerFile` is populated and `changeFileSet` empties.
+    }
+    for (const d of builder.getSemanticDiagnostics()) {
+      collectedDiags.push(d);
+    }
+    for (const rel of filesToReport) {
+      const sf = builder.getSourceFile(path.join(appRoot, rel));
+      if (!sf) continue;
+      for (const d of builder.getSyntacticDiagnostics(sf)) {
+        collectedDiags.push(d);
+      }
+    }
+    if (typeof builder.emitBuildInfo === "function") {
+      builder.emitBuildInfo(writeFileAtomic);
+    } else if (typeof builder.emit === "function") {
+      builder.emit(undefined, writeFileAtomic);
+    }
+  } else {
+    for (const rel of filesToReport) {
+      const abs = path.join(appRoot, rel);
+      const sf = program.getSourceFile(abs);
+      if (!sf) continue;
+      collectedDiags.push(
+        ...program.getSyntacticDiagnostics(sf),
+        ...program.getSemanticDiagnostics(sf)
+      );
     }
   }
 
-  if (useIncremental && typeof program.emit === "function") {
-    program.emit(undefined, writeFileAtomic);
+  for (const d of collectedDiags) {
+    if (!d.file) continue;
+    const absLower = path.resolve(d.file.fileName).toLowerCase();
+    if (!reportedAbsSet.has(absLower)) continue;
+    const rel = relByAbsLower.get(absLower) || path.relative(appRoot, d.file.fileName).replace(/\\/g, "/");
+    const line = d.start != null ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : 1;
+    violations.push({
+      rule: "TS_CHECKJS_ERROR",
+      file: rel,
+      line,
+      message: `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`,
+    });
   }
 
   const filteredViolations =

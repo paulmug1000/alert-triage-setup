@@ -15,6 +15,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -74,7 +75,7 @@ function printSummarySnippet(result) {
   }
   const lines = combined.split(/\r?\n/);
   const highlights = lines.filter((l) =>
-    /^(?:STATIC STAGE GUARD|UI files scanned:|Missing API routes:|ℹ files |ℹ tests |ℹ pass |ℹ fail |ℹ duration_ms |✔ No ESLint)/.test(
+    /^(?:STATIC STAGE GUARD|CHECKJS TYPE GUARD|UI files scanned:|Missing API routes:|ℹ files |ℹ tests |ℹ pass |ℹ fail |ℹ duration_ms |✔ No ESLint)/.test(
       l.trim()
     )
   );
@@ -92,13 +93,23 @@ async function main() {
   }
 
   const wallStart = performance.now();
-  console.log("Running offline stage gate in parallel (check:static, verify:audit:contracts, test, lint)...\n");
+  const cpuCount = typeof os.availableParallelism === "function"
+    ? os.availableParallelism()
+    : (os.cpus()?.length || 4);
+  const testConcurrency = String(Math.min(12, Math.max(4, cpuCount - 4)));
+  console.log("Running offline stage gate in parallel (check:static, check:types, verify:audit:contracts, test, lint)...\n");
 
   const tasks = [
     {
       name: "check:static",
       cmd: process.execPath,
-      args: [path.join(appRoot, "scripts", "check-stage-static-guards.mjs")],
+      args: [path.join(appRoot, "scripts", "check-stage-static-guards.mjs"), "--skip-types"],
+      cwd: appRoot,
+    },
+    {
+      name: "check:types",
+      cmd: process.execPath,
+      args: [path.join(appRoot, "scripts", "lib", "checkJsTypeGuards.mjs")],
       cwd: appRoot,
     },
     {
@@ -115,7 +126,7 @@ async function main() {
       env: {
         ...process.env,
         PULSE_OFFLINE_GATE_DEDUPE: "1",
-        PULSE_TEST_CONCURRENCY: process.env.PULSE_TEST_CONCURRENCY || "6",
+        PULSE_TEST_CONCURRENCY: process.env.PULSE_TEST_CONCURRENCY || testConcurrency,
       },
     },
     {

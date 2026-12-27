@@ -2076,7 +2076,7 @@ async function fetchExternalExcelCrm_({ accessToken, keyInfoGrid, existingBridge
         if (dA === dB) continue;
         return false;
       }
-      if (String(a).trim() !== String(b).trim()) return false;
+      if (String(a) !== String(b)) return false;
     }
     return true;
   };

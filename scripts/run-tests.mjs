@@ -178,13 +178,30 @@ async function main() {
     process.exit(1);
   }
 
-  // Sort largest files first (Longest Processing Time first) so multi-second
-  // suites start immediately at t=0 rather than forming a late straggler tail.
-  testFiles.sort((a, b) => {
-    const sizeA = fs.existsSync(a) ? fs.statSync(a).size : 0;
-    const sizeB = fs.existsSync(b) ? fs.statSync(b).size : 0;
-    return sizeB - sizeA || a.localeCompare(b);
-  });
+  // Sort by historical duration (LPT scheduling) falling back to file byte size
+  // so genuinely slow compute suites start immediately at t=0.
+  const timingsPath = path.join(appRoot, ".next", "cache", "test-timings.json");
+  /** @type {Record<string, number>} */
+  let cachedTimings = {};
+  try {
+    if (fs.existsSync(timingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        cachedTimings = parsed;
+      }
+    }
+  } catch {
+    cachedTimings = {};
+  }
+  const getRel = (absPath) => path.relative(appRoot, absPath).replace(/\\/g, "/");
+  const getWeight = (absPath) => {
+    const rel = getRel(absPath);
+    const known = cachedTimings[rel];
+    if (typeof known === "number" && Number.isFinite(known) && known > 0) return known;
+    const size = fs.existsSync(absPath) ? fs.statSync(absPath).size : 0;
+    return size * 0.15;
+  };
+  testFiles.sort((a, b) => getWeight(b) - getWeight(a) || a.localeCompare(b));
 
   const hasIsolationFlag = flags.some((f) => f.startsWith("--test-isolation"));
   const hasTimeoutFlag = flags.some((f) => f.startsWith("--test-timeout"));
@@ -223,7 +240,7 @@ async function main() {
     : (os.cpus()?.length || 4);
   const cliConcurrency = hasConcurrencyFlag ? Number(hasConcurrencyFlag.split("=")[1]) : NaN;
   const envConcurrency = Number(process.env.PULSE_TEST_CONCURRENCY);
-  const defaultConcurrency = Math.min(8, Math.max(4, Math.floor(cpuCount / 2)));
+  const defaultConcurrency = Math.min(14, Math.max(4, cpuCount - 2));
   const requestedConcurrency =
     Number.isFinite(cliConcurrency) && cliConcurrency > 0
       ? Math.floor(cliConcurrency)
@@ -255,6 +272,32 @@ async function main() {
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   const wallMs = performance.now() - wallStart;
+
+  if (results.length >= 2) {
+    try {
+      /** @type {Record<string, number>} */
+      const nextTimings = { ...cachedTimings };
+      for (const r of results) {
+        if (r && r.relPath && Number.isFinite(r.elapsedMs)) {
+          nextTimings[r.relPath] = Math.round(r.elapsedMs);
+        }
+      }
+      fs.mkdirSync(path.dirname(timingsPath), { recursive: true });
+      const tmpTimings = `${timingsPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpTimings, JSON.stringify(nextTimings), "utf8");
+      try {
+        fs.renameSync(tmpTimings, timingsPath);
+      } catch {
+        try {
+          fs.unlinkSync(tmpTimings);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } catch {
+      // Non-fatal cache write failure
+    }
+  }
 
   let filesPassed = 0;
   let filesFailed = 0;

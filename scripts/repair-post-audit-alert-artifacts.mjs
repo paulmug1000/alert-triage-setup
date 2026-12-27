@@ -283,10 +283,10 @@ async function step3RepullExcelCrm(apply) {
  * @param {boolean} apply
  */
 async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
-  console.log("\n--- Step 4: Auto-resolve historical Incredibble Row 40 transition autolog_error ---");
+  console.log("\n--- Step 4: Acknowledge historical Incredibble Row 40 transition autolog_error ---");
   const { data: memRows, error: memErr } = await supabase
     .from("alert_memory")
-    .select("id, client_name, alert_type, fingerprint_hash, status, alert_summary")
+    .select("id, client_name, alert_type, fingerprint_hash, status, alert_summary, data_snapshot")
     .eq("client_name", INCREDIBBLE_ERR_CLIENT)
     .eq("alert_type", "autolog_error")
     .eq("fingerprint_hash", INCREDIBBLE_ERR_FP)
@@ -295,7 +295,7 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
 
   const { data: paRows, error: paErr } = await supabase
     .from("pulse_alerts")
-    .select("id, client_name, alert_type, subject_key, status, alert_summary")
+    .select("id, client_name, alert_type, subject_key, status, alert_summary, payload")
     .eq("client_name", INCREDIBBLE_ERR_CLIENT)
     .eq("alert_type", "autolog_error")
     .eq("subject_key", INCREDIBBLE_ERR_SUBJECT)
@@ -314,30 +314,61 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
   if (!apply) return;
 
   const nowIso = new Date().toISOString();
-  const { error: memUpdErr } = await supabase
-    .from("alert_memory")
-    .update({ status: "auto_resolved", updated_at: nowIso })
-    .eq("client_name", INCREDIBBLE_ERR_CLIENT)
-    .eq("alert_type", "autolog_error")
-    .eq("fingerprint_hash", INCREDIBBLE_ERR_FP)
-    .eq("status", "cached");
-  if (memUpdErr) throw new Error(`Failed updating alert_memory: ${memUpdErr.message}`);
+  for (const row of memRows || []) {
+    if (!["cached", "auto_resolved"].includes(String(row.status || ""))) continue;
+    /** @type {Record<string, any>} */
+    let existingSnap = {};
+    try {
+      const parsed = JSON.parse(String(row.data_snapshot || "{}"));
+      if (parsed && typeof parsed === "object") existingSnap = parsed;
+    } catch {
+      existingSnap = {};
+    }
+    const nextSnap = {
+      ...existingSnap,
+      actionedAt: nowIso,
+      resolvedAt: nowIso,
+      actionKind: "acknowledged",
+      actionTaken: INCREDIBBLE_ERR_REASON,
+    };
+    const { error: memUpdErr } = await supabase
+      .from("alert_memory")
+      .update({
+        status: "accepted",
+        data_snapshot: JSON.stringify(nextSnap),
+        updated_at: nowIso,
+      })
+      .eq("id", row.id);
+    if (memUpdErr) throw new Error(`Failed updating alert_memory ${row.id}: ${memUpdErr.message}`);
+  }
 
-  const { error: paUpdErr } = await supabase
-    .from("pulse_alerts")
-    .update({
-      status: "auto_resolved",
-      actioned_at: nowIso,
-      auto_resolved_reason: INCREDIBBLE_ERR_REASON,
-      updated_at: nowIso,
-    })
-    .eq("client_name", INCREDIBBLE_ERR_CLIENT)
-    .eq("alert_type", "autolog_error")
-    .eq("subject_key", INCREDIBBLE_ERR_SUBJECT)
-    .eq("status", "active");
-  if (paUpdErr) throw new Error(`Failed updating pulse_alerts: ${paUpdErr.message}`);
+  for (const row of paRows || []) {
+    if (!["active", "auto_resolved"].includes(String(row.status || ""))) continue;
+    const basePayload =
+      row.payload && typeof row.payload === "object" && !Array.isArray(row.payload) ? row.payload : {};
+    const nextPayload = {
+      ...basePayload,
+      actionedAt: nowIso,
+      resolvedAt: nowIso,
+      actionKind: "acknowledged",
+      actionTaken: INCREDIBBLE_ERR_REASON,
+    };
+    const { error: paUpdErr } = await supabase
+      .from("pulse_alerts")
+      .update({
+        status: "accepted",
+        was_accepted: true,
+        actioned_at: nowIso,
+        action_kind: "acknowledged",
+        action_taken: INCREDIBBLE_ERR_REASON,
+        payload: nextPayload,
+        updated_at: nowIso,
+      })
+      .eq("id", row.id);
+    if (paUpdErr) throw new Error(`Failed updating pulse_alerts ${row.id}: ${paUpdErr.message}`);
+  }
 
-  console.log("  Marked historical Incredibble autolog_error as auto_resolved in lockstep.");
+  console.log("  Marked historical Incredibble autolog_error as accepted (acknowledged) in lockstep.");
 }
 
 async function step5RunFullFlagSweep(/** @type {boolean} */ apply) {

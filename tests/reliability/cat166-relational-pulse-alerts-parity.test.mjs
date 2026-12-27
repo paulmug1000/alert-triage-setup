@@ -1632,3 +1632,202 @@ test("Cat166.14: normalizeCanonicalAlertCategory & syncAlertMemoryRowsToPulseAle
   assert.equal(paRows[0].status, "snoozed");
   assert.equal(paRows[0].alert_type, "crmCopiedConfChecked");
 });
+
+test("Cat166.sub_zero: client-scoped cash_dip:client identity and seamless legacy migration/revival", async () => {
+  const d1 = deriveAlertSubjectAndCondition(
+    {
+      alertType: "sub_zero_cash_dip",
+      clientName: "Orinoco Communications",
+      alertKey: "sub_zero_cash_dip|Orinoco Communications",
+      legacyAlertKey: "sub_zero_cash_dip|Orinoco Communications|2026-12|incl_pipe",
+      worstBalance: -23900.32,
+      dipsEvenWithPipeline: true,
+      firstDipYm: "2026-12",
+    },
+    { clientId: CLIENT_ID }
+  );
+  const d2 = deriveAlertSubjectAndCondition(
+    {
+      alertType: "sub_zero_cash_dip",
+      clientName: "Orinoco Renamed Ltd",
+      alertKey: "sub_zero_cash_dip|Orinoco Renamed Ltd",
+      legacyAlertKey: "sub_zero_cash_dip|Orinoco Renamed Ltd|2027-03|excl_pipe",
+      worstBalance: -1500,
+      dipsEvenWithPipeline: false,
+      firstDipYm: "2027-03",
+    },
+    { clientId: CLIENT_ID }
+  );
+  assert.equal(d1.subjectKey, "cash_dip:client");
+  assert.equal(d2.subjectKey, "cash_dip:client");
+
+  resetPulseAlertsSchemaStatusCache();
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Orinoco Communications", status: "live", alerts_exec_mode: "shadow", metadata: {} },
+      ],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pulse_alerts: [
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+          client_id: CLIENT_ID,
+          client_name: "Orinoco Communications",
+          category: "proactive",
+          alert_type: "sub_zero_cash_dip",
+          subject_key: "cash_dip:oldhash1",
+          condition_hash: "oldcond1",
+          legacy_fingerprint_hash: "oldfp1",
+          legacy_alert_key: "sub_zero_cash_dip|Orinoco Communications|2027-03|incl_pipe",
+          status: "accepted",
+          alert_summary: "Old accepted dip",
+          payload: {
+            alertType: "sub_zero_cash_dip",
+            alertKey: "sub_zero_cash_dip|Orinoco Communications|2027-03|incl_pipe",
+            worstBalance: -20000,
+            dipsEvenWithPipeline: false,
+            firstDipYm: "2027-03",
+          },
+          first_seen_at: "2026-12-19T19:00:00.000Z",
+          last_seen_at: "2026-12-20T16:00:00.000Z",
+          actioned_at: "2026-12-20T16:07:00.000Z",
+          actioned_by_name: "Tester",
+        },
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+          client_id: CLIENT_ID,
+          client_name: "Orinoco Communications",
+          category: "proactive",
+          alert_type: "sub_zero_cash_dip",
+          subject_key: "cash_dip:oldhash2",
+          condition_hash: "oldcond2",
+          legacy_fingerprint_hash: "oldfp2",
+          legacy_alert_key: "sub_zero_cash_dip|Orinoco Communications|2026-12|incl_pipe",
+          status: "accepted",
+          alert_summary: "Newer accepted dip",
+          payload: {
+            alertType: "sub_zero_cash_dip",
+            alertKey: "sub_zero_cash_dip|Orinoco Communications|2026-12|incl_pipe",
+            worstBalance: -24000,
+            dipsEvenWithPipeline: false,
+            firstDipYm: "2026-12",
+          },
+          first_seen_at: "2026-12-24T07:00:00.000Z",
+          last_seen_at: "2026-12-24T09:37:00.000Z",
+          actioned_at: "2026-12-24T09:37:00.000Z",
+          actioned_by_name: "Recent Ack",
+        },
+        {
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+          client_id: CLIENT_ID,
+          client_name: "Orinoco Communications",
+          category: "proactive",
+          alert_type: "sub_zero_cash_dip",
+          subject_key: "cash_dip:oldhash3",
+          condition_hash: "oldcond3",
+          legacy_fingerprint_hash: "oldfp3",
+          legacy_alert_key: "sub_zero_cash_dip|Orinoco Communications|2027-01|incl_pipe",
+          status: "active",
+          alert_summary: "Duplicate active dip",
+          payload: {
+            alertType: "sub_zero_cash_dip",
+            alertKey: "sub_zero_cash_dip|Orinoco Communications|2027-01|incl_pipe",
+            worstBalance: -24500,
+            dipsEvenWithPipeline: false,
+            firstDipYm: "2027-01",
+          },
+          first_seen_at: "2026-12-25T07:00:00.000Z",
+          last_seen_at: "2026-12-25T07:00:00.000Z",
+        },
+      ],
+      pma_tasks: [],
+      alert_memory: [],
+      system_config: [],
+    },
+    { strictSchema: true }
+  );
+
+  // Sweep 1: minor jitter (-£24,000 -> -£25,500) migrates winning accepted row to cash_dip:client,
+  // supersedes duplicate active row, and stays accepted.
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Orinoco Communications",
+    nowIso: "2026-12-27T15:00:00.000Z",
+    sweepItems: [
+      {
+        clientName: "Orinoco Communications",
+        alertType: "sub_zero_cash_dip",
+        category: "proactive",
+        alerts: [
+          {
+            clientName: "Orinoco Communications",
+            alertType: "sub_zero_cash_dip",
+            alertKey: "sub_zero_cash_dip|Orinoco Communications",
+            legacyAlertKey: "sub_zero_cash_dip|Orinoco Communications|2027-02|excl_pipe",
+            worstBalance: -25500,
+            dipsEvenWithPipeline: false,
+            firstDipYm: "2027-02",
+            summary: "Projected cash balance dips below zero excluding pipeline (-£25,500 on Feb-27)",
+          },
+        ],
+      },
+    ],
+  });
+
+  const { data: after1 } = await sb
+    .from("pulse_alerts")
+    .select("id, subject_key, status, payload")
+    .eq("client_id", CLIENT_ID)
+    .eq("alert_type", "sub_zero_cash_dip");
+  const winner1 = after1.find((r) => r.id === "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2");
+  const dupActive = after1.find((r) => r.id === "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3");
+  assert.equal(winner1.subject_key, "cash_dip:client");
+  assert.equal(winner1.status, "accepted");
+  assert.equal(dupActive.status, "auto_resolved");
+
+  // Sweep 2: pipeline escalates (false -> true) -> canonical row resurfaces to active with previous_ack_info
+  await reconcileClientPulseAlerts(sb, {
+    clientId: CLIENT_ID,
+    clientName: "Orinoco Communications",
+    nowIso: "2026-12-27T19:00:00.000Z",
+    sweepItems: [
+      {
+        clientName: "Orinoco Communications",
+        alertType: "sub_zero_cash_dip",
+        category: "proactive",
+        alerts: [
+          {
+            clientName: "Orinoco Communications",
+            alertType: "sub_zero_cash_dip",
+            alertKey: "sub_zero_cash_dip|Orinoco Communications",
+            legacyAlertKey: "sub_zero_cash_dip|Orinoco Communications|2027-02|incl_pipe",
+            worstBalance: -25500,
+            dipsEvenWithPipeline: true,
+            firstDipYm: "2027-02",
+            summary: "Projected cash balance dips below zero (-£25,500 on Feb-27)",
+          },
+        ],
+      },
+    ],
+  });
+
+  const { data: after2 } = await sb
+    .from("pulse_alerts")
+    .select("id, subject_key, status, previous_ack_info")
+    .eq("client_id", CLIENT_ID)
+    .eq("subject_key", "cash_dip:client");
+  assert.equal(after2.length, 1);
+  assert.equal(after2[0].id, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2");
+  assert.equal(after2[0].status, "active");
+  assert.match(after2[0].previous_ack_info?.changeReason || "", /including weighted pipeline/i);
+});

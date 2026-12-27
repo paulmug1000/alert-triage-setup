@@ -1,7 +1,7 @@
 // Split module from utils/helpers.js — verbatim extraction (no logic changes).
 
 import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
-import { ADMIN_ONLY_FLAG_KEYS, MAX_VALID_DATE_YEAR, MIN_VALID_DATE_YEAR, PROACTIVE_TYPE_LABELS, buildValidatedDate_, filterAnalysisResultsForAlert, getFlagName, isCrmDeal, isPlaceholderExpense, isPlaceholderInvoice, isValidDateInputValue, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRevenueMismatchDetail, parseStaleExpenseDetail, parseUnreceivedExpensesDetail, sanitizeFormulaInput, sanitizeSpreadsheetTerms, stripRowInfo, stripSheetTextEscape } from "./helpers.js";
+import { ADMIN_ONLY_FLAG_KEYS, MAX_VALID_DATE_YEAR, MIN_VALID_DATE_YEAR, PROACTIVE_TYPE_LABELS, buildValidatedDate_, filterAnalysisResultsForAlert, getFlagName, isCrmDeal, isPlaceholderExpense, isPlaceholderInvoice, isValidDateInputValue, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRevenueMismatchDetail, parseStaleExpenseDetail, parseUnreceivedExpensesDetail, resolveInfoAlertClientJob, sanitizeFormulaInput, sanitizeSpreadsheetTerms, stripRowInfo, stripSheetTextEscape } from "./helpers.js";
 
 export function validateDateRange(startVal, endVal, { allowNoEndDate = false, requireStart = false, requireEnd = false } = {}) {
   const startEmpty = startVal === undefined || startVal === null || String(startVal).trim() === "";
@@ -515,11 +515,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
         filterAnalysisResultsForAlert(alertOrNa.analysisResult?.results, alertOrNa.flagDetail)?.[0] || null;
       const confirmedRow = parsed?.confirmedRow || primaryResult?.confirmedRow || null;
       const pipelineRow = parsed?.pipelineRow || primaryResult?.pipelineRow || null;
-      const jobName =
-        parsed?.job ||
-        (primaryResult?.jobName && primaryResult.jobName !== "-" ? primaryResult.jobName : "") ||
-        "";
-      const endClientName = parsed?.client || primaryResult?.clientName || "";
+      const { client: endClientName, job: jobName } = resolveInfoAlertClientJob(parsed, primaryResult);
       const projectCode = parsed?.projectCode || primaryResult?.projectCode || "";
 
       if (!confirmedRow && !pipelineRow && !jobName && !endClientName && !projectCode) {

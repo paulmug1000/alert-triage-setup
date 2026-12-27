@@ -1911,6 +1911,7 @@ function findMatchingProactiveMemoryCandidates_(memoryRows, {
     if (!isSystemAuthorized && sessionUser && !sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, r.clientName)) return false;
     if (fingerprintHash && r.fingerprintHash === fingerprintHash) return true;
     if (legacyFingerprintHash && r.fingerprintHash === legacyFingerprintHash) return true;
+    if (targetAlertType === "sub_zero_cash_dip" && r.alertType === "sub_zero_cash_dip") return true;
     try {
       const s = JSON.parse(r.dataSnapshot || "{}");
       const snapKey = s.alertKey || "";

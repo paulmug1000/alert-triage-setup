@@ -2840,6 +2840,27 @@ export function parseRetroactiveOutgoingsDetail(detail = "", fallbackSummary = "
 }
 
 
+export function resolveInfoAlertClientJob(parsed, primaryResult) {
+  const parsedClient = String(parsed?.client || "").trim();
+  const parsedJob = String(parsed?.job || "").trim();
+  const rawResClient = String(primaryResult?.clientName || "").trim();
+  const rawResJob = String(primaryResult?.jobName || "").trim();
+  const resultClient = rawResClient;
+  const resultJob = rawResJob && rawResJob !== "-" ? rawResJob : "";
+
+  if (parsedClient && parsedJob && resultClient && resultJob) {
+    const normJoin = (c, j) => `${c} | ${j}`.replace(/\s+/g, " ").trim().toLowerCase();
+    if (normJoin(parsedClient, parsedJob) === normJoin(resultClient, resultJob)) {
+      return { client: resultClient, job: resultJob };
+    }
+  }
+
+  return {
+    client: parsedClient || resultClient,
+    job: parsedJob || resultJob,
+  };
+}
+
 export function filterAnalysisResultsForAlert(results, flagDetail) {
   if (!Array.isArray(results) || results.length <= 1 || !flagDetail) {
     return results || [];
@@ -2855,6 +2876,34 @@ export function filterAnalysisResultsForAlert(results, flagDetail) {
 
   const targetClient = (forMatch ? forMatch[1] : rowMatch ? rowMatch[1] : "").trim().toLowerCase();
   const targetJob = (forMatch ? forMatch[2] : rowMatch ? rowMatch[2] : "").trim().toLowerCase();
+
+  // Exact pipe-joined match handles multi-pipe client/job names cleanly (prefer longest match)
+  const exactPipeMatches = results.filter(r => {
+    const job = String(r.jobName || "").trim().toLowerCase();
+    const client = String(r.clientName || "").trim().toLowerCase();
+    if (!client || !job || job === "-") return false;
+    const joined = `${client} | ${job}`;
+    let pos = 0;
+    while (true) {
+      const idx = detailLower.indexOf(joined, pos);
+      if (idx === -1) return false;
+      const after = detailLower.charAt(idx + joined.length);
+      if (!after || /[\s,;)\]\n]/.test(after) && after !== " ") return true;
+      if (after === " ") {
+        const rest = detailLower.slice(idx + joined.length).trimStart();
+        if (!rest || /^[\[()\n,]/.test(rest)) return true;
+      }
+      pos = idx + 1;
+    }
+  });
+  if (exactPipeMatches.length > 0) {
+    const maxLen = Math.max(
+      ...exactPipeMatches.map(r => `${String(r.clientName || "").trim()} | ${String(r.jobName || "").trim()}`.length)
+    );
+    return exactPipeMatches.filter(
+      r => `${String(r.clientName || "").trim()} | ${String(r.jobName || "").trim()}`.length === maxLen
+    );
+  }
 
   const matched = results.filter(r => {
     const job = String(r.jobName || "").trim().toLowerCase();

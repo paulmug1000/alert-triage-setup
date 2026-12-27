@@ -2479,6 +2479,7 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
   let running = effectiveOpeningBalance;
   let globalLowestBal = running;
   let globalLowestDate = startYmd;
+  let firstSubZeroDate = running < -0.01 ? startYmd : "";
   /** @type {Record<string, any>} */
   const intraMonthTroughsByYm = Object.create(null);
   const weeks = [];
@@ -2495,6 +2496,7 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
     let adjustmentsNet = 0;
     let wLowest = running;
     let wLowestDate = wStartYmd;
+    let wFirstSubZeroDate = running < -0.01 ? wStartYmd : "";
     const wItems = [];
 
     for (let d = wStartIdx; d <= wEndIdx; d++) {
@@ -2515,6 +2517,12 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
         else if (evt.bucket === "supplier_overhead") suppliersAndOverheadsOut += evt.amount;
         else adjustmentsNet += evt.amount;
         wItems.push({ ...evt, runningBalance: running });
+      }
+      if (!wFirstSubZeroDate && running < -0.01) {
+        wFirstSubZeroDate = curYmd;
+      }
+      if (!firstSubZeroDate && running < -0.01) {
+        firstSubZeroDate = curYmd;
       }
       if (running < wLowest) {
         wLowest = running;
@@ -2551,6 +2559,7 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
       closingBalance: running,
       lowestDailyBalance: round2(wLowest),
       lowestDailyDate: wLowestDate,
+      firstSubZeroDate: wFirstSubZeroDate,
       items: wItems,
     });
   }
@@ -2578,6 +2587,7 @@ function compileCanonicalMonthlyAlignedWeeklyModel_(params) {
       net13WeekMovement: round2(running - effectiveOpeningBalance),
       lowestDailyBalance: round2(globalLowestBal),
       lowestDailyDate: globalLowestDate,
+      firstSubZeroDate,
       learnedOverheadDayCount,
     },
   };
@@ -3833,6 +3843,7 @@ export function compileWeeklyCashflowModel({
   let running = round2(openingBalance);
   let globalLowestBal = running;
   let globalLowestDate = startYmd;
+  let firstSubZeroDate = running < -0.01 ? startYmd : "";
   const intraMonthTroughsByYm = Object.create(null);
   const weeks = [];
 
@@ -3848,6 +3859,7 @@ export function compileWeeklyCashflowModel({
     let adjustmentsNet = 0;
     let wLowest = running;
     let wLowestDate = wStartYmd;
+    let wFirstSubZeroDate = running < -0.01 ? wStartYmd : "";
     const wItems = [];
 
     for (let d = wStartIdx; d <= wEndIdx; d++) {
@@ -3871,6 +3883,12 @@ export function compileWeeklyCashflowModel({
           ...evt,
           runningBalance: running,
         });
+      }
+      if (!wFirstSubZeroDate && running < -0.01) {
+        wFirstSubZeroDate = curYmd;
+      }
+      if (!firstSubZeroDate && running < -0.01) {
+        firstSubZeroDate = curYmd;
       }
       if (running < wLowest) {
         wLowest = running;
@@ -3907,6 +3925,7 @@ export function compileWeeklyCashflowModel({
       closingBalance: running,
       lowestDailyBalance: round2(wLowest),
       lowestDailyDate: wLowestDate,
+      firstSubZeroDate: wFirstSubZeroDate,
       items: wItems,
     });
   }
@@ -3927,6 +3946,7 @@ export function compileWeeklyCashflowModel({
       net13WeekMovement: round2(running - round2(openingBalance)),
       lowestDailyBalance: round2(globalLowestBal),
       lowestDailyDate: globalLowestDate,
+      firstSubZeroDate,
       learnedOverheadDayCount,
     },
   };
@@ -3935,11 +3955,11 @@ export function compileWeeklyCashflowModel({
 /**
  * Loads live Supabase rows for a client and compiles the 13-week treasury view.
  * @param {any} supabase
- * @param {{ clientId?: string, clientName?: string, todayYmd?: string, isSeniorUser?: boolean }} [params]
+ * @param {{ clientId?: string, clientName?: string, todayYmd?: string, isSeniorUser?: boolean, includeMonthlySeriesRows?: boolean }} [params]
  */
 export async function buildClientWeeklyCashflow(
   supabase,
-  { clientId = "", clientName = "", todayYmd = "", isSeniorUser = false } = {}
+  { clientId = "", clientName = "", todayYmd = "", isSeniorUser = false, includeMonthlySeriesRows = false } = {}
 ) {
   const cid = String(clientId || "").trim();
   if (!supabase || !cid) return null;
@@ -4119,6 +4139,7 @@ export async function buildClientWeeklyCashflow(
   ]);
 
   let effectiveSeriesRows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
+  let usedFreshSeries = false;
   let freshNbCashSeries = null;
   const seriesDirty = await isClientMetricSeriesDirty(cid).catch(() => false);
   const hasStartYmTotals = effectiveSeriesRows.some(
@@ -4160,6 +4181,7 @@ export async function buildClientWeeklyCashflow(
       }
       if (synthesized.length > 0) {
         effectiveSeriesRows = synthesized;
+        usedFreshSeries = true;
       }
       if (freshSeries?.nbCashSeries) {
         freshNbCashSeries = freshSeries.nbCashSeries;
@@ -4364,5 +4386,13 @@ export async function buildClientWeeklyCashflow(
     ...modelsByBasis.weighted,
     modelsByBasis,
     upcomingUnpaidInvoices,
+    ...(includeMonthlySeriesRows
+      ? {
+          _usedFreshSeries: usedFreshSeries,
+          _monthlySeriesRows: effectiveSeriesRows.filter((r) =>
+            ["R19", "R20", "R21", "R22", "R34", "R36", "R76"].includes(String(r?.metric_key || "").trim())
+          ),
+        }
+      : {}),
   };
 }

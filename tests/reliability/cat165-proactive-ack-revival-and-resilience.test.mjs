@@ -276,3 +276,50 @@ test("Cat165.7: static contracts verify rollback UX, unmarkProactiveAlertDismiss
   assert.match(sweepSrc, /if \(oldSnap\.previousAckInfo && !snapshotToSave\.previousAckInfo\)/);
   assert.match(sweepSrc, /"previousAckInfo"\]/);
 });
+
+test("Cat165.8: sub_zero_cash_dip only resurfaces on material worsening or pipeline coverage escalation", () => {
+  // Minor worsening below max(£2,500, 20%) must NOT resurface
+  const minorWorsen = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -26500, dipsEvenWithPipeline: true },
+    { alertType: "sub_zero_cash_dip", worstBalance: -25000, dipsEvenWithPipeline: true }
+  );
+  assert.equal(minorWorsen.situationChanged, false);
+
+  // Small-deficit minor worsening below £2,500 floor must NOT resurface
+  const smallFloorHold = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -3999, dipsEvenWithPipeline: true },
+    { alertType: "sub_zero_cash_dip", worstBalance: -1500, dipsEvenWithPipeline: true }
+  );
+  assert.equal(smallFloorHold.situationChanged, false);
+
+  // Improvement (less negative) or pipeline now covering dip (true -> false) must NOT resurface
+  const improved = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -10000, dipsEvenWithPipeline: false },
+    { alertType: "sub_zero_cash_dip", worstBalance: -25000, dipsEvenWithPipeline: true }
+  );
+  assert.equal(improved.situationChanged, false);
+
+  // Material 20% worsening on large deficit MUST resurface
+  const pctWorsen = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -30000, dipsEvenWithPipeline: true },
+    { alertType: "sub_zero_cash_dip", worstBalance: -25000, dipsEvenWithPipeline: true }
+  );
+  assert.equal(pctWorsen.situationChanged, true);
+  assert.match(pctWorsen.changes[0], /worsened from -£25,000\.00 to -£30,000\.00/i);
+
+  // Material £2,500 floor worsening on small deficit MUST resurface
+  const absWorsen = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -4000, dipsEvenWithPipeline: true },
+    { alertType: "sub_zero_cash_dip", worstBalance: -1500, dipsEvenWithPipeline: true }
+  );
+  assert.equal(absWorsen.situationChanged, true);
+  assert.match(absWorsen.changes[0], /worsened from -£1,500\.00 to -£4,000\.00/i);
+
+  // Pipeline coverage escalation (false -> true) MUST resurface even if worstBalance is unchanged
+  const pipeEsc = evaluateProactiveAcceptedSituationChange_(
+    { alertType: "sub_zero_cash_dip", worstBalance: -5000, dipsEvenWithPipeline: true },
+    { alertType: "sub_zero_cash_dip", worstBalance: -5000, dipsEvenWithPipeline: false }
+  );
+  assert.equal(pipeEsc.situationChanged, true);
+  assert.match(pipeEsc.changes[0], /including weighted pipeline/i);
+});

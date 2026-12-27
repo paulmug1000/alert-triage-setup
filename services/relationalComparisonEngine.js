@@ -2889,6 +2889,11 @@ export function evaluateRelationalDirDomain({
 // 1C. CRM EVALUATOR (CRMList -> CRMComp)
 // ============================================================================
 
+function roundCrmMoney2_(val) {
+  const rounded = gsRound(val, 2);
+  return rounded === 0 ? 0 : rounded;
+}
+
 export function evaluateRelationalCrmDomain({
   clientId = null,
   clientName = "",
@@ -3205,21 +3210,23 @@ export function evaluateRelationalCrmDomain({
     let D = "";
     if (!isBlankCell(AE)) {
       if (gsEq(d2Mode, "Actual")) {
-        D = toNumOrNull(AE) ?? AE;
+        const n = toNumOrNull(AE);
+        D = n !== null ? roundCrmMoney2_(n) : AE;
       } else {
         const n = toNumOrNull(AE);
-        if (n !== null) D = n;
+        if (n !== null) D = roundCrmMoney2_(n);
         else {
           const m = String(AE).match(/(\d*\.?\d+)/);
-          D = m ? Number(m[1]) : "";
+          D = m ? roundCrmMoney2_(Number(m[1])) : "";
         }
       }
     }
+    const rawENum = isBlankCell(AF) ? null : toNumOrNull(AF);
     const E = isBlankCell(D)
-      ? (isJobCosting && !isBlankCell(AF) ? (toNumOrNull(AF) ?? AF) : "")
+      ? (isJobCosting && !isBlankCell(AF) ? (rawENum !== null ? roundCrmMoney2_(rawENum) : AF) : "")
       : isBlankCell(AF)
         ? 0
-        : (toNumOrNull(AF) ?? AF);
+        : (rawENum !== null ? roundCrmMoney2_(rawENum) : AF);
 
     let J = "";
     const akStr = String(AK ?? "");
@@ -3582,6 +3589,17 @@ export function evaluateRelationalCrmDomain({
     return false;
   };
 
+  const crmMoneyEq = (pulseVal, crmVal, { blankAsZero = false } = {}) => {
+    if (gsValEq(pulseVal, crmVal)) return true;
+    if (!blankAsZero && (isBlankCell(pulseVal) || isBlankCell(crmVal))) return false;
+    const pNum = blankAsZero && isBlankCell(pulseVal) ? 0 : toNumOrNull(pulseVal);
+    const cNum = blankAsZero && isBlankCell(crmVal) ? 0 : toNumOrNull(crmVal);
+    if (pNum !== null && cNum !== null) {
+      return roundCrmMoney2_(pNum) === roundCrmMoney2_(cNum);
+    }
+    return false;
+  };
+
   const crmDateEq = (pulseVal, crmVal) => {
     if (gsValEq(pulseVal, crmVal)) return true;
     const pSer = parseDateCellForComp_(pulseVal);
@@ -3620,8 +3638,8 @@ export function evaluateRelationalCrmDomain({
     const hasAO = !isBlankCell(AO);
     let AZ = hasAO && !gsValEq(AP, X) && !crmTextEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
-    let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
-    let BC = isDirectCostsMapped && hasAO && !(isJobCosting || !isConfMode ? pipelineNumEq(AS, AB) : gsValEq(AS, AB)) ? 1 : "";
+    let BB = hasAO && !crmMoneyEq(AR, AA, { blankAsZero: !isConfMode }) ? 1 : "";
+    let BC = isDirectCostsMapped && hasAO && !crmMoneyEq(AS, AB, { blankAsZero: isJobCosting || !isConfMode }) ? 1 : "";
     let BD = hasAO && !crmDateEq(AT, AC) ? 1 : "";
     let BE = hasAO && !crmDateEq(AU, AD) ? 1 : "";
     let BF = isConfMode ? "" : hasAO && !pipelineNumEq(AV, AE) ? 1 : "";
@@ -3849,8 +3867,8 @@ export function evaluateRelationalCrmDomain({
     const FE = !isBlankCell(EG) && isBlankCell(EU) ? 1 : "";
     let FF = FE === 1 ? "" : !gsValEq(EF, EV) && !crmTextEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
-    let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
-    let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !(isJobCosting || !isConfMode ? pipelineNumEq(EJ, EY) : gsValEq(EJ, EY)) ? 1 : "";
+    let FH = FE === 1 ? "" : !crmMoneyEq(EI, EX, { blankAsZero: !isConfMode }) ? 1 : "";
+    let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !crmMoneyEq(EJ, EY, { blankAsZero: isJobCosting || !isConfMode }) ? 1 : "";
     let FJ = FE === 1 ? "" : !crmDateEq(EK, EZ) ? 1 : "";
     let FK = FE === 1 ? "" : !crmDateEq(EL, FA) ? 1 : "";
     let fProdLineR = FE === 1 ? "" : (extraMapped.productLine && !ovRightFields.prodLine && !bothBlank(pulseProdLineRight, crmProdLineRight) && !crmTextEq(pulseProdLineRight, crmProdLineRight) ? 1 : "");

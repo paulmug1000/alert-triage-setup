@@ -14,6 +14,8 @@ const { getSheetsClient } = await import("../../services/sheetsClient.js");
 const {
   parseInfoAlertDetail,
   getNoActionAnalysisBanner,
+  resolveInfoAlertClientJob,
+  filterAnalysisResultsForAlert,
 } = await import("../../utils/helpers.js");
 
 const AC_SHEET_ID = "offline-ac-sheet";
@@ -871,4 +873,334 @@ test("No-action analysis Type 7 & 8 (expenseUnreconGaps & expenseAdded): comma j
     assert.equal(adminBanner.text, "New vendor added to Outgoings – review if expected");
     assert.equal(nonAdminBanner.text, "New vendor added to Expenses – review if expected");
   }
+});
+
+function formatTestShortDate(d) {
+  const mons = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d.getDate()}-${mons[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+}
+
+function buildOngoingRetainerSeed({
+  jobId,
+  customerName,
+  jobName,
+  logDetail,
+  logCategory = "Retainers",
+  pastMonths = 3,
+  futureMonths = 18,
+  overflowAfterIndices = [1, 3],
+  includeBlankChildRow = false,
+  monthlyRev = 4170,
+  monthlyDc = 2250,
+  sheetRowNum = 40,
+}) {
+  const now = new Date();
+  const baseYear = now.getFullYear();
+  const baseMonth = now.getMonth() - (pastMonths - 1);
+  const startDt = new Date(baseYear, baseMonth, 1);
+  const totalPeriods = pastMonths + futureMonths;
+
+  const invoices = [];
+  const expenses = [];
+  const extraFields = {};
+  let rowOff = 1;
+
+  for (let p = 0; p < totalPeriods; p++) {
+    const dt = new Date(baseYear, baseMonth + p, 15);
+    const sendStr = formatTestShortDate(dt);
+    extraFields[`${rowOff}:0`] = customerName;
+    extraFields[`${rowOff}:1`] = jobName;
+    invoices.push({
+      id: `inv-${jobId}-${p}`,
+      client_id: "client-uuid-na-1",
+      job_id: jobId,
+      row_offset: rowOff,
+      slot_index: 0,
+      slot_order: rowOff * 3,
+      invoice_ref: p < pastMonths - 1 ? `INV-${p + 1}` : "",
+      amount: monthlyRev,
+      send_date: sendStr,
+      status: p < pastMonths - 1 ? "Paid" : "",
+      is_placeholder: p >= pastMonths - 1,
+    });
+    rowOff++;
+
+    if (overflowAfterIndices.includes(p)) {
+      extraFields[`${rowOff}:0`] = customerName;
+      extraFields[`${rowOff}:1`] = jobName;
+      expenses.push({
+        id: `exp-${jobId}-ov-${p}`,
+        client_id: "client-uuid-na-1",
+        job_id: jobId,
+        row_offset: rowOff,
+        slot_index: 0,
+        slot_order: rowOff * 3,
+        description: `Overflow contractor cost ${p}`,
+        amount: 500,
+        received_date: sendStr,
+        status: "Paid",
+      });
+      rowOff++;
+    }
+  }
+
+  if (includeBlankChildRow) {
+    // Genuinely blank child row (no invoice AND no expense) must still fail invoice check
+    extraFields[`${rowOff}:0`] = customerName;
+    extraFields[`${rowOff}:1`] = jobName;
+    rowOff++;
+  }
+
+  const maxChild = rowOff - 1;
+  return makeBaseSupabaseSeed({
+    pulse_automation_logs: [
+      {
+        id: `log-${jobId}`,
+        client_id: "client-uuid-na-1",
+        client_name: CLIENT_NAME,
+        sort_seq: 1,
+        timestamp_display: new Date().toISOString(),
+        raw_timestamp_cell: new Date().toISOString(),
+        category: logCategory,
+        summary: "Retainer update",
+        details: logDetail,
+      },
+    ],
+    pulse_jobs: [
+      {
+        id: jobId,
+        client_id: "client-uuid-na-1",
+        client_name: CLIENT_NAME,
+        tab_type: "confirmed",
+        sheet_row_num: sheetRowNum,
+        sheet_child_row_count: maxChild,
+        customer_name: customerName,
+        job_name: jobName,
+        project_code: "",
+        revenue: monthlyRev,
+        direct_costs: monthlyDc,
+        job_type: "Retainer",
+        start_date: formatTestShortDate(startDt),
+        end_date: "31-Dec-2050",
+        no_end_date: true,
+        status: "Confirmed",
+        extra_fields: extraFields,
+      },
+    ],
+    pulse_job_invoices: invoices,
+    pulse_job_expenses: expenses,
+  });
+}
+
+test("No-action analysis multi-pipe customer name + optional Parent Row + expense-only overflow child rows (Incredibble repro)", async () => {
+  const logLine = "[Retainers - Confirmed] Added 18 child row(s) for Yondr | Editorial | Editorial work";
+  resetOfflineHarness({
+    supabaseSeed: buildOngoingRetainerSeed({
+      jobId: "job-yondr-editorial",
+      customerName: "Yondr | Editorial",
+      jobName: "Editorial work",
+      logDetail: logLine,
+      pastMonths: 3,
+      futureMonths: 18,
+      overflowAfterIndices: [1, 3],
+    }),
+    sheetsBooks: makeBaseAcBook(),
+  });
+  invalidatePrecomputedMemoryCache();
+
+  const sheets = await getSheetsClient();
+  const { req, res } = createMockReqRes({
+    method: "POST",
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: CLIENT_NAME,
+      clientSheetId: CLIENT_SHEET_ID,
+      masterSheetId: MASTER_SHEET_ID,
+      flagType: "retainerInvoicesCreated",
+      targetLine: logLine,
+    },
+  });
+  await handleAnalyzeNoActionFlag(req, res, sheets);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.analysisVersion, 3);
+  assert.equal(res.body.overallOk, true);
+  assert.equal(res.body.results.length, 1);
+  assert.equal(res.body.results[0].status, "ok");
+  assert.equal(res.body.results[0].clientName, "Yondr | Editorial");
+  assert.equal(res.body.results[0].jobName, "Editorial work");
+  const msgs = res.body.results[0].checks.map((c) => c.message).join("\n");
+  assert.match(msgs, /21 found, 21 expected \(3 past\/current \+ 18 forward\) - ✓ full coverage/);
+  assert.match(msgs, /✓ All 21 scheduled billing entries have invoice amounts/);
+});
+
+test("No-action analysis retainerInvoicesCreated still flags genuinely blank child row (no invoice and no expense)", async () => {
+  const logLine = "[Retainers - Confirmed] Added 18 child row(s) for Yondr | Editorial | Editorial work";
+  resetOfflineHarness({
+    supabaseSeed: buildOngoingRetainerSeed({
+      jobId: "job-yondr-blank-row",
+      customerName: "Yondr | Editorial",
+      jobName: "Editorial work",
+      logDetail: logLine,
+      pastMonths: 3,
+      futureMonths: 18,
+      overflowAfterIndices: [1],
+      includeBlankChildRow: true,
+    }),
+    sheetsBooks: makeBaseAcBook(),
+  });
+  invalidatePrecomputedMemoryCache();
+
+  const sheets = await getSheetsClient();
+  const { req, res } = createMockReqRes({
+    method: "POST",
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: CLIENT_NAME,
+      clientSheetId: CLIENT_SHEET_ID,
+      masterSheetId: MASTER_SHEET_ID,
+      flagType: "retainerInvoicesCreated",
+      targetLine: logLine,
+    },
+  });
+  await handleAnalyzeNoActionFlag(req, res, sheets);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.overallOk, false);
+  assert.equal(res.body.results[0].status, "issue");
+  const msgs = res.body.results[0].checks.map((c) => c.message).join("\n");
+  assert.match(msgs, /✗ Scheduled billing entry has no invoice amount/);
+});
+
+test("No-action analysis resolves multi-pipe job names cleanly across created, deleted, and stale invoice checks", async () => {
+  const createdLog = "[Retainers - Confirmed] Added 18 child row(s) for Placefirst | Oxfordshire | Nuneaton | Edinburgh";
+  const deletedLog = "[Retainers - Confirmed] Trimmed 2 excess child row(s) for Placefirst | Oxfordshire | Nuneaton | Edinburgh";
+  const staleLog = "[Confirmed] Stale Invoice - Row 40, Placefirst | Oxfordshire | Nuneaton | Edinburgh (Retainer), Slot 1: £4,170 - Date moved 01-Jan-27 -> 01-Feb-27";
+
+  const seed = buildOngoingRetainerSeed({
+    jobId: "job-pipe-in-jobname",
+    customerName: "Placefirst",
+    jobName: "Oxfordshire | Nuneaton | Edinburgh",
+    logDetail: `${createdLog}\n${deletedLog}\n${staleLog}`,
+    pastMonths: 3,
+    futureMonths: 18,
+    overflowAfterIndices: [1],
+    sheetRowNum: 40,
+  });
+  resetOfflineHarness({ supabaseSeed: seed, sheetsBooks: makeBaseAcBook() });
+  invalidatePrecomputedMemoryCache();
+
+  const sheets = await getSheetsClient();
+
+  for (const [flagType, targetLine] of [
+    ["retainerInvoicesCreated", createdLog],
+    ["retainerInvoicesDeleted", deletedLog],
+  ]) {
+    const { req, res } = createMockReqRes({
+      method: "POST",
+      sessionUser: ADMIN_USER,
+      body: {
+        clientName: CLIENT_NAME,
+        clientSheetId: CLIENT_SHEET_ID,
+        masterSheetId: MASTER_SHEET_ID,
+        flagType,
+        targetLine,
+      },
+    });
+    await handleAnalyzeNoActionFlag(req, res, sheets);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.overallOk, true, `${flagType} failed: ${JSON.stringify(res.body.results)}`);
+    assert.equal(res.body.results[0].clientName, "Placefirst");
+    assert.equal(res.body.results[0].jobName, "Oxfordshire | Nuneaton | Edinburgh");
+  }
+
+  // Stale invoice check on multi-pipe job name
+  {
+    const { req, res } = createMockReqRes({
+      method: "POST",
+      sessionUser: ADMIN_USER,
+      body: {
+        clientName: CLIENT_NAME,
+        clientSheetId: CLIENT_SHEET_ID,
+        masterSheetId: MASTER_SHEET_ID,
+        flagType: "invoiceStaleUnsentChanges",
+        targetLine: staleLog,
+      },
+    });
+    await handleAnalyzeNoActionFlag(req, res, sheets);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.overallOk, true);
+    assert.equal(res.body.results[0].clientName, "Placefirst");
+    assert.equal(res.body.results[0].jobName, "Oxfordshire | Nuneaton | Edinburgh");
+  }
+});
+
+test("No-action analysis retainerInvoicesDeleted with pipe in customer name excludes expense-only overflow child rows", async () => {
+  const logLine = "[Retainers - Confirmed] Trimmed 2 excess child row(s) for Yondr | Editorial | Editorial work";
+  resetOfflineHarness({
+    supabaseSeed: buildOngoingRetainerSeed({
+      jobId: "job-yondr-del",
+      customerName: "Yondr | Editorial",
+      jobName: "Editorial work",
+      logDetail: logLine,
+      pastMonths: 3,
+      futureMonths: 18,
+      overflowAfterIndices: [0, 2],
+    }),
+    sheetsBooks: makeBaseAcBook(),
+  });
+  invalidatePrecomputedMemoryCache();
+
+  const sheets = await getSheetsClient();
+  const { req, res } = createMockReqRes({
+    method: "POST",
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: CLIENT_NAME,
+      clientSheetId: CLIENT_SHEET_ID,
+      masterSheetId: MASTER_SHEET_ID,
+      flagType: "retainerInvoicesDeleted",
+      targetLine: logLine,
+    },
+  });
+  await handleAnalyzeNoActionFlag(req, res, sheets);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.overallOk, true);
+  assert.equal(res.body.results[0].status, "ok");
+  assert.equal(res.body.results[0].clientName, "Yondr | Editorial");
+  assert.equal(res.body.results[0].jobName, "Editorial work");
+  const msgs = res.body.results[0].checks.map((c) => c.message).join("\n");
+  assert.match(msgs, /21 found, 21 expected \(3 past\/current \+ 18 forward\) - correct count/);
+});
+
+test("resolveInfoAlertClientJob and filterAnalysisResultsForAlert handle multi-pipe client/job pairs", () => {
+  const resolved = resolveInfoAlertClientJob(
+    { client: "Yondr", job: "Editorial | Editorial work" },
+    { clientName: "Yondr | Editorial", jobName: "Editorial work" }
+  );
+  assert.deepEqual(resolved, { client: "Yondr | Editorial", job: "Editorial work" });
+
+  // Unmatched names keep parsed first, falling back to result
+  assert.deepEqual(
+    resolveInfoAlertClientJob(
+      { client: "Acme", job: "Website" },
+      { clientName: "Other", jobName: "-" }
+    ),
+    { client: "Acme", job: "Website" }
+  );
+
+  const multiResults = [
+    { clientName: "Yondr | Editorial", jobName: "Editorial" },
+    { clientName: "Yondr | Editorial", jobName: "Editorial work" },
+  ];
+  const filteredWork = filterAnalysisResultsForAlert(
+    multiResults,
+    "[Retainers - Confirmed] Added 18 child row(s) for Yondr | Editorial | Editorial work"
+  );
+  assert.equal(filteredWork.length, 1);
+  assert.equal(filteredWork[0].jobName, "Editorial work");
+
+  const filteredShort = filterAnalysisResultsForAlert(
+    multiResults,
+    "[Retainers - Confirmed] Added 18 child row(s) for Yondr | Editorial | Editorial"
+  );
+  assert.ok(filteredShort.some((r) => r.jobName === "Editorial"));
 });

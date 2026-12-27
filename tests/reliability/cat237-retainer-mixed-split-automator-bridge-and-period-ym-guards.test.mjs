@@ -633,3 +633,139 @@ test("Cat237.4: extractFixedRetainerPeriodsForJob anchors period_ym to contract 
   });
   assert.deepEqual(quarterly.periods.map((p) => p.period_ym), ["2026-07", "2026-10"]);
 });
+
+test("Cat237.5: duplicate_month_invoices exempts distinct scheduled retainer periods matching monthly fee while still catching ad-hoc, same-row, duplicate-ym, and overflow duplicates", () => {
+  const now = new Date("2026-12-27T00:00:00Z");
+
+  function runCase({ jobId, endDate = "31-Dec-26", childCount = 3, periods = [], invoices = [] }) {
+    const bundle = {
+      confirmedJobs: [
+        {
+          id: jobId,
+          sheet_row_num: 406,
+          sheet_child_row_count: childCount,
+          customer_name: "Lousin Apparel Limited",
+          job_name: "Development, Web Design, Ecommerce",
+          project_code: "869E82R3A",
+          revenue: 1250,
+          job_type: "Retainer",
+          start_date: "15-Oct-26",
+          end_date: endDate,
+          raw_scalars: {},
+        },
+      ],
+      pipelineJobs: [],
+      invoicesByJobId: new Map([[jobId, invoices]]),
+      expensesByJobId: new Map(),
+      retainerPeriodsByJobId: new Map([[jobId, periods]]),
+      seriesById: new Map(),
+      accountingInvoices: [],
+      automationLogEntries: [],
+    };
+    return checkRetainerScheduleAnomaliesFromEntities_("Eleven", { relationalBundle: bundle, now })
+      .filter((a) => a.anomalyKind === "duplicate_month_invoices");
+  }
+
+  // 1) Exempt (Lousin pattern): distinct row_offset >= 1, distinct explicit period_ym, each £1,250, no overflow
+  const case1 = runCase({
+    jobId: "j-dup-1",
+    periods: [
+      { id: "p-1", job_id: "j-dup-1", period_index: 0, period_ym: "2026-10", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-1", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-1", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-1", row_offset: 1, slot_index: 0, amount: 1250, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-1", row_offset: 2, slot_index: 0, amount: 1250, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-2" },
+      { id: "i-3", job_id: "j-dup-1", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-3" },
+    ],
+  });
+  assert.equal(case1.length, 0, "Lousin pattern with distinct scheduled periods matching £1,250 must be exempted");
+
+  // 2) Exempt with recharged costs: amount £1,350, of_which_recharged £100 -> net fee £1,250 = target
+  const case2 = runCase({
+    jobId: "j-dup-2",
+    periods: [
+      { id: "p-1", job_id: "j-dup-2", period_index: 0, period_ym: "2026-10", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-2", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-2", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-2", row_offset: 1, slot_index: 0, amount: 1350, of_which_recharged: 100, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-2", row_offset: 2, slot_index: 0, amount: 1250, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-2" },
+      { id: "i-3", job_id: "j-dup-2", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-3" },
+    ],
+  });
+  assert.equal(case2.length, 0, "Distinct scheduled periods matching net fee after recharged costs must be exempted");
+
+  // 3) Still fires on non-fee ad-hoc amount (£500 instead of £1,250)
+  const case3 = runCase({
+    jobId: "j-dup-3",
+    periods: [
+      { id: "p-1", job_id: "j-dup-3", period_index: 0, period_ym: "2026-10", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-3", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-3", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-3", row_offset: 1, slot_index: 0, amount: 1250, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-3", row_offset: 2, slot_index: 0, amount: 500, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-2" },
+      { id: "i-3", job_id: "j-dup-3", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-3" },
+    ],
+  });
+  assert.equal(case3.length, 1, "Non-fee ad-hoc invoice in same month must still fire duplicate_month_invoices");
+
+  // 4) Still fires on same row (both on row_offset 1) on a monthly retainer (expectedCadence === 1)
+  const case4 = runCase({
+    jobId: "j-dup-4",
+    endDate: "31-Jan-27",
+    childCount: 3,
+    periods: [
+      { id: "p-1", job_id: "j-dup-4", period_index: 0, period_ym: "2026-10", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-4", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-4", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-4", row_offset: 1, slot_index: 0, amount: 1250, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-4", row_offset: 1, slot_index: 1, amount: 1250, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-3", job_id: "j-dup-4", row_offset: 2, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-2" },
+      { id: "i-4", job_id: "j-dup-4", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1649", send_date: "15-Jan-27", status: "Sent", retainer_period_id: "p-3" },
+    ],
+  });
+  assert.equal(case4.length, 1, "Two same-month invoices on the same row_offset must still fire duplicate_month_invoices");
+
+  // 5) Still fires on duplicate period_ym (both linked to 2026-11)
+  const case5 = runCase({
+    jobId: "j-dup-5",
+    periods: [
+      { id: "p-1", job_id: "j-dup-5", period_index: 0, period_ym: "2026-11", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-5", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-5", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-5", row_offset: 1, slot_index: 0, amount: 1250, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-5", row_offset: 2, slot_index: 0, amount: 1250, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-2" },
+      { id: "i-3", job_id: "j-dup-5", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-3" },
+    ],
+  });
+  assert.equal(case5.length, 1, "Two same-month invoices with duplicate period_ym must still fire duplicate_month_invoices");
+
+  // 6) Still fires on schedule overflow (4 rows of £1,250 across a 3-month contract)
+  const case6 = runCase({
+    jobId: "j-dup-6",
+    endDate: "31-Dec-26",
+    childCount: 4,
+    periods: [
+      { id: "p-1", job_id: "j-dup-6", period_index: 0, period_ym: "2026-10", metadata: { sourceRowOffset: 1 } },
+      { id: "p-2", job_id: "j-dup-6", period_index: 1, period_ym: "2026-11", metadata: { sourceRowOffset: 2 } },
+      { id: "p-3", job_id: "j-dup-6", period_index: 2, period_ym: "2026-12", metadata: { sourceRowOffset: 3 } },
+      { id: "p-4", job_id: "j-dup-6", period_index: 3, period_ym: "2027-01", metadata: { sourceRowOffset: 4 } },
+    ],
+    invoices: [
+      { id: "i-1", job_id: "j-dup-6", row_offset: 1, slot_index: 0, amount: 1250, invoice_ref: "INV-1615", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-1" },
+      { id: "i-2", job_id: "j-dup-6", row_offset: 2, slot_index: 0, amount: 1250, invoice_ref: "INV-1647", send_date: "15-Nov-26", status: "Paid", retainer_period_id: "p-2" },
+      { id: "i-3", job_id: "j-dup-6", row_offset: 3, slot_index: 0, amount: 1250, invoice_ref: "INV-1648", send_date: "15-Dec-26", status: "Sent", retainer_period_id: "p-3" },
+      { id: "i-4", job_id: "j-dup-6", row_offset: 4, slot_index: 0, amount: 1250, invoice_ref: "INV-1649", send_date: "15-Jan-27", status: "Sent", retainer_period_id: "p-4" },
+    ],
+  });
+  assert.equal(case6.length, 1, "Schedule overflow must still fire duplicate_month_invoices");
+});

@@ -1314,6 +1314,8 @@ function buildRowFromDerived_(derived, fields = {}) {
 }
 
 const PROACTIVE_REVIVAL_NUMERIC_TOLERANCE = 1.00;
+const SUB_ZERO_REVIVAL_MIN_WORSENING_ABS = 2500;
+const SUB_ZERO_REVIVAL_MIN_WORSENING_PCT = 0.20;
 
 const PROACTIVE_NUMERIC_REVIVAL_FIELDS = [
   { key: "revenue", label: "revenue" },
@@ -1380,6 +1382,21 @@ function evaluateProactiveAcceptedSituationChange_(
 
     const newNum = parseProactiveNumericVal_(newRaw);
     const oldNum = parseProactiveNumericVal_(oldRaw);
+    if (key === "worstBalance") {
+      if (Number.isFinite(newNum) && Number.isFinite(oldNum)) {
+        // Only resurface when the projected trough gets materially MORE negative;
+        // never resurface on balance improvements or routine forecast jitter.
+        const worsening = oldNum - newNum;
+        const minWorsening = Math.max(
+          SUB_ZERO_REVIVAL_MIN_WORSENING_ABS,
+          Math.abs(oldNum) * SUB_ZERO_REVIVAL_MIN_WORSENING_PCT
+        );
+        if (worsening >= minWorsening) {
+          changes.push(`${label} worsened from ${fmtProactiveGbp_(oldNum)} to ${fmtProactiveGbp_(newNum)}`);
+        }
+      }
+      continue;
+    }
     if (Number.isFinite(newNum) && Number.isFinite(oldNum)) {
       if (Math.abs(newNum - oldNum) > tolerance) {
         changes.push(`${label} changed from ${fmtProactiveGbp_(oldNum)} to ${fmtProactiveGbp_(newNum)}`);
@@ -1393,6 +1410,21 @@ function evaluateProactiveAcceptedSituationChange_(
   const oldDate = String(safeOld.expectedByDate ?? safeOld.metadata?.expectedByDate ?? "").trim();
   if (newDate && oldDate && newDate !== oldDate) {
     changes.push(`expected invoice date changed from ${oldDate} to ${newDate}`);
+  }
+
+  const effAlertType = String(
+    safeAlert.alertType ?? safeAlert.metadata?.alertType ?? safeOld.alertType ?? safeOld.metadata?.alertType ?? ""
+  ).trim();
+  const hasSubZeroShape =
+    effAlertType === "sub_zero_cash_dip" ||
+    safeAlert.dipsEvenWithPipeline !== undefined ||
+    safeAlert.metadata?.dipsEvenWithPipeline !== undefined;
+  if (hasSubZeroShape) {
+    const newIncl = safeAlert.dipsEvenWithPipeline ?? safeAlert.metadata?.dipsEvenWithPipeline;
+    const oldIncl = safeOld.dipsEvenWithPipeline ?? safeOld.metadata?.dipsEvenWithPipeline;
+    if (oldIncl === false && newIncl === true) {
+      changes.push("projected cash balance now dips below zero even including weighted pipeline");
+    }
   }
 
   return {
@@ -1797,6 +1829,9 @@ export async function reconcileClientPulseAlerts(
           return true;
         }
         if (item.category === "proactive") {
+          if (derived.alertType === "sub_zero_cash_dip") {
+            return true;
+          }
           const snapKey = String(row.payload?.alertKey || "");
           const snapLegacy = String(row.legacy_alert_key || row.payload?.legacyAlertKey || "");
           if (snapKey && currentItemAlertKeys.has(snapKey) && snapKey !== alert?.alertKey) return false;

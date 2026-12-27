@@ -1,7 +1,7 @@
 // Extracted verbatim from components/AlertSelectionView.jsx (main JSX surface & styled-jsx).
 
 import React from "react";
-import { ADMIN_ONLY_ALERT_TYPES, ALERT_PRIORITY_META, ALERT_PRIORITY_TIERS, filterAnalysisResultsForAlert, formatJobEndDateDisplay, formatSeenTimestamp, formatSignedGbp, getAlertJobTarget, getInfoCardTitle, getNoActionAnalysisBanner, getProactiveAlertBulkKey, getProactiveCardTitle, isCreditNoteAlert, isNoEndDateSentinel, isPlaceholderExpense, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRetroactiveOutgoingsDetail, parseRevenueMismatchDetail, parseSheetDate, parseUnreceivedExpensesDetail, sanitizeSpreadsheetTerms, stripRowInfo, toInputDateFormat, toSheetDateFormat } from "../../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, ALERT_PRIORITY_META, ALERT_PRIORITY_TIERS, filterAnalysisResultsForAlert, formatJobEndDateDisplay, formatSeenTimestamp, formatSignedGbp, getAlertJobTarget, getInfoCardTitle, getNoActionAnalysisBanner, getProactiveAlertBulkKey, getProactiveCardTitle, isCreditNoteAlert, isNoEndDateSentinel, isPlaceholderExpense, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRetroactiveOutgoingsDetail, parseRevenueMismatchDetail, parseSheetDate, parseUnreceivedExpensesDetail, resolveInfoAlertClientJob, sanitizeSpreadsheetTerms, stripRowInfo, toInputDateFormat, toSheetDateFormat } from "../../utils/helpers";
 import AlertSnoozeMenu from "./AlertSnoozeMenu";
 import AnimatedAlertExitWrapper from "./AnimatedAlertExitWrapper";
 import CrmDataCorrectionAlertCard from "../CrmDataCorrectionAlertCard";
@@ -655,8 +655,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                             const clientInfo = getClientInfoForAlert(na, cName);
                             const parsed = parseInfoAlertDetail(na.flagType, na.flagDetail);
                             const primaryResult = displayedResults[0] || null;
-                            const displayClient = parsed.client || primaryResult?.clientName || "";
-                            const displayJob = parsed.job || (primaryResult?.jobName && primaryResult.jobName !== "-" ? primaryResult.jobName : "") || "";
+                            const { client: displayClient, job: displayJob } = resolveInfoAlertClientJob(parsed, primaryResult);
                             const displayProjectCode = parsed.projectCode || primaryResult?.projectCode || "";
                             const displayJobType = parsed.jobType || primaryResult?.jobType || "";
                             const displayInvoiceAmount = parsed.invoiceAmount || primaryResult?.invoiceAmount || "";

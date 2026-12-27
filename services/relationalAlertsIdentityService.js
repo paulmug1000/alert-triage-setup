@@ -799,8 +799,7 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "cash_dip": {
-      const key = stripClientNameSegment_(src.alertKey || src.legacyAlertKey || "", effectiveClientName);
-      return `cash_dip:${sha16_(key || summaryText)}`;
+      return "cash_dip:client";
     }
 
     case "tax_pot": {

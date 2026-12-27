@@ -1530,6 +1530,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 return true;
               }
               if (item.category === "proactive" && r.alertType === item.alertType) {
+                if (item.alertType === "sub_zero_cash_dip") return true;
                 const snap = getSnap(r);
                 const snapKey = snap.alertKey || "";
                 const snapLegacy = snap.legacyAlertKey || "";
@@ -1572,6 +1573,13 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 const bFirst = b.firstSeen ? new Date(b.firstSeen).getTime() : Infinity;
                 if (Number.isFinite(aFirst) && Number.isFinite(bFirst) && aFirst !== bFirst) {
                   return aFirst - bFirst;
+                }
+              }
+              if (item.alertType === "sub_zero_cash_dip") {
+                const aSeen = a.lastSeen ? Date.parse(String(a.lastSeen)) : 0;
+                const bSeen = b.lastSeen ? Date.parse(String(b.lastSeen)) : 0;
+                if (Number.isFinite(aSeen) && Number.isFinite(bSeen) && aSeen !== bSeen) {
+                  return bSeen - aSeen;
                 }
               }
               return (b.rowIndex || 0) - (a.rowIndex || 0);
@@ -1828,6 +1836,21 @@ export async function handleRunFlagSweep(req, res, sheets) {
                       ...(Array.isArray(existingSnap.furtherNotes) && existingSnap.furtherNotes.length > 0 ? { furtherNotes: existingSnap.furtherNotes } : {}),
                       ...(existingSnap.taskNote ? { taskNote: existingSnap.taskNote } : {}),
                     };
+                    if (item.alertType === "sub_zero_cash_dip") {
+                      for (const baseKey of ["worstBalance", "dipsEvenWithPipeline", "firstDipYm"]) {
+                        if (existingSnap[baseKey] !== undefined) {
+                          mergedSnap[baseKey] = existingSnap[baseKey];
+                        }
+                      }
+                      if (existingSnap.metadata && typeof existingSnap.metadata === "object") {
+                        mergedSnap.metadata = {
+                          ...(mergedSnap.metadata && typeof mergedSnap.metadata === "object" ? mergedSnap.metadata : {}),
+                          ...(existingSnap.metadata.worstBalance !== undefined ? { worstBalance: existingSnap.metadata.worstBalance } : {}),
+                          ...(existingSnap.metadata.dipsEvenWithPipeline !== undefined ? { dipsEvenWithPipeline: existingSnap.metadata.dipsEvenWithPipeline } : {}),
+                          ...(existingSnap.metadata.firstDipYm !== undefined ? { firstDipYm: existingSnap.metadata.firstDipYm } : {}),
+                        };
+                      }
+                    }
                     if (exRow.status === "accepted" && !mergedSnap.actionedAt && !mergedSnap.resolvedAt && exRow.lastSeen) {
                       mergedSnap.actionedAt = exRow.lastSeen;
                     }

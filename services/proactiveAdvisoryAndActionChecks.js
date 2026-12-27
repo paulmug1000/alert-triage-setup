@@ -3007,7 +3007,12 @@ export function evaluateSubZeroCashDipFromModels({
   const confLowest = Number(confirmedWeekly?.summary?.lowestDailyBalance);
   if (Number.isFinite(confLowest) && confLowest < -0.01) {
     const firstNegWeek = confWeeks.find((w) => Number(w?.lowestDailyBalance) < -0.01);
-    const firstDipDate = firstNegWeek?.lowestDailyDate || confirmedWeekly?.summary?.lowestDailyDate || "";
+    const firstDipDate =
+      confirmedWeekly?.summary?.firstSubZeroDate ||
+      firstNegWeek?.firstSubZeroDate ||
+      firstNegWeek?.lowestDailyDate ||
+      confirmedWeekly?.summary?.lowestDailyDate ||
+      "";
     const weightLowest = Number(weightedWeekly?.summary?.lowestDailyBalance);
     weeklyDip = {
       lowestBalance: round2(confLowest),
@@ -3100,7 +3105,8 @@ export function evaluateSubZeroCashDipFromModels({
   }
 
   const cashUrl = `/pma?nav=cash&client=${encodeURIComponent(clientName || "")}`;
-  const alertKey = `sub_zero_cash_dip|${clientName}|${firstDipYm}|${dipsEvenWithPipeline ? "incl_pipe" : "excl_pipe"}`;
+  const alertKey = `sub_zero_cash_dip|${clientName}`;
+  const legacyAlertKey = `sub_zero_cash_dip|${clientName}|${firstDipYm}|${dipsEvenWithPipeline ? "incl_pipe" : "excl_pipe"}`;
   const scopeLabel = dipsEvenWithPipeline ? "" : " excluding pipeline";
   const heading = `Projected cash balance dips below zero${scopeLabel} (${fmtSubZeroGbp_(worstBalance)} on ${worstWhenLabel})`;
 
@@ -3121,6 +3127,7 @@ export function evaluateSubZeroCashDipFromModels({
     {
       alertType: "sub_zero_cash_dip",
       alertKey,
+      legacyAlertKey,
       clientId,
       clientName,
       firstDipYm,
@@ -3133,6 +3140,7 @@ export function evaluateSubZeroCashDipFromModels({
       detail: parts.join(" "),
       metadata: {
         clientId,
+        legacyAlertKey,
         firstDipYm,
         worstBalance,
         worstWhenLabel,
@@ -3179,6 +3187,7 @@ export async function checkSubZeroCashDips_({
         clientId,
         clientName,
         isSeniorUser: true,
+        includeMonthlySeriesRows: true,
       }),
       fetchPaginatedMetricSeriesByScopes(sb, clientId, {
         scenarioId: "base",
@@ -3194,6 +3203,21 @@ export async function checkSubZeroCashDips_({
     ]);
     if (seriesRes?.error) throw new Error(seriesRes.error.message || "pulse_metric_series query failed");
 
+    const dbSeriesRows = Array.isArray(seriesRes?.data) ? seriesRes.data : [];
+    let monthlySeriesRows = dbSeriesRows;
+    if (weekly?._usedFreshSeries && Array.isArray(weekly?._monthlySeriesRows) && weekly._monthlySeriesRows.length > 0) {
+      const freshR36Yms = new Set(
+        weekly._monthlySeriesRows
+          .filter((r) => String(r?.metric_key || "").trim() === "R36")
+          .map((r) => String(r?.period_ym || "").trim())
+          .filter(Boolean)
+      );
+      const preservedR36Rows = dbSeriesRows.filter(
+        (r) => String(r?.metric_key || "").trim() === "R36" && !freshR36Yms.has(String(r?.period_ym || "").trim())
+      );
+      monthlySeriesRows = [...weekly._monthlySeriesRows, ...preservedR36Rows];
+    }
+
     const confirmedWeekly = weekly?.modelsByBasis?.confirmed || weekly || null;
     const weightedWeekly = weekly?.modelsByBasis?.weighted || weekly || null;
 
@@ -3202,7 +3226,7 @@ export async function checkSubZeroCashDips_({
       clientName,
       confirmedWeekly,
       weightedWeekly,
-      monthlySeriesRows: Array.isArray(seriesRes?.data) ? seriesRes.data : [],
+      monthlySeriesRows,
     });
   } catch (err) {
     markProactiveCheckFailed_(sharedData, "sub_zero_cash_dip");

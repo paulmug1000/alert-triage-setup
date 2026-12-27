@@ -26,7 +26,7 @@ import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHel
 import { resolveProactiveJobTypeLabel } from "../utils/proactiveFinancialImpact";
 import { getDiscrepancyAlertIdentityKey, getProactiveAlertIdentityKey } from "../utils/alertIdentityKeys";
 import { collectAlertExitKeys, getAlertExitState } from "../utils/alertExitAnimation";
-import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { KNOWN_PROACTIVE_ALERT_TYPES, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, resolveInfoAlertClientJob, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatAlertNoteDate, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 const KNOWN_PROACTIVE_TYPES = KNOWN_PROACTIVE_ALERT_TYPES;
 
@@ -801,8 +801,7 @@ export default function NonAdminAlertListView({
 
                 const parsed = parseInfoAlertDetail(na.flagType, na.flagDetail);
                 const primaryResult = displayedResults[0] || null;
-                const displayClient = parsed.client || primaryResult?.clientName || "";
-                const displayJob = parsed.job || (primaryResult?.jobName && primaryResult.jobName !== "-" ? primaryResult.jobName : "") || "";
+                const { client: displayClient, job: displayJob } = resolveInfoAlertClientJob(parsed, primaryResult);
                 const displayProjectCode = parsed.projectCode || primaryResult?.projectCode || "";
                 const displayJobType = parsed.jobType || primaryResult?.jobType || "";
                 const displayInvoiceAmount = parsed.invoiceAmount || primaryResult?.invoiceAmount || "";

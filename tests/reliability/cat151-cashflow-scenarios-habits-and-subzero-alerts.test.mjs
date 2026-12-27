@@ -439,3 +439,103 @@ test("Cat151.5: sub_zero_cash_dip fires strictly below £0 (never reserve breach
   assert.equal(overdraftClientAlerts.length, 1);
   assert.equal(overdraftClientAlerts[0].dipsEvenWithPipeline, true);
 });
+
+test("Cat151.6: sub_zero_cash_dip uses stable client alertKey and true firstSubZeroDate across rolling week shifts", () => {
+  // Stable client-scoped alertKey regardless of firstDipYm or pipeline coverage, while preserving legacyAlertKey
+  const a1 = evaluateSubZeroCashDipFromModels({
+    clientId: "c-inc",
+    clientName: "Incredibble",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [
+        {
+          lowestDailyBalance: -5173.65,
+          lowestDailyDate: "2027-01-01",
+          firstSubZeroDate: "2026-12-30",
+        },
+      ],
+      summary: {
+        lowestDailyBalance: -5173.65,
+        lowestDailyDate: "2027-01-01",
+        firstSubZeroDate: "2026-12-30",
+      },
+    },
+    weightedWeekly: {
+      weeks: [{ lowestDailyBalance: -5173.65, lowestDailyDate: "2027-01-01" }],
+      summary: { lowestDailyBalance: -5173.65, lowestDailyDate: "2027-01-01" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: 10000 },
+    ],
+  });
+  assert.equal(a1.length, 1);
+  assert.equal(a1[0].alertKey, "sub_zero_cash_dip|Incredibble");
+  assert.equal(a1[0].legacyAlertKey, "sub_zero_cash_dip|Incredibble|2026-12|incl_pipe");
+  assert.equal(a1[0].metadata.legacyAlertKey, "sub_zero_cash_dip|Incredibble|2026-12|incl_pipe");
+  assert.equal(a1[0].firstDipYm, "2026-12");
+  assert.equal(a1[0].metadata.weeklyDip.firstDipDate, "2026-12-30");
+
+  // Same client shifting to monthly-only & excl_pipe keeps the exact same alertKey
+  const a2 = evaluateSubZeroCashDipFromModels({
+    clientId: "c-inc",
+    clientName: "Incredibble",
+    nowYm: "2026-12",
+    confirmedWeekly: {
+      weeks: [{ lowestDailyBalance: 500, lowestDailyDate: "2027-01-02" }],
+      summary: { lowestDailyBalance: 500, lowestDailyDate: "2027-01-02" },
+    },
+    weightedWeekly: {
+      weeks: [{ lowestDailyBalance: 500, lowestDailyDate: "2027-01-02" }],
+      summary: { lowestDailyBalance: 500, lowestDailyDate: "2027-01-02" },
+    },
+    monthlySeriesRows: [
+      { metric_key: "R36", period_ym: "2026-11", numeric_value: 10000 },
+      { metric_key: "R34", period_ym: "2027-05", numeric_value: -1533.17 },
+      { metric_key: "R76", period_ym: "2027-05", numeric_value: 44195.13 },
+    ],
+  });
+  assert.equal(a2.length, 1);
+  assert.equal(a2[0].alertKey, "sub_zero_cash_dip|Incredibble");
+  assert.equal(a2[0].legacyAlertKey, "sub_zero_cash_dip|Incredibble|2027-05|excl_pipe");
+  assert.equal(a2[0].metadata.legacyAlertKey, "sub_zero_cash_dip|Incredibble|2027-05|excl_pipe");
+
+  // compileWeeklyCashflowModel tracks actual firstSubZeroDate (2026-12-30), not deeper lowestDailyDate (2027-01-01)
+  const model = compileWeeklyCashflowModel({
+    todayYmd: "2026-12-26",
+    basisKey: "confirmed",
+    openingBalance: 1000,
+    jobs: [],
+    invoices: [],
+    jobExpenses: [],
+    contractorEntries: [],
+    outgoingItems: [],
+    outgoingPeriodTransactions: [],
+    cashAdjustmentItems: [
+      {
+        id: "adj-dec30",
+        label: "Dec outflow",
+        amount: -1500,
+        period_ym: "2026-12",
+        adjustment_date: "2026-12-30",
+        scope: "both",
+        metadata: { dayOfMonth: 30 },
+      },
+      {
+        id: "adj-jan01",
+        label: "Jan outflow",
+        amount: -3000,
+        period_ym: "2027-01",
+        adjustment_date: "2027-01-01",
+        scope: "both",
+        metadata: { dayOfMonth: 1 },
+      },
+    ],
+    monthlyCashflowSeries: [],
+  });
+  assert.equal(model.weeks[0].startYmd, "2026-12-26");
+  assert.equal(model.weeks[0].endYmd, "2027-01-01");
+  assert.equal(model.weeks[0].lowestDailyDate, "2027-01-01");
+  assert.equal(model.weeks[0].firstSubZeroDate, "2026-12-30");
+  assert.equal(model.summary.lowestDailyDate, "2027-01-01");
+  assert.equal(model.summary.firstSubZeroDate, "2026-12-30");
+});

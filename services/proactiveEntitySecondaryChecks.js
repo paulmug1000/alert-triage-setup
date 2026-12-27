@@ -2846,7 +2846,11 @@ export async function loadActiveAccountingInvRefsFallback_(sbCtx, formatRuleFn) 
  *   1. `schedule_overflow`: raw multi-month heuristic exceeds contract duration
  *      (suppressed when an over-billed `revenue_mismatch` already fires on the job).
  *   2. `duplicate_month_invoices`: 2+ distinct positive real invoices share the same
- *      calendar month on a monthly retainer (`expectedCadence === 1`).
+ *      calendar month on a monthly retainer (`expectedCadence === 1`). Exempts pairs
+ *      sitting on distinct retainer child rows (`rowOffset >= 1`) linked to distinct
+ *      explicit `pulse_retainer_periods.period_ym` values where each is the sole real
+ *      invoice on its row matching its scheduled monthly fee and the contract does not
+ *      overflow.
  *   3. `full_month_date_shift`: `[Retainer Date Shift]` automation log entries from
  *      the last 30 days where an invoice's send date shifted by >= 25 days.
  */
@@ -2990,6 +2994,17 @@ export function checkRetainerScheduleAnomaliesFromEntities_(clientName, sharedDa
         if (jobEndFinite && nowMs - jobEndDate.getTime() > DUP_MONTH_ENDED_CUTOFF_MS) {
           continue;
         }
+        const periodById = new Map();
+        for (const p of periodsForJob) {
+          if (p?.id) periodById.set(String(p.id), p);
+        }
+        const entryByRowOffset = new Map();
+        for (const entry of schedule.entries || []) {
+          const off = Number(entry?.cb?.rowOffset || 0);
+          if (off >= 1 && !entryByRowOffset.has(off)) {
+            entryByRowOffset.set(off, entry);
+          }
+        }
         const byMonth = new Map();
         for (const inv of job.allInvoices || []) {
           const ref = String(inv.invoiceRef || "").trim();
@@ -3001,12 +3016,43 @@ export function checkRetainerScheduleAnomaliesFromEntities_(clientName, sharedDa
           if (!byMonth.has(ym)) byMonth.set(ym, new Map());
           const refKey = ref.toLowerCase();
           if (!byMonth.get(ym).has(refKey)) {
+            const rowOffset = Number(inv.rowOffset || 0);
+            const entry = rowOffset >= 1 ? (entryByRowOffset.get(rowOffset) || null) : null;
+            const explicitPeriod =
+              (inv.retainerPeriodId ? periodById.get(String(inv.retainerPeriodId)) : null) ||
+              entry?.matchedPeriod ||
+              null;
+            const rawExplicitYm = String(explicitPeriod?.period_ym || "").trim();
+            const explicitPeriodYm = /^\d{4}-\d{2}$/.test(rawExplicitYm) ? rawExplicitYm : "";
+            const feeAmount = Math.max(0, r2(Number(inv.amountNum) - Number(inv.rechargedNum || 0)));
+            const targetRevenue = entry?.periodTarget ? r2(Number(entry.periodTarget.targetRevenue || 0)) : feeBudget;
+            const isFxRow = hasForeignCurrencyRetainerInvoice_(entry?.cb?.invoices || [inv], job.customerName, fxIndex, baseCurrency);
+            const periodTol = isFxRow
+              ? Math.max(TOLERANCE, r2(targetRevenue * FX_RETAINER_TOLERANCE_PCT))
+              : TOLERANCE;
+            const matchesScheduledFee =
+              targetRevenue > 0.005 &&
+              Math.abs(feeAmount - targetRevenue) <= periodTol &&
+              Boolean(entry) &&
+              entry.expectedMult === 1;
+            const realInvRefsOnRow = new Set();
+            for (const cbInv of entry?.cb?.invoices || []) {
+              const cbRef = String(cbInv?.invoiceRef || "").trim();
+              if (!cbRef || isPlaceholderInvoice(cbRef, cbInv?.status) || isDraftInvoice(cbInv?.status)) continue;
+              if (!(Number(cbInv?.amountNum) > 0.005)) continue;
+              realInvRefsOnRow.add(cbRef.toLowerCase());
+            }
+            const isSingleRealInvOnRow = Boolean(entry) && realInvRefsOnRow.size === 1;
             byMonth.get(ym).set(refKey, {
               ref,
               amount: r2(Number(inv.amountNum)),
+              feeAmount,
               sendDate: fmtDateShort_(sentDt),
               sentTime: sentDt.getTime(),
-              rowOffset: Number(inv.rowOffset || 0),
+              rowOffset,
+              explicitPeriodYm,
+              matchesScheduledFee,
+              isSingleRealInvOnRow,
             });
           }
         }
@@ -3020,6 +3066,21 @@ export function checkRetainerScheduleAnomaliesFromEntities_(clientName, sharedDa
               const b = items[j];
               const dayGap = Math.abs(Math.round((a.sentTime - b.sentTime) / 86400000));
               if (a.rowOffset === b.rowOffset || dayGap < 21) {
+                const isDistinctScheduledRetainerPeriods =
+                  !schedule.scheduleOverflow &&
+                  a.rowOffset >= 1 &&
+                  b.rowOffset >= 1 &&
+                  a.rowOffset !== b.rowOffset &&
+                  Boolean(a.explicitPeriodYm) &&
+                  Boolean(b.explicitPeriodYm) &&
+                  a.explicitPeriodYm !== b.explicitPeriodYm &&
+                  a.matchesScheduledFee &&
+                  b.matchesScheduledFee &&
+                  a.isSingleRealInvOnRow &&
+                  b.isSingleRealInvOnRow;
+                if (isDistinctScheduledRetainerPeriods) {
+                  continue;
+                }
                 hasCloseOrSameRowPair = true;
                 break;
               }

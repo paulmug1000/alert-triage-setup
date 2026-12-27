@@ -27,6 +27,12 @@ registerHooks({
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const { SYSTEM_VERSION } = await import("../../config/version.js");
 const triageHandler = (await import("../../pages/api/triage.js")).default;
+const {
+  collectAndPersistAlertsBurnInTelemetry,
+  ALERTS_BURNIN_TELEMETRY_KEY,
+} = await import("../../services/alertsParityWatchdogService.js");
+const { resetPulseAlertsSchemaStatusCache } = await import("../../services/pulseAlertsSchemaStatus.js");
+const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
 
 const TEST_AC_ID = "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
 
@@ -58,6 +64,18 @@ test("Cat94.1: rerun_health_checks API action enforces Admin-only auth, rate lim
   assert.match(block, /dryRunEmail:\s*true/);
   assert.match(block, /persistState:\s*true/);
   assert.match(block, /persistTelemetry:\s*true/);
+
+  assert.match(
+    triageSrc,
+    /import\s+\{\s*collectAndPersistAlertsBurnInTelemetry\s*\}\s+from\s+"\.\.\/\.\.\/services\/alertsParityWatchdogService"/
+  );
+  const alertsCallIdx = block.search(
+    /await\s+collectAndPersistAlertsBurnInTelemetry\(\{[\s\S]*?triggerSource:\s*"pma_manual"[\s\S]*?dryRunEmail:\s*true[\s\S]*?\}\)/
+  );
+  const parityCallIdx = block.indexOf("checkAndNotifyClientParity(");
+  assert.ok(alertsCallIdx >= 0, "rerun_health_checks must await collectAndPersistAlertsBurnInTelemetry with triggerSource='pma_manual' and dryRunEmail=true");
+  assert.ok(parityCallIdx > alertsCallIdx, "collectAndPersistAlertsBurnInTelemetry must be awaited before checkAndNotifyClientParity");
+  assert.match(block, /alerts shadow parity \(/);
 });
 
 test("Cat94.2: /api/triage rerun_health_checks rejects unauthenticated, non-admin, and read-only callers", async () => {
@@ -126,5 +144,98 @@ test("Cat94.3: HomeView, useTriageEngine, and pages/triage wire Re-run health ch
   assert.doesNotMatch(homeSrc, /Re-Run Health Checks/);
 
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.707, `Expected SYSTEM_VERSION >= 2.707, got ${SYSTEM_VERSION}`);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.141, `Expected SYSTEM_VERSION >= 3.141, got ${SYSTEM_VERSION}`);
+});
+
+test("Cat94.4: collectAndPersistAlertsBurnInTelemetry clears stale mismatch telemetry on pma_manual refresh", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const baseClient = fixture.tables.clients[0];
+  const clientId = baseClient.id;
+  const clientName = "Eleven";
+  const fp = "30753ccc8bb85d3a";
+  const resolvedAt = new Date().toISOString();
+
+  const harness = resetOfflineHarness({
+    supabaseOptions: { strictSchema: true },
+    supabaseSeed: {
+      clients: [
+        {
+          ...baseClient,
+          id: clientId,
+          client_name: clientName,
+          status: "active",
+          alerts_exec_mode: "shadow",
+        },
+      ],
+      alert_memory: [
+        {
+          id: makeSyntheticUuid(9401),
+          fingerprint_hash: fp,
+          alert_type: "retainer_schedule_anomaly",
+          client_name: clientName,
+          alert_summary: "Multiple invoices in the same month on monthly retainer",
+          cached_options_json: "",
+          status: "auto_resolved",
+          ignore_reason: "",
+          first_seen: resolvedAt,
+          last_seen: resolvedAt,
+          last_rechecked: resolvedAt,
+          data_snapshot: JSON.stringify({
+            alertType: "retainer_schedule_anomaly",
+            alertKey: `retainer_schedule_anomaly|${clientName}|Lousin|Dev|dup_month:2026-11`,
+          }),
+          category: "proactive",
+        },
+      ],
+      pulse_alerts: [
+        {
+          id: makeSyntheticUuid(9402),
+          client_id: clientId,
+          client_name: clientName,
+          category: "proactive",
+          alert_type: "retainer_schedule_anomaly",
+          subject_key: `retainer_sched:${makeSyntheticUuid(9403)}:duplicate_month_invoices:2026-11`,
+          condition_hash: "44c01b3c544aab3b",
+          legacy_fingerprint_hash: fp,
+          status: "auto_resolved",
+          payload: {},
+          history: [],
+        },
+      ],
+      pma_tasks: [],
+      system_config: [
+        {
+          key: ALERTS_BURNIN_TELEMETRY_KEY,
+          value: {
+            lastRunAt: "2026-12-27T15:50:18.804Z",
+            lastRunStatus: "mismatch",
+            triggerSource: "post_sweep",
+            shadowClientsChecked: 1,
+            activeIncidentFingerprint: "0ec2790f3c9c830f",
+            lastMismatches: [{ clientName, mismatchCount: 1 }],
+          },
+        },
+      ],
+    },
+  });
+  resetPulseAlertsSchemaStatusCache();
+
+  const res = await collectAndPersistAlertsBurnInTelemetry({
+    triggerSource: "pma_manual",
+    dryRunEmail: true,
+    supabase: harness.supabase,
+  });
+
+  assert.equal(res.skipped, false);
+  assert.equal(res.lastRunStatus, "clean");
+  assert.equal(res.mismatchClientsCount, 0);
+  assert.equal(res.emailed, false);
+
+  const persisted = harness.supabase
+    .__getRows("system_config")
+    .find((r) => r.key === ALERTS_BURNIN_TELEMETRY_KEY)?.value;
+  assert.equal(persisted?.lastRunStatus, "clean");
+  assert.deepEqual(persisted?.lastMismatches, []);
+  assert.equal(persisted?.triggerSource, "pma_manual");
+  assert.equal(persisted?.activeIncidentFingerprint, "");
 });

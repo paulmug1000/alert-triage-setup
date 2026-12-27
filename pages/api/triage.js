@@ -111,6 +111,7 @@ import {
   getTriageRefreshStatus, setTriageRefreshStatus, runBackgroundTriageRefresh, getBaseUrlFromReq
 } from "../../services/triageEngine";
 import { getSystemHealthSummary, checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry, invalidateSystemHealthCache } from "../../services/systemHealthWatchdog";
+import { collectAndPersistAlertsBurnInTelemetry } from "../../services/alertsParityWatchdogService";
 import { installApi500TelemetryHook, clearApi500Telemetry, clearUiCrashTelemetry } from "../../services/apiErrorTelemetryService";
 import { getClientViewData, handleUpdateViewCell, handleSpreadViewRow, handleUpdateCellNote } from "../../services/viewsService";
 import {
@@ -2581,6 +2582,13 @@ export default async function handler(req, res) {
           error: err?.message || "Integrity check failed",
         }));
 
+        const alertsParityOutcome = await collectAndPersistAlertsBurnInTelemetry({
+          triggerSource: "pma_manual",
+          dryRunEmail: true,
+        }).catch((err) => ({
+          error: err?.message || "Alerts shadow parity check failed",
+        }));
+
         const [parityOutcome, integrityOutcome] = await Promise.all([
           paritySkippedInFlight
             ? Promise.resolve({ skippedInFlight: true })
@@ -2609,6 +2617,9 @@ export default async function handler(req, res) {
 
         const durationMs = Date.now() - startedAtMs;
         const failedChecks = [];
+        if (/** @type {any} */ (alertsParityOutcome)?.error) {
+          failedChecks.push(`alerts shadow parity (${/** @type {any} */ (alertsParityOutcome).error})`);
+        }
         if (parityOutcome?.error) failedChecks.push(`parity check (${parityOutcome.error})`);
         if (/** @type {any} */ (integrityOutcome)?.error) failedChecks.push(`integrity check (${/** @type {any} */ (integrityOutcome).error})`);
 

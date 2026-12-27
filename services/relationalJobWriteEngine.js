@@ -18,7 +18,9 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import { colLetterToNum } from "./sheetUtils.js";
+import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
@@ -238,15 +240,96 @@ export function remapNormResForResponseLocal_(normRes, realParentRowNum, virtual
   return { placeholderAdjustment, normalizedSlots };
 }
 
+function buildInvoiceNumberCandidates_(cleanRefSet) {
+  const out = new Set();
+  for (const raw of cleanRefSet) {
+    const base = String(raw || "").replace(/^'/, "").trim();
+    if (!base) continue;
+    out.add(base);
+    out.add(base.toUpperCase());
+    out.add(base.toLowerCase());
+    out.add(`'${base}`);
+    out.add(`'${base.toUpperCase()}`);
+    if (/^\d+$/.test(base)) {
+      const noZero = base.replace(/^0+(?=\d)/, "") || "0";
+      out.add(noZero);
+      for (const padLen of [4, 5, 6, 7]) {
+        if (noZero.length < padLen) out.add(noZero.padStart(padLen, "0"));
+      }
+      out.add(`INV-${base}`);
+      out.add(`INV-${noZero}`);
+      out.add(`INV-${base.padStart(4, "0")}`);
+    } else {
+      const m = base.match(/^([a-zA-Z]+[-_\s]?)(\d+)$/);
+      if (m) {
+        const prefix = m[1].toUpperCase();
+        const digits = m[2];
+        const noZero = digits.replace(/^0+(?=\d)/, "") || "0";
+        out.add(`${prefix}${digits}`);
+        out.add(`${prefix}${noZero}`);
+        out.add(digits);
+        out.add(noZero);
+        for (const padLen of [4, 5, 6]) {
+          if (noZero.length < padLen) out.add(`${prefix}${noZero.padStart(padLen, "0")}`);
+        }
+      }
+    }
+  }
+  return [...out];
+}
+
+function buildExternalIdCandidates_(cleanExtSet) {
+  const out = new Set();
+  for (const raw of cleanExtSet) {
+    const base = String(raw || "").trim();
+    if (!base) continue;
+    out.add(base);
+    out.add(base.toLowerCase());
+    out.add(base.toUpperCase());
+  }
+  return [...out];
+}
+
 export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs = [], expenseIds = [] } = {}) {
   const invFkByRef = new Map();
   const expFkByExtId = new Map();
-  const cleanRefSet = new Set((invoiceRefs || []).map((r) => String(r || "").trim().toLowerCase()).filter(Boolean));
+  const cleanRefSet = new Set((invoiceRefs || []).map((r) => String(r || "").replace(/^'/, "").trim().toLowerCase()).filter(Boolean));
   const cleanExtSet = new Set((expenseIds || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean));
+  const origRefs = (invoiceRefs || []).map((r) => String(r || "").replace(/^'/, "").trim()).filter(Boolean);
+  const origExts = (expenseIds || []).map((e) => String(e || "").trim()).filter(Boolean);
 
   await Promise.all([
     cleanRefSet.size > 0
       ? (async () => {
+          const candidates = buildInvoiceNumberCandidates_(origRefs);
+          for (let i = 0; i < candidates.length; i += 200) {
+            const chunk = candidates.slice(i, i + 200);
+            const { data, error } = await supabase
+              .from("accounting_invoices")
+              .select("id, invoice_number, invoice_type")
+              .eq("client_id", clientId)
+              .eq("record_kind", "invoice")
+              .in("invoice_number", chunk);
+            if (!error && Array.isArray(data)) {
+              for (const r of data) {
+                const rawInvNo = String(r.invoice_number || "").replace(/^'/, "").trim();
+                const rawKey = rawInvNo.toLowerCase();
+                const rawNoZero = rawKey.replace(/^0+(?=\d)/, "");
+                if (rawKey && cleanRefSet.has(rawKey) && !invFkByRef.has(rawKey)) {
+                  invFkByRef.set(rawKey, r.id);
+                }
+                if (rawNoZero && cleanRefSet.has(rawNoZero) && !invFkByRef.has(rawNoZero)) {
+                  invFkByRef.set(rawNoZero, r.id);
+                }
+              }
+            }
+          }
+          const hasUnresolvedInv = [...cleanRefSet].some((k) => {
+            const noZ = k.replace(/^0+(?=\d)/, "");
+            return !invFkByRef.has(k) && (!noZ || !invFkByRef.has(noZ));
+          });
+          if (!hasUnresolvedInv) return;
+
           let invFormatRule = "";
           try {
             const [cfg, tkiForFk] = await Promise.all([
@@ -300,6 +383,24 @@ export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs
       : Promise.resolve(),
     cleanExtSet.size > 0
       ? (async () => {
+          const candidates = buildExternalIdCandidates_(origExts);
+          for (let i = 0; i < candidates.length; i += 200) {
+            const chunk = candidates.slice(i, i + 200);
+            const { data, error } = await supabase
+              .from("accounting_direct_costs")
+              .select("id, external_id")
+              .eq("client_id", clientId)
+              .in("external_id", chunk);
+            if (!error && Array.isArray(data)) {
+              for (const r of data) {
+                const k = String(r.external_id || "").trim().toLowerCase();
+                if (k && cleanExtSet.has(k) && !expFkByExtId.has(k)) expFkByExtId.set(k, r.id);
+              }
+            }
+          }
+          const hasUnresolvedExt = [...cleanExtSet].some((k) => !expFkByExtId.has(k));
+          if (!hasUnresolvedExt) return;
+
           for (let from = 0; ; from += 1000) {
             const { data, error } = await supabase
               .from("accounting_direct_costs")
@@ -1269,57 +1370,9 @@ export async function persistPureJobStateDiffDirect_({
     field_notes: jobSplit.fieldNotes,
   };
 
-  let savedJobRow;
-  if (insertNewJob || !existingJob?.id) {
-    const insertPayload = {
-      ...jobPayload,
-      client_id: sbCtx.clientId,
-      client_name: sbCtx.clientName,
-      tab_type: tabName === "Pipeline" ? "pipeline" : "confirmed",
-      retainer_series_id: nextJob.retainer_series_id ?? null,
-      retainer_period_ym: nextJob.retainer_period_ym || "",
-      sort_order: nextJob.sort_order ?? 0,
-      sheet_row_num: nextJob.sheet_row_num ?? null,
-    };
-    const { data, error } = await supabase.from("pulse_jobs").insert(insertPayload).select("*").single();
-    if (error) throw new Error(`Failed inserting pure-entity ${tabName} job: ${error.message}`);
-    savedJobRow = data;
-  } else {
-    const { data, error } = await supabase
-      .from("pulse_jobs")
-      .update(jobPayload)
-      .eq("id", existingJob.id)
-      .eq("client_id", sbCtx.clientId)
-      .select("*")
-      .single();
-    if (error) throw new Error(`Failed updating pure-entity ${tabName} job ${existingJob.id}: ${error.message}`);
-    savedJobRow = data;
-    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
-      hasMutatedChildGrid,
-    });
-    const recRecon = await reconcileJobRecognitionScheduleOnJobMutation({
-      supabase,
-      clientId: sbCtx.clientId,
-      clientName: sbCtx.clientName,
-      prevJob: existingJob,
-      nextJob: { ...savedJobRow, ...jobPayload },
-      unlockClosedMonths: Boolean(nextJob?._unlockClosedMonths),
-      sessionUser: nextJob?._sessionUser || null,
-    }).catch((err) => {
-      console.warn("[relationalJobWriteEngine] recognition schedule reconcile warning:", err?.message || err);
-      return null;
-    });
-    if (recRecon?.didPinClosedMonths) {
-      savedJobRow = {
-        ...savedJobRow,
-        uneven_split: recRecon.compiledSplitTagString,
-        recognition_mode: recRecon.recognitionMode,
-        direct_cost_phasing_mode: recRecon.directCostPhasingMode,
-      };
-    }
-  }
-
-  const targetJobId = savedJobRow.id;
+  const isInsertOp = Boolean(insertNewJob || !existingJob?.id);
+  const preAssignedJobId = isInsertOp ? crypto.randomUUID() : existingJob.id;
+  let targetJobId = preAssignedJobId;
   const periodIdByIdx = new Map(existingRetPeriods.map((p) => [Number(p.period_index), p.id]));
 
   // Diff pulse_job_invoices
@@ -1482,7 +1535,6 @@ export async function persistPureJobStateDiffDirect_({
   });
 
   const invIdsToDelete = existingInvs.filter((e) => !usedInvIds.has(e.id)).map((e) => e.id);
-  const persistedInvs = [];
   const usedInvCoords = new Set();
   for (const item of [...invsToUpdate, ...invsToInsert]) {
     const p = item.payload || item;
@@ -1498,66 +1550,6 @@ export async function persistPureJobStateDiffDirect_({
     usedInvCoords.add(`${ro}:${si}`);
     p.row_offset = ro;
     p.slot_index = si;
-  }
-
-  const prevInvSnapshots = existingInvs.map((e) => ({ ...e }));
-  const prevExpSnapshots = existingExps.map((e) => ({ ...e }));
-  const insertedInvIds = [];
-  const insertedExpIds = [];
-  const rollbackInvAndExp_ = async () => {
-    try {
-      if (insertedInvIds.length > 0) {
-        const { error: e } = await supabase.from("pulse_job_invoices").delete().in("id", insertedInvIds).eq("client_id", sbCtx.clientId);
-        if (e) console.warn("[relationalJobWriteEngine] Rollback inv delete warning:", e.message);
-      }
-      if (insertedExpIds.length > 0) {
-        const { error: e } = await supabase.from("pulse_job_expenses").delete().in("id", insertedExpIds).eq("client_id", sbCtx.clientId);
-        if (e) console.warn("[relationalJobWriteEngine] Rollback exp delete warning:", e.message);
-      }
-      if (prevInvSnapshots.length > 0) {
-        const { error: e } = await supabase.from("pulse_job_invoices").upsert(prevInvSnapshots, { onConflict: "id" });
-        if (e) console.warn("[relationalJobWriteEngine] Rollback inv restore warning:", e.message);
-      }
-      if (prevExpSnapshots.length > 0) {
-        const { error: e } = await supabase.from("pulse_job_expenses").upsert(prevExpSnapshots, { onConflict: "id" });
-        if (e) console.warn("[relationalJobWriteEngine] Rollback exp restore warning:", e.message);
-      }
-    } catch (rbErr) {
-      console.error("[relationalJobWriteEngine] Rollback warning:", rbErr?.message || rbErr);
-    }
-  };
-
-  try {
-    if (invIdsToDelete.length > 0) {
-      const { error } = await supabase
-        .from("pulse_job_invoices")
-        .delete()
-        .in("id", invIdsToDelete)
-        .eq("client_id", sbCtx.clientId);
-      if (error) throw new Error(`Failed pruning removed job invoices: ${error.message}`);
-    }
-    if (invsToUpdate.length > 0) {
-      const updResults = await Promise.all(
-        invsToUpdate.map(({ id, payload }) =>
-          supabase.from("pulse_job_invoices").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
-        )
-      );
-      for (const r of updResults) {
-        if (r.error) throw new Error(`Failed updating job invoice: ${r.error.message}`);
-        if (r.data) persistedInvs.push(r.data);
-      }
-    }
-    if (invsToInsert.length > 0) {
-      const { data, error } = await supabase.from("pulse_job_invoices").insert(invsToInsert).select("*");
-      if (error) throw new Error(`Failed inserting job invoices: ${error.message}`);
-      if (Array.isArray(data)) {
-        insertedInvIds.push(...data.map((r) => r.id).filter(Boolean));
-        persistedInvs.push(...data);
-      }
-    }
-  } catch (invWriteErr) {
-    await rollbackInvAndExp_();
-    throw invWriteErr;
   }
 
   // Diff pulse_job_expenses
@@ -1644,7 +1636,6 @@ export async function persistPureJobStateDiffDirect_({
   });
 
   const expIdsToDelete = existingExps.filter((e) => !usedExpIds.has(e.id)).map((e) => e.id);
-  const persistedExps = [];
   const usedExpCoords = new Set();
   for (const item of [...expsToUpdate, ...expsToInsert]) {
     const p = item.payload || item;
@@ -1662,37 +1653,199 @@ export async function persistPureJobStateDiffDirect_({
     p.slot_index = si;
   }
 
-  try {
-    if (expIdsToDelete.length > 0) {
-      const { error } = await supabase
-        .from("pulse_job_expenses")
-        .delete()
-        .in("id", expIdsToDelete)
-        .eq("client_id", sbCtx.clientId);
-      if (error) throw new Error(`Failed pruning removed job expenses: ${error.message}`);
+  let savedJobRow;
+  let persistedInvs = [];
+  let persistedExps = [];
+  let recReconOnUpdate = null;
+  if (!isInsertOp) {
+    await syncRetainerSeriesAndPeriodsOnJobSave_(supabase, sbCtx, existingJob, jobPayload, existingRetPeriods, {
+      hasMutatedChildGrid,
+    });
+    recReconOnUpdate = await reconcileJobRecognitionScheduleOnJobMutation({
+      supabase,
+      clientId: sbCtx.clientId,
+      clientName: sbCtx.clientName,
+      prevJob: existingJob,
+      nextJob: { ...existingJob, ...jobPayload },
+      unlockClosedMonths: Boolean(nextJob?._unlockClosedMonths),
+      sessionUser: nextJob?._sessionUser || null,
+    }).catch((err) => {
+      console.warn("[relationalJobWriteEngine] recognition schedule reconcile warning:", err?.message || err);
+      return null;
+    });
+    if (recReconOnUpdate?.didPinClosedMonths) {
+      jobPayload.uneven_split = recReconOnUpdate.compiledSplitTagString;
+      jobPayload.recognition_mode = recReconOnUpdate.recognitionMode;
+      jobPayload.direct_cost_phasing_mode = recReconOnUpdate.directCostPhasingMode;
     }
-    if (expsToUpdate.length > 0) {
-      const updResults = await Promise.all(
-        expsToUpdate.map(({ id, payload }) =>
-          supabase.from("pulse_job_expenses").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
-        )
-      );
-      for (const r of updResults) {
-        if (r.error) throw new Error(`Failed updating job expense: ${r.error.message}`);
-        if (r.data) persistedExps.push(r.data);
+  }
+
+  const jobRowForRpc = isInsertOp
+    ? {
+        ...jobPayload,
+        id: preAssignedJobId,
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        tab_type: tabName === "Pipeline" ? "pipeline" : "confirmed",
+        retainer_series_id: nextJob.retainer_series_id ?? null,
+        retainer_period_ym: nextJob.retainer_period_ym || "",
+        sort_order: nextJob.sort_order ?? 0,
+        sheet_row_num: nextJob.sheet_row_num ?? null,
       }
+    : jobPayload;
+
+  let committedViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("save_job_with_children_tx", {
+      p_client_id: sbCtx.clientId,
+      p_is_insert: isInsertOp,
+      p_job_id: preAssignedJobId,
+      p_job_row: jobRowForRpc,
+      p_inv_delete_ids: invIdsToDelete,
+      p_inv_updates: invsToUpdate,
+      p_inv_inserts: invsToInsert,
+      p_exp_delete_ids: expIdsToDelete,
+      p_exp_updates: expsToUpdate,
+      p_exp_inserts: expsToInsert,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.job) {
+      savedJobRow = rpcRes.data.job;
+      targetJobId = savedJobRow.id;
+      persistedInvs = Array.isArray(rpcRes.data.invoices) ? rpcRes.data.invoices : [];
+      persistedExps = Array.isArray(rpcRes.data.expenses) ? rpcRes.data.expenses : [];
+      committedViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed saving ${tabName} job atomically: ${rpcRes.error.message}`);
     }
-    if (expsToInsert.length > 0) {
-      const { data, error } = await supabase.from("pulse_job_expenses").insert(expsToInsert).select("*");
-      if (error) throw new Error(`Failed inserting job expenses: ${error.message}`);
-      if (Array.isArray(data)) {
-        insertedExpIds.push(...data.map((r) => r.id).filter(Boolean));
-        persistedExps.push(...data);
+  }
+
+  if (!committedViaRpc) {
+    if (isInsertOp) {
+      const insertPayload = {
+        ...jobPayload,
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        tab_type: tabName === "Pipeline" ? "pipeline" : "confirmed",
+        retainer_series_id: nextJob.retainer_series_id ?? null,
+        retainer_period_ym: nextJob.retainer_period_ym || "",
+        sort_order: nextJob.sort_order ?? 0,
+        sheet_row_num: nextJob.sheet_row_num ?? null,
+      };
+      const { data, error } = await supabase.from("pulse_jobs").insert(insertPayload).select("*").single();
+      if (error) throw new Error(`Failed inserting pure-entity ${tabName} job: ${error.message}`);
+      savedJobRow = data;
+    } else {
+      const { data, error } = await supabase
+        .from("pulse_jobs")
+        .update(jobPayload)
+        .eq("id", existingJob.id)
+        .eq("client_id", sbCtx.clientId)
+        .select("*")
+        .single();
+      if (error) throw new Error(`Failed updating pure-entity ${tabName} job ${existingJob.id}: ${error.message}`);
+      savedJobRow = data;
+    }
+
+    targetJobId = savedJobRow.id;
+    for (const item of [...invsToUpdate, ...invsToInsert]) {
+      (item.payload || item).job_id = targetJobId;
+    }
+    for (const item of [...expsToUpdate, ...expsToInsert]) {
+      (item.payload || item).job_id = targetJobId;
+    }
+
+    const prevInvSnapshots = existingInvs.map((e) => ({ ...e }));
+    const prevExpSnapshots = existingExps.map((e) => ({ ...e }));
+    const insertedInvIds = [];
+    const insertedExpIds = [];
+    const rollbackInvAndExp_ = async () => {
+      try {
+        if (insertedInvIds.length > 0) {
+          const { error: e } = await supabase.from("pulse_job_invoices").delete().in("id", insertedInvIds).eq("client_id", sbCtx.clientId);
+          if (e) console.warn("[relationalJobWriteEngine] Rollback inv delete warning:", e.message);
+        }
+        if (insertedExpIds.length > 0) {
+          const { error: e } = await supabase.from("pulse_job_expenses").delete().in("id", insertedExpIds).eq("client_id", sbCtx.clientId);
+          if (e) console.warn("[relationalJobWriteEngine] Rollback exp delete warning:", e.message);
+        }
+        if (prevInvSnapshots.length > 0) {
+          const { error: e } = await supabase.from("pulse_job_invoices").upsert(prevInvSnapshots, { onConflict: "id" });
+          if (e) console.warn("[relationalJobWriteEngine] Rollback inv restore warning:", e.message);
+        }
+        if (prevExpSnapshots.length > 0) {
+          const { error: e } = await supabase.from("pulse_job_expenses").upsert(prevExpSnapshots, { onConflict: "id" });
+          if (e) console.warn("[relationalJobWriteEngine] Rollback exp restore warning:", e.message);
+        }
+      } catch (rbErr) {
+        console.error("[relationalJobWriteEngine] Rollback warning:", rbErr?.message || rbErr);
       }
+    };
+
+    try {
+      if (invIdsToDelete.length > 0) {
+        const { error } = await supabase
+          .from("pulse_job_invoices")
+          .delete()
+          .in("id", invIdsToDelete)
+          .eq("client_id", sbCtx.clientId);
+        if (error) throw new Error(`Failed pruning removed job invoices: ${error.message}`);
+      }
+      if (invsToUpdate.length > 0) {
+        const updResults = await Promise.all(
+          invsToUpdate.map(({ id, payload }) =>
+            supabase.from("pulse_job_invoices").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
+          )
+        );
+        for (const r of updResults) {
+          if (r.error) throw new Error(`Failed updating job invoice: ${r.error.message}`);
+          if (r.data) persistedInvs.push(r.data);
+        }
+      }
+      if (invsToInsert.length > 0) {
+        const { data, error } = await supabase.from("pulse_job_invoices").insert(invsToInsert).select("*");
+        if (error) throw new Error(`Failed inserting job invoices: ${error.message}`);
+        if (Array.isArray(data)) {
+          insertedInvIds.push(...data.map((r) => r.id).filter(Boolean));
+          persistedInvs.push(...data);
+        }
+      }
+    } catch (invWriteErr) {
+      await rollbackInvAndExp_();
+      throw invWriteErr;
     }
-  } catch (expWriteErr) {
-    await rollbackInvAndExp_();
-    throw expWriteErr;
+
+    try {
+      if (expIdsToDelete.length > 0) {
+        const { error } = await supabase
+          .from("pulse_job_expenses")
+          .delete()
+          .in("id", expIdsToDelete)
+          .eq("client_id", sbCtx.clientId);
+        if (error) throw new Error(`Failed pruning removed job expenses: ${error.message}`);
+      }
+      if (expsToUpdate.length > 0) {
+        const updResults = await Promise.all(
+          expsToUpdate.map(({ id, payload }) =>
+            supabase.from("pulse_job_expenses").update(payload).eq("id", id).eq("client_id", sbCtx.clientId).select("*").single()
+          )
+        );
+        for (const r of updResults) {
+          if (r.error) throw new Error(`Failed updating job expense: ${r.error.message}`);
+          if (r.data) persistedExps.push(r.data);
+        }
+      }
+      if (expsToInsert.length > 0) {
+        const { data, error } = await supabase.from("pulse_job_expenses").insert(expsToInsert).select("*");
+        if (error) throw new Error(`Failed inserting job expenses: ${error.message}`);
+        if (Array.isArray(data)) {
+          insertedExpIds.push(...data.map((r) => r.id).filter(Boolean));
+          persistedExps.push(...data);
+        }
+      }
+    } catch (expWriteErr) {
+      await rollbackInvAndExp_();
+      throw expWriteErr;
+    }
   }
 
   if (!skipBridgeSync) {

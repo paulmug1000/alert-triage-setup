@@ -2426,17 +2426,44 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
   }
   const accCostFkByExtId = new Map();
   if (candidateAppIds.size > 0) {
-    const { data: accRows, error: accErr } = await fetchAllPagedRows(() =>
-      supabase
+    const cleanLowerSet = new Set();
+    const candidateVariants = new Set();
+    for (const rawId of candidateAppIds) {
+      const s = String(rawId || "").trim();
+      if (!s) continue;
+      cleanLowerSet.add(s.toLowerCase());
+      candidateVariants.add(s);
+      candidateVariants.add(s.toLowerCase());
+      candidateVariants.add(s.toUpperCase());
+    }
+    const variantList = [...candidateVariants];
+    for (let i = 0; i < variantList.length; i += 200) {
+      const chunk = variantList.slice(i, i + 200);
+      const { data: fastRows, error: fastErr } = await supabase
         .from("accounting_direct_costs")
         .select("id, external_id")
         .eq("client_id", sbCtx.clientId)
-        .order("id", { ascending: true })
-    );
-    if (accErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${accErr.message}`);
-    for (const r of accRows || []) {
-      const k = String(r.external_id || "").trim().toLowerCase();
-      if (k) accCostFkByExtId.set(k, r.id);
+        .in("external_id", chunk);
+      if (fastErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${fastErr.message}`);
+      for (const r of fastRows || []) {
+        const k = String(r.external_id || "").trim().toLowerCase();
+        if (k) accCostFkByExtId.set(k, r.id);
+      }
+    }
+    const hasUnresolved = [...cleanLowerSet].some((k) => !accCostFkByExtId.has(k));
+    if (hasUnresolved) {
+      const { data: accRows, error: accErr } = await fetchAllPagedRows(() =>
+        supabase
+          .from("accounting_direct_costs")
+          .select("id, external_id")
+          .eq("client_id", sbCtx.clientId)
+          .order("id", { ascending: true })
+      );
+      if (accErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${accErr.message}`);
+      for (const r of accRows || []) {
+        const k = String(r.external_id || "").trim().toLowerCase();
+        if (k && !accCostFkByExtId.has(k)) accCostFkByExtId.set(k, r.id);
+      }
     }
   }
 
@@ -3167,6 +3194,7 @@ export async function updateOutgoingNoteDirect({
       allowClearAllNotesTabs: !isOutOfWindowYm && (!noteStr || cosNoteChanged) ? ["Outgoings"] : [],
       skipPrimaryRelationalInputsSync: true,
       deferComparisonRecompute: true,
+      ...(didRunCosProjection ? { skipPureRelationalRecalc: true } : {}),
     });
   } else {
     scheduleBackgroundClientRecompute_(sbCtx);
@@ -3449,6 +3477,7 @@ export async function updateOutgoingNotesBatchDirect({
         allowClearAllNotesTabs: ["Outgoings"],
         skipPrimaryRelationalInputsSync: true,
         deferComparisonRecompute: true,
+        ...(didRunCosProjection ? { skipPureRelationalRecalc: true } : {}),
       });
     } else {
       scheduleBackgroundClientRecompute_(sbCtx);
@@ -3786,13 +3815,18 @@ export async function writeOutgoingsExpenseDirect({
     [{ outgoingItemId: matchedItem.id, rowNum: sheetRow, colIdx, noteStr: newNote, customFormula: "" }],
     headerRow
   );
-  await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
-    notesChangedTabs: ["Outgoings"],
-    allowClearAllNotesTabs: !newNote ? ["Outgoings"] : [],
-    skipPrimaryRelationalInputsSync: true,
-    deferComparisonRecompute: true,
-  });
+  const cosRes = await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
+  if (cosRes?.cosNoteChanged) {
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
+      notesChangedTabs: ["Outgoings"],
+      allowClearAllNotesTabs: !newNote ? ["Outgoings"] : [],
+      skipPrimaryRelationalInputsSync: true,
+      deferComparisonRecompute: true,
+      skipPureRelationalRecalc: true,
+    });
+  } else {
+    scheduleBackgroundClientRecompute_(sbCtx);
+  }
 
   return {
     handled: true,

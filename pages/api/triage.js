@@ -30,8 +30,10 @@ import {
 } from "../../services/tasksController";
 import { sendDailyAlertsSummary, checkAndNotifyClientParity } from "../../services/dailyAlertsNotifier";
 import {
+  getClaudeSettingsPayload,
   handleGetClaudeSettings, handleSaveClaudeSettings, handleCheckClaudeBudget,
   handleLogClaudeUsage, handleGetAppLog,
+  readSweepSchedule_,
   handleGetSweepSchedule, handleSaveSweepFrequency, handleTriggerAgentRun,
   handleAgentProgress, handleGetAgentRunProgress, handleGetActiveAgentRun,
   handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection, handleResolveCrmOverride
@@ -575,6 +577,7 @@ export default async function handler(req, res) {
       "get_build_options_log",
       "get_security_audit_log",
       "get_claude_settings",
+      "get_admin_settings_bundle",
       "check_claude_budget",
       "get_sweep_schedule",
       "get_agent_run_progress",
@@ -749,10 +752,20 @@ export default async function handler(req, res) {
       "get_contractor_related_expenses",
     ]);
 
+    const SUPA_NO_SHEETS_SETTINGS_ACTIONS = new Set([
+      "get_admin_settings_bundle",
+      "get_flag_sweep_log",
+      "get_precompute_log",
+      "get_build_options_log",
+      "get_security_audit_log",
+      "get_sweep_schedule",
+      "get_claude_settings",
+    ]);
     const isEomAction = typeof action === "string" && action.startsWith("eom_");
     const skipEagerSheets =
       FAST_NO_SHEETS_ACTIONS.has(action) ||
-      (isEomAction && (await isSupabaseControlPlaneActive().catch(() => false)));
+      ((isEomAction || SUPA_NO_SHEETS_SETTINGS_ACTIONS.has(action)) &&
+        (await isSupabaseControlPlaneActive().catch(() => false)));
 
     const sheets = skipEagerSheets
       ? null
@@ -830,6 +843,7 @@ export default async function handler(req, res) {
         "eom_delete_chart_ref",
         "save_claude_settings",
         "get_claude_settings",
+        "get_admin_settings_bundle",
         "check_claude_budget",
         "get_sweep_schedule",
         "log_claude_usage",
@@ -1135,14 +1149,19 @@ export default async function handler(req, res) {
       try {
         const { dailyAlertsEmail } = req.body;
         const result = await updateUserDailyAlertsEmail(sessionUser.email, dailyAlertsEmail, sheets, automationCommanderSheetId);
-        await logPmaActivity(sheets, {
+        const prefLogP = logPmaActivity(sheets, {
           automationCommanderSheetId,
           category: "SETTINGS",
           action: "UPDATE_DAILY_ALERTS_PREF",
           summary: `Updated daily alerts digest email preference to "${result.dailyAlertsEmail}"`,
           details: { dailyAlertsEmail: result.dailyAlertsEmail },
           userEmail: sessionUser.email,
-        });
+        }).catch(() => {});
+        if (process.env.VERCEL && typeof waitUntil === "function") {
+          try { waitUntil(prefLogP); } catch {}
+        } else {
+          await prefLogP;
+        }
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_user_preference error:", err);
@@ -2428,6 +2447,31 @@ export default async function handler(req, res) {
         return res.status(202).json({ success: true, accepted: true, action });
       }
       return await handleRunFlagSweep(req, res, sheets);
+    } else if (action === "refresh_single_client") {
+      if (!sessionUser || isReadOnlySession(sessionUser) || !canAccessPma(sessionUser)) {
+        return res.status(sessionUser ? 403 : 401).json({ success: false, error: "Forbidden: PMA access required." });
+      }
+      const targetClientId = String(req.body?.clientId || "").trim();
+      const targetClientName = String(req.body?.clientName || "").trim();
+      if (!targetClientId && !targetClientName) {
+        return res.status(400).json({ success: false, error: "Missing required clientId or clientName." });
+      }
+      const authIds = [targetClientId, req.body?.clientSheetId, req.body?.masterSheetId].filter(Boolean);
+      const okAuth = await checkTriageClientAuth(sheets, sessionUser, targetClientName, authIds);
+      if (!okAuth) {
+        return res.status(403).json({
+          success: false,
+          error: sessionUser.isAdmin ? "Forbidden: Access denied to this client or spreadsheet." : "Forbidden: Access denied to this client.",
+        });
+      }
+      const { runSingleClientTriageAndProactiveRefresh } = await import("../../services/triageFlagSweepRunnerService");
+      const refreshRes = await runSingleClientTriageAndProactiveRefresh({
+        clientId: targetClientId,
+        clientName: targetClientName,
+        sheets,
+        triggerSource: "pma_single_client",
+      });
+      return res.status(refreshRes.success ? 200 : 500).json(refreshRes);
     } else if (action === "send_daily_alerts_summary") {
       const cronSecret = (process.env.CRON_SECRET || "").trim();
       const hasSecret = Boolean(cronSecret && safeCompareSecret(String(req.body?.secret || "").trim(), cronSecret));
@@ -2517,6 +2561,12 @@ export default async function handler(req, res) {
           ""
         ).trim();
 
+        const integrityPromise = collectAndPersistSystemIntegrityTelemetry({
+          includePhase12Reports: true,
+        }).catch((err) => ({
+          error: err?.message || "Integrity check failed",
+        }));
+
         const [parityOutcome, integrityOutcome] = await Promise.all([
           paritySkippedInFlight
             ? Promise.resolve({ skippedInFlight: true })
@@ -2528,10 +2578,9 @@ export default async function handler(req, res) {
                 baseUrl,
                 cronSecret,
                 bypassToken,
+                precomputedIntegrityPromise: integrityPromise,
               }).catch((err) => ({ error: err?.message || "Parity check failed" })),
-          collectAndPersistSystemIntegrityTelemetry().catch((err) => ({
-            error: err?.message || "Integrity check failed",
-          })),
+          integrityPromise,
         ]);
 
         await checkAndNotifySystemHealth({
@@ -3144,6 +3193,61 @@ export default async function handler(req, res) {
       const logParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
       const logs = await fetchSecurityAuditLogs(sheets, logParams.automationCommanderSheetId);
       return res.status(200).json({ success: true, logs });
+    } else if (action === "get_admin_settings_bundle") {
+      if (!sessionUser || isReadOnlySession(sessionUser) || !(sessionUser.isAdmin || sessionUser.role === "Admin")) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
+      }
+      const bundleParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
+      const limit = Math.min(Math.max(parseInt(bundleParams.limit, 10) || 100, 1), 200);
+      const acId = extractSheetIdFromUrl(bundleParams.automationCommanderSheetId || automationCommanderSheetId) ||
+        bundleParams.automationCommanderSheetId ||
+        automationCommanderSheetId ||
+        getCanonicalAcSheetId();
+      const lazySheets = sheets || ((await isSupabaseControlPlaneActive().catch(() => false)) ? null : await getSheetsClient({ pool: "interactive" }));
+
+      const [
+        prefRes,
+        schedRes,
+        flagLogRes,
+        buildLogRes,
+        precompLogRes,
+        secLogRes,
+        claudeRes,
+      ] = await Promise.allSettled([
+        getUserByEmail(sessionUser.email, lazySheets, acId),
+        readSweepSchedule_(lazySheets, acId),
+        readFlagSweepLog(lazySheets, acId, limit),
+        readBuildOptionsLog(lazySheets, acId, limit),
+        readPrecomputeLog(lazySheets, acId, limit),
+        fetchSecurityAuditLogs(lazySheets, acId),
+        getClaudeSettingsPayload(lazySheets, acId),
+      ]);
+
+      const warnings = [];
+      const pick = (r, key, fallback) => {
+        if (r.status === "fulfilled") return r.value;
+        warnings.push(`${key}: ${formatTriageError(r.reason, "Failed to load")}`);
+        return fallback;
+      };
+      const userRecord = pick(prefRes, "preferences", null);
+      const schedule = pick(schedRes, "sweepSchedule", {});
+      const flagSweepRuns = pick(flagLogRes, "flagSweepLog", []);
+      const buildOptionsRuns = pick(buildLogRes, "buildOptionsLog", []);
+      const precomputeRuns = pick(precompLogRes, "precomputeLog", []);
+      const securityLogs = pick(secLogRes, "securityLogs", []);
+      const claudeSettings = pick(claudeRes, "claudeSettings", null);
+
+      return res.status(200).json({
+        success: true,
+        dailyAlertsEmail: userRecord?.dailyAlertsEmail || "Yes",
+        schedule: schedule && typeof schedule === "object" ? schedule : {},
+        flagSweepRuns: Array.isArray(flagSweepRuns) ? flagSweepRuns : [],
+        buildOptionsRuns: Array.isArray(buildOptionsRuns) ? buildOptionsRuns : [],
+        precomputeRuns: Array.isArray(precomputeRuns) ? precomputeRuns : [],
+        securityLogs: Array.isArray(securityLogs) ? securityLogs : [],
+        claudeSettings,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      });
 
     } else {
       res.status(400).json({ error: "Invalid action" });

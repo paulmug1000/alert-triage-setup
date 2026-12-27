@@ -15,7 +15,9 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
+import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
 import { compileCategoryMonthProjection } from "./cashAdjustmentsCompiler.js";
@@ -1578,7 +1580,7 @@ export async function loadClientTaxBillsSchedule({
  * respecting bank-reconciled or manually edited Cash cells (`managed_by_tax_bills = false`)
  * unless `forceReapply = true`.
  */
-async function syncTaxBillsToCashAdjustments_(
+async function prepareTaxBillsCashSyncPlan_(
   supabase,
   sbCtx,
   taxType,
@@ -1591,7 +1593,15 @@ async function syncTaxBillsToCashAdjustments_(
 ) {
   const schemaStatus = await checkTaxBillsSchemaStatus(supabase);
   if (!schemaStatus.taxBillsTableReady) {
-    return { skippedMonths: [], vatPlaceholderTouched: false, changedCount: 0 };
+    return {
+      skippedMonths: [],
+      vatPlaceholderTouched: false,
+      vatPayload: [],
+      toDeleteIds: [],
+      toUpsert: [],
+      toInsert: [],
+      changedCount: 0,
+    };
   }
 
   const [resolvedTki, resolvedFin, billsWrap, existingAdjustments, schema8ef, schema9] = await Promise.all([
@@ -1661,6 +1671,7 @@ async function syncTaxBillsToCashAdjustments_(
   }
 
   let vatPlaceholderTouched = false;
+  const vatPayload = [];
   const extraUpserts = [];
   const extraInserts = [];
 
@@ -1720,7 +1731,6 @@ async function syncTaxBillsToCashAdjustments_(
         .eq("client_id", sbCtx.clientId)
         .in("row_index", [32, 33, 34, 35]);
       const vatByRow = new Map((existingVatRows || []).map((r) => [Number(r.row_index), r]));
-      const vatPayload = [];
       for (const rNum of [32, 33, 34, 35]) {
         const cur = vatByRow.get(rNum);
         const fy1 = Array.isArray(cur?.fy1_months) ? [...cur.fy1_months] : Array(12).fill(0);
@@ -1749,10 +1759,6 @@ async function syncTaxBillsToCashAdjustments_(
         if (cur?.id) rowOut.id = cur.id;
         vatPayload.push(rowOut);
       }
-      const { error: vatErr } = await supabase
-        .from("pulse_vat_schedules")
-        .upsert(vatPayload, { onConflict: "client_id,row_index" });
-      if (vatErr) throw new Error(`Failed updating initial VAT schedule placeholder: ${vatErr.message}`);
       vatPlaceholderTouched = true;
     }
   }
@@ -1968,28 +1974,40 @@ async function syncTaxBillsToCashAdjustments_(
     }
   }
 
-  if (toDeleteIds.length > 0) {
+  return {
+    skippedMonths,
+    vatPlaceholderTouched,
+    vatPayload,
+    toDeleteIds,
+    toUpsert,
+    toInsert,
+    changedCount: toDeleteIds.length + toUpsert.length + toInsert.length,
+  };
+}
+
+async function applyTaxBillsCashSyncPlan_(supabase, sbCtx, syncPlan) {
+  if (syncPlan.vatPayload.length > 0) {
+    const { error: vatErr } = await supabase
+      .from("pulse_vat_schedules")
+      .upsert(syncPlan.vatPayload, { onConflict: "client_id,row_index" });
+    if (vatErr) throw new Error(`Failed updating initial VAT schedule placeholder: ${vatErr.message}`);
+  }
+  if (syncPlan.toDeleteIds.length > 0) {
     const { error } = await supabase
       .from("pulse_cash_adjustments")
       .delete()
       .eq("client_id", sbCtx.clientId)
-      .in("id", toDeleteIds);
+      .in("id", syncPlan.toDeleteIds);
     if (error) throw new Error(`Failed clearing obsolete tax-bill Cash adjustments: ${error.message}`);
   }
-  if (toUpsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").upsert(toUpsert, { onConflict: "id" });
+  if (syncPlan.toUpsert.length > 0) {
+    const { error } = await supabase.from("pulse_cash_adjustments").upsert(syncPlan.toUpsert, { onConflict: "id" });
     if (error) throw new Error(`Failed updating tax-bill Cash adjustments: ${error.message}`);
   }
-  if (toInsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
+  if (syncPlan.toInsert.length > 0) {
+    const { error } = await supabase.from("pulse_cash_adjustments").insert(syncPlan.toInsert);
     if (error) throw new Error(`Failed inserting tax-bill Cash adjustments: ${error.message}`);
   }
-
-  return {
-    skippedMonths,
-    vatPlaceholderTouched,
-    changedCount: toDeleteIds.length + toUpsert.length + toInsert.length,
-  };
 }
 
 /**
@@ -2101,43 +2119,82 @@ export async function upsertClientTaxBill({
   const notes = String(payload.notes || "").trim().slice(0, 1000);
   const nowIso = new Date().toISOString();
 
-  const { data: savedRow, error: upsertErr } = await supabase
-    .from("pulse_tax_bills")
-    .upsert(
-      {
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName || clientName || "",
-        tax_type: taxType,
-        period_key: periodKey,
-        period_start_ym: periodStartYm,
-        period_end_ym: periodEndYm,
-        period_label: periodLabel,
-        default_due_ym: defaultDueYm,
-        actual_amount: roundedActual,
-        modelled_amount_snapshot: modelledSnapshot !== null ? round2(modelledSnapshot) : null,
-        cashflow_mode: cashflowMode,
-        payment_schedule: paymentSchedule,
-        rebalance_schedule: rebalanceSchedule,
-        status,
-        source,
-        reference,
-        notes,
-        confirmed_by: String(userEmail || "PMA User").slice(0, 160),
-        confirmed_at: nowIso,
-        paid_at: status === "paid" ? nowIso : null,
-      },
-      { onConflict: "client_id,tax_type,period_key" }
-    )
-    .select("*")
-    .single();
-  if (upsertErr) {
-    throw new Error(`Failed saving actual tax bill: ${upsertErr.message}`);
-  }
-
-  const syncRes = await syncTaxBillsToCashAdjustments_(supabase, sbCtx, taxType, {
+  const existingBillsWrap = await fetchClientTaxBillsRows_(supabase, sbCtx.clientId).catch(() => ({ rows: [] }));
+  const existingMatchBill = (existingBillsWrap.rows || []).find(
+    (r) => r.tax_type === taxType && r.period_key === periodKey
+  );
+  const billRowId = existingMatchBill?.id || crypto.randomUUID();
+  const billRecord = {
+    id: billRowId,
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName || clientName || "",
+    tax_type: taxType,
+    period_key: periodKey,
+    period_start_ym: periodStartYm,
+    period_end_ym: periodEndYm,
+    period_label: periodLabel,
+    default_due_ym: defaultDueYm,
+    actual_amount: roundedActual,
+    modelled_amount_snapshot: modelledSnapshot !== null ? round2(modelledSnapshot) : null,
+    cashflow_mode: cashflowMode,
+    payment_schedule: paymentSchedule,
+    rebalance_schedule: rebalanceSchedule,
+    status,
+    source,
+    reference,
+    notes,
+    confirmed_by: String(userEmail || "PMA User").slice(0, 160),
+    confirmed_at: nowIso,
+    paid_at: status === "paid" ? nowIso : null,
+  };
+  const nextAllBills = [
+    ...(existingBillsWrap.rows || []).filter((r) => !(r.tax_type === taxType && r.period_key === periodKey)),
+    billRecord,
+  ];
+  const syncPlan = await prepareTaxBillsCashSyncPlan_(supabase, sbCtx, taxType, {
     forceReapply,
     tki,
+    allBills: nextAllBills,
   });
+
+  let savedRow = null;
+  let committedBillViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("apply_tax_bill_and_cash_sync_tx", {
+      p_client_id: sbCtx.clientId,
+      p_op: "upsert_bill",
+      p_tax_bill_row: billRecord,
+      p_delete_bill_id: null,
+      p_vat_rows: syncPlan.vatPayload,
+      p_cash_delete_ids: syncPlan.toDeleteIds,
+      p_cash_upserts: syncPlan.toUpsert,
+      p_cash_inserts: syncPlan.toInsert,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      savedRow = rpcRes.data.bill || billRecord;
+      committedBillViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed saving actual tax bill atomically: ${rpcRes.error.message}`);
+    }
+  }
+
+  let syncRes = {
+    skippedMonths: syncPlan.skippedMonths,
+    vatPlaceholderTouched: syncPlan.vatPlaceholderTouched,
+    changedCount: syncPlan.changedCount,
+  };
+  if (!committedBillViaRpc) {
+    const { data: upsertedRow, error: upsertErr } = await supabase
+      .from("pulse_tax_bills")
+      .upsert(billRecord, { onConflict: "client_id,tax_type,period_key" })
+      .select("*")
+      .single();
+    if (upsertErr) {
+      throw new Error(`Failed saving actual tax bill: ${upsertErr.message}`);
+    }
+    savedRow = upsertedRow;
+    await applyTaxBillsCashSyncPlan_(supabase, sbCtx, syncPlan);
+  }
 
   // Mirror confirmed Year 0 Corp Tax / Initial Quarter VAT into `initialTaxState` (covers £0 nil returns too)
   try {
@@ -2235,7 +2292,33 @@ export async function reapplyClientTaxBillToCash({
   if (!sbCtx?.clientId) throw new Error("Client could not be resolved.");
 
   const supabase = getSupabaseAdmin();
-  const syncRes = await syncTaxBillsToCashAdjustments_(supabase, sbCtx, cleanType, { forceReapply: true });
+  const reapplyPlan = await prepareTaxBillsCashSyncPlan_(supabase, sbCtx, cleanType, { forceReapply: true });
+  let reappliedViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("apply_tax_bill_and_cash_sync_tx", {
+      p_client_id: sbCtx.clientId,
+      p_op: "reapply_cash_only",
+      p_tax_bill_row: null,
+      p_delete_bill_id: null,
+      p_vat_rows: reapplyPlan.vatPayload,
+      p_cash_delete_ids: reapplyPlan.toDeleteIds,
+      p_cash_upserts: reapplyPlan.toUpsert,
+      p_cash_inserts: reapplyPlan.toInsert,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      reappliedViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed re-applying tax bills atomically: ${rpcRes.error.message}`);
+    }
+  }
+  if (!reappliedViaRpc) {
+    await applyTaxBillsCashSyncPlan_(supabase, sbCtx, reapplyPlan);
+  }
+  const syncRes = {
+    skippedMonths: reapplyPlan.skippedMonths,
+    vatPlaceholderTouched: reapplyPlan.vatPlaceholderTouched,
+    changedCount: reapplyPlan.changedCount,
+  };
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, syncRes.vatPlaceholderTouched ? ["Cash", "VAT"] : ["Cash"], {
     notesChangedTabs: ["Cash"],
@@ -2311,14 +2394,40 @@ export async function deleteClientTaxBill({
     throw new Error("Tax bill not found.");
   }
 
-  const { error: delErr } = await supabase
-    .from("pulse_tax_bills")
-    .delete()
-    .eq("client_id", sbCtx.clientId)
-    .eq("id", targetRow.id);
-  if (delErr) throw new Error(`Failed reverting tax bill: ${delErr.message}`);
+  const allBillsWrap = await fetchClientTaxBillsRows_(supabase, sbCtx.clientId).catch(() => ({ rows: [] }));
+  const remainingBills = (allBillsWrap.rows || []).filter((r) => r.id !== targetRow.id);
+  const delSyncPlan = await prepareTaxBillsCashSyncPlan_(supabase, sbCtx, targetRow.tax_type, {
+    forceReapply: false,
+    allBills: remainingBills,
+  });
 
-  await syncTaxBillsToCashAdjustments_(supabase, sbCtx, targetRow.tax_type, { forceReapply: false });
+  let deletedBillViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("apply_tax_bill_and_cash_sync_tx", {
+      p_client_id: sbCtx.clientId,
+      p_op: "delete_bill",
+      p_tax_bill_row: null,
+      p_delete_bill_id: targetRow.id,
+      p_vat_rows: delSyncPlan.vatPayload,
+      p_cash_delete_ids: delSyncPlan.toDeleteIds,
+      p_cash_upserts: delSyncPlan.toUpsert,
+      p_cash_inserts: delSyncPlan.toInsert,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      deletedBillViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed reverting tax bill atomically: ${rpcRes.error.message}`);
+    }
+  }
+  if (!deletedBillViaRpc) {
+    const { error: delErr } = await supabase
+      .from("pulse_tax_bills")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", targetRow.id);
+    if (delErr) throw new Error(`Failed reverting tax bill: ${delErr.message}`);
+    await applyTaxBillsCashSyncPlan_(supabase, sbCtx, delSyncPlan);
+  }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {
     notesChangedTabs: ["Cash"],

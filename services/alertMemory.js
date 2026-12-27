@@ -285,7 +285,7 @@ export async function flushAllAlertMemoryCaches(automationCommanderSheetId = und
   }
   try {
     if (redisClient?.isOpen) {
-      const keysToDel = ["triage_tasks_cache", "triage_precomputed", "triage_precomputed_ver"];
+      const keysToDel = ["triage_tasks_cache", "triage_precomputed", "triage_precomputed:meta", "triage_precomputed_ver"];
       if (automationCommanderSheetId) {
         keysToDel.push(
           `pulse:alert_memory:${automationCommanderSheetId}`,

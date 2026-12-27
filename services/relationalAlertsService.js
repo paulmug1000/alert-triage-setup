@@ -354,7 +354,7 @@ async function resolveClientRow_(sb, { clientId = null, clientName = "" } = {}) 
  * Loads lightweight per-client FK lookup maps via paginated SQL selects.
  * Used during backfill, sweep shadow reconciliation, and dual-write mirroring.
  */
-export async function loadClientAlertEntityLookups(sb, clientId) {
+export async function loadClientAlertEntityLookups(sb, clientId, { preloadedBundle = null } = {}) {
   const empty = {
     accInvByNumber: new Map(),
     jobInvByRef: new Map(),
@@ -388,6 +388,19 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
   };
   if (!sb || !clientId || !UUID_RE.test(String(clientId))) return empty;
 
+  const bundleFlags =
+    preloadedBundle &&
+    preloadedBundle.clientId === clientId &&
+    preloadedBundle._loadedFlags &&
+    typeof preloadedBundle._loadedFlags === "object"
+      ? preloadedBundle._loadedFlags
+      : null;
+  const reuseJobs = Boolean(bundleFlags?.includeJobs && Array.isArray(preloadedBundle.confirmedJobs) && Array.isArray(preloadedBundle.pipelineJobs));
+  const reuseSeries = Boolean(bundleFlags?.includeJobs && preloadedBundle.seriesById instanceof Map);
+  const reuseOutgs = Boolean((bundleFlags?.includeInputs || bundleFlags?.includeFinancials) && Array.isArray(preloadedBundle.outgoingItems));
+  const reuseContrs = Boolean((bundleFlags?.includeInputs || bundleFlags?.includeFinancials) && Array.isArray(preloadedBundle.contractorEntries));
+  const reuseEmps = Boolean(bundleFlags?.includeFinancials && Array.isArray(preloadedBundle.employees));
+
   const [
     jobsRes,
     jobInvsRes,
@@ -401,13 +414,15 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
     accDirsRes,
     crmRes,
   ] = await Promise.all([
-    fetchAllPagedRows(() =>
-      sb
-        .from("pulse_jobs")
-        .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    ),
+    reuseJobs
+      ? Promise.resolve({ data: [...preloadedBundle.confirmedJobs, ...preloadedBundle.pipelineJobs] })
+      : fetchAllPagedRows(() =>
+        sb
+          .from("pulse_jobs")
+          .select("id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ),
     fetchAllPagedRows(() =>
       sb
         .from("pulse_job_invoices")
@@ -422,13 +437,15 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
         .eq("client_id", clientId)
         .order("id", { ascending: true })
     ),
-    fetchAllPagedRows(() =>
-      sb
-        .from("pulse_retainer_series")
-        .select("id")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    ),
+    reuseSeries
+      ? Promise.resolve({ data: Array.from(preloadedBundle.seriesById.values()) })
+      : fetchAllPagedRows(() =>
+        sb
+          .from("pulse_retainer_series")
+          .select("id")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ),
     fetchAllPagedRows(() =>
       sb
         .from("pulse_retainer_periods")
@@ -436,27 +453,33 @@ export async function loadClientAlertEntityLookups(sb, clientId) {
         .eq("client_id", clientId)
         .order("id", { ascending: true })
     ),
-    fetchAllPagedRows(() =>
-      sb
-        .from("pulse_outgoing_items")
-        .select("id, name, sheet_row_num")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    ),
-    fetchAllPagedRows(() =>
-      sb
-        .from("pulse_contractor_entries")
-        .select("id, external_app_id")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    ),
-    fetchAllPagedRows(() =>
-      sb
-        .from("pulse_employees")
-        .select("id, employee_name, sheet_row_num")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    ),
+    reuseOutgs
+      ? Promise.resolve({ data: preloadedBundle.outgoingItems })
+      : fetchAllPagedRows(() =>
+        sb
+          .from("pulse_outgoing_items")
+          .select("id, name, sheet_row_num")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ),
+    reuseContrs
+      ? Promise.resolve({ data: preloadedBundle.contractorEntries })
+      : fetchAllPagedRows(() =>
+        sb
+          .from("pulse_contractor_entries")
+          .select("id, external_app_id")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ),
+    reuseEmps
+      ? Promise.resolve({ data: preloadedBundle.employees })
+      : fetchAllPagedRows(() =>
+        sb
+          .from("pulse_employees")
+          .select("id, employee_name, sheet_row_num")
+          .eq("client_id", clientId)
+          .order("id", { ascending: true })
+      ),
     fetchAllPagedRows(() =>
       sb
         .from("accounting_invoices")
@@ -736,18 +759,22 @@ function collectEmployeeYmStats_(emp) {
  */
 export async function evaluateUncappedRelationalProactiveAdditions(
   sb,
-  { clientId = undefined, clientName = undefined, now = new Date(), payrollRunTargetMonths = null } = {}
+  { clientId = undefined, clientName = undefined, now = new Date(), payrollRunTargetMonths = null, preloadedEmployees = null } = {}
 ) {
   if (!sb || !clientId) return [];
   const additions = [];
   try {
-    const { data: emps } = await fetchAllPagedRows(() =>
-      sb
-        .from("pulse_employees")
-        .select("id, sheet_row_num, employee_name, role_title, monthly_ym_forecasts, monthly_ym_overrides, raw_scalars")
-        .eq("client_id", clientId)
-        .order("id", { ascending: true })
-    );
+    const emps = Array.isArray(preloadedEmployees)
+      ? preloadedEmployees
+      : (
+        await fetchAllPagedRows(() =>
+          sb
+            .from("pulse_employees")
+            .select("id, sheet_row_num, employee_name, role_title, monthly_ym_forecasts, monthly_ym_overrides, raw_scalars")
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+        )
+      )?.data;
     const allEmps = (emps || []).filter((e) => {
       if (!e) return false;
       const name = String(e.employee_name || "").trim();
@@ -1180,6 +1207,7 @@ export async function reconcileClientPulseAlerts(
     legacyCachedFingerprints = null,
     failedProactiveTypes = new Set(),
     includeUncappedAdditions = true,
+    preloadedBundle = null,
     nowIso = new Date().toISOString(),
   } = {}
 ) {
@@ -1191,8 +1219,16 @@ export async function reconcileClientPulseAlerts(
     return { skipped: true, reason: "missing_client" };
   }
 
+  const preloadedEmps =
+    preloadedBundle &&
+    preloadedBundle.clientId === clientId &&
+    preloadedBundle._loadedFlags?.includeFinancials &&
+    Array.isArray(preloadedBundle.employees)
+      ? preloadedBundle.employees
+      : null;
+
   const [lookups, existingRes, uncappedExtras] = await Promise.all([
-    loadClientAlertEntityLookups(sb, clientId),
+    loadClientAlertEntityLookups(sb, clientId, { preloadedBundle }),
     fetchAllPagedRows(() =>
       sb
         .from("pulse_alerts")
@@ -1201,7 +1237,11 @@ export async function reconcileClientPulseAlerts(
         .order("id", { ascending: true })
     ),
     includeUncappedAdditions
-      ? evaluateUncappedRelationalProactiveAdditions(sb, { clientId, clientName })
+      ? evaluateUncappedRelationalProactiveAdditions(sb, {
+        clientId,
+        clientName,
+        preloadedEmployees: preloadedEmps,
+      })
       : Promise.resolve([]),
   ]);
 

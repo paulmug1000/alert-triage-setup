@@ -2159,69 +2159,8 @@ export function clearSlotNotesInVirtualGrid_(notesGrid, r0, baseCol, width) {
 }
 
 export async function resolveSlotFkMapsDirect_(supabase, clientId, { invoiceRefs = [], expenseIds = [] } = {}) {
-  const invFkByRef = new Map();
-  const expFkByExtId = new Map();
-  const cleanRefSet = new Set((invoiceRefs || []).map((r) => String(r || "").trim().toLowerCase()).filter(Boolean));
-  const cleanExtSet = new Set((expenseIds || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean));
-
-  await Promise.all([
-    cleanRefSet.size > 0
-      ? (async () => {
-        let invFormatRule = "";
-        try {
-          const cfg = await loadTenantConnectorConfig(clientId, { supabase }).catch(() => null);
-          const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
-          invFormatRule = String(headerRows?.[0]?.[5] ?? "").trim().toLowerCase();
-        } catch {
-          invFormatRule = "";
-        }
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("accounting_invoices")
-            .select("id, invoice_number")
-            .eq("client_id", clientId)
-            .eq("record_kind", "invoice")
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error || !Array.isArray(data) || data.length === 0) break;
-          for (const r of data) {
-            const rawInvNo = String(r.invoice_number || "").replace(/^'/, "").trim();
-            const rawKey = rawInvNo.toLowerCase();
-            if (rawKey && cleanRefSet.has(rawKey) && !invFkByRef.has(rawKey)) {
-              invFkByRef.set(rawKey, r.id);
-            }
-            if (invFormatRule && rawInvNo) {
-              const fmtKey = String(formatInvoiceNumber(rawInvNo, invFormatRule) || "").trim().toLowerCase();
-              if (fmtKey && cleanRefSet.has(fmtKey) && !invFkByRef.has(fmtKey)) {
-                invFkByRef.set(fmtKey, r.id);
-              }
-            }
-          }
-          if (data.length < 1000) break;
-        }
-      })().catch(() => { })
-      : Promise.resolve(),
-    cleanExtSet.size > 0
-      ? (async () => {
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("accounting_direct_costs")
-            .select("id, external_id")
-            .eq("client_id", clientId)
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error || !Array.isArray(data) || data.length === 0) break;
-          for (const r of data) {
-            const k = String(r.external_id || "").trim().toLowerCase();
-            if (k && cleanExtSet.has(k) && !expFkByExtId.has(k)) expFkByExtId.set(k, r.id);
-          }
-          if (data.length < 1000) break;
-        }
-      })().catch(() => { })
-      : Promise.resolve(),
-  ]);
-
-  return { invFkByRef, expFkByExtId };
+  const { resolveSlotFkMapsEngine_ } = await import("./relationalJobWriteEngine.js");
+  return resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs, expenseIds });
 }
 
 export async function resolveJobAndSlotDirect_({

@@ -21,7 +21,16 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+function scheduleEomLogPma_(promise) {
+  const safe = Promise.resolve(promise).catch((e) => console.warn("[eom-cross-check] activity log warning:", e?.message || e));
+  if (process.env.VERCEL && typeof waitUntil === "function") {
+    try { waitUntil(safe); } catch {}
+    return Promise.resolve();
+  }
+  return safe;
+}
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { isReadOnlySession, isUserAuthorizedForClient, matchesClientName } from "../../../services/userPermissions.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -272,7 +281,7 @@ export default async function handler(req, res) {
           sessionUser.email || ""
         );
 
-        await logPmaActivity({
+        await scheduleEomLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "EOM",
           action: "EOM_CROSS_CHECK_SYNC",
@@ -283,7 +292,7 @@ export default async function handler(req, res) {
             stepsNeedingReviewCount: data.stepsNeedingReviewCount,
           },
           userEmail: sessionUser.email || "",
-        }).catch(() => {});
+        }));
 
         return res.status(200).json({ success: true, warnings, ...data });
       }
@@ -320,14 +329,14 @@ export default async function handler(req, res) {
           signedOffBy: sessionUser.email || sessionUser.name || "User",
         });
 
-        await logPmaActivity({
+        await scheduleEomLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "EOM",
           action: "EOM_CROSS_CHECK_SIGNOFF",
           summary: `Signed off EoM cross check variance (${periodYm} / ${itemKey}): ${reasonTag || "No tag"}`,
           details: { periodYm, checkDomain, itemKey, variance: saved.signed_off_variance, reasonTag },
           userEmail: sessionUser.email || "",
-        }).catch(() => {});
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateEomSingleMonthCrossCheck(ctx, { monthKey, isSysAdmin });
@@ -350,14 +359,14 @@ export default async function handler(req, res) {
           itemKey,
         });
 
-        await logPmaActivity({
+        await scheduleEomLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "EOM",
           action: "EOM_CROSS_CHECK_SIGNOFF_CLEARED",
           summary: `Removed EoM cross check sign-off (${periodYm} / ${itemKey})`,
           details: { periodYm, checkDomain, itemKey },
           userEmail: sessionUser.email || "",
-        }).catch(() => {});
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateEomSingleMonthCrossCheck(ctx, { monthKey, isSysAdmin });

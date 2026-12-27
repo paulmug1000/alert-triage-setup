@@ -19,7 +19,9 @@
  * ============================================================================
  */
 
+import crypto from "node:crypto";
 import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
+import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
@@ -66,7 +68,7 @@ function buildCanonicalOutgRawBlock({ appId, netAmount, status, recDate, payDate
   return `{App ID: ${safeAppId}}{Amt: ${amtStr}}{Status: ${safeStatus}}{Rec date: ${safeRec}}{Pay date: ${safePay}}{Description: ${safeDesc}}`;
 }
 
-function normalizeProviderNetGbp(acct) {
+export function normalizeProviderNetGbp(acct) {
   const bd = acct?.bill_details && typeof acct.bill_details === "object" ? acct.bill_details : {};
   const isQb =
     String(bd.provider || "").toLowerCase() === "quickbooks" ||
@@ -543,6 +545,321 @@ export async function allocateSupplierBillAcrossTargets({
   const createdRecords = [];
   const overheadFallbackEntries = [];
 
+  // Attempt atomic multi-table RPC (Migration 0081) when typed allocations table is ready
+  let committedAllocViaRpc = false;
+  if (status.allocationsTableReady && typeof supabase.rpc === "function") {
+    const rpcDelExpIds = replaceExistingAllocations ? existingJobExps.map((r) => r.id).filter(Boolean) : [];
+    const rpcDelContrIds = replaceExistingAllocations ? existingContrEntries.map((r) => r.id).filter(Boolean) : [];
+    const rpcTouchedOutgoingMonths = new Set();
+    if (replaceExistingAllocations && rpcDelExpIds.length > 0) touchedTabs.add("Confirmed");
+    if (replaceExistingAllocations && rpcDelContrIds.length > 0) {
+      for (const ce of existingContrEntries) {
+        if (ce.outgoing_item_id && ce.period_ym) rpcTouchedOutgoingMonths.add(`${ce.outgoing_item_id}::${ce.period_ym}`);
+      }
+      touchedTabs.add("Outgoings");
+      touchedTabs.add("OutgNotes");
+    }
+
+    const occupiedByJob = new Map();
+    const nextOrderByJob = new Map();
+    const nextBlockOrderByOutgYm = new Map();
+    const jobIdsNeeded = [...new Set(cleanLegs.filter((l) => l.targetDomain === "job_expense").map((l) => l.jobUuid))];
+    const contrKeysNeeded = [
+      ...new Set(
+        cleanLegs
+          .filter((l) => l.targetDomain === "contractor_entry")
+          .map((l) => `${l.outgoingItemUuid}::${l.periodYm}`)
+      ),
+    ];
+
+    await Promise.all([
+      ...jobIdsNeeded.map(async (jId) => {
+        const { data: currExps } = await supabase
+          .from("pulse_job_expenses")
+          .select("id, row_offset, slot_index, slot_order")
+          .eq("client_id", cid)
+          .eq("job_id", jId)
+          .limit(500);
+        const filtered = (currExps || []).filter((e) => !rpcDelExpIds.includes(e.id));
+        occupiedByJob.set(
+          jId,
+          new Set(filtered.map((e) => `${Number(e.row_offset) || 0}:${Number(e.slot_index) || 0}`))
+        );
+        nextOrderByJob.set(
+          jId,
+          filtered.reduce((m, e) => Math.max(m, Number(e.slot_order) || 0), -1) + 1
+        );
+      }),
+      ...contrKeysNeeded.map(async (ck) => {
+        const [oId, pYm] = ck.split("::");
+        const { data: existingMonthEntries } = await supabase
+          .from("pulse_contractor_entries")
+          .select("id, block_order")
+          .eq("client_id", cid)
+          .eq("outgoing_item_id", oId)
+          .eq("period_ym", pYm)
+          .limit(200);
+        const filtered = (existingMonthEntries || []).filter((r) => !rpcDelContrIds.includes(r.id));
+        nextBlockOrderByOutgYm.set(
+          ck,
+          filtered.reduce((m, r) => Math.max(m, Number(r.block_order) || 0), -1) + 1
+        );
+      }),
+    ]);
+
+    const rpcJobExps = [];
+    const rpcContrEntries = [];
+    const rpcJobBudgetPatches = new Map();
+    const rpcOverheadPatches = new Map();
+    const rpcAllocs = [];
+    const rpcCreatedRecords = [];
+    const rpcSubtractedJobs = new Set();
+    const rpcSubtractedOverhead = new Set();
+    const rpcJobDcWorking = new Map();
+    for (const [jId, jRow] of targetJobsById.entries()) {
+      rpcJobDcWorking.set(jId, parseMoneyNum(jRow.direct_costs));
+    }
+    const rpcOutgYmWorking = new Map();
+    for (const [oId, oRow] of targetOutgoingsById.entries()) {
+      rpcOutgYmWorking.set(
+        oId,
+        oRow.monthly_ym_amounts && typeof oRow.monthly_ym_amounts === "object"
+          ? { ...oRow.monthly_ym_amounts }
+          : {}
+      );
+    }
+
+    for (const leg of cleanLegs) {
+      if (leg.targetDomain === "job_expense") {
+        const job = targetJobsById.get(leg.jobUuid);
+        const occ = occupiedByJob.get(job.id) || new Set();
+        let chosenOffset = 0;
+        let chosenSlot = 0;
+        outerRpc: for (let off = 0; off < 100; off++) {
+          for (let sl = 0; sl < 3; sl++) {
+            if (!occ.has(`${off}:${sl}`)) {
+              chosenOffset = off;
+              chosenSlot = sl;
+              break outerRpc;
+            }
+          }
+        }
+        occ.add(`${chosenOffset}:${chosenSlot}`);
+        occupiedByJob.set(job.id, occ);
+        const nextOrd = nextOrderByJob.get(job.id) || 0;
+        nextOrderByJob.set(job.id, nextOrd + 1);
+        const expUuid = crypto.randomUUID();
+        const linePatch = buildDirectCostLineIdsDbPatch(
+          { accounting_line_ids: leg.accountingLineIds, field_notes: {} },
+          { typedReady: status.jobExpensesLineAllocReady, existingFieldNotes: {} }
+        );
+        rpcJobExps.push({
+          id: expUuid,
+          client_id: cid,
+          client_name: resolvedClientName,
+          job_id: job.id,
+          retainer_period_id: leg.retainerPeriodId || null,
+          accounting_direct_cost_id: acctRow.id,
+          row_offset: chosenOffset,
+          slot_index: chosenSlot,
+          slot_order: nextOrd,
+          description: leg.description,
+          amount: leg.netAmount,
+          vat_applicable: leg.vatApplicable,
+          received_date: billSheetRec,
+          days_to_pay: billDaysToPay,
+          status: billStatus,
+          external_app_id: canonicalExtId,
+          is_placeholder: false,
+          raw_cells: [
+            leg.description,
+            leg.netAmount,
+            leg.vatApplicable,
+            billSheetRec,
+            billDaysToPay,
+            billStatus,
+            canonicalExtId,
+          ],
+          accounting_line_ids: Array.isArray(linePatch.accounting_line_ids) ? linePatch.accounting_line_ids : leg.accountingLineIds,
+        });
+        if (leg.updateJobBudget && Math.abs(leg.netAmount) > 0.005) {
+          const priorSub =
+            replaceExistingAllocations && !rpcSubtractedJobs.has(job.id)
+              ? priorJobAllocByJobId.get(job.id) || 0
+              : 0;
+          rpcSubtractedJobs.add(job.id);
+          const nextDc = ROUND2((rpcJobDcWorking.get(job.id) || 0) - priorSub + leg.netAmount);
+          rpcJobDcWorking.set(job.id, nextDc);
+          rpcJobBudgetPatches.set(job.id, { id: job.id, direct_costs: nextDc });
+        }
+        rpcAllocs.push({
+          id: crypto.randomUUID(),
+          client_id: cid,
+          client_name: resolvedClientName,
+          accounting_direct_cost_id: acctRow.id,
+          external_app_id: canonicalExtId,
+          accounting_line_ids: leg.accountingLineIds,
+          target_domain: "job_expense",
+          job_expense_id: expUuid,
+          contractor_entry_id: null,
+          outgoing_item_id: null,
+          period_ym: leg.periodYm,
+          net_amount: leg.netAmount,
+          vat_amount: leg.vatAmount,
+          gross_amount: leg.grossAmount,
+          vat_applicable: leg.vatApplicable,
+          description: leg.description,
+          notes: leg.notes,
+          created_by: actor,
+        });
+        rpcCreatedRecords.push({
+          targetDomain: "job_expense",
+          jobExpenseId: expUuid,
+          jobUuid: job.id,
+          contractorEntryId: null,
+          outgoingItemId: null,
+          leg,
+        });
+        touchedTabs.add("Confirmed");
+      } else if (leg.targetDomain === "contractor_entry") {
+        const outgRow = targetOutgoingsById.get(leg.outgoingItemUuid);
+        const ck = `${outgRow.id}::${leg.periodYm}`;
+        const nextBlk = nextBlockOrderByOutgYm.get(ck) || 0;
+        nextBlockOrderByOutgYm.set(ck, nextBlk + 1);
+        const ceUuid = crypto.randomUUID();
+        rpcContrEntries.push({
+          id: ceUuid,
+          client_id: cid,
+          client_name: resolvedClientName,
+          outgoing_item_id: outgRow.id,
+          accounting_direct_cost_id: acctRow.id,
+          entry_type: "bill",
+          period_ym: leg.periodYm,
+          sheet_row_num: outgRow.sheet_row_num ?? null,
+          block_order: nextBlk,
+          external_app_id: canonicalExtId,
+          amount: leg.netAmount,
+          status: billStatus,
+          received_date: billSheetRec,
+          payment_date: billSheetPay,
+          description: leg.description,
+          is_placeholder: false,
+          raw_block: buildCanonicalOutgRawBlock({
+            appId: canonicalExtId,
+            netAmount: leg.netAmount,
+            status: billStatus,
+            recDate: billSheetRec,
+            payDate: billSheetPay,
+            description: leg.description,
+          }),
+          accounting_line_ids: status.contractorEntriesLineAllocReady ? leg.accountingLineIds : [],
+        });
+        rpcTouchedOutgoingMonths.add(ck);
+        rpcAllocs.push({
+          id: crypto.randomUUID(),
+          client_id: cid,
+          client_name: resolvedClientName,
+          accounting_direct_cost_id: acctRow.id,
+          external_app_id: canonicalExtId,
+          accounting_line_ids: leg.accountingLineIds,
+          target_domain: "contractor_entry",
+          job_expense_id: null,
+          contractor_entry_id: ceUuid,
+          outgoing_item_id: outgRow.id,
+          period_ym: leg.periodYm,
+          net_amount: leg.netAmount,
+          vat_amount: leg.vatAmount,
+          gross_amount: leg.grossAmount,
+          vat_applicable: leg.vatApplicable,
+          description: leg.description,
+          notes: leg.notes,
+          created_by: actor,
+        });
+        rpcCreatedRecords.push({
+          targetDomain: "contractor_entry",
+          jobExpenseId: null,
+          contractorEntryId: ceUuid,
+          outgoingItemId: outgRow.id,
+          leg,
+        });
+        touchedTabs.add("Outgoings");
+        touchedTabs.add("OutgNotes");
+      } else {
+        const outgRow = targetOutgoingsById.get(leg.outgoingItemUuid);
+        if (leg.addToOverheadForecast) {
+          const ymMap = rpcOutgYmWorking.get(outgRow.id) || {};
+          const ohKey = `${outgRow.id}::${leg.periodYm}`;
+          const priorSub =
+            replaceExistingAllocations && !rpcSubtractedOverhead.has(ohKey)
+              ? priorOverheadAllocByKey.get(ohKey) || 0
+              : 0;
+          rpcSubtractedOverhead.add(ohKey);
+          ymMap[leg.periodYm] = ROUND2(parseMoneyNum(ymMap[leg.periodYm]) - priorSub + leg.netAmount);
+          rpcOutgYmWorking.set(outgRow.id, ymMap);
+          rpcOverheadPatches.set(outgRow.id, { id: outgRow.id, monthly_ym_amounts: ymMap });
+          touchedTabs.add("Outgoings");
+        }
+        rpcAllocs.push({
+          id: crypto.randomUUID(),
+          client_id: cid,
+          client_name: resolvedClientName,
+          accounting_direct_cost_id: acctRow.id,
+          external_app_id: canonicalExtId,
+          accounting_line_ids: leg.accountingLineIds,
+          target_domain: "outgoing_overhead",
+          job_expense_id: null,
+          contractor_entry_id: null,
+          outgoing_item_id: outgRow.id,
+          period_ym: leg.periodYm,
+          net_amount: leg.netAmount,
+          vat_amount: leg.vatAmount,
+          gross_amount: leg.grossAmount,
+          vat_applicable: leg.vatApplicable,
+          description: leg.description,
+          notes: leg.notes,
+          created_by: actor,
+        });
+        rpcCreatedRecords.push({
+          targetDomain: "outgoing_overhead",
+          jobExpenseId: null,
+          contractorEntryId: null,
+          outgoingItemId: outgRow.id,
+          outgoingItemName: outgRow.name || "Overhead",
+          leg,
+        });
+      }
+    }
+
+    const rpcTouchedArr = [...rpcTouchedOutgoingMonths].map((k) => {
+      const [outgoing_item_id, period_ym] = k.split("::");
+      return { outgoing_item_id, period_ym };
+    });
+
+    const rpcRes = await supabase.rpc("allocate_supplier_bill_tx", {
+      p_client_id: cid,
+      p_accounting_direct_cost_id: acctRow.id,
+      p_max_abs_net_gbp: Math.abs(billTotals.netGbp),
+      p_del_job_exp_ids: rpcDelExpIds,
+      p_del_contr_ids: rpcDelContrIds,
+      p_clear_prev_allocs: Boolean(replaceExistingAllocations),
+      p_job_expenses: rpcJobExps,
+      p_contractor_entries: rpcContrEntries,
+      p_job_budget_patches: [...rpcJobBudgetPatches.values()],
+      p_overhead_patches: [...rpcOverheadPatches.values()],
+      p_touched_contractor_months: rpcTouchedArr,
+      p_allocations: rpcAllocs,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      createdRecords.push(...rpcCreatedRecords);
+      committedAllocViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed allocating supplier bill atomically: ${rpcRes.error.message}`);
+    } else {
+      touchedTabs.clear();
+    }
+  }
+
+  if (!committedAllocViaRpc) {
   try {
     if (replaceExistingAllocations) {
       if (existingJobExps.length > 0) {
@@ -878,6 +1195,7 @@ export async function allocateSupplierBillAcrossTargets({
   } catch (writeErr) {
     await rollbackAllocationWrites_();
     throw writeErr;
+  }
   }
 
   // Trigger pure-relational recalc, DirComp recompute, cache invalidation & Sheet Bridge sync

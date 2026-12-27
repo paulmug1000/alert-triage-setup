@@ -592,6 +592,30 @@ function buildPureEntityFormulaStatesForTab_({
   };
 }
 
+function hasCrossJobFormula_(customFormulas = null, fieldFormulas = null, semanticFormulas = null) {
+  for (const map of [customFormulas, fieldFormulas]) {
+    if (!map || typeof map !== "object") continue;
+    for (const [k, v] of Object.entries(map)) {
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || k.startsWith("_")) continue;
+      if (isFormulaStr_(v)) return true;
+    }
+  }
+  if (semanticFormulas && typeof semanticFormulas === "object") {
+    for (const [k, v] of Object.entries(semanticFormulas)) {
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:")) continue;
+      if (k === "_child" && v && typeof v === "object") {
+        for (const [ck, cv] of Object.entries(v)) {
+          if (!PROTOTYPE_KEYS.has(ck) && isFormulaStr_(cv) && hasUuidEntityRef_(cv)) return true;
+        }
+        continue;
+      }
+      if (k.startsWith("_")) continue;
+      if (isFormulaStr_(v) && hasUuidEntityRef_(v)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Re-evaluates active `"="` custom formulas across `Confirmed` / `Pipeline`
  * strictly from normalized relational tables (`pulse_jobs`, `pulse_job_invoices`,
@@ -601,17 +625,79 @@ function buildPureEntityFormulaStatesForTab_({
 export async function syncRelationalJobCustomFormulasDirect_(
   supabase,
   ctx,
-  tabNames = ["Confirmed", "Pipeline"]
+  tabNames = ["Confirmed", "Pipeline"],
+  options = {}
 ) {
   const emptyRes = { updatedJobs: 0, updatedInvoices: 0, updatedExpenses: 0 };
   if (!supabase || !ctx?.clientId) return emptyRes;
 
+  const { onlyCrossJobFormulas = false, editedJobId = null } = options || {};
   const reqSet = new Set(
     (Array.isArray(tabNames) ? tabNames : [tabNames])
       .map((t) => String(t || "").trim())
       .filter((t) => t === "Confirmed" || t === "Pipeline")
   );
   if (reqSet.size === 0) return emptyRes;
+
+  // Lightweight formula-columns-only pre-probe: avoids loading 6 full relational
+  // tables (extra_fields, raw_scalars, cell_notes, layout maps, retainer periods)
+  // when no job/invoice/expense on the target tab(s) contains an active formula.
+  try {
+    const formulaMatcher =
+      onlyCrossJobFormulas && editedJobId ? hasCrossJobFormula_ : hasActiveEqualsFormula_;
+    const probePaged_ = async (table, cols) => {
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from(table)
+          .select(cols)
+          .eq("client_id", ctx.clientId)
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (error || !Array.isArray(data)) return { data: null, error: error || true };
+        out.push(...data);
+        if (data.length < 1000) break;
+      }
+      return { data: out, error: null };
+    };
+    const [jProbe, iProbe, eProbe] = await Promise.all([
+      probePaged_("pulse_jobs", "id, tab_type, custom_formulas, field_formulas, semantic_formulas"),
+      probePaged_("pulse_job_invoices", "job_id, custom_formulas, field_formulas, semantic_formulas"),
+      probePaged_("pulse_job_expenses", "job_id, custom_formulas, field_formulas, semantic_formulas"),
+    ]);
+    if (!jProbe?.error && !iProbe?.error && !eProbe?.error && Array.isArray(jProbe?.data)) {
+      const tabByJobId = new Map();
+      const tabsWithFormula = new Set();
+      for (const jr of jProbe.data) {
+        const tn = String(jr?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+        if (!reqSet.has(tn)) continue;
+        if (jr?.id) tabByJobId.set(jr.id, tn);
+        if (formulaMatcher(jr?.custom_formulas, jr?.field_formulas, jr?.semantic_formulas)) {
+          tabsWithFormula.add(tn);
+        }
+      }
+      for (const ir of iProbe?.data || []) {
+        const tn = tabByJobId.get(ir?.job_id);
+        if (!tn || tabsWithFormula.has(tn)) continue;
+        if (formulaMatcher(ir?.custom_formulas, ir?.field_formulas, ir?.semantic_formulas)) {
+          tabsWithFormula.add(tn);
+        }
+      }
+      for (const er of eProbe?.data || []) {
+        const tn = tabByJobId.get(er?.job_id);
+        if (!tn || tabsWithFormula.has(tn)) continue;
+        if (formulaMatcher(er?.custom_formulas, er?.field_formulas, er?.semantic_formulas)) {
+          tabsWithFormula.add(tn);
+        }
+      }
+      for (const tn of [...reqSet]) {
+        if (!tabsWithFormula.has(tn)) reqSet.delete(tn);
+      }
+      if (reqSet.size === 0) return emptyRes;
+    }
+  } catch {
+    // Fail open to full preload path if lightweight probe encounters a transient error
+  }
 
   const includeConfirmed = reqSet.has("Confirmed");
   const includePipeline = reqSet.has("Pipeline");

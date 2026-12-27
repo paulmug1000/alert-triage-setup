@@ -1232,6 +1232,7 @@ export async function getClientYeJournalsOverview(
           clientId: ctx.clientId,
           clientName: ctx.clientName || "",
           persist: true,
+          dirtyDomains: ["outgoings"],
         }).catch(() => {});
         await invalidateClientExpensesAndFinancialCaches_(ctx);
       } catch {
@@ -1610,6 +1611,7 @@ export async function saveAndApplyClientDepreciationTreatment(
       clientId: ctx.clientId,
       clientName: ctx.clientName || "",
       persist: true,
+      dirtyDomains: ["outgoings"],
     }).catch((e) => {
       console.warn(`[yeJournalTreatments] Post-depreciation recalc warning (${ctx.clientName}):`, e?.message || e);
     });
@@ -1885,6 +1887,7 @@ export async function applyYeJournalDecisionsAndResyncClient(
     clientId: ctx.clientId,
     clientName: ctx.clientName || "",
     persist: true,
+    dirtyDomains: ["outgoings"],
   }).catch((e) => {
     console.warn(`[yeJournalTreatments] Post-decision recalc warning (${ctx.clientName}):`, e?.message || e);
   });

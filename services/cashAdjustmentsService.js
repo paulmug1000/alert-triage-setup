@@ -15,6 +15,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
+import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -835,23 +836,43 @@ export async function recompileClientCashCells({
     queueProjection(meta.secondaryAdjRow, periodYm, compiled.secondary);
   }
 
-  if (toDeleteIds.length > 0) {
-    const { error } = await supabase
-      .from("pulse_cash_adjustments")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .in("id", toDeleteIds);
-    if (error) throw new Error(`Failed clearing compiled cash adjustments: ${error.message}`);
+  let committedCompileViaRpc = false;
+  if (
+    (toDeleteIds.length > 0 || toUpsert.length > 0 || toInsert.length > 0) &&
+    typeof supabase.rpc === "function"
+  ) {
+    const rpcRes = await supabase.rpc("compile_client_cash_cells_tx", {
+      p_client_id: sbCtx.clientId,
+      p_delete_ids: toDeleteIds,
+      p_upserts: toUpsert,
+      p_inserts: toInsert,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      committedCompileViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed compiling cash adjustments atomically: ${rpcRes.error.message}`);
+    }
   }
-  if (toUpsert.length > 0) {
-    const { error } = await supabase
-      .from("pulse_cash_adjustments")
-      .upsert(toUpsert, { onConflict: "id" });
-    if (error) throw new Error(`Failed updating compiled cash adjustments: ${error.message}`);
-  }
-  if (toInsert.length > 0) {
-    const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
-    if (error) throw new Error(`Failed inserting compiled cash adjustments: ${error.message}`);
+
+  if (!committedCompileViaRpc) {
+    if (toDeleteIds.length > 0) {
+      const { error } = await supabase
+        .from("pulse_cash_adjustments")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .in("id", toDeleteIds);
+      if (error) throw new Error(`Failed clearing compiled cash adjustments: ${error.message}`);
+    }
+    if (toUpsert.length > 0) {
+      const { error } = await supabase
+        .from("pulse_cash_adjustments")
+        .upsert(toUpsert, { onConflict: "id" });
+      if (error) throw new Error(`Failed updating compiled cash adjustments: ${error.message}`);
+    }
+    if (toInsert.length > 0) {
+      const { error } = await supabase.from("pulse_cash_adjustments").insert(toInsert);
+      if (error) throw new Error(`Failed inserting compiled cash adjustments: ${error.message}`);
+    }
   }
 
   if (commitEngine) {
@@ -1148,7 +1169,6 @@ export async function saveTimingShiftCashAdjustment({
     ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
   };
 
-  let scheduleRow = null;
   if (existingScheduleId) {
     const { data: oldItems } = await fetchAllPagedRows((from, to) =>
       supabase
@@ -1162,69 +1182,6 @@ export async function saveTimingShiftCashAdjustment({
     for (const oi of oldItems || []) {
       affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
     }
-    const { data: updSched, error: uErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .update({
-        target_row_key: meta.targetRowKey,
-        title,
-        pipeline_scope: dbPipelineScope,
-        start_ym: fromYm,
-        end_ym: toYm,
-        default_amount: absAmount,
-        total_amount: 0,
-        client_note: clientNote,
-        internal_note: internalNote,
-        is_active: isActive,
-        metadata: schedMeta,
-        updated_by: userEmail || "PMA User",
-      })
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", existingScheduleId)
-      .select("*")
-      .single();
-    if (uErr) throw new Error(`Failed updating timing shift: ${uErr.message}`);
-    scheduleRow = updSched;
-
-    const { data: prevLegs, error: prevLegsErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", existingScheduleId)
-      .limit(1000);
-    if (prevLegsErr) throw new Error(`Failed reading prior timing shift legs: ${prevLegsErr.message}`);
-    const { error: delLegsErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", existingScheduleId);
-    if (delLegsErr) throw new Error(`Failed deleting prior timing shift legs: ${delLegsErr.message}`);
-    scheduleRow._prevLegsBackup = prevLegs || [];
-  } else {
-    const { data: insSched, error: sErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .insert({
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName || "",
-        schedule_type: "timing_shift",
-        target_row_key: meta.targetRowKey,
-        title,
-        pipeline_scope: dbPipelineScope,
-        frequency: "once",
-        start_ym: fromYm,
-        end_ym: toYm,
-        default_amount: absAmount,
-        total_amount: 0,
-        client_note: clientNote,
-        internal_note: internalNote,
-        is_active: isActive,
-        metadata: schedMeta,
-        created_by: userEmail || "PMA User",
-        updated_by: userEmail || "PMA User",
-      })
-      .select("*")
-      .single();
-    if (sErr) throw new Error(`Failed creating timing shift: ${sErr.message}`);
-    scheduleRow = insSched;
   }
 
   const fromLegMeta = {
@@ -1236,11 +1193,27 @@ export async function saveTimingShiftCashAdjustment({
     ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
   };
 
-  const legRows = [
+  const shiftSchedRow = {
+    ...(existingScheduleId ? {} : { client_id: sbCtx.clientId, client_name: sbCtx.clientName || "", schedule_type: "timing_shift", frequency: "once", created_by: userEmail || "PMA User" }),
+    target_row_key: meta.targetRowKey,
+    title,
+    pipeline_scope: dbPipelineScope,
+    start_ym: fromYm,
+    end_ym: toYm,
+    default_amount: absAmount,
+    total_amount: 0,
+    client_note: clientNote,
+    internal_note: internalNote,
+    is_active: isActive,
+    metadata: schedMeta,
+    updated_by: userEmail || "PMA User",
+  };
+
+  const buildShiftLegRows_ = (schedId) => [
     {
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || "",
-      schedule_id: scheduleRow.id,
+      schedule_id: schedId,
       target_row_key: meta.targetRowKey,
       period_ym: fromYm,
       pipeline_scope: dbPipelineScope,
@@ -1262,7 +1235,7 @@ export async function saveTimingShiftCashAdjustment({
     {
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName || "",
-      schedule_id: scheduleRow.id,
+      schedule_id: schedId,
       target_row_key: meta.targetRowKey,
       period_ym: toYm,
       pipeline_scope: dbPipelineScope,
@@ -1283,20 +1256,109 @@ export async function saveTimingShiftCashAdjustment({
     },
   ];
 
-  const prevLegsBackup = scheduleRow._prevLegsBackup;
-  delete scheduleRow._prevLegsBackup;
-  const { error: legsErr } = await supabase.from("pulse_cash_adjustment_items").insert(legRows);
-  if (legsErr) {
-    const rollbackErrs = [];
-    if (Array.isArray(prevLegsBackup) && prevLegsBackup.length > 0) {
-      const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevLegsBackup);
-      if (rbErr) {
-        console.error("[cashAdjustmentsService] Rollback insert timing shift legs failed:", rbErr.message);
-        rollbackErrs.push(rbErr.message);
-      }
+  let scheduleRow = null;
+  let savedShiftViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("save_cash_adjustment_schedule_tx", {
+      p_client_id: sbCtx.clientId,
+      p_mode: "upsert_replace_items",
+      p_schedule_id: existingScheduleId || null,
+      p_schedule_row: shiftSchedRow,
+      p_item_rows: buildShiftLegRows_(existingScheduleId || null),
+      p_is_active: isActive,
+      p_updated_by: userEmail || "PMA User",
+    });
+    if (!rpcRes?.error && rpcRes?.data?.schedule) {
+      scheduleRow = rpcRes.data.schedule;
+      savedShiftViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed saving timing shift atomically: ${rpcRes.error.message}`);
     }
-    const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
-    throw new Error(`Failed inserting timing shift legs: ${legsErr.message}${rbSuffix}`);
+  }
+
+  if (!savedShiftViaRpc) {
+    if (existingScheduleId) {
+      const { data: updSched, error: uErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .update({
+          target_row_key: meta.targetRowKey,
+          title,
+          pipeline_scope: dbPipelineScope,
+          start_ym: fromYm,
+          end_ym: toYm,
+          default_amount: absAmount,
+          total_amount: 0,
+          client_note: clientNote,
+          internal_note: internalNote,
+          is_active: isActive,
+          metadata: schedMeta,
+          updated_by: userEmail || "PMA User",
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existingScheduleId)
+        .select("*")
+        .single();
+      if (uErr) throw new Error(`Failed updating timing shift: ${uErr.message}`);
+      scheduleRow = updSched;
+
+      const { data: prevLegs, error: prevLegsErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .select("*")
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId)
+        .limit(1000);
+      if (prevLegsErr) throw new Error(`Failed reading prior timing shift legs: ${prevLegsErr.message}`);
+      const { error: delLegsErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId);
+      if (delLegsErr) throw new Error(`Failed deleting prior timing shift legs: ${delLegsErr.message}`);
+      scheduleRow._prevLegsBackup = prevLegs || [];
+    } else {
+      const { data: insSched, error: sErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .insert({
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          schedule_type: "timing_shift",
+          target_row_key: meta.targetRowKey,
+          title,
+          pipeline_scope: dbPipelineScope,
+          frequency: "once",
+          start_ym: fromYm,
+          end_ym: toYm,
+          default_amount: absAmount,
+          total_amount: 0,
+          client_note: clientNote,
+          internal_note: internalNote,
+          is_active: isActive,
+          metadata: schedMeta,
+          created_by: userEmail || "PMA User",
+          updated_by: userEmail || "PMA User",
+        })
+        .select("*")
+        .single();
+      if (sErr) throw new Error(`Failed creating timing shift: ${sErr.message}`);
+      scheduleRow = insSched;
+    }
+
+    const legRows = buildShiftLegRows_(scheduleRow.id);
+    const prevLegsBackup = scheduleRow._prevLegsBackup;
+    delete scheduleRow._prevLegsBackup;
+    const { error: legsErr } = await supabase.from("pulse_cash_adjustment_items").insert(legRows);
+    if (legsErr) {
+      const rollbackErrs = [];
+      if (Array.isArray(prevLegsBackup) && prevLegsBackup.length > 0) {
+        const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevLegsBackup);
+        if (rbErr) {
+          console.error("[cashAdjustmentsService] Rollback insert timing shift legs failed:", rbErr.message);
+          rollbackErrs.push(rbErr.message);
+        }
+      }
+      const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
+      throw new Error(`Failed inserting timing shift legs: ${legsErr.message}${rbSuffix}`);
+    }
   }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
@@ -1375,122 +1437,165 @@ export async function saveRecurringCashAdjustment({
     for (const oi of oldItems || []) {
       affectedPairs.push({ targetRowKey: oi.target_row_key, periodYm: oi.period_ym });
     }
-    const { data: updSched, error: uErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .update({
-        target_row_key: meta.targetRowKey,
-        title,
-        pipeline_scope: dbPipelineScope,
-        frequency,
-        start_ym: startYm,
-        end_ym: endYm,
-        default_amount: defaultAmount,
-        total_amount: totalAmount,
-        client_note: clientNote,
-        internal_note: internalNote,
-        is_active: isActive,
-        metadata: schedMeta,
-        updated_by: userEmail || "PMA User",
-      })
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", existingScheduleId)
-      .select("*")
-      .single();
-    if (uErr) throw new Error(`Failed updating recurring adjustment: ${uErr.message}`);
-    scheduleRow = updSched;
-
-    const { data: prevRecItems, error: prevRecErr } = await fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_cash_adjustment_items")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("schedule_id", existingScheduleId)
-        .order("id", { ascending: true })
-        .range(from, to)
-    );
-    if (prevRecErr) throw new Error(`Failed reading prior recurring occurrences: ${prevRecErr.message}`);
-    const { error: delRecErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", existingScheduleId);
-    if (delRecErr) throw new Error(`Failed deleting prior recurring occurrences: ${delRecErr.message}`);
-    scheduleRow._prevItemsBackup = prevRecItems || [];
-  } else {
-    const { data: insSched, error: sErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .insert({
-        client_id: sbCtx.clientId,
-        client_name: sbCtx.clientName || "",
-        schedule_type: "recurring",
-        target_row_key: meta.targetRowKey,
-        title,
-        pipeline_scope: dbPipelineScope,
-        frequency,
-        start_ym: startYm,
-        end_ym: endYm,
-        default_amount: defaultAmount,
-        total_amount: totalAmount,
-        client_note: clientNote,
-        internal_note: internalNote,
-        is_active: isActive,
-        metadata: schedMeta,
-        created_by: userEmail || "PMA User",
-        updated_by: userEmail || "PMA User",
-      })
-      .select("*")
-      .single();
-    if (sErr) throw new Error(`Failed creating recurring adjustment: ${sErr.message}`);
-    scheduleRow = insSched;
   }
 
-  const itemRows = months.map((ym, idx) => ({
-    client_id: sbCtx.clientId,
-    client_name: sbCtx.clientName || "",
-    schedule_id: scheduleRow.id,
+  const buildRecurringItemRows_ = (schedId) =>
+    months.map((ym, idx) => ({
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName || "",
+      schedule_id: schedId,
+      target_row_key: meta.targetRowKey,
+      period_ym: ym,
+      pipeline_scope: dbPipelineScope,
+      effect_mode: "delta",
+      source_kind: "recurring",
+      leg_role: "instalment",
+      amount: defaultAmount,
+      formula_expr: "",
+      semantic_formula: "",
+      title,
+      client_note: clientNote,
+      internal_note: internalNote,
+      is_active: isActive,
+      sort_order: 30 + idx,
+      created_by: userEmail || "PMA User",
+      updated_by: userEmail || "PMA User",
+      ...(schemaStatus.itemsMetadataReady
+        ? {
+            metadata: {
+              expectedDateYmd: computeDateForYmAndDom_(ym, dayOfMonth),
+              dayOfMonth,
+              ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
+            },
+          }
+        : {}),
+    }));
+
+  const recSchedRow = {
+    ...(existingScheduleId ? {} : { client_id: sbCtx.clientId, client_name: sbCtx.clientName || "", schedule_type: "recurring", created_by: userEmail || "PMA User" }),
     target_row_key: meta.targetRowKey,
-    period_ym: ym,
-    pipeline_scope: dbPipelineScope,
-    effect_mode: "delta",
-    source_kind: "recurring",
-    leg_role: "instalment",
-    amount: defaultAmount,
-    formula_expr: "",
-    semantic_formula: "",
     title,
+    pipeline_scope: dbPipelineScope,
+    frequency,
+    start_ym: startYm,
+    end_ym: endYm,
+    default_amount: defaultAmount,
+    total_amount: totalAmount,
     client_note: clientNote,
     internal_note: internalNote,
     is_active: isActive,
-    sort_order: 30 + idx,
-    created_by: userEmail || "PMA User",
+    metadata: schedMeta,
     updated_by: userEmail || "PMA User",
-    ...(schemaStatus.itemsMetadataReady
-      ? {
-          metadata: {
-            expectedDateYmd: computeDateForYmAndDom_(ym, dayOfMonth),
-            dayOfMonth,
-            ...(scenarioScopeMeta ? { scenarioScope: scenarioScopeMeta } : {}),
-          },
-        }
-      : {}),
-  }));
+  };
 
-  const prevItemsBackup = scheduleRow._prevItemsBackup;
-  delete scheduleRow._prevItemsBackup;
-  const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
-  if (insErr) {
-    const rollbackErrs = [];
-    if (Array.isArray(prevItemsBackup) && prevItemsBackup.length > 0) {
-      for (let i = 0; i < prevItemsBackup.length; i += 200) {
-        const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevItemsBackup.slice(i, i + 200));
-        if (rbErr) {
-          console.error(`[cashAdjustmentsService] Rollback insert recurring chunk ${i} failed:`, rbErr.message);
-          rollbackErrs.push(`chunk ${i}: ${rbErr.message}`);
+  let savedRecViaRpc = false;
+  if (typeof supabase.rpc === "function") {
+    const rpcRes = await supabase.rpc("save_cash_adjustment_schedule_tx", {
+      p_client_id: sbCtx.clientId,
+      p_mode: "upsert_replace_items",
+      p_schedule_id: existingScheduleId || null,
+      p_schedule_row: recSchedRow,
+      p_item_rows: buildRecurringItemRows_(existingScheduleId || null),
+      p_is_active: isActive,
+      p_updated_by: userEmail || "PMA User",
+    });
+    if (!rpcRes?.error && rpcRes?.data?.schedule) {
+      scheduleRow = rpcRes.data.schedule;
+      savedRecViaRpc = true;
+    } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+      throw new Error(`Failed saving recurring adjustment atomically: ${rpcRes.error.message}`);
+    }
+  }
+
+  if (!savedRecViaRpc) {
+    if (existingScheduleId) {
+      const { data: updSched, error: uErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .update({
+          target_row_key: meta.targetRowKey,
+          title,
+          pipeline_scope: dbPipelineScope,
+          frequency,
+          start_ym: startYm,
+          end_ym: endYm,
+          default_amount: defaultAmount,
+          total_amount: totalAmount,
+          client_note: clientNote,
+          internal_note: internalNote,
+          is_active: isActive,
+          metadata: schedMeta,
+          updated_by: userEmail || "PMA User",
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", existingScheduleId)
+        .select("*")
+        .single();
+      if (uErr) throw new Error(`Failed updating recurring adjustment: ${uErr.message}`);
+      scheduleRow = updSched;
+
+      const { data: prevRecItems, error: prevRecErr } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_cash_adjustment_items")
+          .select("*")
+          .eq("client_id", sbCtx.clientId)
+          .eq("schedule_id", existingScheduleId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (prevRecErr) throw new Error(`Failed reading prior recurring occurrences: ${prevRecErr.message}`);
+      const { error: delRecErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", existingScheduleId);
+      if (delRecErr) throw new Error(`Failed deleting prior recurring occurrences: ${delRecErr.message}`);
+      scheduleRow._prevItemsBackup = prevRecItems || [];
+    } else {
+      const { data: insSched, error: sErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .insert({
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          schedule_type: "recurring",
+          target_row_key: meta.targetRowKey,
+          title,
+          pipeline_scope: dbPipelineScope,
+          frequency,
+          start_ym: startYm,
+          end_ym: endYm,
+          default_amount: defaultAmount,
+          total_amount: totalAmount,
+          client_note: clientNote,
+          internal_note: internalNote,
+          is_active: isActive,
+          metadata: schedMeta,
+          created_by: userEmail || "PMA User",
+          updated_by: userEmail || "PMA User",
+        })
+        .select("*")
+        .single();
+      if (sErr) throw new Error(`Failed creating recurring adjustment: ${sErr.message}`);
+      scheduleRow = insSched;
+    }
+
+    const itemRows = buildRecurringItemRows_(scheduleRow.id);
+    const prevItemsBackup = scheduleRow._prevItemsBackup;
+    delete scheduleRow._prevItemsBackup;
+    const { error: insErr } = await supabase.from("pulse_cash_adjustment_items").insert(itemRows);
+    if (insErr) {
+      const rollbackErrs = [];
+      if (Array.isArray(prevItemsBackup) && prevItemsBackup.length > 0) {
+        for (let i = 0; i < prevItemsBackup.length; i += 200) {
+          const { error: rbErr } = await supabase.from("pulse_cash_adjustment_items").insert(prevItemsBackup.slice(i, i + 200));
+          if (rbErr) {
+            console.error(`[cashAdjustmentsService] Rollback insert recurring chunk ${i} failed:`, rbErr.message);
+            rollbackErrs.push(`chunk ${i}: ${rbErr.message}`);
+          }
         }
       }
+      const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
+      throw new Error(`Failed creating recurring occurrences: ${insErr.message}${rbSuffix}`);
     }
-    const rbSuffix = rollbackErrs.length > 0 ? ` (rollback failed: ${rollbackErrs.join("; ")})` : "";
-    throw new Error(`Failed creating recurring occurrences: ${insErr.message}${rbSuffix}`);
   }
 
   await recompileClientCashCells({ supabase, sbCtx, pairs: affectedPairs });
@@ -1538,21 +1643,40 @@ export async function toggleCashAdjustmentActive({
     for (const it of items || []) {
       affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
     }
-    const { error: schedUpdErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", scheduleId);
-    if (schedUpdErr) {
-      throw new Error(`Failed updating adjustment schedule status: ${schedUpdErr.message}`);
+    let toggledViaRpc = false;
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("save_cash_adjustment_schedule_tx", {
+        p_client_id: sbCtx.clientId,
+        p_mode: "toggle_active",
+        p_schedule_id: scheduleId,
+        p_schedule_row: null,
+        p_item_rows: [],
+        p_is_active: nextActive,
+        p_updated_by: userEmail || "PMA User",
+      });
+      if (!rpcRes?.error && rpcRes?.data?.ok) {
+        toggledViaRpc = true;
+      } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+        throw new Error(`Failed updating adjustment schedule status atomically: ${rpcRes.error.message}`);
+      }
     }
-    const { error: itemsUpdErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", scheduleId);
-    if (itemsUpdErr) {
-      throw new Error(`Failed updating adjustment items status: ${itemsUpdErr.message}`);
+    if (!toggledViaRpc) {
+      const { error: schedUpdErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", scheduleId);
+      if (schedUpdErr) {
+        throw new Error(`Failed updating adjustment schedule status: ${schedUpdErr.message}`);
+      }
+      const { error: itemsUpdErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .update({ is_active: nextActive, updated_by: userEmail || "PMA User" })
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", scheduleId);
+      if (itemsUpdErr) {
+        throw new Error(`Failed updating adjustment items status: ${itemsUpdErr.message}`);
+      }
     }
   } else if (id && !String(id).startsWith("legacy_")) {
     const { data: target, error: fErr } = await supabase
@@ -1681,18 +1805,37 @@ export async function deleteCashAdjustment({
     for (const it of items || []) {
       affectedPairs.push({ targetRowKey: it.target_row_key, periodYm: it.period_ym });
     }
-    const { error: childDelErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .eq("schedule_id", targetSchedId);
-    if (childDelErr) throw new Error(`Failed deleting adjustment items: ${childDelErr.message}`);
-    const { error: dErr } = await supabase
-      .from("pulse_cash_adjustment_schedules")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", targetSchedId);
-    if (dErr) throw new Error(`Failed deleting adjustment schedule: ${dErr.message}`);
+    let deletedViaRpc = false;
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("save_cash_adjustment_schedule_tx", {
+        p_client_id: sbCtx.clientId,
+        p_mode: "delete_schedule",
+        p_schedule_id: targetSchedId,
+        p_schedule_row: null,
+        p_item_rows: [],
+        p_is_active: false,
+        p_updated_by: userEmail || "PMA User",
+      });
+      if (!rpcRes?.error && rpcRes?.data?.ok) {
+        deletedViaRpc = true;
+      } else if (rpcRes?.error && !isMissingStage7RpcError(rpcRes.error)) {
+        throw new Error(`Failed deleting adjustment schedule atomically: ${rpcRes.error.message}`);
+      }
+    }
+    if (!deletedViaRpc) {
+      const { error: childDelErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("schedule_id", targetSchedId);
+      if (childDelErr) throw new Error(`Failed deleting adjustment items: ${childDelErr.message}`);
+      const { error: dErr } = await supabase
+        .from("pulse_cash_adjustment_schedules")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", targetSchedId);
+      if (dErr) throw new Error(`Failed deleting adjustment schedule: ${dErr.message}`);
+    }
   } else if (rawId) {
     const { data: target, error: fErr } = await supabase
       .from("pulse_cash_adjustment_items")

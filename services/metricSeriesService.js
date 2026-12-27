@@ -15,6 +15,7 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { checkStage5SchemaStatus } from "./stage5SchemaStatus.js";
+import { checkStage7SchemaStatus } from "./stage7SchemaStatus.js";
 import { normalizeOutgoingPeriodTransactionEntry } from "./stage3SchemaStatus.js";
 import { getCashLineSemanticMeta } from "../utils/cashRowKeys.js";
 import { getBudgetLineSemanticMeta } from "../utils/budgetRowKeys.js";
@@ -30,6 +31,8 @@ import {
   fetchPaginatedMetricSeriesByScopes,
   unpackDomainVectorsFromStorage_,
   isClientMetricSeriesDirty,
+  getClientDirtyAgeMs,
+  hasInFlightPersistRecalc,
   recalculateClientPureRelational,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
@@ -92,6 +95,8 @@ const BUDGET_PERCENT_R0 = new Set([36, 44, 48]);
 
 const DAG_STATE_SELECT_COLS =
   "id, client_id, client_name, scenario_id, fy_start_date, fy_count, reconciled_through_ym, pipeline_date_bucket, horizon_fy_idx, statement_inputs, domain_vectors, computed_at";
+const DAG_STATE_SELECT_COLS_S7 =
+  `${DAG_STATE_SELECT_COLS}, inputs_dirty_seq, calc_clean_seq, dirty_marked_at`;
 
 const CANONICAL_DASHBOARD_LABELS = Object.freeze(buildLabelMap_(CANONICAL_STATEMENT_SKELETONS?.statements?.dashboard));
 const CANONICAL_YEAR0_LABELS = Object.freeze(buildLabelMap_(CANONICAL_STATEMENT_SKELETONS?.year0));
@@ -862,6 +867,10 @@ export async function loadClientContinuousMetricSeries(
   const workPromise = (async () => {
     try {
       const supabase = getSupabaseAdmin();
+      const stage7Status = supabase
+        ? await checkStage7SchemaStatus({ supabase }).catch(() => ({ dagSeqColsReady: false }))
+        : { dagSeqColsReady: false };
+      const activeDagSelectCols = stage7Status?.dagSeqColsReady ? DAG_STATE_SELECT_COLS_S7 : DAG_STATE_SELECT_COLS;
       const [stage5Status, tki, initialSeriesDirty, initialDagRes] = await Promise.all([
         supabase ? checkStage5SchemaStatus({ supabase }).catch(() => ({ stage5Ready: false })) : Promise.resolve({ stage5Ready: false }),
         loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null),
@@ -870,7 +879,7 @@ export async function loadClientContinuousMetricSeries(
           ? Promise.resolve(
               supabase
                 .from("pulse_calc_dag_states")
-                .select(DAG_STATE_SELECT_COLS)
+                .select(activeDagSelectCols)
                 .eq("client_id", clientId)
                 .eq("scenario_id", scenarioId)
                 .maybeSingle()
@@ -892,8 +901,22 @@ export async function loadClientContinuousMetricSeries(
 
       if (supabase && stage5Status?.stage5Ready) {
         let { data: dagRow, error: dagErr } = initialDagRes || { data: null, error: null };
+        if (
+          !seriesDirty &&
+          scenarioId === "base" &&
+          stage7Status?.dagSeqColsReady &&
+          dagRow &&
+          Number(dagRow.inputs_dirty_seq || 0) > Number(dagRow.calc_clean_seq || 0)
+        ) {
+          seriesDirty = true;
+        }
 
-        if (seriesDirty && bypassCache && scenarioId === "base") {
+        const shouldPersistSelfHeal =
+          seriesDirty &&
+          scenarioId === "base" &&
+          (bypassCache || getClientDirtyAgeMs(clientId, dagRow) >= 8000 || hasInFlightPersistRecalc(clientId));
+
+        if (shouldPersistSelfHeal) {
           try {
             await recalculateClientPureRelational({
               clientId,
@@ -903,7 +926,7 @@ export async function loadClientContinuousMetricSeries(
             });
             const reloaded = await supabase
               .from("pulse_calc_dag_states")
-              .select(DAG_STATE_SELECT_COLS)
+              .select(activeDagSelectCols)
               .eq("client_id", clientId)
               .eq("scenario_id", scenarioId)
               .maybeSingle();
@@ -912,6 +935,14 @@ export async function loadClientContinuousMetricSeries(
               dagErr = null;
             }
             seriesDirty = await isClientMetricSeriesDirty(clientId).catch(() => false);
+            if (
+              !seriesDirty &&
+              stage7Status?.dagSeqColsReady &&
+              dagRow &&
+              Number(dagRow.inputs_dirty_seq || 0) > Number(dagRow.calc_clean_seq || 0)
+            ) {
+              seriesDirty = true;
+            }
           } catch (healErr) {
             console.warn(
               `[metricSeriesService] Self-heal recompute warning for ${clientId}:`,

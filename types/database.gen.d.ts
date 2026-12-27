@@ -564,15 +564,18 @@ export interface PulseBudgetItemsRow {
 }
 
 export interface PulseCalcDagStatesRow {
+  calc_clean_seq: number;
   client_id: string;
   client_name: string;
   computed_at: string;
   created_at: string;
+  dirty_marked_at: string | null;
   domain_vectors: any;
   fy_count: number;
   fy_start_date: string;
   horizon_fy_idx: number;
   id: string;
+  inputs_dirty_seq: number;
   pipeline_date_bucket: string;
   reconciled_through_ym: string;
   scenario_id: string;

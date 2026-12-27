@@ -594,7 +594,7 @@ export async function saveJobRecognitionSchedule({
 
   try {
     await markClientRelationalInputsDirty(cid).catch(() => {});
-    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true });
+    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true, dirtyDomains: ["confirmed"] });
   } finally {
     await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
       "jobs",
@@ -1390,6 +1390,7 @@ export async function handleResolveClosedMonthDateChange(req, res, sheets) {
       clientId: sbCtx.clientId,
       clientName: sbCtx.clientName,
       persist: true,
+      dirtyDomains: ["confirmed"],
     });
     await invalidatePmaClientCache(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId || null, [
       "jobs",

@@ -270,7 +270,8 @@ export default async function handler(req, res) {
     }
     if (req.method === "GET") {
       const targetClient = String(req.query?.clientName || "APPTEST").trim();
-      const status = await getStage2Status(targetClient);
+      const includeLegacyPhaseStats = String(req.query?.includeLegacyPhaseStats || "").toLowerCase() === "true";
+      const status = await getStage2Status(targetClient, { includeLegacyPhaseStats });
       return res.status(200).json({ success: true, ...status });
     }
 
@@ -305,7 +306,8 @@ export default async function handler(req, res) {
     const acId = automationCommanderSheetId || getCanonicalAcSheetId();
 
     if (!action || action === "status") {
-      const status = await getStage2Status(cleanClient);
+      const includeLegacyPhaseStats = Boolean(req.body?.includeLegacyPhaseStats);
+      const status = await getStage2Status(cleanClient, { includeLegacyPhaseStats });
       return res.status(200).json({ success: true, ...status });
     }
 

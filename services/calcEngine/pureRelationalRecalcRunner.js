@@ -3,6 +3,7 @@
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { checkStage3SchemaStatus } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
+import { isMissingStage7RpcError } from "../stage7SchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus, resetPhase12Stage2SchemaStatusCache } from "../phase12SchemaStatus.js";
 import { checkHorizonSchemaStatus } from "../tenantKeyInfoService.js";
 import { computeJobPeriodRecognitions } from "./jobVectors.js";
@@ -511,6 +512,7 @@ async function persistStage5ContinuousArtifacts_({
   readConcurrency = 8,
   writeConcurrency = 4,
   deferDagStateCommit = false,
+  skipWritesForAtomicRpc = false,
 }) {
   const scopes = new Set();
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
@@ -698,6 +700,23 @@ async function persistStage5ContinuousArtifacts_({
     computed_at: nowIso,
     updated_at: nowIso,
   };
+
+  if (skipWritesForAtomicRpc) {
+    return {
+      metricSeriesUpserted: seriesUpserts.length,
+      metricSeriesDeleted: staleSeriesIds.length,
+      jobRecognitionsUpserted: jobRecUpserts.length,
+      jobRecognitionsDeleted: staleJobRecIds.length,
+      dagStateUpdated: true,
+      rawArtifacts: {
+        seriesUpserts,
+        staleSeriesIds,
+        jobRecUpserts,
+        staleJobRecIds,
+        dagPayload,
+      },
+    };
+  }
 
   const cappedWriteConcurrency = Math.min(3, Math.max(1, Number(writeConcurrency) || 3));
   const upsertMetricSeriesSafe_ = async () => {
@@ -946,10 +965,12 @@ async function executeRecalculateClientPureRelational_({
     !skipCommissionsSync &&
     (!preSyncExpanded || [...preSyncExpanded].some((d) => COMMISSION_TRIGGER_DOMAINS.has(d)));
   let shouldSyncCommissions = domainWantsCommSync;
+  let prefetchedTkiForLoad = null;
   if (shouldSyncCommissions) {
     try {
       const { loadTenantKeyInfo } = await import("../tenantKeyInfoService.js");
-      const commTki = await loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null);
+      const commTki = await loadTenantKeyInfo(clientId, { bypassCache: true, includeConnectorState: false, supabase }).catch(() => null);
+      if (commTki) prefetchedTkiForLoad = commTki;
       if (commTki && commTki.key_info_extra?.commissions?.enabled !== true) {
         shouldSyncCommissions = false;
       }
@@ -1016,6 +1037,7 @@ async function executeRecalculateClientPureRelational_({
     allowPipelineOverflow: effectiveAllowOverflow,
     useLegacyGpByPlRow49: effectiveLegacyGpByPlRow49,
     useLegacyRetainerSlot1Only: effectiveLegacyRetainerSlot1Only,
+    prefetchedTenantKeyInfo: prefetchedTkiForLoad,
   });
   const stage5Status =
     inputs._stage5SchemaStatus ||
@@ -2396,61 +2418,173 @@ async function executeRecalculateClientPureRelational_({
     };
   }
 
-  const stage5StatsPromise =
-    stage5Status.stage5Ready
-      ? persistStage5ContinuousArtifacts_({
-          supabase,
-          clientId,
-          clientName: resolvedName,
-          scenarioId: "base",
-          inputs,
-          result,
-          closure,
-          nowIso,
-          readConcurrency,
-          writeConcurrency,
-          deferDagStateCommit: true,
-        })
-      : Promise.resolve({
-          metricSeriesUpserted: 0,
-          metricSeriesDeleted: 0,
-          jobRecognitionsUpserted: 0,
-          jobRecognitionsDeleted: 0,
-          dagStateUpdated: false,
-          skippedSuperseded: false,
-        });
-
-  const [, , , , , stage5Stats] = await Promise.all([
-    upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index", {
-      concurrency: writeConcurrency,
-    }),
-    upsertInChunks_(supabase, "pulse_financial_statements", stmtUpserts, "client_id,statement_type,row_index", {
-      concurrency: writeConcurrency,
-    }),
-    upsertInChunks_(supabase, "pulse_vat_schedules", vatUpserts, "client_id,row_index", {
-      concurrency: writeConcurrency,
-    }),
-    upsertInChunks_(supabase, "pulse_cashflow_lines", cashUpserts, "client_id,row_index", {
-      concurrency: writeConcurrency,
-    }),
-    upsertInChunks_(supabase, "pulse_year0_lines", year0Upserts, "client_id,row_index", {
-      concurrency: writeConcurrency,
-    }),
-    stage5StatsPromise,
-  ]);
-
-  if (
+  const shouldCleanupRollups = Boolean(
     (closure.isFull || closure.runCalcs) &&
-    bridgeCalcsRollups.length > 0 &&
-    (inputs.existingRollups || []).some((r) => Number(r.month_index) > bridgeCalcsRollups.length)
-  ) {
-    const { error: staleRollupErr } = await supabase
-      .from("pulse_job_monthly_rollups")
-      .delete()
-      .eq("client_id", clientId)
-      .gt("month_index", bridgeCalcsRollups.length);
-    if (staleRollupErr) {
-      throw new Error(`pulse_job_monthly_rollups stale month cleanup failed: ${staleRollupErr.message}`);
+      bridgeCalcsRollups.length > 0 &&
+      (inputs.existingRollups || []).some((r) => Number(r.month_index) > bridgeCalcsRollups.length)
+  );
+
+  // Attempt atomic core outputs commit (Migration 0081) when payload fits cleanly inside one RPC transaction
+  let stage5Stats;
+  let committedCoreViaRpc = false;
+  let supersededInDb = false;
+
+  if (stage5Status.stage5Ready && typeof supabase.rpc === "function") {
+    const prepStage5 = await persistStage5ContinuousArtifacts_({
+      supabase,
+      clientId,
+      clientName: resolvedName,
+      scenarioId: "base",
+      inputs,
+      result,
+      closure,
+      nowIso,
+      readConcurrency,
+      writeConcurrency,
+      deferDagStateCommit: true,
+      skipWritesForAtomicRpc: true,
+    });
+    const rawS5 = /** @type {any} */ (prepStage5)?.rawArtifacts || null;
+    const totalCoreRows =
+      rollupUpserts.length +
+      stmtUpserts.length +
+      vatUpserts.length +
+      cashUpserts.length +
+      year0Upserts.length +
+      (rawS5?.seriesUpserts?.length || 0) +
+      (rawS5?.jobRecUpserts?.length || 0);
+
+    if (rawS5 && totalCoreRows <= 2500) {
+      const rpcRes = await supabase.rpc("commit_recalc_core_outputs_tx", {
+        p_client_id: clientId,
+        p_client_name: resolvedName,
+        p_scenario_id: "base",
+        p_now_iso: nowIso,
+        p_observed_dirty_seq: observedDirtySeq,
+        p_mark_clean: Boolean(!hadPreSyncError),
+        p_rollups: rollupUpserts,
+        p_cleanup_rollups_gt: shouldCleanupRollups ? bridgeCalcsRollups.length : null,
+        p_statements: stmtUpserts,
+        p_vat_rows: vatUpserts,
+        p_cashflow_rows: cashUpserts,
+        p_year0_rows: year0Upserts,
+        p_nb_patch: nbPatchPayload,
+        p_series_upserts: rawS5.seriesUpserts,
+        p_stale_series_ids: rawS5.staleSeriesIds,
+        p_job_rec_upserts: rawS5.jobRecUpserts,
+        p_stale_job_rec_ids: rawS5.staleJobRecIds,
+        p_dag_state: !hadPreSyncError ? rawS5.dagPayload : null,
+      });
+      if (!rpcRes?.error && rpcRes?.data?.ok) {
+        committedCoreViaRpc = true;
+        supersededInDb = Boolean(rpcRes.data.superseded_in_db);
+        const { rawArtifacts: _drop, ...cleanStats } = /** @type {any} */ (prepStage5);
+        stage5Stats = cleanStats;
+        if (nbPatchPayload && inputs.nbToFindRow) {
+          Object.assign(inputs.nbToFindRow, nbPatchPayload);
+        }
+        if (nbPatchPayload) nbRollupsUpdated = true;
+        await clearDagStateStale_(clientId).catch(() => {});
+      } else if (rpcRes?.error) {
+        const msg = String(rpcRes.error?.message || "");
+        const code = String(rpcRes.error?.code || "");
+        const canFallback =
+          isMissingStage7RpcError(rpcRes.error) ||
+          code === "57014" ||
+          code === "23514" ||
+          /statement timeout|statement_scope/i.test(msg);
+        if (!canFallback) {
+          throw new Error(`Atomic recalc commit failed: ${msg}`);
+        }
+      }
+    }
+  }
+
+  if (supersededInDb) {
+    await recordSupersededDirtyDomains_(clientId, effectiveDirtyDomains).catch(() => {});
+    return {
+      ok: true,
+      persisted: false,
+      skippedSuperseded: true,
+      clientId,
+      clientName: resolvedName,
+      commSyncDirtyDomains: [],
+      counts: {
+        rollups: 0,
+        statements: 0,
+        vat: 0,
+        cash: 0,
+        year0: 0,
+        employeesUpdated: 0,
+        nbRollupsUpdated: 0,
+        systemOutgoingRowsUpdated: 0,
+        outgoingItemTotalsUpdated: 0,
+        metricSeriesUpserted: 0,
+        metricSeriesDeleted: 0,
+        jobRecognitionsUpserted: 0,
+        jobRecognitionsDeleted: 0,
+        dagStateUpdated: false,
+        skippedSuperseded: true,
+      },
+      inputs,
+      result,
+    };
+  }
+
+  if (!committedCoreViaRpc) {
+    const stage5StatsPromise =
+      stage5Status.stage5Ready
+        ? persistStage5ContinuousArtifacts_({
+            supabase,
+            clientId,
+            clientName: resolvedName,
+            scenarioId: "base",
+            inputs,
+            result,
+            closure,
+            nowIso,
+            readConcurrency,
+            writeConcurrency,
+            deferDagStateCommit: true,
+          })
+        : Promise.resolve({
+            metricSeriesUpserted: 0,
+            metricSeriesDeleted: 0,
+            jobRecognitionsUpserted: 0,
+            jobRecognitionsDeleted: 0,
+            dagStateUpdated: false,
+            skippedSuperseded: false,
+          });
+
+    const [, , , , , resolvedStage5Stats] = await Promise.all([
+      upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index", {
+        concurrency: writeConcurrency,
+      }),
+      upsertInChunks_(supabase, "pulse_financial_statements", stmtUpserts, "client_id,statement_type,row_index", {
+        concurrency: writeConcurrency,
+      }),
+      upsertInChunks_(supabase, "pulse_vat_schedules", vatUpserts, "client_id,row_index", {
+        concurrency: writeConcurrency,
+      }),
+      upsertInChunks_(supabase, "pulse_cashflow_lines", cashUpserts, "client_id,row_index", {
+        concurrency: writeConcurrency,
+      }),
+      upsertInChunks_(supabase, "pulse_year0_lines", year0Upserts, "client_id,row_index", {
+        concurrency: writeConcurrency,
+      }),
+      stage5StatsPromise,
+    ]);
+    stage5Stats = resolvedStage5Stats;
+
+    if (shouldCleanupRollups) {
+      const { error: staleRollupErr } = await supabase
+        .from("pulse_job_monthly_rollups")
+        .delete()
+        .eq("client_id", clientId)
+        .gt("month_index", bridgeCalcsRollups.length);
+      if (staleRollupErr) {
+        throw new Error(`pulse_job_monthly_rollups stale month cleanup failed: ${staleRollupErr.message}`);
+      }
     }
   }
 
@@ -2523,7 +2657,7 @@ async function executeRecalculateClientPureRelational_({
     if (insSysErr) throw new Error(`pulse_budget_items system insert failed: ${insSysErr.message}`);
   }
 
-  if (nbPatchPayload) {
+  if (!committedCoreViaRpc && nbPatchPayload) {
     if (inputs.nbToFindRow?.id) {
       const { error: nbErr } = await supabase
         .from("pulse_nb_to_find")
@@ -2838,7 +2972,7 @@ async function executeRecalculateClientPureRelational_({
     (observedDirtySeq > 0 && (Number(finalSeqs?.cleanSeq) > observedDirtySeq || Number(finalSeqs?.dirtySeq) > observedDirtySeq))
   );
   const commitDagStateFn = /** @type {{ commitDagState?: () => Promise<boolean> } | null} */ (stage5Stats)?.commitDagState;
-  if (!supersededBeforeClean && !hadPreSyncError && typeof commitDagStateFn === "function") {
+  if (!committedCoreViaRpc && !supersededBeforeClean && !hadPreSyncError && typeof commitDagStateFn === "function") {
     stage5Stats.dagStateUpdated = await commitDagStateFn();
   }
   if (!supersededBeforeClean && !hadPreSyncError && stage5Stats?.dagStateUpdated !== false) {

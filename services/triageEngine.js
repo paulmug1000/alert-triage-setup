@@ -8,6 +8,8 @@ export {
   resolveInvoiceJobRowsForVat_,
   evaluateJobVatScope_,
   PRECOMPUTED_KEY,
+  PRECOMPUTED_META_KEY,
+  writePrecomputedMetaKey_,
   PRECOMPUTED_MAX_AGE_MS,
   PMA_TRIAGE_REFRESH_STATUS_KEY,
   getTriageRefreshStatus,

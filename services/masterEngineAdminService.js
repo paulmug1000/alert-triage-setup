@@ -1543,7 +1543,7 @@ function readCachedMigrationSqlFiles_() {
 /**
  * Returns Stage 2 table counts, client master_mode / client_mode status, and virtual tabs for PMA DB & Workbook Inspector
  */
-export async function getStage2Status(targetClientName = "APPTEST") {
+export async function getStage2Status(targetClientName = "APPTEST", { includeLegacyPhaseStats = false } = {}) {
   if (!isSupabaseConfigured()) {
     return { configured: false, schemaReady: false, tables: [], clients: [] };
   }
@@ -1619,61 +1619,81 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       .catch(() => ({ data: [] })),
     Promise.resolve({ data: [] }),
     getSupabaseClockStatusAndSyncConfig().catch(() => null),
-    import("./relationalJobsService.js")
-      .then(({ getPhase2RelationalOverviewStats }) =>
-        getPhase2RelationalOverviewStats([])
-      )
-      .catch(() => null),
-    import("./relationalInputsService.js")
-      .then(({ getPhase3RelationalOverviewStats }) =>
-        getPhase3RelationalOverviewStats([])
-      )
-      .catch(() => null),
-    import("./relationalMasterService.js")
-      .then(({ getPhase4MasterOverviewStats }) =>
-        getPhase4MasterOverviewStats()
-      )
-      .catch(() => null),
-    import("./relationalReconService.js")
-      .then(({ getPhase4ReconOverviewStats }) =>
-        getPhase4ReconOverviewStats()
-      )
-      .catch(() => null),
-    import("./relationalFinancialsService.js")
-      .then(({ getPhase5FinancialsOverviewStats }) =>
-        getPhase5FinancialsOverviewStats()
-      )
-      .catch(() => null),
+    includeLegacyPhaseStats
+      ? import("./relationalJobsService.js")
+        .then(({ getPhase2RelationalOverviewStats }) =>
+          getPhase2RelationalOverviewStats([])
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalInputsService.js")
+        .then(({ getPhase3RelationalOverviewStats }) =>
+          getPhase3RelationalOverviewStats([])
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalMasterService.js")
+        .then(({ getPhase4MasterOverviewStats }) =>
+          getPhase4MasterOverviewStats()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalReconService.js")
+        .then(({ getPhase4ReconOverviewStats }) =>
+          getPhase4ReconOverviewStats()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalFinancialsService.js")
+        .then(({ getPhase5FinancialsOverviewStats }) =>
+          getPhase5FinancialsOverviewStats()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
     Promise.resolve({ schemaReady: true, retired: true, totalClientBlueprintTabs: 0 }),
     Promise.resolve(null),
-    import("./nativeSyncOrchestratorService.js")
-      .then(({ getPhase6NativeSyncOverviewStats }) =>
-        getPhase6NativeSyncOverviewStats()
-      )
-      .catch(() => null),
+    includeLegacyPhaseStats
+      ? import("./nativeSyncOrchestratorService.js")
+        .then(({ getPhase6NativeSyncOverviewStats }) =>
+          getPhase6NativeSyncOverviewStats()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
     Promise.resolve({ schemaReady: true, retired: true, retiredClientsCount: 0, remainingGridRows: 0, migratedBaselinesCount: 0 }),
-    import("./relationalComparisonEngine.js")
-      .then(({ checkPhase7aDiscrepanciesSchemaStatus }) =>
-        checkPhase7aDiscrepanciesSchemaStatus()
-      )
-      .catch(() => null),
-    import("./relationalWorkspaceService.js")
-      .then(({ checkPhase7bDirectWritesSchemaStatus }) =>
-        checkPhase7bDirectWritesSchemaStatus()
-      )
-      .catch(() => null),
-    import("./relationalProactiveService.js")
-      .then(({ checkPhase7cProactiveSchemaStatus }) =>
-        checkPhase7cProactiveSchemaStatus()
-      )
-      .catch(() => null),
+    includeLegacyPhaseStats
+      ? import("./relationalComparisonEngine.js")
+        .then(({ checkPhase7aDiscrepanciesSchemaStatus }) =>
+          checkPhase7aDiscrepanciesSchemaStatus()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalWorkspaceService.js")
+        .then(({ checkPhase7bDirectWritesSchemaStatus }) =>
+          checkPhase7bDirectWritesSchemaStatus()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
+    includeLegacyPhaseStats
+      ? import("./relationalProactiveService.js")
+        .then(({ checkPhase7cProactiveSchemaStatus }) =>
+          checkPhase7cProactiveSchemaStatus()
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
     Promise.resolve({ schemaReady: true, retired: true }),
     Promise.resolve({ schemaReady: true, modeColReady: true, gasVmRetired: true, retired: true }),
-    import("./phase8BridgeLayoutService.js")
-      .then(({ getPhase8FoundationOverviewStats }) =>
-        getPhase8FoundationOverviewStats([])
-      )
-      .catch(() => null),
+    includeLegacyPhaseStats
+      ? import("./phase8BridgeLayoutService.js")
+        .then(({ getPhase8FoundationOverviewStats }) =>
+          getPhase8FoundationOverviewStats([])
+        )
+        .catch(() => null)
+      : Promise.resolve({ schemaReady: true }),
     Promise.resolve({ data: [] }),
     (async () => ({ data: [] }))(),
   ]);
@@ -1687,22 +1707,33 @@ export async function getStage2Status(targetClientName = "APPTEST") {
   let enrichedClients = clientsData;
 
   if (schemaReady) {
-    // Probe execution log presence with 1 indexed row per client instead of scanning the entire table.
-    const probedExecLogs = await Promise.all(
-      (clientsData || []).map(async (c) => {
-        if (!c?.id) return null;
+    // Probe execution log presence with 1 indexed row per client (bounded concurrency = 6).
+    const clientsForProbe = Array.isArray(clientsData) ? clientsData : [];
+    const probedExecLogs = new Array(clientsForProbe.length).fill(null);
+    let probeCursor = 0;
+    const probeWorker = async () => {
+      while (probeCursor < clientsForProbe.length) {
+        const idx = probeCursor++;
+        const c = clientsForProbe[idx];
+        if (!c?.id) continue;
         try {
           const { data } = await supabase
             .from("pulse_execution_logs")
             .select("client_id")
             .eq("client_id", c.id)
             .limit(1);
-          return Array.isArray(data) && data.length > 0 ? { client_id: c.id } : null;
+          if (Array.isArray(data) && data.length > 0) {
+            probedExecLogs[idx] = { client_id: c.id };
+          }
         } catch {
-          return null;
+          probedExecLogs[idx] = null;
         }
-      })
-    );
+      }
+    };
+    const probeWorkers = Math.max(1, Math.min(6, clientsForProbe.length));
+    if (clientsForProbe.length > 0) {
+      await Promise.all(Array.from({ length: probeWorkers }, probeWorker));
+    }
     execLogClientsResp = { data: probedExecLogs.filter(Boolean) };
     const allKi = allKiResp?.data || [];
     const allGrids = allGridsResp?.data || [];

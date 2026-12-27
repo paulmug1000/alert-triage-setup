@@ -1585,6 +1585,8 @@ export async function commitDirectRelationalProjectionToEngine_(
     skipJobCustomFormulaSync = false,
     skipComparisonRecompute = false,
     deferComparisonRecompute = false,
+    skipPureRelationalRecalc = false,
+    refreshClientAlertsInBackground = undefined,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
@@ -1605,9 +1607,11 @@ export async function commitDirectRelationalProjectionToEngine_(
   }
   await Promise.all([
     markClientRecentDirectEdit(ctx.clientName),
-    import("./calcEngine/pureRelationalCalcEngine.js").then(({ markClientRelationalInputsDirty }) =>
-      markClientRelationalInputsDirty(ctx.clientId)
-    ),
+    skipPureRelationalRecalc
+      ? Promise.resolve()
+      : import("./calcEngine/pureRelationalCalcEngine.js").then(({ markClientRelationalInputsDirty }) =>
+          markClientRelationalInputsDirty(ctx.clientId)
+        ),
     ...tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)),
   ]).catch(() => []);
   if (
@@ -1647,7 +1651,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     }
   }
   let p9Res = null;
-  if (!tabs.every((t) => t === "Report" || t === "DataForReport")) {
+  if (!skipPureRelationalRecalc && !tabs.every((t) => t === "Report" || t === "DataForReport")) {
     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
     p9Res = await recalculateClientPureRelational({
       clientId: ctx.clientId,
@@ -1714,6 +1718,26 @@ export async function commitDirectRelationalProjectionToEngine_(
       .catch(() => { });
     try {
       if (typeof waitUntil === "function") waitUntil(bridgePromise);
+    } catch { }
+  }
+  const shouldRefreshAlerts = Boolean(
+    refreshClientAlertsInBackground !== undefined
+      ? refreshClientAlertsInBackground
+      : process.env.VERCEL_ENV === "production"
+  );
+  if (shouldRefreshAlerts && !skipPureRelationalRecalc && ctx.clientId && ctx.clientName) {
+    const alertRefreshPromise = import("./triageFlagSweepRunnerService.js")
+      .then(({ runSingleClientTriageAndProactiveRefresh }) =>
+        runSingleClientTriageAndProactiveRefresh({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          triggerSource: "direct_edit",
+          skipIfDebounced: true,
+        })
+      )
+      .catch(() => { });
+    try {
+      if (typeof waitUntil === "function") waitUntil(alertRefreshPromise);
     } catch { }
   }
   return {

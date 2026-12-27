@@ -16,9 +16,18 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { isReadOnlySession, matchesClientName } from "../../../services/userPermissions.js";
+function scheduleLogPma_(promise) {
+  const safe = Promise.resolve(promise).catch((e) => console.warn("[cross-check] activity log warning:", e?.message || e));
+  if (process.env.VERCEL && typeof waitUntil === "function") {
+    try { waitUntil(safe); } catch {}
+    return Promise.resolve();
+  }
+  return safe;
+}
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
   pullNativeProfitAndLoss,
@@ -133,7 +142,7 @@ export default async function handler(req, res) {
         });
         const fleet = await evaluateFleetCrossCheckSummary({ onlyActive });
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: "Fleet",
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_FLEET_REFRESH",
@@ -148,7 +157,7 @@ export default async function handler(req, res) {
             warnings: refreshSummary.warnings,
           },
           userEmail: sessionUser.email || "",
-        });
+        }));
         invalidatePrecomputedMemoryCache();
 
         return res.status(200).json({
@@ -231,7 +240,7 @@ export default async function handler(req, res) {
           }
         }
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_REFRESH",
@@ -242,7 +251,7 @@ export default async function handler(req, res) {
             historicalPlMonthsFetched: histPlRes?.fetchedMonths?.length || 0,
           },
           userEmail: sessionUser.email || "",
-        });
+        }));
 
         return res.status(200).json({
           success: true,
@@ -287,14 +296,14 @@ export default async function handler(req, res) {
           signedOffBy: sessionUser.email || sessionUser.name || "Admin",
         });
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_SIGNOFF",
           summary: `Signed off cross-check variance (${periodYm} / ${itemKey}): ${reasonTag || "No tag"}`,
           details: { periodYm, checkDomain, itemKey, variance: saved.signed_off_variance, reasonTag },
           userEmail: sessionUser.email || "",
-        });
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
@@ -317,14 +326,14 @@ export default async function handler(req, res) {
           itemKey,
         });
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_SIGNOFF_CLEARED",
           summary: `Cleared cross-check sign-off (${periodYm} / ${itemKey})`,
           details: { periodYm, checkDomain, itemKey },
           userEmail: sessionUser.email || "",
-        });
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
@@ -356,14 +365,14 @@ export default async function handler(req, res) {
           signedOffBy: sessionUser.email || sessionUser.name || "Admin",
         });
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_RECLASSIFICATION",
           summary: `Reclassified ${amount.toFixed(2)} staff/pension cost to non-operating in ${periodYm} for ${ctx.clientName}`,
           details: { periodYm, amount, label, noteText },
           userEmail: sessionUser.email || "",
-        });
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
@@ -384,14 +393,14 @@ export default async function handler(req, res) {
           itemKey: STAFF_NON_OP_RECLASS_ITEM_KEY,
         });
 
-        await logPmaActivity({
+        await scheduleLogPma_(logPmaActivity({
           clientName: ctx.clientName,
           category: "CROSS_CHECK",
           action: "CROSS_CHECK_RECLASSIFICATION_CLEARED",
           summary: `Removed non-operating staff reclassification in ${periodYm} for ${ctx.clientName}`,
           details: { periodYm },
           userEmail: sessionUser.email || "",
-        });
+        }));
         invalidatePrecomputedMemoryCache();
 
         const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });

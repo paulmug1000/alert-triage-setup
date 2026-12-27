@@ -199,16 +199,18 @@ export default async function handler(req, res) {
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
     }
 
-    // Invalidate caches for this client across both Portal and PMA
-    try {
-      const sbCtx = await import("../../../services/masterEngineService.js")
-        .then(({ resolveSupabaseSheetContext }) =>
-          resolveSupabaseSheetContext({ clientName: verifiedClientName || clientName || "", spreadsheetId: clientSheetId })
-        )
-        .catch(() => null);
-      await invalidatePmaClientCache(clientSheetId, sbCtx?.masterSheetId || null, ["outgoings", "expenses", "views", "cash"]);
-    } catch (cacheErr) {
-      console.warn("⚠️ Cache invalidation warning:", cacheErr.message);
+    // Invalidate caches for this client across both Portal and PMA (skip when direct commit already invalidated)
+    if (!directRes?.handled) {
+      try {
+        const sbCtx = await import("../../../services/masterEngineService.js")
+          .then(({ resolveSupabaseSheetContext }) =>
+            resolveSupabaseSheetContext({ clientName: verifiedClientName || clientName || "", spreadsheetId: clientSheetId })
+          )
+          .catch(() => null);
+        await invalidatePmaClientCache(clientSheetId, sbCtx?.masterSheetId || null, ["outgoings", "expenses", "views", "cash"]);
+      } catch (cacheErr) {
+        console.warn("⚠️ Cache invalidation warning:", cacheErr.message);
+      }
     }
 
     // Log Activity asynchronously without blocking response

@@ -10,6 +10,7 @@
  * ============================================================================
  */
 
+import { waitUntil } from "@vercel/functions";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { isReadOnlySession, getCanonicalAcSheetId } from "../../../services/userPermissions.js";
@@ -114,7 +115,7 @@ export default async function handler(req, res) {
       invalidateSystemHealthCache();
       const systemHealth = await getSystemHealthSummary({ bypassCache: true }).catch(() => null);
 
-      await logPmaActivity({
+      const logP = logPmaActivity({
         automationCommanderSheetId: getCanonicalAcSheetId(),
         clientName: "Global",
         category: "SYSTEM",
@@ -123,6 +124,11 @@ export default async function handler(req, res) {
         details: controls,
         userEmail: actor,
       }).catch(() => { });
+      if (process.env.VERCEL && typeof waitUntil === "function") {
+        try { waitUntil(logP); } catch {}
+      } else {
+        await logP;
+      }
 
       return res.status(200).json({
         success: true,

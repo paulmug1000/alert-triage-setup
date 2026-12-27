@@ -3038,8 +3038,27 @@ export async function handleStorePrecomputed(req, res, sheets) {
       }
     }
 
+    let effectiveComputedAt = computedAt || Date.now();
+    let existingPreMeta = {};
+    if (req.body?.preserveExistingComputedAt === true && redisClient?.isOpen) {
+      try {
+        const prevRaw = await redisClient.get("triage_precomputed");
+        if (prevRaw) {
+          const prevObj = JSON.parse(prevRaw);
+          if (prevObj?.computedAt) {
+            effectiveComputedAt = prevObj.computedAt;
+          }
+        }
+      } catch {}
+      existingPreMeta = {
+        lastSingleClientRefreshAt: new Date().toISOString(),
+        ...(req.body?.singleClientName ? { lastSingleClientRefreshed: String(req.body.singleClientName).trim() } : {}),
+      };
+    }
+
     const precomputedData = {
-      computedAt: computedAt || Date.now(),
+      computedAt: effectiveComputedAt,
+      ...existingPreMeta,
       totalAlerts: finalAlerts.length,
       noActionCount: finalNoActionAlerts.length,
       alerts: finalAlerts,

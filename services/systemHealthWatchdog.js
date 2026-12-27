@@ -26,6 +26,7 @@ import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
 import { ALERTS_BURNIN_TELEMETRY_KEY } from "./alertsParityWatchdogService.js";
 import { checkPulseAlertsSchemaStatus } from "./pulseAlertsSchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus } from "./phase12SchemaStatus.js";
+import { checkStage7SchemaStatus } from "./stage7SchemaStatus.js";
 import { getClientAlertsExecMode } from "./relationalAlertsService.js";
 import { readSequenceLocksFromFlags, parseSequenceLockTimestampMs, SEQUENCE_LOCK_FORCE_CLEAR_MS } from "./automators/sequenceLockService.js";
 import { computeDualFyCalendars } from "./tenantKeyInfoService.js";
@@ -64,6 +65,8 @@ if (typeof window !== "undefined") {
 
 
 const PRECOMPUTED_KEY = "triage_precomputed";
+const PRECOMPUTED_META_KEY = "triage_precomputed:meta";
+const HEALTH_SUMMARY_REDIS_KEY = "pulse:watchdog:health_summary_cache";
 const PMA_TRIAGE_REFRESH_STATUS_KEY = "pulse:triage_refresh_status";
 const SWEEP_TELEMETRY_KEY = "system_watchdog_sweep_telemetry";
 const PARITY_TELEMETRY_KEY = "parity_monitor_telemetry";
@@ -80,6 +83,42 @@ export const CRITICAL_FORMULA_ERROR_RE =
 const NON_CORE_LEGACY_ERROR_TABS = new Set(["DataForReport", "Report", "Monthly", "Welcome"]);
 
 let _healthSummaryCache = { value: null, expiresAt: 0 };
+let _healthCacheInvalidatedAtMs = 0;
+
+async function readPrecomputedTimestampFromRedis_() {
+  if (!redisClient?.isOpen) return 0;
+  try {
+    const metaRaw = await redisClient.get(PRECOMPUTED_META_KEY).catch(() => null);
+    if (metaRaw) {
+      const metaObj = JSON.parse(metaRaw);
+      const ms = parseTimestampMs_(metaObj?.computedAt);
+      if (ms > 0) return ms;
+    }
+  } catch (_) { }
+  try {
+    const preRaw = await redisClient.get(PRECOMPUTED_KEY).catch(() => null);
+    if (preRaw) {
+      const preObj = JSON.parse(preRaw);
+      return parseTimestampMs_(preObj?.computedAt);
+    }
+  } catch (_) { }
+  return 0;
+}
+
+async function runWatchdogWithConcurrency_(items, limit, fn) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const results = new Array(items.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  };
+  const nWorkers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: nWorkers }, worker));
+  return results;
+}
 
 function parseTimestampMs_(val) {
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
@@ -136,6 +175,10 @@ function parseScheduleIntervalMs_(freqStr) {
 
 export function invalidateSystemHealthCache() {
   _healthSummaryCache = { value: null, expiresAt: 0 };
+  _healthCacheInvalidatedAtMs = Date.now();
+  if (redisClient?.isOpen) {
+    redisClient.del(HEALTH_SUMMARY_REDIS_KEY).catch(() => { });
+  }
 }
 
 async function fetchPagedWatchdogRows_(sb, table, columns, buildFilters = null) {
@@ -1059,11 +1102,11 @@ async function selectWatchdogClients_(client) {
   return primary;
 }
 
-export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
+export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, includePhase12Reports = false } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
 
-  const [clientsRes, setupRes, controlsRes, prevTelemetryRes, repackBaselinesRes, alertsSchema] = await Promise.all([
+  const [clientsRes, setupRes, controlsRes, prevTelemetryRes, repackBaselinesRes, alertsSchema, phase12Stage2Schema] = await Promise.all([
     selectWatchdogClients_(client),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
@@ -1103,6 +1146,10 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       }
     })(),
     checkPulseAlertsSchemaStatus(client).catch(() => ({ alertsTableReady: false })),
+    checkPhase12Stage2SchemaStatus({ supabase: client }).catch(() => ({
+      configured: false,
+      schemaReady: false,
+    })),
   ]);
   const prevTelemetry =
     prevTelemetryRes?.data?.value && typeof prevTelemetryRes.data.value === "object"
@@ -1154,11 +1201,24 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const forensicIntegrityIssues = [];
   const pulseAlertsIntegrityIssues = [];
   const telemetryNowMs = Date.now();
+  const isCorruptObj_ = (val) => val !== null && val !== undefined && (typeof val !== "object" || Array.isArray(val));
+  const phase12Stage2IntegrityIssues = [];
+  const issueByClient12 = new Map();
+  const ensureClient12_ = (cName) => {
+    if (!issueByClient12.has(cName)) {
+      issueByClient12.set(cName, {
+        clientName: cName,
+        corruptMetaCount: 0,
+        unmigratedCashMonthsCount: 0,
+      });
+    }
+    return issueByClient12.get(cName);
+  };
 
-  const addErrorSample = (clientName, loc, tabLabel = "") => {
+  const addErrorSampleTo_ = (errMap, legacyMap, clientName, loc, tabLabel = "") => {
     const resolvedTab = tabLabel || String(loc).split("!")[0];
     const isLegacyTab = NON_CORE_LEGACY_ERROR_TABS.has(resolvedTab);
-    const targetMap = isLegacyTab ? legacyErrorClientsMap : errorClientsMap;
+    const targetMap = isLegacyTab ? legacyMap : errMap;
     const cur = targetMap.get(clientName) || {
       clientName,
       criticalCount: 0,
@@ -1186,30 +1246,57 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       for (let c = 0; c < row.length; c++) {
         const v = row[c];
         if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
-          addErrorSample(clientName, `${tabLabel}!R${r + 1}C${c + 1}`, tabLabel);
+          addErrorSampleTo_(errorClientsMap, legacyErrorClientsMap, clientName, `${tabLabel}!R${r + 1}C${c + 1}`, tabLabel);
         }
       }
     }
   };
 
-  for (const c of activeClients) {
+  const clientBuckets = await runWatchdogWithConcurrency_(activeClients, 4, async (c) => {
     const cName = c.client_name;
+    const b = {
+      cName,
+      bloatedClients: [],
+      driftClients: [],
+      errorEntries: new Map(),
+      legacyErrorEntries: new Map(),
+      wipedFormulaIssues: [],
+      ghostSlotIssues: [],
+      duplicateJobClients: [],
+      crmBurstClients: [],
+      stage5HealthIssues: [],
+      bridgeCapacityOverflowClients: [],
+      forensicIntegrityIssues: [],
+      pulseAlertsIntegrityIssues: [],
+      telemetryErrors: [],
+      corruptMetaCount: 0,
+    };
+    const addErrorSample = (clientName, loc, tabLabel = "") =>
+      addErrorSampleTo_(b.errorEntries, b.legacyErrorEntries, clientName, loc, tabLabel);
+
+    const isNonTest = !isTestWatchdogClient_(cName);
+    const bridgeMode = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+    const hasRealClientSheet = Boolean(c.client_sheet_id && !isVirtualSupabaseSheetId(c.client_sheet_id));
+    const needsBridgeCap = isNonTest && bridgeMode === "live" && hasRealClientSheet;
+    const needsPulseAlertsCheck =
+      isNonTest && Boolean(alertsSchema?.alertsTableReady) && getClientAlertsExecMode(c) !== "legacy";
+    const needsP12Meta = Boolean(phase12Stage2Schema.schemaReady);
 
     // 1 & 2. Bloat & Alignment Drift per client (scoped to c.id)
     const cJobs = await fetchPagedWatchdogRows_(
       client,
       "pulse_jobs",
-      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, recharged_expenses, jc_job_revenue, jc_start_date, jc_end_date, date_confirmed, is_job_costing, custom_formulas, field_formulas, semantic_formulas, extra_fields, created_at",
+      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, start_date, end_date, revenue, direct_costs, recharged_expenses, jc_job_revenue, jc_start_date, jc_end_date, date_confirmed, is_job_costing, custom_formulas, field_formulas, semantic_formulas, extra_fields, created_at, updated_at",
       (q) => q.eq("client_id", c.id)
     );
-    if (!isTestWatchdogClient_(cName)) {
+    if (isNonTest) {
       const crmAnomaly = detectClientDuplicateJobsAndCrmBurst({
         clientName: cName,
         jobs: cJobs,
         nowMs: telemetryNowMs,
       });
       if (crmAnomaly.hasDuplicates) {
-        duplicateJobClients.push({
+        b.duplicateJobClients.push({
           clientName: cName,
           duplicateGroupsCount: crmAnomaly.duplicateGroupsCount,
           maxDuplicateCopies: crmAnomaly.maxDuplicateCopies,
@@ -1217,7 +1304,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         });
       }
       if (crmAnomaly.hasCrmBurst) {
-        crmBurstClients.push({
+        b.crmBurstClients.push({
           clientName: cName,
           recentCrmDealCount: crmAnomaly.recentCrmDealCount,
           preExistingDealCount: crmAnomaly.preExistingDealCount,
@@ -1275,7 +1362,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       jobLayoutTotal > BLOAT_WARN_ROWS ||
       orphanJobLayout >= 200
     ) {
-      bloatedClients.push({
+      b.bloatedClients.push({
         clientName: cName,
         pulseJobsTotal: cJobs.length,
         blankRows: blankCount,
@@ -1338,7 +1425,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         (!baseUpdatedMs || Date.now() - baseUpdatedMs > DRIVE_LAG_GRACE_MS);
     }
     if (dupCoords > 0 || orphanCount > 0 || layoutMismatchCount > 0 || hasDriveLag) {
-      driftClients.push({
+      b.driftClients.push({
         clientName: cName,
         dupCoords,
         orphanCount,
@@ -1346,6 +1433,69 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         hasDriveLag,
       });
     }
+
+    // Single-pass loaders for employees, outgoings, and budget items reused across
+    // pulse_alerts FK check, bridge capacity check, and Phase 12 Stage 2 metadata check.
+    const needsEmp = needsPulseAlertsCheck || needsBridgeCap || needsP12Meta;
+    const needsOutg = needsPulseAlertsCheck || needsBridgeCap || needsP12Meta;
+    const needsBud = needsBridgeCap || needsP12Meta;
+
+    const loadSharedInputTables_ = async () => {
+      const empCols = needsP12Meta
+        ? "id, sheet_row_num, employee_name, metadata, updated_at"
+        : "id, sheet_row_num, employee_name, updated_at";
+      const outgCols = needsP12Meta
+        ? "id, section, sheet_row_num, name, is_system_row, metadata, updated_at"
+        : "id, section, sheet_row_num, name, is_system_row, updated_at";
+      const budCols = needsP12Meta
+        ? "id, sheet_row_num, name, metadata, updated_at"
+        : "id, sheet_row_num, name, updated_at";
+      const [empRows, outgRows, budRows] = await Promise.all([
+        needsEmp
+          ? safeWatchdogQuery_(async () => {
+            try {
+              return { data: await fetchPagedWatchdogRows_(client, "pulse_employees", empCols, (q) => q.eq("client_id", c.id)), error: null };
+            } catch (e) {
+              if (needsP12Meta && /metadata/i.test(String(e?.message || e))) {
+                return { data: await fetchPagedWatchdogRows_(client, "pulse_employees", "id, sheet_row_num, employee_name, updated_at", (q) => q.eq("client_id", c.id)), error: null };
+              }
+              throw e;
+            }
+          }, { telemetryErrors: b.telemetryErrors, clientName: cName, check: needsP12Meta ? "p12s2_emp_meta" : "bridge_cap_employees" })
+          : Promise.resolve({ data: null, skipped: true }),
+        needsOutg
+          ? safeWatchdogQuery_(async () => {
+            try {
+              return { data: await fetchPagedWatchdogRows_(client, "pulse_outgoing_items", outgCols, (q) => q.eq("client_id", c.id)), error: null };
+            } catch (e) {
+              if (needsP12Meta && /metadata/i.test(String(e?.message || e))) {
+                return { data: await fetchPagedWatchdogRows_(client, "pulse_outgoing_items", "id, section, sheet_row_num, name, is_system_row, updated_at", (q) => q.eq("client_id", c.id)), error: null };
+              }
+              throw e;
+            }
+          }, { telemetryErrors: b.telemetryErrors, clientName: cName, check: needsP12Meta ? "p12s2_outg_meta" : "bridge_cap_outgoings" })
+          : Promise.resolve({ data: null, skipped: true }),
+        needsBud
+          ? safeWatchdogQuery_(async () => {
+            try {
+              return { data: await fetchPagedWatchdogRows_(client, "pulse_budget_items", budCols, (q) => q.eq("client_id", c.id)), error: null };
+            } catch (e) {
+              if (needsP12Meta && /metadata/i.test(String(e?.message || e))) {
+                return { data: await fetchPagedWatchdogRows_(client, "pulse_budget_items", "id, sheet_row_num, name, updated_at", (q) => q.eq("client_id", c.id)), error: null };
+              }
+              throw e;
+            }
+          }, { telemetryErrors: b.telemetryErrors, clientName: cName, check: needsP12Meta ? "p12s2_bud_meta" : "bridge_cap_budget" })
+          : Promise.resolve({ data: null, skipped: true }),
+      ]);
+      return {
+        emps: Array.isArray(empRows?.data) ? empRows.data : null,
+        outgs: Array.isArray(outgRows?.data) ? outgRows.data : null,
+        buds: Array.isArray(budRows?.data) ? budRows.data : null,
+      };
+    };
+
+    const sharedInputsPromise = loadSharedInputTables_();
 
     // 2b. Ghost formula-only slots & duplicate =AG/=AH clones on the same job + 2c. Forensic FK/scalar invariants
     let cInvs = [];
@@ -1356,13 +1506,13 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         fetchPagedWatchdogRows_(
           client,
           "pulse_job_invoices",
-          "id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, retainer_period_id, custom_formulas, cell_notes, field_notes",
+          "id, job_id, row_offset, slot_index, amount, invoice_ref, send_date, status, of_which_recharged, cost_month, is_placeholder, accounting_invoice_id, retainer_period_id, custom_formulas, cell_notes, field_notes, updated_at",
           (q) => q.eq("client_id", c.id)
         ),
         fetchPagedWatchdogRows_(
           client,
           "pulse_job_expenses",
-          "id, job_id, row_offset, slot_index, amount, external_app_id, description, received_date, status, is_placeholder, accounting_direct_cost_id, custom_formulas, cell_notes, field_notes",
+          "id, job_id, row_offset, slot_index, amount, external_app_id, description, received_date, status, is_placeholder, accounting_direct_cost_id, custom_formulas, cell_notes, field_notes, updated_at",
           (q) => q.eq("client_id", c.id)
         ),
       ]);
@@ -1425,7 +1575,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       }
 
       if (ghostCount > 0 || duplicateCloneCount > 0) {
-        ghostSlotIssues.push({
+        b.ghostSlotIssues.push({
           clientName: cName,
           ghostCount,
           duplicateCloneCount,
@@ -1433,24 +1583,48 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         });
       }
     } catch (subErr) {
-      telemetryErrors.push({
+      b.telemetryErrors.push({
         clientName: cName,
         check: "ghost_formula_slots",
         error: String(subErr?.message || subErr).slice(0, 200),
       });
       const prevClientIssues = (Array.isArray(prevTelemetry?.ghostSlotIssues) ? prevTelemetry.ghostSlotIssues : [])
         .filter((x) => x?.clientName === cName);
-      ghostSlotIssues.push(...prevClientIssues);
+      b.ghostSlotIssues.push(...prevClientIssues);
     }
 
     // 2c. Forensic relational invariants (orphan FKs + stale job scalar vs semantic_formulas._computed)
+    let acctInvsMetaChecked = false;
     try {
       if (!slotTablesLoaded) throw new Error("Skipped forensic FK check because child slot tables failed to load");
       const [acctInvs, acctExps, retPeriods] = await Promise.all([
-        fetchPagedWatchdogRows_(client, "accounting_invoices", "id", (q) => q.eq("client_id", c.id)),
+        (async () => {
+          if (needsP12Meta) {
+            try {
+              const rows = await fetchPagedWatchdogRows_(
+                client,
+                "accounting_invoices",
+                "id, record_kind, credit_note_meta",
+                (q) => q.eq("client_id", c.id)
+              );
+              acctInvsMetaChecked = true;
+              return rows;
+            } catch (e) {
+              if (!/credit_note_meta|record_kind/i.test(String(e?.message || e))) throw e;
+            }
+          }
+          return await fetchPagedWatchdogRows_(client, "accounting_invoices", "id", (q) => q.eq("client_id", c.id));
+        })(),
         fetchPagedWatchdogRows_(client, "accounting_direct_costs", "id", (q) => q.eq("client_id", c.id)),
         fetchPagedWatchdogRows_(client, "pulse_retainer_periods", "id", (q) => q.eq("client_id", c.id)),
       ]);
+      if (needsP12Meta && acctInvsMetaChecked) {
+        for (const r of acctInvs || []) {
+          if (String(r?.record_kind || "").toLowerCase() === "invoice" && isCorruptObj_(r?.credit_note_meta)) {
+            b.corruptMetaCount++;
+          }
+        }
+      }
       const acctInvIdSet = new Set((acctInvs || []).map((r) => r.id));
       const acctExpIdSet = new Set((acctExps || []).map((r) => r.id));
       const retPeriodIdSet = new Set((retPeriods || []).map((r) => r.id));
@@ -1463,27 +1637,24 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         accountingDirectCostIds: acctExpIdSet,
         retainerPeriodIds: retPeriodIdSet,
       });
-      if (forensicIssue) forensicIntegrityIssues.push(forensicIssue);
+      if (forensicIssue) b.forensicIntegrityIssues.push(forensicIssue);
 
       // 2d. Relational pulse_alerts orphan FK & sweep freshness check
-      if (
-        !isTestWatchdogClient_(cName) &&
-        alertsSchema?.alertsTableReady &&
-        getClientAlertsExecMode(c) !== "legacy"
-      ) {
+      if (needsPulseAlertsCheck) {
         try {
           const paSelectCols = alertsSchema?.cachedOptionsReady
             ? "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, employee_id, accounting_invoice_id, accounting_direct_cost_id, cached_options_json"
             : "id, status, first_seen_at, snoozed_until, last_rechecked_at, job_id, secondary_job_id, job_invoice_id, job_expense_id, retainer_period_id, outgoing_item_id, employee_id, accounting_invoice_id, accounting_direct_cost_id";
-          const [cPulseAlerts, cOutgIds, cEmpIds] = await Promise.all([
+          const [cPulseAlerts, sharedInputs] = await Promise.all([
             fetchPagedWatchdogRows_(client, "pulse_alerts", paSelectCols, (q) => q.eq("client_id", c.id)),
-            fetchPagedWatchdogRows_(client, "pulse_outgoing_items", "id", (q) => q.eq("client_id", c.id)),
-            fetchPagedWatchdogRows_(client, "pulse_employees", "id", (q) => q.eq("client_id", c.id)),
+            sharedInputsPromise,
           ]);
+          const cOutgIds = sharedInputs.outgs || [];
+          const cEmpIds = sharedInputs.emps || [];
           const invIdSet = new Set((cInvs || []).map((r) => r.id));
           const expIdSet = new Set((cExps || []).map((r) => r.id));
-          const outgIdSet = new Set((cOutgIds || []).map((r) => r.id));
-          const empIdSet = new Set((cEmpIds || []).map((r) => r.id));
+          const outgIdSet = new Set(cOutgIds.map((r) => r.id));
+          const empIdSet = new Set(cEmpIds.map((r) => r.id));
           let orphanFkCount = 0;
           let overdueSnoozedCount = 0;
           let overduePendingCount = 0;
@@ -1521,7 +1692,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
             }
           }
           if (orphanFkCount > 0 || overdueSnoozedCount > 0 || overduePendingCount > 0 || corruptCachedOptionsCount > 0) {
-            pulseAlertsIntegrityIssues.push({
+            b.pulseAlertsIntegrityIssues.push({
               clientName: cName,
               mode: getClientAlertsExecMode(c),
               orphanFkCount,
@@ -1531,7 +1702,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
             });
           }
         } catch (paErr) {
-          telemetryErrors.push({
+          b.telemetryErrors.push({
             clientName: cName,
             check: "pulse_alerts_integrity",
             error: String(paErr?.message || paErr).slice(0, 200),
@@ -1541,21 +1712,21 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
               ? prevTelemetry.pulseAlertsIntegrityIssues
               : []
           ).filter((x) => x?.clientName === cName);
-          pulseAlertsIntegrityIssues.push(...prevPa);
+          b.pulseAlertsIntegrityIssues.push(...prevPa);
         }
       }
     } catch (subErr) {
-      telemetryErrors.push({
+      b.telemetryErrors.push({
         clientName: cName,
         check: "forensic_invariants",
         error: String(subErr?.message || subErr).slice(0, 200),
       });
       const prevForensic = (Array.isArray(prevTelemetry?.forensicIntegrityIssues) ? prevTelemetry.forensicIntegrityIssues : [])
         .filter((x) => x?.clientName === cName);
-      forensicIntegrityIssues.push(...prevForensic);
+      b.forensicIntegrityIssues.push(...prevForensic);
       const prevPa = (Array.isArray(prevTelemetry?.pulseAlertsIntegrityIssues) ? prevTelemetry.pulseAlertsIntegrityIssues : [])
         .filter((x) => x?.clientName === cName);
-      pulseAlertsIntegrityIssues.push(...prevPa);
+      b.pulseAlertsIntegrityIssues.push(...prevPa);
     }
 
     // 3 & 4. Critical Formula Errors Across Live Relational Statement & Rollup Tables
@@ -1589,481 +1760,512 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
           .from("pulse_nb_to_find")
           .select("reconciled_rollups, salaries_rollups, outgoings_rollups, budget_rollups")
           .eq("client_id", c.id)
-            .maybeSingle(),
-        ]);
-        const scanValList = (tabLabel, rowNum1, arr, colOffset = 0) => {
-          if (!Array.isArray(arr)) return;
-          for (let i = 0; i < arr.length; i++) {
-            const v = arr[i];
+          .maybeSingle(),
+      ]);
+      const scanValList = (tabLabel, rowNum1, arr, colOffset = 0) => {
+        if (!Array.isArray(arr)) return;
+        for (let i = 0; i < arr.length; i++) {
+          const v = arr[i];
+          if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
+            addErrorSample(cName, `${tabLabel}!R${rowNum1}C${colOffset + i + 1}`, tabLabel);
+          }
+        }
+      };
+      for (const r of stmtRows) {
+        const st = String(r.statement_type || "").toLowerCase();
+        const tabLabel = st === "dashboard" ? "Dashboard" : st === "gp_by_pl" ? "GPbyPL" : "Performance";
+        const rn = Number(r.row_index) || 1;
+        scanValList(tabLabel, rn, r.raw_row, 0);
+        scanValList(tabLabel, rn, r.fy1_months, 6);
+        scanValList(tabLabel, rn, r.fy2_months, 21);
+        scanValList(tabLabel, rn, r.fy3_months, 36);
+      }
+      for (const r of cashRows) {
+        const rn = Number(r.row_index) || 1;
+        scanValList("Cash", rn, r.raw_row, 0);
+        scanValList("Cash", rn, r.monthly_values, 1);
+      }
+      for (const r of vatRows) {
+        const rn = Number(r.row_index) || 1;
+        scanValList("VAT", rn, r.raw_row, 0);
+        scanValList("VAT", rn, r.fy1_months, 1);
+        scanValList("VAT", rn, r.fy2_months, 13);
+        scanValList("VAT", rn, r.fy3_months, 25);
+      }
+      for (const r of y0Rows) {
+        const rn = Number(r.row_index) || 1;
+        scanValList("Year0Data", rn, r.raw_row, 0);
+        scanValList("Year0Data", rn, r.fy0_months, 56);
+      }
+      const nbRec = nbRes?.data;
+      for (const [tabLabel, blob] of [
+        ["NBtoFind", nbRec?.reconciled_rollups],
+        ["Salaries", nbRec?.salaries_rollups],
+        ["Outgoings", nbRec?.outgoings_rollups],
+        ["Budget", nbRec?.budget_rollups],
+      ]) {
+        const rowsObj = blob?.rows;
+        if (!rowsObj || typeof rowsObj !== "object") continue;
+        for (const [rKey, rMap] of Object.entries(rowsObj)) {
+          if (!rMap || typeof rMap !== "object") continue;
+          const rn = (Number(rKey) || 0) + 1;
+          for (const [cKey, v] of Object.entries(rMap)) {
             if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
-              addErrorSample(cName, `${tabLabel}!R${rowNum1}C${colOffset + i + 1}`, tabLabel);
+              addErrorSample(cName, `${tabLabel}!R${rn}C${(Number(cKey) || 0) + 1}`, tabLabel);
             }
           }
-        };
-        for (const r of stmtRows) {
-          const st = String(r.statement_type || "").toLowerCase();
-          const tabLabel = st === "dashboard" ? "Dashboard" : st === "gp_by_pl" ? "GPbyPL" : "Performance";
-          const rn = Number(r.row_index) || 1;
-          scanValList(tabLabel, rn, r.raw_row, 0);
-          scanValList(tabLabel, rn, r.fy1_months, 6);
-          scanValList(tabLabel, rn, r.fy2_months, 21);
-          scanValList(tabLabel, rn, r.fy3_months, 36);
         }
-        for (const r of cashRows) {
-          const rn = Number(r.row_index) || 1;
-          scanValList("Cash", rn, r.raw_row, 0);
-          scanValList("Cash", rn, r.monthly_values, 1);
+      }
+
+      // Check #10 (Post-Stage-4E): Verify pure_relational tenants have hydrated relational core tables
+      if (isNonTest) {
+        const [tkiRes, discRes] = await Promise.all([
+          client
+            .from("tenant_key_info")
+            .select("client_id, fy_start_date, fy_count, sheet_fy_start_date, key_info_extra, crm_tool")
+            .eq("client_id", c.id)
+            .maybeSingle(),
+          client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5),
+        ]);
+        const stmtTypes = new Set(stmtRows.map((r) => String(r.statement_type || "").toLowerCase()));
+        if (!tkiRes?.error && !tkiRes?.data) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "KeyInfo", kind: "unhydrated_relational_table" });
         }
-        for (const r of vatRows) {
-          const rn = Number(r.row_index) || 1;
-          scanValList("VAT", rn, r.raw_row, 0);
-          scanValList("VAT", rn, r.fy1_months, 1);
-          scanValList("VAT", rn, r.fy2_months, 13);
-          scanValList("VAT", rn, r.fy3_months, 25);
+        if (!stmtTypes.has("dashboard")) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "Dashboard", kind: "unhydrated_relational_table" });
         }
-        for (const r of y0Rows) {
-          const rn = Number(r.row_index) || 1;
-          scanValList("Year0Data", rn, r.raw_row, 0);
-          scanValList("Year0Data", rn, r.fy0_months, 56);
+        if (!stmtTypes.has("performance")) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "Performance", kind: "unhydrated_relational_table" });
         }
-        const nbRec = nbRes?.data;
-        for (const [tabLabel, blob] of [
-          ["NBtoFind", nbRec?.reconciled_rollups],
-          ["Salaries", nbRec?.salaries_rollups],
-          ["Outgoings", nbRec?.outgoings_rollups],
-          ["Budget", nbRec?.budget_rollups],
-        ]) {
-          const rowsObj = blob?.rows;
-          if (!rowsObj || typeof rowsObj !== "object") continue;
-          for (const [rKey, rMap] of Object.entries(rowsObj)) {
-            if (!rMap || typeof rMap !== "object") continue;
-            const rn = (Number(rKey) || 0) + 1;
-            for (const [cKey, v] of Object.entries(rMap)) {
-              if (typeof v === "string" && CRITICAL_FORMULA_ERROR_RE.test(v.trim())) {
-                addErrorSample(cName, `${tabLabel}!R${rn}C${(Number(cKey) || 0) + 1}`, tabLabel);
-              }
-            }
-          }
+        if (cashRows.length === 0) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "Cash", kind: "unhydrated_relational_table" });
+        }
+        if (vatRows.length === 0) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "VAT", kind: "unhydrated_relational_table" });
+        }
+        if (!discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
+          b.wipedFormulaIssues.push({ clientName: cName, tab: "Discrepancies", kind: "unhydrated_relational_table" });
         }
 
-        // Check #10 (Post-Stage-4E): Verify pure_relational tenants have hydrated relational core tables
-        if (!isTestWatchdogClient_(cName)) {
-          const [tkiRes, discRes] = await Promise.all([
+        // Stage 5: Time-series hydration, DAG freshness, error tokens & headline parity
+        const hasNonBlankJobs = cJobs.some((j) => !isBlankTemplatePulseJob_(j));
+        const STAGE5_CORE_SCOPES = ["dashboard", "performance", "cashflow", "vat"];
+        const stage7Status = await checkStage7SchemaStatus({ supabase: client }).catch(() => ({ dagSeqColsReady: false }));
+        const dagWatchdogCols = stage7Status?.dagSeqColsReady
+          ? "id, fy_start_date, fy_count, computed_at, updated_at, inputs_dirty_seq, calc_clean_seq, dirty_marked_at"
+          : "id, fy_start_date, fy_count, computed_at, updated_at";
+        const [dagRes, msErrRes, jprRes, outgTxnErrRes, plAdjErrRes, ...scopeProbes] = await Promise.all([
+          safeWatchdogQuery_(() =>
             client
-              .from("tenant_key_info")
-              .select("client_id, fy_start_date, fy_count, sheet_fy_start_date, key_info_extra, crm_tool")
+              .from("pulse_calc_dag_states")
+              .select(dagWatchdogCols)
               .eq("client_id", c.id)
+              .eq("scenario_id", "base")
               .maybeSingle(),
-            client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5),
-          ]);
-          const stmtTypes = new Set(stmtRows.map((r) => String(r.statement_type || "").toLowerCase()));
-          if (!tkiRes?.error && !tkiRes?.data) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "KeyInfo", kind: "unhydrated_relational_table" });
-          }
-          if (!stmtTypes.has("dashboard")) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "Dashboard", kind: "unhydrated_relational_table" });
-          }
-          if (!stmtTypes.has("performance")) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "Performance", kind: "unhydrated_relational_table" });
-          }
-          if (cashRows.length === 0) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "Cash", kind: "unhydrated_relational_table" });
-          }
-          if (vatRows.length === 0) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "VAT", kind: "unhydrated_relational_table" });
-          }
-          if (!discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
-            wipedFormulaIssues.push({ clientName: cName, tab: "Discrepancies", kind: "unhydrated_relational_table" });
-          }
-
-          // Stage 5: Time-series hydration, DAG freshness, error tokens & headline parity
-          const hasNonBlankJobs = cJobs.some((j) => !isBlankTemplatePulseJob_(j));
-          const STAGE5_CORE_SCOPES = ["dashboard", "performance", "cashflow", "vat"];
-          const [dagRes, msErrRes, jprRes, outgTxnErrRes, plAdjErrRes, ...scopeProbes] = await Promise.all([
-            safeWatchdogQuery_(() =>
-              client
-                .from("pulse_calc_dag_states")
-                .select("id, fy_start_date, fy_count, computed_at, updated_at")
-                .eq("client_id", c.id)
-                .eq("scenario_id", "base")
-                .maybeSingle(),
-              { telemetryErrors, clientName: cName, check: "pulse_calc_dag_states" }
-            ),
-            safeWatchdogQuery_(() =>
-              client
-                .from("pulse_metric_series")
-                .select("statement_scope, metric_key, period_ym, text_value")
-                .eq("client_id", c.id)
-                .eq("scenario_id", "base")
-                .ilike("text_value", "#%")
-                .limit(20),
-              { telemetryErrors, clientName: cName, check: "pulse_metric_series_errors" }
-            ),
-            hasNonBlankJobs
-              ? safeWatchdogQuery_(() =>
-                  client
-                    .from("pulse_job_period_recognitions")
-                    .select("id")
-                    .eq("client_id", c.id)
-                    .eq("scenario_id", "base")
-                    .limit(1),
-                  { telemetryErrors, clientName: cName, check: "pulse_job_period_recognitions" }
-                )
-              : Promise.resolve({ skipped: true }),
-            safeWatchdogQuery_(() =>
-              client
-                .from("pulse_outgoing_period_transactions")
-                .select("period_ym, category, supplier_desc")
-                .eq("client_id", c.id)
-                .or("category.ilike.#%,supplier_desc.ilike.#%")
-                .limit(10),
-              { telemetryErrors, clientName: cName, check: "pulse_outgoing_period_transactions" }
-            ),
-            safeWatchdogQuery_(() =>
-              client
-                .from("pulse_pl_adjustments")
-                .select("month_key, account_name, amount")
-                .eq("client_id", c.id)
-                .ilike("account_name", "#%")
-                .limit(20),
-              { telemetryErrors, clientName: cName, check: "pulse_pl_adjustments" }
-            ),
-            ...STAGE5_CORE_SCOPES.map((scope) =>
-              safeWatchdogQuery_(() =>
+            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_calc_dag_states" }
+          ),
+          safeWatchdogQuery_(() =>
+            client
+              .from("pulse_metric_series")
+              .select("statement_scope, metric_key, period_ym, text_value")
+              .eq("client_id", c.id)
+              .eq("scenario_id", "base")
+              .ilike("text_value", "#%")
+              .limit(20),
+            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_metric_series_errors" }
+          ),
+          hasNonBlankJobs
+            ? safeWatchdogQuery_(() =>
                 client
-                  .from("pulse_metric_series")
+                  .from("pulse_job_period_recognitions")
                   .select("id")
                   .eq("client_id", c.id)
                   .eq("scenario_id", "base")
-                  .eq("statement_scope", scope)
                   .limit(1),
-                { telemetryErrors, clientName: cName, check: `pulse_metric_series_${scope}` }
+                { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_job_period_recognitions" }
               )
-            ),
-          ]);
+            : Promise.resolve({ skipped: true }),
+          safeWatchdogQuery_(() =>
+            client
+              .from("pulse_outgoing_period_transactions")
+              .select("period_ym, category, supplier_desc")
+              .eq("client_id", c.id)
+              .or("category.ilike.#%,supplier_desc.ilike.#%")
+              .limit(10),
+            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_outgoing_period_transactions" }
+          ),
+          safeWatchdogQuery_(() =>
+            client
+              .from("pulse_pl_adjustments")
+              .select("month_key, account_name, amount")
+              .eq("client_id", c.id)
+              .ilike("account_name", "#%")
+              .limit(20),
+            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_pl_adjustments" }
+          ),
+          ...STAGE5_CORE_SCOPES.map((scope) =>
+            safeWatchdogQuery_(() =>
+              client
+                .from("pulse_metric_series")
+                .select("id")
+                .eq("client_id", c.id)
+                .eq("scenario_id", "base")
+                .eq("statement_scope", scope)
+                .limit(1),
+              { telemetryErrors: b.telemetryErrors, clientName: cName, check: `pulse_metric_series_${scope}` }
+            )
+          ),
+        ]);
 
-          for (const er of msErrRes?.data || []) {
-            const tv = String(er?.text_value || "").trim();
-            if (CRITICAL_FORMULA_ERROR_RE.test(tv)) {
-              const scopeLabel = String(er?.statement_scope || "MetricSeries").trim();
-              addErrorSample(cName, `${scopeLabel}!${er?.metric_key || "?"}@${er?.period_ym || "?"}`, scopeLabel);
-            }
+        for (const er of msErrRes?.data || []) {
+          const tv = String(er?.text_value || "").trim();
+          if (CRITICAL_FORMULA_ERROR_RE.test(tv)) {
+            const scopeLabel = String(er?.statement_scope || "MetricSeries").trim();
+            addErrorSample(cName, `${scopeLabel}!${er?.metric_key || "?"}@${er?.period_ym || "?"}`, scopeLabel);
           }
-          for (const txErr of outgTxnErrRes?.data || []) {
-            const cat = String(txErr?.category || "").trim();
-            const sup = String(txErr?.supplier_desc || "").trim();
-            if (CRITICAL_FORMULA_ERROR_RE.test(cat) || CRITICAL_FORMULA_ERROR_RE.test(sup)) {
-              addErrorSample(cName, `OutgoingsTxn!${txErr?.period_ym || "?"}`, "Outgoings");
-            }
+        }
+        for (const txErr of outgTxnErrRes?.data || []) {
+          const cat = String(txErr?.category || "").trim();
+          const sup = String(txErr?.supplier_desc || "").trim();
+          if (CRITICAL_FORMULA_ERROR_RE.test(cat) || CRITICAL_FORMULA_ERROR_RE.test(sup)) {
+            addErrorSample(cName, `OutgoingsTxn!${txErr?.period_ym || "?"}`, "Outgoings");
           }
-          for (const adjErr of plAdjErrRes?.data || []) {
-            const acct = String(adjErr?.account_name || "").trim();
-            // Legacy zero-amount unauthorized IMPORTRANGE lines carry 0 financial impact; flag only non-zero errors
-            if (Number(adjErr?.amount || 0) !== 0 && CRITICAL_FORMULA_ERROR_RE.test(acct)) {
-              addErrorSample(cName, `PLAdjustments!${adjErr?.month_key || "?"}`, "Outgoings");
-            }
+        }
+        for (const adjErr of plAdjErrRes?.data || []) {
+          const acct = String(adjErr?.account_name || "").trim();
+          // Legacy zero-amount unauthorized IMPORTRANGE lines carry 0 financial impact; flag only non-zero errors
+          if (Number(adjErr?.amount || 0) !== 0 && CRITICAL_FORMULA_ERROR_RE.test(acct)) {
+            addErrorSample(cName, `PLAdjustments!${adjErr?.month_key || "?"}`, "Outgoings");
           }
+        }
 
-          if (stmtRows.length > 0) {
-            if (!dagRes?.error && !dagRes?.data) {
-              stage5HealthIssues.push({
-                clientName: cName,
-                kind: "missing_calc_dag_state",
-                detail: "Base calculation DAG state is missing",
-              });
-            } else if (dagRes?.data) {
-              const latestStmtMs = stmtRows.reduce(
-                (maxMs, r) => Math.max(maxMs, parseTimestampMs_(r?.updated_at)),
-                0
+        if (stmtRows.length > 0) {
+          if (!dagRes?.error && !dagRes?.data) {
+            b.stage5HealthIssues.push({
+              clientName: cName,
+              kind: "missing_calc_dag_state",
+              detail: "Base calculation DAG state is missing",
+            });
+          } else if (dagRes?.data) {
+            const latestStmtMs = stmtRows.reduce(
+              (maxMs, r) => Math.max(maxMs, parseTimestampMs_(r?.updated_at)),
+              0
+            );
+            const dagMs = parseTimestampMs_(dagRes.data.computed_at || dagRes.data.updated_at);
+            let latestInputMs = 0;
+            let latestInputLabel = "";
+            const bumpMaxTs = (rows, label) => {
+              for (const r of rows || []) {
+                const ms = parseTimestampMs_(r?.updated_at);
+                if (ms > latestInputMs) {
+                  latestInputMs = ms;
+                  latestInputLabel = label;
+                }
+              }
+            };
+            bumpMaxTs(cJobs, "pulse_jobs");
+            bumpMaxTs(cInvs, "pulse_job_invoices");
+            bumpMaxTs(cExps, "pulse_job_expenses");
+
+            const sharedForTs = await sharedInputsPromise;
+            const probeLatestUpdatedAt_ = (table) =>
+              safeWatchdogQuery_(() =>
+                client
+                  .from(table)
+                  .select("updated_at")
+                  .eq("client_id", c.id)
+                  .order("updated_at", { ascending: false })
+                  .limit(1),
+                { telemetryErrors: b.telemetryErrors, clientName: cName, check: `dag_ts_${table}` }
               );
-              const dagMs = parseTimestampMs_(dagRes.data.computed_at || dagRes.data.updated_at);
-              if (latestStmtMs > 0 && dagMs > 0 && latestStmtMs - dagMs > 60 * 60 * 1000) {
-                stage5HealthIssues.push({
+            const [outgLatestRes, empLatestRes, budLatestRes, cashAdjLatestRes, taxBillLatestRes] = await Promise.all([
+              Array.isArray(sharedForTs?.outgs) ? Promise.resolve({ data: sharedForTs.outgs }) : probeLatestUpdatedAt_("pulse_outgoing_items"),
+              Array.isArray(sharedForTs?.emps) ? Promise.resolve({ data: sharedForTs.emps }) : probeLatestUpdatedAt_("pulse_employees"),
+              Array.isArray(sharedForTs?.buds) ? Promise.resolve({ data: sharedForTs.buds }) : probeLatestUpdatedAt_("pulse_budget_items"),
+              probeLatestUpdatedAt_("pulse_cash_adjustments"),
+              probeLatestUpdatedAt_("pulse_tax_bills"),
+            ]);
+            bumpMaxTs(outgLatestRes?.data, "pulse_outgoing_items");
+            bumpMaxTs(empLatestRes?.data, "pulse_employees");
+            bumpMaxTs(budLatestRes?.data, "pulse_budget_items");
+            bumpMaxTs(cashAdjLatestRes?.data, "pulse_cash_adjustments");
+            bumpMaxTs(taxBillLatestRes?.data, "pulse_tax_bills");
+
+            const dirtySeqVal = Number(dagRes.data.inputs_dirty_seq || 0);
+            const cleanSeqVal = Number(dagRes.data.calc_clean_seq || 0);
+            const dirtyMarkedMs = parseTimestampMs_(dagRes.data.dirty_marked_at);
+            if (
+              stage7Status?.dagSeqColsReady &&
+              dirtySeqVal > cleanSeqVal &&
+              dirtyMarkedMs > 0 &&
+              telemetryNowMs - dirtyMarkedMs > 30 * 60 * 1000
+            ) {
+              b.stage5HealthIssues.push({
+                clientName: cName,
+                kind: "stale_calc_dag_state",
+                detail: `Dirty calc sequence uncleaned for ${Math.round((telemetryNowMs - dirtyMarkedMs) / 60000)} min (dirty=${dirtySeqVal}, clean=${cleanSeqVal})`,
+              });
+            } else if (latestStmtMs > 0 && dagMs > 0 && latestStmtMs - dagMs > 60 * 60 * 1000) {
+              b.stage5HealthIssues.push({
+                clientName: cName,
+                kind: "stale_calc_dag_state",
+                detail: `DAG state lags statements by ${Math.round((latestStmtMs - dagMs) / 60000)} min`,
+              });
+            } else if (latestInputMs > 0 && dagMs > 0 && latestInputMs - dagMs > 2 * 60 * 60 * 1000) {
+              b.stage5HealthIssues.push({
+                clientName: cName,
+                kind: "stale_calc_dag_state",
+                detail: `DAG state lags ${latestInputLabel || "inputs"} by ${Math.round((latestInputMs - dagMs) / 60000)} min`,
+              });
+            }
+          }
+
+          const missingScopes = [];
+          for (let sIdx = 0; sIdx < STAGE5_CORE_SCOPES.length; sIdx++) {
+            const pRes = scopeProbes[sIdx];
+            if (!pRes?.error && (!Array.isArray(pRes?.data) || pRes.data.length === 0)) {
+              missingScopes.push(STAGE5_CORE_SCOPES[sIdx]);
+            }
+          }
+          if (missingScopes.length > 0) {
+            b.stage5HealthIssues.push({
+              clientName: cName,
+              kind: "missing_metric_series_scope",
+              detail: `Missing pulse_metric_series scope(s): ${missingScopes.join(", ")}`,
+            });
+          }
+
+          if (hasNonBlankJobs && !jprRes?.skipped && !jprRes?.error && (!Array.isArray(jprRes?.data) || jprRes.data.length === 0)) {
+            b.stage5HealthIssues.push({
+              clientName: cName,
+              kind: "missing_job_recognitions",
+              detail: "Job period recognitions empty despite active jobs",
+            });
+          }
+
+          // Stage 5 full-row parity check (3-FY Bridge SQL tables vs Portal pulse_metric_series)
+          // Reuses `vatRows` loaded above instead of re-querying `pulse_vat_schedules`.
+          if (dagRes?.data && tkiRes?.data) {
+            const dual = computeDualFyCalendars(tkiRes.data);
+            const bridgeCal = dual?.bridgeFyCalendar || dual?.pulseFyCalendar || null;
+            const yms = (bridgeCal?.months || [])
+              .slice(0, 36)
+              .map((m) => m.ym)
+              .filter(Boolean);
+            if (yms.length > 0) {
+              const msAllRes = await safeWatchdogQuery_(() =>
+                fetchAllPagedRows((from, to) =>
+                  client
+                    .from("pulse_metric_series")
+                    .select("statement_scope, row_index, period_ym, numeric_value")
+                    .eq("client_id", c.id)
+                    .eq("scenario_id", "base")
+                    .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
+                    .in("period_ym", yms)
+                    .order("id", { ascending: true })
+                    .range(from, to)
+                ),
+                { telemetryErrors: b.telemetryErrors, clientName: cName, check: "metric_series_bridge_parity" }
+              );
+              if (!msAllRes?.error) {
+                const fullParity = verifyClientMetricSeriesVsBridgeTablesParity({
                   clientName: cName,
-                  kind: "stale_calc_dag_state",
-                  detail: `DAG state lags statements by ${Math.round((latestStmtMs - dagMs) / 60000)} min`,
+                  bridgeFyCalendar: bridgeCal,
+                  statementsRows: stmtRows,
+                  cashflowLineRows: cashRows,
+                  vatScheduleRows: vatRows || [],
+                  metricSeriesRows: msAllRes?.data || [],
+                  tolerance: 0.05,
                 });
-              }
-            }
-
-            const missingScopes = [];
-            for (let sIdx = 0; sIdx < STAGE5_CORE_SCOPES.length; sIdx++) {
-              const pRes = scopeProbes[sIdx];
-              if (!pRes?.error && (!Array.isArray(pRes?.data) || pRes.data.length === 0)) {
-                missingScopes.push(STAGE5_CORE_SCOPES[sIdx]);
-              }
-            }
-            if (missingScopes.length > 0) {
-              stage5HealthIssues.push({
-                clientName: cName,
-                kind: "missing_metric_series_scope",
-                detail: `Missing pulse_metric_series scope(s): ${missingScopes.join(", ")}`,
-              });
-            }
-
-            if (hasNonBlankJobs && !jprRes?.skipped && !jprRes?.error && (!Array.isArray(jprRes?.data) || jprRes.data.length === 0)) {
-              stage5HealthIssues.push({
-                clientName: cName,
-                kind: "missing_job_recognitions",
-                detail: "Job period recognitions empty despite active jobs",
-              });
-            }
-
-            // Stage 5 full-row parity check (3-FY Bridge SQL tables vs Portal pulse_metric_series)
-            if (dagRes?.data && tkiRes?.data) {
-              const dual = computeDualFyCalendars(tkiRes.data);
-              const bridgeCal = dual?.bridgeFyCalendar || dual?.pulseFyCalendar || null;
-              const yms = (bridgeCal?.months || [])
-                .slice(0, 36)
-                .map((m) => m.ym)
-                .filter(Boolean);
-              if (yms.length > 0) {
-                const [msAllRes, vatAllRes] = await Promise.all([
-                  safeWatchdogQuery_(() =>
-                    fetchAllPagedRows((from, to) =>
-                      client
-                        .from("pulse_metric_series")
-                        .select("statement_scope, row_index, period_ym, numeric_value")
-                        .eq("client_id", c.id)
-                        .eq("scenario_id", "base")
-                        .in("statement_scope", ["performance", "dashboard", "gp_by_pl", "vat", "cashflow"])
-                        .in("period_ym", yms)
-                        .order("id", { ascending: true })
-                        .range(from, to)
-                    ),
-                    { telemetryErrors, clientName: cName, check: "metric_series_bridge_parity" }
-                  ),
-                  safeWatchdogQuery_(() =>
-                    client
-                      .from("pulse_vat_schedules")
-                      .select("row_index, fy1_months, fy2_months, fy3_months")
-                      .eq("client_id", c.id)
-                      .limit(100),
-                    { telemetryErrors, clientName: cName, check: "pulse_vat_schedules_parity" }
-                  ),
-                ]);
-                if (!msAllRes?.error && !vatAllRes?.error) {
-                  const fullParity = verifyClientMetricSeriesVsBridgeTablesParity({
+                if (!fullParity.ok) {
+                  b.stage5HealthIssues.push({
                     clientName: cName,
-                    bridgeFyCalendar: bridgeCal,
-                    statementsRows: stmtRows,
-                    cashflowLineRows: cashRows,
-                    vatScheduleRows: vatAllRes?.data || [],
-                    metricSeriesRows: msAllRes?.data || [],
-                    tolerance: 0.05,
+                    kind: "metric_series_statement_drift",
+                    detail: `${fullParity.diffCount} cell(s) drifted (max=${fullParity.maxDiff}, e.g. ${fullParity.violations[0] || ""})`,
                   });
-                  if (!fullParity.ok) {
-                    stage5HealthIssues.push({
-                      clientName: cName,
-                      kind: "metric_series_statement_drift",
-                      detail: `${fullParity.diffCount} cell(s) drifted (max=${fullParity.maxDiff}, e.g. ${fullParity.violations[0] || ""})`,
-                    });
-                  }
                 }
               }
             }
+          }
 
-            // L10: Cash compiler equivalence, zero-sum timing shifts & multi-FY roll-forward identities
-            if (cashRows.length > 0) {
-              const cfInvRes = await safeWatchdogQuery_(() =>
-                verifyClientCashflowInvariants({
-                  supabase: client,
-                  clientId: c.id,
-                  clientName: cName,
-                  cashflowLineRows: cashRows,
-                }),
-                { telemetryErrors, clientName: cName, check: "cashflow_invariants" }
-              );
-              if (cfInvRes && !cfInvRes.error && cfInvRes.ok === false && Array.isArray(cfInvRes.violations) && cfInvRes.violations.length > 0) {
-                stage5HealthIssues.push({
-                  clientName: cName,
-                  kind: "cashflow_invariant_violation",
-                  detail: cfInvRes.violations[0],
-                });
-              }
-            }
-
-            // Stage 4: External CRM bridge table check for Google Sheet / Excel CRM tools
-            const crmToolLower = String(tkiRes?.data?.crm_tool || "").trim().toLowerCase();
-            if (["excel", "google sheet", "googlesheet"].includes(crmToolLower)) {
-              const extCrmRes = await safeWatchdogQuery_(() =>
-                client.from("pulse_external_crm_rows").select("id").eq("client_id", c.id).limit(1),
-                { telemetryErrors, clientName: cName, check: "pulse_external_crm_rows" }
-              );
-              if (!extCrmRes?.error && (!Array.isArray(extCrmRes?.data) || extCrmRes.data.length === 0)) {
-                wipedFormulaIssues.push({ clientName: cName, tab: "ExternalCRM", kind: "unhydrated_external_crm_rows" });
-              }
+          // L10: Cash compiler equivalence, zero-sum timing shifts & multi-FY roll-forward identities
+          if (cashRows.length > 0) {
+            const cfInvRes = await safeWatchdogQuery_(() =>
+              verifyClientCashflowInvariants({
+                supabase: client,
+                clientId: c.id,
+                clientName: cName,
+                cashflowLineRows: cashRows,
+              }),
+              { telemetryErrors: b.telemetryErrors, clientName: cName, check: "cashflow_invariants" }
+            );
+            if (cfInvRes && !cfInvRes.error && cfInvRes.ok === false && Array.isArray(cfInvRes.violations) && cfInvRes.violations.length > 0) {
+              b.stage5HealthIssues.push({
+                clientName: cName,
+                kind: "cashflow_invariant_violation",
+                detail: cfInvRes.violations[0],
+              });
             }
           }
 
-          // Stage 3/5: Google Sheet Bridge capacity overflow warning (Rule 17 bridged clients only)
-          const bridgeMode = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
-          const hasRealClientSheet = Boolean(c.client_sheet_id && !isVirtualSupabaseSheetId(c.client_sheet_id));
-          if (bridgeMode === "live" && hasRealClientSheet) {
-            const unpinnedJobs = cJobs.filter(
-              (j) => !isBlankTemplatePulseJob_(j) && (j.sheet_row_num === null || j.sheet_row_num === undefined)
-            ).length;
-            const [empRes, outgRes, budNullRes] = await Promise.all([
-              safeWatchdogQuery_(() =>
-                client
-                  .from("pulse_employees")
-                  .select("id, sheet_row_num, employee_name")
-                  .eq("client_id", c.id)
-                  .range(0, 999),
-                { telemetryErrors, clientName: cName, check: "bridge_cap_employees" }
-              ),
-              safeWatchdogQuery_(() =>
-                client
-                  .from("pulse_outgoing_items")
-                  .select("id, section, sheet_row_num, name, is_system_row")
-                  .eq("client_id", c.id)
-                  .range(0, 999),
-                { telemetryErrors, clientName: cName, check: "bridge_cap_outgoings" }
-              ),
-              safeWatchdogQuery_(() =>
-                client
-                  .from("pulse_budget_items")
-                  .select("id, sheet_row_num, name")
-                  .eq("client_id", c.id)
-                  .is("sheet_row_num", null)
-                  .limit(50),
-                { telemetryErrors, clientName: cName, check: "bridge_cap_budget" }
-              ),
-            ]);
-
-            let unpinnedEmployees = 0;
-            let activeEmployees = 0;
-            let outOfBoundsEmployees = 0;
-            for (const emp of empRes?.data || []) {
-              if (!String(emp?.employee_name || "").trim()) continue;
-              activeEmployees++;
-              if (emp.sheet_row_num === null || emp.sheet_row_num === undefined) unpinnedEmployees++;
-              else if (Number(emp.sheet_row_num) > 53) outOfBoundsEmployees++;
+          // Stage 4: External CRM bridge table check for Google Sheet / Excel CRM tools
+          const crmToolLower = String(tkiRes?.data?.crm_tool || "").trim().toLowerCase();
+          if (["excel", "google sheet", "googlesheet"].includes(crmToolLower)) {
+            const extCrmRes = await safeWatchdogQuery_(() =>
+              client.from("pulse_external_crm_rows").select("id").eq("client_id", c.id).limit(1),
+              { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_external_crm_rows" }
+            );
+            if (!extCrmRes?.error && (!Array.isArray(extCrmRes?.data) || extCrmRes.data.length === 0)) {
+              b.wipedFormulaIssues.push({ clientName: cName, tab: "ExternalCRM", kind: "unhydrated_external_crm_rows" });
             }
-            const overflowEmployees = Math.max(outOfBoundsEmployees, Math.max(0, activeEmployees - 50));
-
-            let unpinnedOutgoings = 0;
-            let activeContractors = 0;
-            let outOfBoundsContractors = 0;
-            let activeExpenses = 0;
-            let outOfBoundsExpenses = 0;
-            let activeNonOpIn = 0;
-            let outOfBoundsNonOpIn = 0;
-            let activeNonOpEx = 0;
-            let outOfBoundsNonOpEx = 0;
-            for (const item of outgRes?.data || []) {
-              if (item?.is_system_row || !String(item?.name || "").trim()) continue;
-              const sec = String(item?.section || "").trim().toLowerCase();
-              const isUnpinned = item.sheet_row_num === null || item.sheet_row_num === undefined;
-              const rn = Number(item.sheet_row_num || 0);
-              if (isUnpinned && ["contractor", "expense", "non_op_income", "non_op_expense"].includes(sec)) {
-                unpinnedOutgoings++;
-              }
-              if (sec === "contractor") {
-                activeContractors++;
-                if (!isUnpinned && rn > 110) outOfBoundsContractors++;
-              } else if (sec === "expense") {
-                activeExpenses++;
-                if (!isUnpinned && rn > 224) outOfBoundsExpenses++;
-              } else if (sec === "non_op_income") {
-                activeNonOpIn++;
-                if (!isUnpinned && rn > 271) outOfBoundsNonOpIn++;
-              } else if (sec === "non_op_expense") {
-                activeNonOpEx++;
-                if (!isUnpinned && rn > 291) outOfBoundsNonOpEx++;
-              }
-            }
-            const overflowContractors = Math.max(outOfBoundsContractors, Math.max(0, activeContractors - 98));
-            const overflowExpenses = Math.max(outOfBoundsExpenses, Math.max(0, activeExpenses - 99));
-            const overflowNonOpIn = Math.max(outOfBoundsNonOpIn, Math.max(0, activeNonOpIn - 10));
-            const overflowNonOpEx = Math.max(outOfBoundsNonOpEx, Math.max(0, activeNonOpEx - 10));
-            const unpinnedBudget = (budNullRes?.data || []).filter((b) => String(b?.name || "").trim() !== "").length;
-
-            const capOverflow = evaluateBridgeCapacityOverflow_({
-              clientName: cName,
-              bridgeMode,
-              hasRealClientSheet,
-              unpinnedJobs,
-              unpinnedEmployees,
-              overflowEmployees,
-              unpinnedOutgoings,
-              overflowContractors,
-              overflowExpenses,
-              overflowNonOpIn,
-              overflowNonOpEx,
-              unpinnedBudget,
-            });
-            if (capOverflow) bridgeCapacityOverflowClients.push(capOverflow);
           }
         }
+
+        // Stage 3/5: Google Sheet Bridge capacity overflow warning (Rule 17 bridged clients only)
+        if (needsBridgeCap) {
+          const unpinnedJobs = cJobs.filter(
+            (j) => !isBlankTemplatePulseJob_(j) && (j.sheet_row_num === null || j.sheet_row_num === undefined)
+          ).length;
+          const sharedInputs = await sharedInputsPromise;
+
+          let unpinnedEmployees = 0;
+          let activeEmployees = 0;
+          let outOfBoundsEmployees = 0;
+          for (const emp of sharedInputs.emps || []) {
+            if (!String(emp?.employee_name || "").trim()) continue;
+            activeEmployees++;
+            if (emp.sheet_row_num === null || emp.sheet_row_num === undefined) unpinnedEmployees++;
+            else if (Number(emp.sheet_row_num) > 53) outOfBoundsEmployees++;
+          }
+          const overflowEmployees = Math.max(outOfBoundsEmployees, Math.max(0, activeEmployees - 50));
+
+          let unpinnedOutgoings = 0;
+          let activeContractors = 0;
+          let outOfBoundsContractors = 0;
+          let activeExpenses = 0;
+          let outOfBoundsExpenses = 0;
+          let activeNonOpIn = 0;
+          let outOfBoundsNonOpIn = 0;
+          let activeNonOpEx = 0;
+          let outOfBoundsNonOpEx = 0;
+          for (const item of sharedInputs.outgs || []) {
+            if (item?.is_system_row || !String(item?.name || "").trim()) continue;
+            const sec = String(item?.section || "").trim().toLowerCase();
+            const isUnpinned = item.sheet_row_num === null || item.sheet_row_num === undefined;
+            const rn = Number(item.sheet_row_num || 0);
+            if (isUnpinned && ["contractor", "expense", "non_op_income", "non_op_expense"].includes(sec)) {
+              unpinnedOutgoings++;
+            }
+            if (sec === "contractor") {
+              activeContractors++;
+              if (!isUnpinned && rn > 110) outOfBoundsContractors++;
+            } else if (sec === "expense") {
+              activeExpenses++;
+              if (!isUnpinned && rn > 224) outOfBoundsExpenses++;
+            } else if (sec === "non_op_income") {
+              activeNonOpIn++;
+              if (!isUnpinned && rn > 271) outOfBoundsNonOpIn++;
+            } else if (sec === "non_op_expense") {
+              activeNonOpEx++;
+              if (!isUnpinned && rn > 291) outOfBoundsNonOpEx++;
+            }
+          }
+          const overflowContractors = Math.max(outOfBoundsContractors, Math.max(0, activeContractors - 98));
+          const overflowExpenses = Math.max(outOfBoundsExpenses, Math.max(0, activeExpenses - 99));
+          const overflowNonOpIn = Math.max(outOfBoundsNonOpIn, Math.max(0, activeNonOpIn - 10));
+          const overflowNonOpEx = Math.max(outOfBoundsNonOpEx, Math.max(0, activeNonOpEx - 10));
+          const unpinnedBudget = (sharedInputs.buds || []).filter(
+            (row) => (row.sheet_row_num === null || row.sheet_row_num === undefined) && String(row?.name || "").trim() !== ""
+          ).length;
+
+          const capOverflow = evaluateBridgeCapacityOverflow_({
+            clientName: cName,
+            bridgeMode,
+            hasRealClientSheet,
+            unpinnedJobs,
+            unpinnedEmployees,
+            overflowEmployees,
+            unpinnedOutgoings,
+            overflowContractors,
+            overflowExpenses,
+            overflowNonOpIn,
+            overflowNonOpEx,
+            unpinnedBudget,
+          });
+          if (capOverflow) b.bridgeCapacityOverflowClients.push(capOverflow);
+        }
+      }
     } catch (subErr) {
-      telemetryErrors.push({
+      b.telemetryErrors.push({
         clientName: cName,
         check: "statement_errors_and_capacity",
         error: String(subErr?.message || subErr).slice(0, 200),
       });
       for (const prevErr of Array.isArray(prevTelemetry?.criticalErrorClients) ? prevTelemetry.criticalErrorClients : []) {
-        if (prevErr?.clientName === cName && !errorClientsMap.has(cName)) {
-          errorClientsMap.set(cName, prevErr);
+        if (prevErr?.clientName === cName && !b.errorEntries.has(cName)) {
+          b.errorEntries.set(cName, prevErr);
         }
       }
       for (const prevWiped of Array.isArray(prevTelemetry?.wipedFormulaIssues) ? prevTelemetry.wipedFormulaIssues : []) {
-        if (prevWiped?.clientName === cName) wipedFormulaIssues.push(prevWiped);
+        if (prevWiped?.clientName === cName) b.wipedFormulaIssues.push(prevWiped);
       }
       for (const prevS5 of Array.isArray(prevTelemetry?.stage5HealthIssues) ? prevTelemetry.stage5HealthIssues : []) {
-        if (prevS5?.clientName === cName) stage5HealthIssues.push(prevS5);
+        if (prevS5?.clientName === cName) b.stage5HealthIssues.push(prevS5);
       }
       for (const prevCap of Array.isArray(prevTelemetry?.bridgeCapacityOverflowClients) ? prevTelemetry.bridgeCapacityOverflowClients : []) {
-        if (prevCap?.clientName === cName) bridgeCapacityOverflowClients.push(prevCap);
+        if (prevCap?.clientName === cName) b.bridgeCapacityOverflowClients.push(prevCap);
       }
     }
 
-    // Relational KeyInfo presence check (`master_key_info_grid` retired)
+    // Phase 12 Stage 2 corrupt metadata check reuses the already-loaded shared tables
+    if (needsP12Meta) {
+      try {
+        const sharedInputs = await sharedInputsPromise;
+        for (const r of sharedInputs.emps || []) if (isCorruptObj_(r?.metadata)) b.corruptMetaCount++;
+        for (const r of sharedInputs.outgs || []) if (isCorruptObj_(r?.metadata)) b.corruptMetaCount++;
+        for (const r of sharedInputs.buds || []) if (isCorruptObj_(r?.metadata)) b.corruptMetaCount++;
+        if (!acctInvsMetaChecked) {
+          const cnM = await safeWatchdogQuery_(() =>
+            client.from("accounting_invoices").select("id, credit_note_meta").eq("client_id", c.id).eq("record_kind", "invoice").limit(500),
+            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "p12s2_cn_meta" }
+          );
+          for (const r of cnM?.data || []) if (isCorruptObj_(r?.credit_note_meta)) b.corruptMetaCount++;
+        }
+      } catch (p12cErr) {
+        b.telemetryErrors.push({
+          clientName: cName,
+          check: "phase12_stage2_metadata_integrity",
+          error: String(p12cErr?.message || p12cErr).slice(0, 200),
+        });
+      }
+    }
+
+    return b;
+  });
+
+  // Merge per-client buckets deterministically in activeClients order
+  for (const b of clientBuckets) {
+    bloatedClients.push(...b.bloatedClients);
+    driftClients.push(...b.driftClients);
+    for (const [k, v] of b.errorEntries.entries()) errorClientsMap.set(k, v);
+    for (const [k, v] of b.legacyErrorEntries.entries()) legacyErrorClientsMap.set(k, v);
+    wipedFormulaIssues.push(...b.wipedFormulaIssues);
+    ghostSlotIssues.push(...b.ghostSlotIssues);
+    duplicateJobClients.push(...b.duplicateJobClients);
+    crmBurstClients.push(...b.crmBurstClients);
+    stage5HealthIssues.push(...b.stage5HealthIssues);
+    bridgeCapacityOverflowClients.push(...b.bridgeCapacityOverflowClients);
+    forensicIntegrityIssues.push(...b.forensicIntegrityIssues);
+    pulseAlertsIntegrityIssues.push(...b.pulseAlertsIntegrityIssues);
+    telemetryErrors.push(...b.telemetryErrors);
+    if (b.corruptMetaCount > 0) {
+      ensureClient12_(b.cName).corruptMetaCount += b.corruptMetaCount;
+    }
   }
 
-  // Stage 2 (Migration 0063 + cash_bank_breakdowns:* -> pulse_cash_bank_balances) integrity check
-  const phase12Stage2Schema = await checkPhase12Stage2SchemaStatus({ supabase: client }).catch(() => ({
-    configured: false,
-    schemaReady: false,
-  }));
-  const phase12Stage2IntegrityIssues = [];
-  const issueByClient12 = new Map();
-  const ensureClient12_ = (cName) => {
-    if (!issueByClient12.has(cName)) {
-      issueByClient12.set(cName, {
-        clientName: cName,
-        corruptMetaCount: 0,
-        unmigratedCashMonthsCount: 0,
-      });
-    }
-    return issueByClient12.get(cName);
-  };
-  const isCorruptObj_ = (val) => val !== null && val !== undefined && (typeof val !== "object" || Array.isArray(val));
-
+  // Stage 2 (cash_bank_breakdowns:* -> pulse_cash_bank_balances) migration integrity check
+  const typedMetaDiffsByClient = new Map();
   try {
-    if (phase12Stage2Schema.schemaReady) {
-      for (const c of activeClients) {
-        const cName = c.client_name;
-        const [empM, outgM, budM, cnM] = await Promise.all([
-          safeWatchdogQuery_(() => client.from("pulse_employees").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_emp_meta" }),
-          safeWatchdogQuery_(() => client.from("pulse_outgoing_items").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_outg_meta" }),
-          safeWatchdogQuery_(() => client.from("pulse_budget_items").select("id, metadata").eq("client_id", c.id).limit(500), { telemetryErrors, clientName: cName, check: "p12s2_bud_meta" }),
-          safeWatchdogQuery_(() =>
-            client.from("accounting_invoices").select("id, credit_note_meta").eq("client_id", c.id).eq("record_kind", "invoice").limit(500),
-            { telemetryErrors, clientName: cName, check: "p12s2_cn_meta" }
-          ),
-        ]);
-        let badCount = 0;
-        for (const r of empM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
-        for (const r of outgM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
-        for (const r of budM?.data || []) if (isCorruptObj_(r?.metadata)) badCount++;
-        for (const r of cnM?.data || []) if (isCorruptObj_(r?.credit_note_meta)) badCount++;
-        if (badCount > 0) {
-          ensureClient12_(cName).corruptMetaCount += badCount;
-        }
-      }
-    }
-
     const activeClientByNorm = new Map(
       activeClients.map((c) => [String(c.client_name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_"), c])
     );
@@ -2091,7 +2293,19 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       for (const [ym, entry] of Object.entries(months)) {
         if (!/^\d{4}-\d{2}$/.test(ym)) continue;
         if (!Array.isArray(entry?.accounts) || entry.accounts.length === 0) continue;
-        if (!existingBalKeys.has(`${cl.id}::${ym}`)) missing++;
+        if (!existingBalKeys.has(`${cl.id}::${ym}`)) {
+          missing++;
+          if (includePhase12Reports) {
+            if (!typedMetaDiffsByClient.has(cl.client_name)) typedMetaDiffsByClient.set(cl.client_name, []);
+            typedMetaDiffsByClient.get(cl.client_name).push({
+              tab: "pulse_cash_bank_balances",
+              cell: ym,
+              field: "total_balance",
+              expected: Number(entry.total) || 0,
+              actual: "missing",
+            });
+          }
+        }
       }
       if (missing > 0) {
         ensureClient12_(cl.client_name).unmigratedCashMonthsCount += missing;
@@ -2112,6 +2326,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
 
   const phase12Stage3JobsFkIssues = [];
   const pipelineBridgeOverflowSummary = [];
+  const jobsFkDiffsByClientId = new Map();
   try {
     const fetchAllPaged_ = async (table, cols) => {
       const out = [];
@@ -2162,11 +2377,17 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       }
       return fkByClient.get(cid);
     };
+    const pushFkDiff_ = (cid, tab, cell, field) => {
+      if (!includePhase12Reports) return;
+      if (!jobsFkDiffsByClientId.has(cid)) jobsFkDiffsByClientId.set(cid, []);
+      jobsFkDiffsByClientId.get(cid).push({ tab, cell, field, expected: "valid FK", actual: "orphan/missing" });
+    };
     const invCountByJob = new Map();
     for (const inv of allInvs) {
       if (!activeById.has(inv.client_id)) continue;
       if (!inv.job_id || !jobIdsByClient.get(inv.client_id)?.has(inv.job_id)) {
         ensureFk_(inv.client_id).orphanInvoiceJobFkCount++;
+        pushFkDiff_(inv.client_id, "pulse_job_invoices", inv.id, "job_id");
       } else {
         invCountByJob.set(inv.job_id, (invCountByJob.get(inv.job_id) || 0) + 1);
       }
@@ -2176,6 +2397,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       if (!activeById.has(exp.client_id)) continue;
       if (!exp.job_id || !jobIdsByClient.get(exp.client_id)?.has(exp.job_id)) {
         ensureFk_(exp.client_id).orphanExpenseJobFkCount++;
+        pushFkDiff_(exp.client_id, "pulse_job_expenses", exp.id, "job_id");
       } else {
         expCountByJob.set(exp.job_id, (expCountByJob.get(exp.job_id) || 0) + 1);
       }
@@ -2184,9 +2406,11 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       if (!activeById.has(p.client_id)) continue;
       if (!p.job_id || !jobIdsByClient.get(p.client_id)?.has(p.job_id)) {
         ensureFk_(p.client_id).orphanPeriodJobFkCount++;
+        pushFkDiff_(p.client_id, "pulse_retainer_periods", p.id, "job_id");
       }
       if (p.retainer_series_id && !seriesIdsByClient.get(p.client_id)?.has(p.retainer_series_id)) {
         ensureFk_(p.client_id).brokenRetainerSeriesFkCount++;
+        pushFkDiff_(p.client_id, "pulse_retainer_periods", p.id, "retainer_series_id");
       }
     }
     const overflowByClient = new Map();
@@ -2195,6 +2419,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
       if (!cl) continue;
       if (j.retainer_series_id && !seriesIdsByClient.get(j.client_id)?.has(j.retainer_series_id)) {
         ensureFk_(j.client_id).brokenRetainerSeriesFkCount++;
+        pushFkDiff_(j.client_id, "pulse_jobs", j.id, "retainer_series_id");
       }
       const isLiveBridge = String(cl.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live";
       if (
@@ -2232,80 +2457,60 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     });
   }
 
-  // Phase 12 Stage 4: Inputs, multi-dividends & N-FY budget integrity + telemetry
-  let phase12Stage4Issues = [];
-  let stage4InputsBudgetSummary = null;
-  try {
-    const s4Audit = await auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: client });
-    phase12Stage4Issues = Array.isArray(s4Audit?.issues) ? s4Audit.issues : [];
-    stage4InputsBudgetSummary = s4Audit?.summary || null;
-  } catch (p12s4Err) {
-    telemetryErrors.push({
-      clientName: "ALL",
-      check: "phase12_stage4_inputs_budget_integrity",
-      error: String(p12s4Err?.message || p12s4Err).slice(0, 200),
-    });
-  }
+  // Phase 12 Stages 4–8 audits run concurrently (each isolated with its own try/catch)
+  const [s4Audit, s5Audit, s6Audit, s7Audit, s8Audit] = await Promise.all([
+    auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: client }).catch((p12s4Err) => {
+      telemetryErrors.push({
+        clientName: "ALL",
+        check: "phase12_stage4_inputs_budget_integrity",
+        error: String(p12s4Err?.message || p12s4Err).slice(0, 200),
+      });
+      return null;
+    }),
+    auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: client }).catch((p12s5Err) => {
+      telemetryErrors.push({
+        clientName: "ALL",
+        check: "phase12_stage5_master_automators_integrity",
+        error: String(p12s5Err?.message || p12s5Err).slice(0, 200),
+      });
+      return null;
+    }),
+    auditPhase12Stage6ReconIntegrity({ supabase: client }).catch((p12s6Err) => {
+      telemetryErrors.push({
+        clientName: "ALL",
+        check: "phase12_stage6_recon_integrity",
+        error: String(p12s6Err?.message || p12s6Err).slice(0, 200),
+      });
+      return null;
+    }),
+    auditPhase12Stage7EomAndSetupIntegrity({ supabase: client }).catch((p12s7Err) => {
+      telemetryErrors.push({
+        clientName: "ALL",
+        check: "phase12_stage7_eom_setup_integrity",
+        error: String(p12s7Err?.message || p12s7Err).slice(0, 200),
+      });
+      return null;
+    }),
+    auditPhase12Stage8FirewallAndBridgeHealth({ supabase: client }).catch((p12s8Err) => {
+      telemetryErrors.push({
+        clientName: "ALL",
+        check: "phase12_stage8_bridge_and_firewall_health",
+        error: String(p12s8Err?.message || p12s8Err).slice(0, 200),
+      });
+      return null;
+    }),
+  ]);
 
-  // Phase 12 Stage 5: Master ingestion, comparisons, TimeComp & automators integrity + telemetry
-  let phase12Stage5Issues = [];
-  let stage5MasterAutomatorsSummary = null;
-  try {
-    const s5Audit = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: client });
-    phase12Stage5Issues = Array.isArray(s5Audit?.issues) ? s5Audit.issues : [];
-    stage5MasterAutomatorsSummary = s5Audit?.summary || null;
-  } catch (p12s5Err) {
-    telemetryErrors.push({
-      clientName: "ALL",
-      check: "phase12_stage5_master_automators_integrity",
-      error: String(p12s5Err?.message || p12s5Err).slice(0, 200),
-    });
-  }
-
-  // Phase 12 Stage 6: Bank recon & cashflow recon integrity + telemetry
-  let phase12Stage6Issues = [];
-  let stage6ReconSummary = null;
-  try {
-    const s6Audit = await auditPhase12Stage6ReconIntegrity({ supabase: client });
-    phase12Stage6Issues = Array.isArray(s6Audit?.issues) ? s6Audit.issues : [];
-    stage6ReconSummary = s6Audit?.summary || null;
-  } catch (p12s6Err) {
-    telemetryErrors.push({
-      clientName: "ALL",
-      check: "phase12_stage6_recon_integrity",
-      error: String(p12s6Err?.message || p12s6Err).slice(0, 200),
-    });
-  }
-
-  // Phase 12 Stage 7: EoM/MgmtRep & setup integrity + telemetry
-  let phase12Stage7Issues = [];
-  let stage7EomSetupSummary = null;
-  try {
-    const s7Audit = await auditPhase12Stage7EomAndSetupIntegrity({ supabase: client });
-    phase12Stage7Issues = Array.isArray(s7Audit?.issues) ? s7Audit.issues : [];
-    stage7EomSetupSummary = s7Audit?.summary || null;
-  } catch (p12s7Err) {
-    telemetryErrors.push({
-      clientName: "ALL",
-      check: "phase12_stage7_eom_setup_integrity",
-      error: String(p12s7Err?.message || p12s7Err).slice(0, 200),
-    });
-  }
-
-  // Phase 12 Stage 8: Live Google Sheet Bridge & firewall health rollup
-  let phase12Stage8Issues = [];
-  let stage8BridgeFirewallSummary = null;
-  try {
-    const s8Audit = await auditPhase12Stage8FirewallAndBridgeHealth({ supabase: client });
-    phase12Stage8Issues = Array.isArray(s8Audit?.issues) ? s8Audit.issues : [];
-    stage8BridgeFirewallSummary = s8Audit?.summary || null;
-  } catch (p12s8Err) {
-    telemetryErrors.push({
-      clientName: "ALL",
-      check: "phase12_stage8_bridge_and_firewall_health",
-      error: String(p12s8Err?.message || p12s8Err).slice(0, 200),
-    });
-  }
+  const phase12Stage4Issues = Array.isArray(s4Audit?.issues) ? s4Audit.issues : [];
+  const stage4InputsBudgetSummary = s4Audit?.summary || null;
+  const phase12Stage5Issues = Array.isArray(s5Audit?.issues) ? s5Audit.issues : [];
+  const stage5MasterAutomatorsSummary = s5Audit?.summary || null;
+  const phase12Stage6Issues = Array.isArray(s6Audit?.issues) ? s6Audit.issues : [];
+  const stage6ReconSummary = s6Audit?.summary || null;
+  const phase12Stage7Issues = Array.isArray(s7Audit?.issues) ? s7Audit.issues : [];
+  const stage7EomSetupSummary = s7Audit?.summary || null;
+  const phase12Stage8Issues = Array.isArray(s8Audit?.issues) ? s8Audit.issues : [];
+  const stage8BridgeFirewallSummary = s8Audit?.summary || null;
 
   const nextValue = {
     checkedAt: new Date().toISOString(),
@@ -2350,6 +2555,40 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     console.warn("[SystemHealthWatchdog] Failed persisting integrity telemetry:", intErr.message);
   }
   invalidateSystemHealthCache();
+  if (includePhase12Reports) {
+    const _phase12Reports = {
+      typedMetaRep: {
+        results: activeClients.map((c) => {
+          const diffs = typedMetaDiffsByClient.get(c.client_name) || [];
+          return {
+            clientName: c.client_name,
+            matched: diffs.length === 0,
+            mismatchCount: diffs.length,
+            totalMismatchCount: diffs.length,
+            sampleMismatches: diffs.slice(0, 5),
+          };
+        }),
+      },
+      jobsFkRep: {
+        results: activeClients.map((c) => {
+          const diffs = jobsFkDiffsByClientId.get(c.id) || [];
+          return {
+            clientName: c.client_name,
+            matched: diffs.length === 0,
+            mismatchCount: diffs.length,
+            totalMismatchCount: diffs.length,
+            sampleMismatches: diffs.slice(0, 5),
+          };
+        }),
+      },
+      stage4InputsBudgetRep: { results: Array.isArray(s4Audit?.results) ? s4Audit.results : [] },
+      stage5MasterAutoRep: { results: Array.isArray(s5Audit?.results) ? s5Audit.results : [] },
+      stage6ReconRep: { results: Array.isArray(s6Audit?.results) ? s6Audit.results : [] },
+      stage7EomSetupRep: { results: Array.isArray(s7Audit?.results) ? s7Audit.results : [] },
+      stage8BridgeFirewallRep: { results: Array.isArray(s8Audit?.results) ? s8Audit.results : [] },
+    };
+    return { ...nextValue, _phase12Reports };
+  }
   return nextValue;
 }
 
@@ -2431,9 +2670,25 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
 
   const sb = sbOverride || getSupabaseAdmin();
   if (!sbOverride) await ensureRedisConnected().catch(() => { });
+  if (!bypassCache && !sbOverride && redisClient?.isOpen) {
+    try {
+      const cachedRaw = await redisClient.get(HEALTH_SUMMARY_REDIS_KEY).catch(() => null);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (
+          parsed?.summary &&
+          Number(parsed.expiresAt) > now &&
+          Number(parsed.cachedAtMs) >= _healthCacheInvalidatedAtMs
+        ) {
+          _healthSummaryCache = { value: parsed.summary, expiresAt: Number(parsed.expiresAt) };
+          return parsed.summary;
+        }
+      }
+    } catch (_) { }
+  }
 
-  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, crmAutoLogRes, api500State, uiCrashState] = await Promise.all([
-    redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
+  const [precomputedMsRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, crmAutoLogRes, api500State, uiCrashState] = await Promise.all([
+    readPrecomputedTimestampFromRedis_(),
     redisClient?.isOpen ? redisClient.get(PMA_TRIAGE_REFRESH_STATUS_KEY).catch(() => null) : Promise.resolve(null),
     sb
       ? sb
@@ -2451,8 +2706,6 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
           PHASE9_BURNIN_TELEMETRY_KEY,
           ALERTS_BURNIN_TELEMETRY_KEY,
           "daily_log_retention_state",
-          "system_run_log:flag_sweep",
-          "system_run_log:proactive_check",
           GLOBAL_EXECUTION_CONTROLS_KEY,
         ])
       : Promise.resolve({ data: [] }),
@@ -2526,15 +2779,9 @@ export async function getSystemHealthSummary({ bypassCache = false, sb: sbOverri
   /** @type {any[]} */
   const issues = [];
 
-  // 1. Alert cache freshness (`triage_precomputed`)
-  let precomputedMs = 0;
+  // 1. Alert cache freshness (`triage_precomputed:meta` with fallback to `triage_precomputed`)
+  const precomputedMs = Number(precomputedMsRes) || 0;
   let precomputedMinutesAgo = null;
-  if (preRawRes) {
-    try {
-      const preObj = JSON.parse(preRawRes);
-      precomputedMs = parseTimestampMs_(preObj?.computedAt);
-    } catch (_) { }
-  }
   if (precomputedMs) {
     precomputedMinutesAgo = Math.max(0, Math.round((now - precomputedMs) / 60000));
   }
@@ -3761,7 +4008,17 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     })),
   };
 
-  _healthSummaryCache = { value: summary, expiresAt: now + HEALTH_CACHE_TTL_MS };
+  const cacheExpiresAt = now + HEALTH_CACHE_TTL_MS;
+  _healthSummaryCache = { value: summary, expiresAt: cacheExpiresAt };
+  if (!sbOverride && redisClient?.isOpen) {
+    redisClient
+      .set(
+        HEALTH_SUMMARY_REDIS_KEY,
+        JSON.stringify({ summary, cachedAtMs: now, expiresAt: cacheExpiresAt }),
+        { EX: Math.max(1, Math.ceil(HEALTH_CACHE_TTL_MS / 1000)) }
+      )
+      .catch(() => { });
+  }
   return summary;
 }
 

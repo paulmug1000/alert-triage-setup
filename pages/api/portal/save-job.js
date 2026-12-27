@@ -1,4 +1,5 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, sanitizeFormulaInput, sanitizeJobSlice, isReadOnlySession } from "../../../services/userPermissions.js";
@@ -659,7 +660,7 @@ export default async function handler(req, res) {
             error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
           });
         }
-        await logPulseActivity(sheets, {
+        const logP1 = logPulseActivity(sheets, {
           clientName: verifiedClientName || directRes.clientName || "",
           category: "JOB",
           action: pResetToBase ? "RETAINER_PERIOD_DC_RESET" : "RETAINER_PERIOD_DC_UPDATED",
@@ -675,6 +676,11 @@ export default async function handler(req, res) {
           },
           user: sessionUser?.name || sessionUser?.email || "",
         }).catch(() => {});
+        if (process.env.VERCEL && typeof waitUntil === "function") {
+          try { waitUntil(logP1); } catch {}
+        } else {
+          await logP1;
+        }
         const { handled: _h, statusCode: _s, ...payload } = directRes;
         return res.status(200).json(isPortalAdmin ? payload : { ...payload, rowOffset: undefined });
       }
@@ -714,7 +720,7 @@ export default async function handler(req, res) {
             error: isPortalAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr),
           });
         }
-        await logPulseActivity(sheets, {
+        const logP2 = logPulseActivity(sheets, {
           clientName: verifiedClientName || directRes.clientName || "",
           category: "JOB",
           action: pResetToBase ? "RETAINER_PERIOD_REV_RESET" : "RETAINER_PERIOD_REV_UPDATED",
@@ -731,6 +737,11 @@ export default async function handler(req, res) {
           },
           user: sessionUser?.name || sessionUser?.email || "",
         }).catch(() => {});
+        if (process.env.VERCEL && typeof waitUntil === "function") {
+          try { waitUntil(logP2); } catch {}
+        } else {
+          await logP2;
+        }
         const { handled: _h, statusCode: _s, ...payload } = directRes;
         return res.status(200).json(isPortalAdmin ? payload : { ...payload, rowOffset: undefined });
       }

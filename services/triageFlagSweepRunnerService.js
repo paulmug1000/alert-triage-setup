@@ -2,7 +2,7 @@
 
 import { createHash } from "crypto";
 import { withRetry } from "./sheetsClient.js";
-import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, appendAlertMemoryRow, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
+import { buildAlertFingerprint, buildAlertFingerprintLegacy, ensureAlertMemoryTab, readAlertMemory, appendAlertMemoryRow, appendAlertMemoryRowsBatch, updateAlertMemoryRow, getHandledFingerprintHashes_, findPreviousIgnoreReason, findSupersededIgnoredMemoryRows } from "./alertMemory.js";
 import { checkRetainerInvoices_, checkCRMWipe_, checkCrmSyncBlocked_, checkCrmIllegalDataCorrections_, checkCrmOverrides_, checkRevenueMismatch_, checkDirectCostsMismatch_, checkPipelineConfirmedOverlap_, checkRetainerShrinkBlocked_, checkRetainerScheduleAnomalies_, checkSheetBridgeRetainerEdits_, checkDuplicateConfirmedJobs_, checkUninvoicedNewJobs_, checkUninvoicedRevenue_, checkDeletedInvoices_, checkJobStructureErrors_, checkDeletedExpenses_, checkUnreceivedExpenses_, checkAutoLogErrors_, checkAutoLogInfiniteLoops_, checkStaleUnreconGapExpenses_, checkRetroactiveOutgoingsChanges_, checkQuarantinedPLCategories_, checkPartPaidBalances_, checkSalaryForecastInActualMonth_, checkExternalSheetSyncErrors_, checkAccountingCrossCheckDrift_, checkUnallocatedCreditNotes_, checkUnlinkedCommissionPayees_, checkPayableCommissionsOnClientPayment_, checkStaleCashReconCarryovers_, checkUnconfiguredInitialTaxPlaceholders_, checkSubZeroCashDips_, checkTaxPotShortfalls_, checkPendingYeJournals_, checkFixedDepreciationActuals_, checkClosedMonthDateChanges_, isAutoLogTimestampNewer_, parseAutoLogTimestampMs_, deduplicateProactiveJobAlerts_ } from "./proactiveChecks.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
 import { redisClient } from "./redisClient.js";
@@ -413,8 +413,18 @@ export async function handleRunFlagSweep(req, res, sheets) {
       sweepShared.clientRows = readRes.clientRows;
       sweepShared.activeLiveClientCount = readRes.clientRows.filter(c => !c.setupMode).length;
     }
-    const clientRows = sweepShared.clientRows;
-    activeLiveClientCount = sweepShared.activeLiveClientCount;
+    const targetClientId = String(req.body?.targetClientId || "").trim();
+    const targetClientName = String(req.body?.targetClientName || "").trim();
+    const isSingleClientSweep = Boolean(targetClientId || targetClientName);
+    const allClientRows = sweepShared.clientRows;
+    const clientRows = isSingleClientSweep
+      ? allClientRows.filter((c) => {
+          if (targetClientId && c.clientId && String(c.clientId).trim() === targetClientId) return true;
+          if (targetClientName && String(c.clientName || "").trim().toLowerCase() === targetClientName.toLowerCase()) return true;
+          return false;
+        })
+      : allClientRows;
+    activeLiveClientCount = isSingleClientSweep ? clientRows.filter(c => !c.setupMode).length : sweepShared.activeLiveClientCount;
 
     const hasExplicitPriorChecked =
       req.body?.priorClientsChecked !== undefined &&
@@ -505,6 +515,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
         // If client is on the Supabase engine (Stage 2), evaluate sync_schedules and run due native sequences
         let sbCtx = null;
+        let clientTki = null;
         try {
           sbCtx = await resolveSupabaseSheetContext({
             clientName: client.clientName,
@@ -519,6 +530,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                 loadTenantKeyInfo(supaCtx.clientId, { supabase: sb }).catch(() => null),
               ])
               : [{ data: null }, null];
+            clientTki = tki;
 
             const rawAccTool = String(tki?.accounting_tool ?? "").trim();
             if (rawAccTool && rawAccTool.toLowerCase() !== "none") {
@@ -675,6 +687,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
           }
         }
 
+        client._sbCtx = sbCtx;
+        client._relProactiveBundle = relProactiveBundle;
         const hasActiveCrm = hasActiveCrmIntegration(batchData.crmTool);
         client._hasActiveCrm = hasActiveCrm;
         hasCRM = hasCRM && hasActiveCrm;
@@ -818,7 +832,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
           let clientInvPushDays = batchData.staleInvoicePushDays;
           let clientExpPushDays = batchData.staleExpensePushDays;
           if ((clientInvPushDays === undefined || clientExpPushDays === undefined) && sbCtx?.clientId) {
-            const infoTki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+            const infoTki = clientTki || await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
             clientInvPushDays = parseStalePushDays(infoTki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
             clientExpPushDays = parseStalePushDays(infoTki?.automation_config?.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
             if (batchData.postMonthEndAlertDays === undefined) {
@@ -1454,6 +1468,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
         const currentItemAlertKeys = new Set((item.alerts || []).map(a => a.alertKey).filter(Boolean));
         const claimedMemoryRowIndices = new Set();
         const getMemoryClaimKey = (r) => r?.fingerprintHash || (r?.rowIndex != null ? `row:${r.rowIndex}` : null);
+        const stagedNewAlerts = [];
 
         for (const alert of item.alerts) {
           if (req.body?.chain && Date.now() - lastSweepHeartbeatMs > 20000) {
@@ -1908,7 +1923,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               continue;
             }
 
-            // Case 5: Brand new alert!
+            // Case 5: Brand new alert — stage for batched insert within this item while preserving intra-batch dedup
             const clientMeta = clientMetaMap.get(item.clientName);
             const status = evaluateAutomationStatus_(item.alertType, item.category, clientMeta, new Date(detectedAtIso).getTime(), null);
 
@@ -1927,9 +1942,56 @@ export async function handleRunFlagSweep(req, res, sheets) {
               category: item.category || "discrepancy",
               dataSnapshot: JSON.stringify(alertForSnapshot),
             };
-            const appendedRow = await appendAlertMemoryRow(sheets, acIdSweep, newRow, { skipPulseAlertsMirror: true });
-            memoryRows.push(appendedRow || newRow);
-            const appendedClaimKey = getMemoryClaimKey(appendedRow || newRow);
+            // Reserve fingerprint in memoryRows & claimedMemoryRowIndices immediately for intra-item dedup
+            memoryRows.push(newRow);
+            const stagedClaimKey = getMemoryClaimKey(newRow);
+            if (stagedClaimKey) claimedMemoryRowIndices.add(stagedClaimKey);
+            stagedNewAlerts.push({ alert, status, newRow, detectedAtIso });
+          } catch (memErr) {
+            console.log(`  ⚠️ Could not process AlertMemory row for ${item.clientName}/${item.alertType}: ${memErr.message}`);
+          }
+        }
+
+        if (stagedNewAlerts.length > 0) {
+          let persistedRows = [];
+          try {
+            persistedRows = stagedNewAlerts.length === 1
+              ? [await appendAlertMemoryRow(sheets, acIdSweep, stagedNewAlerts[0].newRow, { skipPulseAlertsMirror: true })]
+              : await appendAlertMemoryRowsBatch(
+                sheets,
+                acIdSweep,
+                stagedNewAlerts.map((s) => s.newRow),
+                { skipPulseAlertsMirror: true }
+              );
+          } catch (batchErr) {
+            console.log(`  ⚠️ Could not batch append AlertMemory rows for ${item.clientName}/${item.alertType}: ${batchErr.message}`);
+            for (const staged of stagedNewAlerts) {
+              try {
+                const one = await appendAlertMemoryRow(sheets, acIdSweep, staged.newRow, { skipPulseAlertsMirror: true });
+                if (one) persistedRows.push(one);
+              } catch (oneErr) {
+                console.log(`  ⚠️ Could not process AlertMemory row for ${item.clientName}/${item.alertType}: ${oneErr.message}`);
+              }
+            }
+          }
+
+          const persistedByHash = new Map();
+          for (const pr of persistedRows) {
+            if (pr?.fingerprintHash) persistedByHash.set(pr.fingerprintHash, pr);
+          }
+
+          for (const staged of stagedNewAlerts) {
+            const { alert, status, newRow, detectedAtIso } = staged;
+            const appendedRow = persistedByHash.get(alert._fingerprint) || null;
+            if (!appendedRow) {
+              // Remove placeholder staged entry if persistence failed
+              const idx = memoryRows.indexOf(newRow);
+              if (idx !== -1) memoryRows.splice(idx, 1);
+              continue;
+            }
+            const idx = memoryRows.indexOf(newRow);
+            if (idx !== -1) memoryRows[idx] = appendedRow;
+            const appendedClaimKey = getMemoryClaimKey(appendedRow);
             if (appendedClaimKey) claimedMemoryRowIndices.add(appendedClaimKey);
 
             if (appendedRow?.status && appendedRow.status !== status && (appendedRow.status === "accepted" || appendedRow.status === "ignored" || appendedRow.status === "task")) {
@@ -1987,8 +2049,6 @@ export async function handleRunFlagSweep(req, res, sheets) {
               raisedDetail.push({ clientName: item.clientName, flagKey: item.alertType, status: "raised" });
             }
             console.log(`  ✅ NEW alert for ${item.clientName} / ${item.alertType}: ${alert._fingerprint}`);
-          } catch (memErr) {
-            console.log(`  ⚠️ Could not process AlertMemory row for ${item.clientName}/${item.alertType}: ${memErr.message}`);
           }
         }
       }
@@ -2014,7 +2074,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (!cl || cl._sweepFetchFailed) continue;
               const clItems = itemsByClient.get(cl.clientName) || [];
               if (clItems.length === 0 && cl._hasActiveCrm) continue;
-              const sbCtxCl = await resolveSupabaseSheetContext({
+              const sbCtxCl = cl._sbCtx || await resolveSupabaseSheetContext({
                 clientName: cl.clientName,
                 spreadsheetId: cl.masterSheetId,
               }).catch(() => null);
@@ -2042,6 +2102,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   clientMeta: clientMetaMap.get(cl.clientName) || null,
                   legacyCachedFingerprints,
                   includeUncappedAdditions: clItems.some((it) => it?.alertType === "salary_forecast_in_actual_month"),
+                  preloadedBundle: cl._relProactiveBundle || null,
                 });
               } catch (clShadowErr) {
                 console.warn(`  ⚠️ [pulse_alerts shadow reconcile: ${cl.clientName}] warning:`, clShadowErr?.message || clShadowErr);
@@ -2066,7 +2127,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
     const cumulativeErrors = priorErrors + errors;
     const cumulativeChecked = priorClientsChecked + clientsChecked;
 
-    if (hasMore) {
+    if (isSingleClientSweep) {
+      console.log(`run_flag_sweep: single-client refresh complete for ${targetClientName || targetClientId} (${clientsChecked} checked, ${flagsRaised} flags raised, ${errors} errors)`);
+    } else if (hasMore) {
       await writeSweepRunProgress_(acIdSweep, {
         startedAt: sweepStart,
         nextIdx,
@@ -2870,4 +2933,104 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
     }
     return res.status(500).json({ success: false, error: err.message });
   }
+}
+
+/**
+ * Fast, debounced single-client alert & proactive check refresh used after
+ * interactive edits or when an Admin/ClientManager manually clicks Refresh
+ * inside a client view. Preserves `triage_precomputed.computedAt` and skips
+ * ecosystem-wide sweep telemetry so Watchdog checks stay accurate.
+ */
+export async function runSingleClientTriageAndProactiveRefresh({
+  clientId = "",
+  clientName = "",
+  sheets = null,
+  triggerSource = "mutation",
+  skipIfDebounced = false,
+  debounceSecs = 5,
+} = {}) {
+  const execControls = await getGlobalExecutionControls({ bypassCache: true }).catch(() => ({
+    alertSweepsEnabled: true,
+  }));
+  if (execControls.alertSweepsEnabled === false) {
+    return { success: true, skipped: true, pausedByGlobalControl: true };
+  }
+
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientId: clientId || undefined,
+    clientName: clientName || undefined,
+  }).catch(() => null);
+  const resolvedName = String(sbCtx?.clientName || clientName || "").trim();
+  const resolvedId = String(sbCtx?.clientId || clientId || "").trim();
+  if (!resolvedName && !resolvedId) {
+    return { success: false, skipped: true, error: "Client identifier is required." };
+  }
+
+  if (skipIfDebounced && redisClient?.isOpen) {
+    const safeKey = (resolvedName || resolvedId).toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const acquired = await redisClient
+      .set(`pulse:single_client_alert_refresh:${safeKey}`, "1", { NX: true, EX: Math.max(1, debounceSecs) })
+      .catch(() => "OK");
+    if (!acquired) {
+      return { success: true, skipped: true, debounced: true, clientName: resolvedName };
+    }
+  }
+
+  const cronSecret = (process.env.CRON_SECRET || "").trim();
+  if (!cronSecret) {
+    return { success: false, skipped: true, error: "CRON_SECRET is not configured." };
+  }
+
+  const { getCanonicalAcSheetId } = await import("./userPermissions.js");
+  const { getSheetsClient } = await import("./sheetsClient.js");
+  const { invalidatePrecomputedMemoryCache } = await import("./triageShared.js");
+  const effectiveSheets = sheets || (await getSheetsClient().catch(() => null));
+  const acId = getCanonicalAcSheetId();
+
+  const sweepRes = await invokeInProcessHandler_(handleRunFlagSweep, effectiveSheets, {
+    action: "run_flag_sweep",
+    secret: cronSecret,
+    automationCommanderSheetId: acId,
+    targetClientId: resolvedId,
+    targetClientName: resolvedName,
+    forceAll: true,
+    forceProactive: true,
+    actionableDue: true,
+    infoDue: true,
+    proactiveDue: true,
+    chain: false,
+  });
+
+  const sweepData = /** @type {any} */ (sweepRes?.data || null);
+  if (sweepData?.success && Number(sweepData.flagsRaised || 0) > 0) {
+    await invokeInProcessHandler_(handleBuildCachedAlertOptions, effectiveSheets, {
+      action: "build_cached_alert_options",
+      secret: cronSecret,
+      automationCommanderSheetId: acId,
+      chain: false,
+      batchSize: 15,
+    }).catch((err) => {
+      console.warn(`[singleClientRefresh] build_cached_alert_options warning (${resolvedName}):`, err?.message || err);
+    });
+  }
+
+  const storeRes = await invokeInProcessHandler_(handleStorePrecomputed, effectiveSheets, {
+    action: "store_precomputed",
+    secret: cronSecret,
+    automationCommanderSheetId: acId,
+    preserveExistingComputedAt: true,
+    singleClientName: resolvedName,
+    chain: false,
+  });
+  invalidatePrecomputedMemoryCache();
+
+  return {
+    success: Boolean(sweepData?.success !== false && storeRes?.data?.success !== false),
+    clientId: resolvedId,
+    clientName: resolvedName,
+    triggerSource,
+    clientsChecked: Number(sweepData?.clientsChecked || 0),
+    flagsRaised: Number(sweepData?.flagsRaised || 0),
+    errors: Number(sweepData?.errors || 0),
+  };
 }

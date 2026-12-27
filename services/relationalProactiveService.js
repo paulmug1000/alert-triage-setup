@@ -1259,6 +1259,14 @@ export async function preloadClientRelationalProactiveBundle(
     connectorConfig: syncCfg,
     accountingInvoices: Array.isArray(accInvRows) ? accInvRows : [],
     accountingPlLines: plLinesRows || [],
+    _loadedFlags: {
+      includeMasterMeta: Boolean(includeMasterMeta),
+      includeJobs: Boolean(includeJobs),
+      includeInputs: Boolean(includeInputs),
+      includeFinancials: Boolean(includeFinancials),
+      includeInvoices: Boolean(includeInvoices),
+      includePl: Boolean(includePl),
+    },
   };
 
   // Lazy memoized 2D grid compatibility getters — NEVER triggered on pure-entity sweeps!

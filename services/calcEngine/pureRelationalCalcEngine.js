@@ -24,6 +24,7 @@ import { getSupabaseAdmin } from "../supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "../redisClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
+import { checkStage7SchemaStatus, isMissingStage7RpcError } from "../stage7SchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSchemaStatus.js";
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
@@ -223,6 +224,26 @@ async function consumePendingDirtyDomains_(cid) {
   return { hasPending: true, domains: uniq.length > 0 ? uniq : null };
 }
 
+export function getClientDirtyAgeMs(clientId, dagRow = null) {
+  const cid = String(clientId || "").trim();
+  const localTs = cid ? Number(_localDirtyTsByClient.get(cid) || 0) : 0;
+  const dbTs = dagRow?.dirty_marked_at ? Date.parse(String(dagRow.dirty_marked_at)) : 0;
+  const earliest =
+    localTs > 0 && dbTs > 0
+      ? Math.min(localTs, dbTs)
+      : localTs > 0
+        ? localTs
+        : dbTs > 0 && Number.isFinite(dbTs)
+          ? dbTs
+          : 0;
+  return earliest > 0 ? Math.max(0, Date.now() - earliest) : 0;
+}
+
+export function hasInFlightPersistRecalc(clientId) {
+  const cid = String(clientId || "").trim();
+  return Boolean(cid && _inFlightPersistRecalcByClient.has(cid));
+}
+
 export async function markClientRelationalInputsDirty(clientId) {
   const cid = String(clientId || "").trim();
   if (!cid) return 0;
@@ -263,6 +284,22 @@ export async function markClientRelationalInputsDirty(clientId) {
       }
     }
   } catch { }
+  try {
+    const supabase = getSupabaseAdmin();
+    if (supabase && typeof supabase.rpc === "function") {
+      const s7 = await checkStage7SchemaStatus({ supabase }).catch(() => ({ dagSeqColsReady: false }));
+      if (s7?.dagSeqColsReady) {
+        const rpcRes = await supabase.rpc("bump_client_calc_dirty_seq_tx", {
+          p_client_id: cid,
+          p_scenario_id: "base",
+        });
+        if (!rpcRes?.error && rpcRes?.data?.row_exists && Number(rpcRes.data.dirty_seq) > 0) {
+          const dbSeq = Number(rpcRes.data.dirty_seq);
+          _localDirtySeqByClient.set(cid, Math.max(_localDirtySeqByClient.get(cid) || 0, dbSeq));
+        }
+      }
+    }
+  } catch { }
   return _localDirtySeqByClient.get(cid) || nextLocal;
 }
 
@@ -284,6 +321,27 @@ export async function isClientMetricSeriesDirty(clientId) {
       if (rClean !== null) cleanSeq = Math.max(cleanSeq, Number(rClean) || 0);
     }
   } catch { }
+  if (dirtySeq > cleanSeq) return true;
+  try {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const s7 = await checkStage7SchemaStatus({ supabase }).catch(() => ({ dagSeqColsReady: false }));
+      if (s7?.dagSeqColsReady) {
+        const { data, error } = await supabase
+          .from("pulse_calc_dag_states")
+          .select("inputs_dirty_seq, calc_clean_seq")
+          .eq("client_id", cid)
+          .eq("scenario_id", "base")
+          .maybeSingle();
+        if (!error && data) {
+          const dbDirty = Number(data.inputs_dirty_seq) || 0;
+          const dbClean = Number(data.calc_clean_seq) || 0;
+          if (dbDirty > dirtySeq) dirtySeq = dbDirty;
+          if (dbClean > cleanSeq) cleanSeq = dbClean;
+        }
+      }
+    }
+  } catch { }
   return dirtySeq > cleanSeq;
 }
 
@@ -303,6 +361,24 @@ async function readCurrentRecalcSeqs_(cid) {
       if (rClean !== null) cleanSeq = Math.max(cleanSeq, Number(rClean) || 0);
     }
   } catch { }
+  try {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const s7 = await checkStage7SchemaStatus({ supabase }).catch(() => ({ dagSeqColsReady: false }));
+      if (s7?.dagSeqColsReady) {
+        const { data, error } = await supabase
+          .from("pulse_calc_dag_states")
+          .select("inputs_dirty_seq, calc_clean_seq")
+          .eq("client_id", cid)
+          .eq("scenario_id", "base")
+          .maybeSingle();
+        if (!error && data) {
+          dirtySeq = Math.max(dirtySeq, Number(data.inputs_dirty_seq) || 0);
+          cleanSeq = Math.max(cleanSeq, Number(data.calc_clean_seq) || 0);
+        }
+      }
+    }
+  } catch { }
   return { dirtySeq, cleanSeq };
 }
 
@@ -311,6 +387,7 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
   if (!cid || !(seqNum > 0)) return;
   const nextLocal = Math.max(_localCleanSeqByClient.get(cid) || 0, seqNum);
   _localCleanSeqByClient.set(cid, nextLocal);
+  _localDirtyTsByClient.delete(cid);
   try {
     if (!redisClient?.isOpen) {
       await ensureRedisConnected(250).catch(() => false);
@@ -325,6 +402,25 @@ async function markClientRelationalInputsClean_(cid, targetSeq) {
         await redisClient.set(dirtyKey, String(finalSeq), { NX: true, EX: 86400 });
         await redisClient.expire(dirtyKey, 86400);
         _localCleanSeqByClient.set(cid, finalSeq);
+      }
+    }
+  } catch { }
+  try {
+    const supabase = getSupabaseAdmin();
+    if (supabase && typeof supabase.rpc === "function") {
+      const s7 = await checkStage7SchemaStatus({ supabase }).catch(() => ({ dagSeqColsReady: false }));
+      if (s7?.dagSeqColsReady) {
+        const rpcRes = await supabase.rpc("mark_client_calc_clean_seq_tx", {
+          p_client_id: cid,
+          p_observed_dirty_seq: Math.max(_localCleanSeqByClient.get(cid) || 0, seqNum),
+          p_scenario_id: "base",
+        });
+        if (!rpcRes?.error && rpcRes?.data?.ok && !rpcRes.data.superseded) {
+          const dbClean = Number(rpcRes.data.clean_seq) || 0;
+          if (dbClean > 0) {
+            _localCleanSeqByClient.set(cid, Math.max(_localCleanSeqByClient.get(cid) || 0, dbClean));
+          }
+        }
       }
     }
   } catch { }
@@ -1569,6 +1665,7 @@ export async function loadPureRelationalInputs(
     allowPipelineOverflow = true,
     useLegacyGpByPlRow49 = false,
     useLegacyRetainerSlot1Only = false,
+    prefetchedTenantKeyInfo = null,
   } = {}
 ) {
   if (!supabase || !clientId) {
@@ -1597,7 +1694,9 @@ export async function loadPureRelationalInputs(
     if (stage5Status.stage5Ready && !dagStale) {
       const [clientRow, tenantKeyInfoRes, dagStateRow, nbToFindRows] = await Promise.all([
         supabase.from("clients").select("id, client_name, normalized_key, status, metadata").eq("id", clientId).maybeSingle().then((r) => r.data),
-        loadTenantKeyInfo(clientId, { bypassCache: true, supabase }).catch(() => null),
+        prefetchedTenantKeyInfo
+          ? Promise.resolve(prefetchedTenantKeyInfo)
+          : loadTenantKeyInfo(clientId, { bypassCache: true, supabase }).catch(() => null),
         supabase
           .from("pulse_calc_dag_states")
           .select(DAG_STATE_SELECT_COLS)
@@ -1815,7 +1914,9 @@ export async function loadPureRelationalInputs(
     existingYear0Rows,
   ] = await Promise.all([
     supabase.from("clients").select("id, client_name, normalized_key, status, metadata").eq("id", clientId).maybeSingle().then((r) => r.data),
-    loadTenantKeyInfo(clientId, { bypassCache: true, supabase }).catch(() => null),
+    prefetchedTenantKeyInfo
+      ? Promise.resolve(prefetchedTenantKeyInfo)
+      : loadTenantKeyInfo(clientId, { bypassCache: true, supabase }).catch(() => null),
     fetchPaginatedByClientId_(supabase, "pulse_jobs", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_job_invoices", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_job_expenses", clientId),

@@ -119,14 +119,23 @@ function buildYmToColIdx_(cal, maxCols) {
   return map;
 }
 
-async function fetchPagedByClient_(supabase, table, selectCols, clientId) {
+/**
+ * @param {any} supabase
+ * @param {string} table
+ * @param {string} selectCols
+ * @param {string} clientId
+ * @param {((q: any) => any) | null} [filterFn]
+ */
+async function fetchPagedByClient_(supabase, table, selectCols, clientId, filterFn = null) {
   const PAGE = 1000;
   const rows = [];
   for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
+    let q = supabase
       .from(table)
       .select(selectCols)
-      .eq("client_id", clientId)
+      .eq("client_id", clientId);
+    if (typeof filterFn === "function") q = filterFn(q);
+    const { data, error } = await q
       .order("id", { ascending: true })
       .range(from, from + PAGE - 1);
     if (error) throw new Error(`${table} query failed: ${error.message}`);
@@ -838,27 +847,212 @@ export async function verifyClientCashflowInvariants({
     const p4 = byRow.get(4) || [];
     const p32 = byRow.get(32) || [];
     const p34 = byRow.get(34) || [];
+    const p36 = byRow.get(36) || [];
     const p45 = byRow.get(45) || [];
     const p74 = byRow.get(74) || [];
     const p76 = byRow.get(76) || [];
     const persistedLen = Math.min(36, Math.max(p4.length, p34.length, p45.length, p76.length));
+    const effTol = Math.max(tolerance, 0.02);
     for (let c = 0; c < persistedLen; c++) {
+      const mIdx = windowOffsetMonths + c;
+      if (p32.length > c) {
+        let sumP = 0;
+        for (let rn = 5; rn <= 31; rn++) {
+          if (rn === 23) continue;
+          const v = byRow.get(rn)?.[c];
+          if (isNumericValue_(v)) sumP += toNum_(v);
+        }
+        const netDiffP = Math.abs(sumP - toNum_(p32[c]));
+        if (netDiffP > effTol) {
+          pushViolation(
+            `${label}: Persisted pulse_cashflow_lines primary net mismatch col ${c} (sum=${sumP.toFixed(2)} vs R32=${toNum_(p32[c]).toFixed(2)})`
+          );
+        }
+      }
       if (p4.length > c && p32.length > c && p34.length > c) {
         const diffP = Math.abs(toNum_(p4[c]) + toNum_(p32[c]) - toNum_(p34[c]));
-        if (diffP > tolerance) {
+        if (diffP > effTol) {
           pushViolation(
             `${label}: Persisted pulse_cashflow_lines primary mismatch col ${c} (R4+R32 vs R34 diff=${diffP.toFixed(2)})`
           );
         }
       }
+      if (c > 0 && p4.length > c && (p36.length > c - 1 || p34.length > c - 1) && !hasWindowStartOverride(4, mIdx)) {
+        const prevAct = p36[c - 1];
+        const expectedOpenP = isNumericValue_(prevAct) ? toNum_(prevAct) : toNum_(p34[c - 1]);
+        if (Math.abs(toNum_(p4[c]) - expectedOpenP) > effTol) {
+          pushViolation(
+            `${label}: Persisted pulse_cashflow_lines primary roll-forward break col ${c} (R4=${toNum_(p4[c]).toFixed(2)} vs prev=${expectedOpenP.toFixed(2)})`
+          );
+        }
+      }
+      if (p74.length > c) {
+        let sumS = 0;
+        for (let rn = 46; rn <= 73; rn++) {
+          if (rn === 65) continue;
+          const v = byRow.get(rn)?.[c];
+          if (isNumericValue_(v)) sumS += toNum_(v);
+        }
+        const netDiffS = Math.abs(sumS - toNum_(p74[c]));
+        if (netDiffS > effTol) {
+          pushViolation(
+            `${label}: Persisted pulse_cashflow_lines secondary net mismatch col ${c} (sum=${sumS.toFixed(2)} vs R74=${toNum_(p74[c]).toFixed(2)})`
+          );
+        }
+      }
       if (p45.length > c && p74.length > c && p76.length > c) {
         const diffS = Math.abs(toNum_(p45[c]) + toNum_(p74[c]) - toNum_(p76[c]));
-        if (diffS > tolerance) {
+        if (diffS > effTol) {
           pushViolation(
             `${label}: Persisted pulse_cashflow_lines secondary mismatch col ${c} (R45+R74 vs R76 diff=${diffS.toFixed(2)})`
           );
         }
       }
+      if (c > 0 && p45.length > c && (p36.length > c - 1 || p76.length > c - 1) && !hasWindowStartOverride(45, mIdx)) {
+        const prevAct = p36[c - 1];
+        const expectedOpenS = isNumericValue_(prevAct) ? toNum_(prevAct) : toNum_(p76[c - 1]);
+        if (Math.abs(toNum_(p45[c]) - expectedOpenS) > effTol) {
+          pushViolation(
+            `${label}: Persisted pulse_cashflow_lines secondary roll-forward break col ${c} (R45=${toNum_(p45[c]).toFixed(2)} vs prev=${expectedOpenS.toFixed(2)})`
+          );
+        }
+      }
+    }
+  }
+
+  // Persisted `pulse_metric_series` (`statement_scope = 'cashflow'`) full-horizon check (including FY4+ months 37..N)
+  try {
+    const msCashRows = await fetchPagedByClient_(
+      supabase,
+      "pulse_metric_series",
+      "metric_key, row_index, period_ym, numeric_value",
+      clientId,
+      (q) => q.eq("scenario_id", "base").eq("statement_scope", "cashflow")
+    );
+    if (Array.isArray(msCashRows) && msCashRows.length > 0) {
+      checksRun.push("persisted_metric_series_cashflow");
+      const valByRowYm = new Map();
+      const ymSet = new Set();
+      for (const mr of msCashRows) {
+        const ym = String(mr?.period_ym || "").trim();
+        if (!YM_RE.test(ym)) continue;
+        const rn = Number.isInteger(Number(mr?.row_index)) && Number(mr.row_index) > 0
+          ? Number(mr.row_index)
+          : /^R(\d+)$/.test(String(mr?.metric_key || ""))
+            ? Number(String(mr.metric_key).slice(1))
+            : NaN;
+        if (!Number.isInteger(rn) || rn < 4 || rn > 76) continue;
+        if (!isNumericValue_(mr?.numeric_value)) continue;
+        ymSet.add(ym);
+        let rowMap = valByRowYm.get(rn);
+        if (!rowMap) {
+          rowMap = new Map();
+          valByRowYm.set(rn, rowMap);
+        }
+        rowMap.set(ym, toNum_(mr.numeric_value));
+      }
+      const sortedYms = [...ymSet].sort();
+      const effTolMs = Math.max(tolerance, 0.02);
+      const bridgeStartYm = String(bridgeFyCalendar?.months?.[0]?.ym || "").trim();
+      const hasWindowStartOverrideYm_ = (rowNum, targetYm) =>
+        windowOffsetMonths > 0 &&
+        Boolean(bridgeStartYm) &&
+        targetYm === bridgeStartYm &&
+        (loadedInputs?.cashAdjustments || []).some((adj) => {
+          if (Number(adj?.sheet_row_num) !== rowNum) return false;
+          const aYm = String(adj?.period_ym || "").trim();
+          if (YM_RE.test(aYm)) return aYm === bridgeStartYm;
+          return Number(adj?.sheet_col_idx) === 1;
+        });
+      const isNextCalendarMonth_ = (prevYm, nextYm) => {
+        if (!YM_RE.test(prevYm) || !YM_RE.test(nextYm)) return false;
+        const pAbs = Number(prevYm.slice(0, 4)) * 12 + (Number(prevYm.slice(5, 7)) - 1);
+        const nAbs = Number(nextYm.slice(0, 4)) * 12 + (Number(nextYm.slice(5, 7)) - 1);
+        return nAbs === pAbs + 1;
+      };
+      const hasMs = (rn, ym) => valByRowYm.get(rn)?.has(ym) === true;
+      const getMs = (rn, ym) => valByRowYm.get(rn)?.get(ym);
+      const getMsNum = (rn, ym) => {
+        const v = valByRowYm.get(rn)?.get(ym);
+        return isNumericValue_(v) ? v : 0;
+      };
+      for (let i = 0; i < sortedYms.length; i++) {
+        const ym = sortedYms[i];
+        let sumPrim = 0;
+        for (let rn = 5; rn <= 31; rn++) {
+          if (rn === 23) continue;
+          sumPrim += getMsNum(rn, ym);
+        }
+        const r4 = getMsNum(4, ym);
+        const r32 = getMsNum(32, ym);
+        const r34 = getMsNum(34, ym);
+        if (hasMs(32, ym) && Math.abs(sumPrim - r32) > effTolMs) {
+          pushViolation(
+            `${label}: Persisted metric_series primary net mismatch @${ym} (sum=${sumPrim.toFixed(2)} vs R32=${r32.toFixed(2)})`
+          );
+        }
+        if (hasMs(4, ym) && hasMs(32, ym) && hasMs(34, ym) && Math.abs(r4 + r32 - r34) > effTolMs) {
+          pushViolation(
+            `${label}: Persisted metric_series primary close mismatch @${ym} (R4+R32=${(r4 + r32).toFixed(2)} vs R34=${r34.toFixed(2)})`
+          );
+        }
+        const r36Raw = getMs(36, ym);
+        if (isNumericValue_(r36Raw) && hasMs(34, ym)) {
+          const r37 = getMsNum(37, ym);
+          if (Math.abs(r36Raw - r34 - r37) > effTolMs) {
+            pushViolation(
+              `${label}: Persisted metric_series actual diff mismatch @${ym} (R36-R34=${(r36Raw - r34).toFixed(2)} vs R37=${r37.toFixed(2)})`
+            );
+          }
+        }
+        let sumSec = 0;
+        for (let rn = 46; rn <= 73; rn++) {
+          if (rn === 65) continue;
+          sumSec += getMsNum(rn, ym);
+        }
+        const r45 = getMsNum(45, ym);
+        const r74 = getMsNum(74, ym);
+        const r76 = getMsNum(76, ym);
+        if (hasMs(74, ym) && Math.abs(sumSec - r74) > effTolMs) {
+          pushViolation(
+            `${label}: Persisted metric_series secondary net mismatch @${ym} (sum=${sumSec.toFixed(2)} vs R74=${r74.toFixed(2)})`
+          );
+        }
+        if (hasMs(45, ym) && hasMs(74, ym) && hasMs(76, ym) && Math.abs(r45 + r74 - r76) > effTolMs) {
+          pushViolation(
+            `${label}: Persisted metric_series secondary close mismatch @${ym} (R45+R74=${(r45 + r74).toFixed(2)} vs R76=${r76.toFixed(2)})`
+          );
+        }
+        if (i > 0) {
+          const prevYm = sortedYms[i - 1];
+          if (isNextCalendarMonth_(prevYm, ym)) {
+            const prevAct = getMs(36, prevYm);
+            if (!hasWindowStartOverrideYm_(4, ym) && hasMs(4, ym) && (hasMs(36, prevYm) || hasMs(34, prevYm))) {
+              const expOpenP = isNumericValue_(prevAct) ? prevAct : getMsNum(34, prevYm);
+              if (Math.abs(r4 - expOpenP) > effTolMs) {
+                pushViolation(
+                  `${label}: Persisted metric_series primary roll-forward break @${ym} (R4=${r4.toFixed(2)} vs prev=${expOpenP.toFixed(2)})`
+                );
+              }
+            }
+            if (!hasWindowStartOverrideYm_(45, ym) && hasMs(45, ym) && (hasMs(36, prevYm) || hasMs(76, prevYm))) {
+              const expOpenS = isNumericValue_(prevAct) ? prevAct : getMsNum(76, prevYm);
+              if (Math.abs(r45 - expOpenS) > effTolMs) {
+                pushViolation(
+                  `${label}: Persisted metric_series secondary roll-forward break @${ym} (R45=${r45.toFixed(2)} vs prev=${expOpenS.toFixed(2)})`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch (msErr) {
+    const code = String(msErr?.code || "");
+    const msg = String(msErr?.message || msErr || "");
+    const isMissingTable = code === "42P01" || code === "PGRST205" || /does not exist|schema cache/i.test(msg);
+    if (!isMissingTable) {
+      pushViolation(`${label}: Failed checking persisted metric_series cashflow invariants: ${msg}`);
     }
   }
 

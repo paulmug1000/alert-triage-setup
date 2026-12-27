@@ -359,6 +359,54 @@ export async function logClaudeUsage_(sheets, automationCommanderSheetId, client
   console.log(`  📊 Logged Claude usage: ${clientName} ${alertType} - ${inputTokens}+${outputTokens} tokens, $${costUsd.toFixed(4)}`);
 }
 
+export async function getClaudeSettingsPayload(sheets, automationCommanderSheetId) {
+  const acIdClean = extractSheetIdFromUrl(automationCommanderSheetId) || automationCommanderSheetId || getCanonicalAcSheetId();
+  if (!isSupabaseConfigured() && !acIdClean) {
+    throw new Error("Missing automationCommanderSheetId");
+  }
+  const state = await getOrSeedClaudeUsageState_(sheets, acIdClean);
+  const { hourlyLimit, dailyLimit, anomalyThreshold } = state.config;
+  const usageRows = state.usageRows || [];
+
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const curHour = now.getUTCHours();
+
+  let todayCalls = 0, todayCost = 0, hourCalls = 0, hourCost = 0, weeklyCalls = 0, weeklyCost = 0;
+  const weekAgo = new Date(now.getTime() - 7 * 86400000);
+  const recentRows = [];
+
+  for (const row of usageRows) {
+    const ts = row?.ts ? new Date(row.ts) : null;
+    if (!ts || isNaN(ts.getTime())) continue;
+    const cost = parseFloat(row.cost || "0") || 0;
+    if (ts >= weekAgo) { weeklyCalls++; weeklyCost += cost; }
+    if (ts.toISOString().slice(0, 10) === todayStr) {
+      todayCalls++; todayCost += cost;
+      if (ts.getUTCHours() === curHour) { hourCalls++; hourCost += cost; }
+    }
+    recentRows.push({
+      ts: row.ts,
+      action: row.action,
+      client: row.client,
+      alertType: row.alertType,
+      tokens: row.tokens,
+      cost: row.cost,
+    });
+  }
+  recentRows.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+
+  return {
+    config: { hourlyLimit, dailyLimit, anomalyThreshold },
+    usage: {
+      today: { calls: todayCalls, cost: todayCost.toFixed(4) },
+      thisHour: { calls: hourCalls, cost: hourCost.toFixed(4) },
+      week: { calls: weeklyCalls, cost: weeklyCost.toFixed(4) },
+    },
+    recentRows: recentRows.slice(0, 50),
+  };
+}
+
 export async function handleGetClaudeSettings(req, res, sheets) {
   if (!(await requireSystemOrAdmin_(req, res))) return;
   const { automationCommanderSheetId: acId } = req.body || {};
@@ -367,47 +415,10 @@ export async function handleGetClaudeSettings(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
   }
   try {
-    const state = await getOrSeedClaudeUsageState_(sheets, acIdClean);
-    const { hourlyLimit, dailyLimit, anomalyThreshold } = state.config;
-    const usageRows = state.usageRows || [];
-
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const curHour = now.getUTCHours();
-
-    let todayCalls = 0, todayCost = 0, hourCalls = 0, hourCost = 0, weeklyCalls = 0, weeklyCost = 0;
-    const weekAgo = new Date(now.getTime() - 7 * 86400000);
-    const recentRows = [];
-
-    for (const row of usageRows) {
-      const ts = row?.ts ? new Date(row.ts) : null;
-      if (!ts || isNaN(ts.getTime())) continue;
-      const cost = parseFloat(row.cost || "0") || 0;
-      if (ts >= weekAgo) { weeklyCalls++; weeklyCost += cost; }
-      if (ts.toISOString().slice(0, 10) === todayStr) {
-        todayCalls++; todayCost += cost;
-        if (ts.getUTCHours() === curHour) { hourCalls++; hourCost += cost; }
-      }
-      recentRows.push({
-        ts: row.ts,
-        action: row.action,
-        client: row.client,
-        alertType: row.alertType,
-        tokens: row.tokens,
-        cost: row.cost,
-      });
-    }
-    recentRows.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
-
+    const payload = await getClaudeSettingsPayload(sheets, acIdClean);
     return res.status(200).json({
       success: true,
-      config: { hourlyLimit, dailyLimit, anomalyThreshold },
-      usage: {
-        today: { calls: todayCalls, cost: todayCost.toFixed(4) },
-        thisHour: { calls: hourCalls, cost: hourCost.toFixed(4) },
-        week: { calls: weeklyCalls, cost: weeklyCost.toFixed(4) },
-      },
-      recentRows: recentRows.slice(0, 50),
+      ...payload,
     });
   } catch (err) {
     console.error("❌ get_claude_settings error:", err);

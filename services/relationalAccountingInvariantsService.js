@@ -9,12 +9,13 @@
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import {
   preloadClientRelationalFinancialsBundle,
   reconstructRelationalFinancialTabFromBundle,
 } from "./relationalFinancialsService.js";
 import { fetchVatData } from "./vatService.js";
+import { normalizeProviderNetGbp } from "./billLineAllocationService.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -23,7 +24,31 @@ if (typeof window !== "undefined") {
   );
 }
 
-const ERROR_CELL_RE = /^#(?:REF!|NAME\?|VALUE!|DIV\/0!|NUM!|N\/A|ERROR!)\b/i;
+export const ERROR_CELL_RE =
+  /^#(?:REF!|NAME\?|VALUE!|DIV\/0!|NUM!|NULL!|CALC!|SPILL!|ERROR!|(?:N\/A|GETTING_DATA)\b)/i;
+
+function isMissingOptionalTableErr_(err) {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || err || "");
+  return code === "42P01" || code === "PGRST205" || /does not exist|schema cache/i.test(msg);
+}
+
+async function fetchOptionalPagedRows_(supabase, table, selectCols, clientId) {
+  const { data, error } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from(table)
+      .select(selectCols)
+      .eq("client_id", clientId)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  if (error) {
+    if (isMissingOptionalTableErr_(error)) return { skipped: true, rows: [] };
+    throw new Error(`${table} query failed: ${error.message}`);
+  }
+  return { skipped: false, rows: Array.isArray(data) ? data : [] };
+}
 
 function str_(v) {
   if (v === null || v === undefined) return "";
@@ -206,11 +231,38 @@ export async function verifyRelationalAccountingInvariants({
         }
       }
 
-      // 4. Cash Table 1 (Excluding pipeline) 36-month continuity: Closing == Opening + Net movement
+      // 4. Cash Table 1 (Excluding pipeline) & Table 2 (Including pipeline) 36-month continuity & vertical sums
+      const cashAdjCheck = await fetchOptionalPagedRows_(
+        supabase,
+        "pulse_cash_adjustments",
+        "id, sheet_row_num, sheet_col_idx",
+        cl.id
+      );
+      const hasCashStartOverride_ = (rowNum, col1) =>
+        col1 === 1 &&
+        (cashAdjCheck.rows || []).some(
+          (a) => Number(a?.sheet_row_num) === rowNum && Number(a?.sheet_col_idx) === 1
+        );
+
       for (let c = 1; c <= 36; c++) {
+        // Table 1 (Excluding pipeline)
         const open = valNum(cash, 4, c);
+        let sumPrim = 0;
+        for (let rn = 5; rn <= 31; rn++) {
+          if (rn === 23) continue;
+          sumPrim += valNum(cash, rn, c);
+        }
         const net = valNum(cash, 32, c);
         const close = valNum(cash, 34, c);
+        if (Math.abs(sumPrim - net) > 0.05) {
+          addViolation({
+            kind: "cash_primary_net_sum",
+            tabName: "Cash",
+            cellKey: `R32C${c + 1}`,
+            expected: Math.round(sumPrim * 100) / 100,
+            actual: Math.round(net * 100) / 100,
+          });
+        }
         if (Math.abs((open + net) - close) > 0.05) {
           addViolation({
             kind: "cash_closing_identity",
@@ -220,7 +272,7 @@ export async function verifyRelationalAccountingInvariants({
             actual: Math.round(close * 100) / 100,
           });
         }
-        if (c >= 2) {
+        if (c >= 2 && !hasCashStartOverride_(4, c)) {
           const prevActual = toNumOrNull_(cash?.[35]?.[c - 1]); // Row 36
           const prevCalcClose = valNum(cash, 34, c - 1);
           const expectedOpen = prevActual !== null ? prevActual : prevCalcClose;
@@ -232,6 +284,148 @@ export async function verifyRelationalAccountingInvariants({
               expected: Math.round(expectedOpen * 100) / 100,
               actual: Math.round(open * 100) / 100,
             });
+          }
+        }
+
+        // Table 2 (Including pipeline)
+        const openSec = valNum(cash, 45, c);
+        let sumSec = 0;
+        for (let rn = 46; rn <= 73; rn++) {
+          if (rn === 65) continue;
+          sumSec += valNum(cash, rn, c);
+        }
+        const netSec = valNum(cash, 74, c);
+        const closeSec = valNum(cash, 76, c);
+        if (Math.abs(sumSec - netSec) > 0.05) {
+          addViolation({
+            kind: "cash_secondary_net_sum",
+            tabName: "Cash",
+            cellKey: `R74C${c + 1}`,
+            expected: Math.round(sumSec * 100) / 100,
+            actual: Math.round(netSec * 100) / 100,
+          });
+        }
+        if (Math.abs((openSec + netSec) - closeSec) > 0.05) {
+          addViolation({
+            kind: "cash_secondary_closing_identity",
+            tabName: "Cash",
+            cellKey: `R76C${c + 1}`,
+            expected: Math.round((openSec + netSec) * 100) / 100,
+            actual: Math.round(closeSec * 100) / 100,
+          });
+        }
+        if (c >= 2 && !hasCashStartOverride_(45, c)) {
+          const prevActual = toNumOrNull_(cash?.[35]?.[c - 1]); // Row 36
+          const prevCalcCloseSec = valNum(cash, 76, c - 1);
+          const expectedOpenSec = prevActual !== null ? prevActual : prevCalcCloseSec;
+          if (Math.abs(expectedOpenSec - openSec) > 0.05) {
+            addViolation({
+              kind: "cash_secondary_opening_carryforward",
+              tabName: "Cash",
+              cellKey: `R45C${c + 1}`,
+              expected: Math.round(expectedOpenSec * 100) / 100,
+              actual: Math.round(openSec * 100) / 100,
+            });
+          }
+        }
+      }
+
+      // 4b. Cross-entity check: split supplier bill allocations must not exceed parent net GBP
+      const allocsRes = await fetchOptionalPagedRows_(
+        supabase,
+        "pulse_direct_cost_allocations",
+        "id, accounting_direct_cost_id, net_amount",
+        cl.id
+      );
+      if (!allocsRes.skipped && allocsRes.rows.length > 0) {
+        const sumByDcId = new Map();
+        for (const al of allocsRes.rows) {
+          if (!al?.accounting_direct_cost_id) continue;
+          sumByDcId.set(
+            al.accounting_direct_cost_id,
+            (sumByDcId.get(al.accounting_direct_cost_id) || 0) + (Number(al.net_amount) || 0)
+          );
+        }
+        const dcRes = await fetchOptionalPagedRows_(
+          supabase,
+          "accounting_direct_costs",
+          "id, external_id, net_amount, vat_amount, currency_rate, bill_details",
+          cl.id
+        );
+        if (!dcRes.skipped) {
+          const dcById = new Map(dcRes.rows.map((r) => [r.id, r]));
+          for (const [dcId, allocSum] of sumByDcId.entries()) {
+            const parentDc = dcById.get(dcId);
+            if (!parentDc) continue;
+            const billNetGbp = Math.abs(normalizeProviderNetGbp(parentDc).netGbp);
+            if (Math.abs(allocSum) > billNetGbp + 0.05) {
+              addViolation({
+                kind: "direct_cost_over_allocated",
+                tabName: "DirectCosts",
+                cellKey: String(parentDc.external_id || dcId),
+                expected: `<= ${Math.round(billNetGbp * 100) / 100}`,
+                actual: Math.round(Math.abs(allocSum) * 100) / 100,
+              });
+            }
+          }
+        }
+      }
+
+      // 4c. Cross-entity check: multi-tranche schedules (>=2 rows) must sum to parent amount
+      const trRes = await fetchOptionalPagedRows_(
+        supabase,
+        "pulse_payment_tranches",
+        "id, domain, job_invoice_id, job_expense_id, contractor_entry_id, amount_net",
+        cl.id
+      );
+      if (!trRes.skipped && trRes.rows.length > 0) {
+        const grouped = new Map();
+        for (const tr of trRes.rows) {
+          const dom = String(tr?.domain || "");
+          const pId =
+            dom === "ar_invoice"
+              ? tr.job_invoice_id
+              : dom === "ap_job_expense"
+                ? tr.job_expense_id
+                : tr.contractor_entry_id;
+          if (!dom || !pId) continue;
+          const k = `${dom}::${pId}`;
+          let bucket = grouped.get(k);
+          if (!bucket) {
+            bucket = { dom, pId, count: 0, sumNet: 0 };
+            grouped.set(k, bucket);
+          }
+          bucket.count++;
+          bucket.sumNet += Number(tr.amount_net) || 0;
+        }
+        const multiGroups = [...grouped.values()].filter((g) => g.count >= 2);
+        if (multiGroups.length > 0) {
+          const needInv = multiGroups.some((g) => g.dom === "ar_invoice");
+          const needExp = multiGroups.some((g) => g.dom === "ap_job_expense");
+          const needCe = multiGroups.some((g) => g.dom === "ap_contractor_entry");
+          const [invRes, expRes, ceRes] = await Promise.all([
+            needInv ? fetchOptionalPagedRows_(supabase, "pulse_job_invoices", "id, amount", cl.id) : Promise.resolve({ skipped: true, rows: [] }),
+            needExp ? fetchOptionalPagedRows_(supabase, "pulse_job_expenses", "id, amount", cl.id) : Promise.resolve({ skipped: true, rows: [] }),
+            needCe ? fetchOptionalPagedRows_(supabase, "pulse_contractor_entries", "id, amount", cl.id) : Promise.resolve({ skipped: true, rows: [] }),
+          ]);
+          const amtByDomId = {
+            ar_invoice: new Map(invRes.rows.map((r) => [r.id, Number(r.amount) || 0])),
+            ap_job_expense: new Map(expRes.rows.map((r) => [r.id, Number(r.amount) || 0])),
+            ap_contractor_entry: new Map(ceRes.rows.map((r) => [r.id, Number(r.amount) || 0])),
+          };
+          for (const g of multiGroups) {
+            const pMap = amtByDomId[g.dom];
+            if (!pMap || !pMap.has(g.pId)) continue;
+            const parentAmt = pMap.get(g.pId);
+            if (Math.abs(g.sumNet - parentAmt) > 0.05) {
+              addViolation({
+                kind: "payment_tranches_sum_mismatch",
+                tabName: g.dom,
+                cellKey: String(g.pId),
+                expected: Math.round(parentAmt * 100) / 100,
+                actual: Math.round(g.sumNet * 100) / 100,
+              });
+            }
           }
         }
       }

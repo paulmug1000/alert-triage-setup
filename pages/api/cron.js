@@ -84,15 +84,27 @@ async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 60_000 } = {}) {
   }
 }
 
-async function waitForQuietWindowBeforeParity_({ startMs = Date.now(), skipWait = false } = {}) {
+export async function waitForQuietWindowBeforeParity_({
+  startMs = Date.now(),
+  skipWait = false,
+  initialSettleMs = 1500,
+  postLockSettleMs = 2000,
+  pollIntervalMs = 5000,
+} = {}) {
   if (skipWait) return;
   const safeStartMs = Number.isFinite(Number(startMs)) && Number(startMs) > 0 ? Number(startMs) : Date.now();
   const maxWaitCutoffMs = safeStartMs + 195_000;
-  const minElapsedAfterStartMs = 45_000;
+  const safeInitialSettleMs = Math.max(0, Number(initialSettleMs) || 0);
+  const safePostLockSettleMs = Math.max(0, Number(postLockSettleMs) || 0);
+  const safePollIntervalMs = Math.max(50, Number(pollIntervalMs) || 5000);
+  const remainingInitial = safeInitialSettleMs - Math.max(0, Date.now() - safeStartMs);
+  if (remainingInitial > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remainingInitial));
+  }
   const sbSettle = getSupabaseAdmin();
   await ensureRedisConnected().catch(() => { });
+  let sawActiveWork = false;
   while (Date.now() < maxWaitCutoffMs) {
-    const elapsedMs = Date.now() - safeStartMs;
     const [syncActive, bridgeActive, activeSchedRes] = await Promise.all([
       redisClient?.isOpen ? redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
       redisClient?.isOpen ? redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
@@ -107,15 +119,16 @@ async function waitForQuietWindowBeforeParity_({ startMs = Date.now(), skipWait 
       const ms = Date.parse(String(since));
       return Number.isFinite(ms) && nowPollMs - ms >= 0 && nowPollMs - ms <= 300_000;
     });
-    if (elapsedMs >= minElapsedAfterStartMs && !syncActive && !bridgeActive && !hasActiveTenantSeq) {
+    if (!syncActive && !bridgeActive && !hasActiveTenantSeq) {
       break;
     }
-    const sleepMs = Math.min(8000, Math.max(500, maxWaitCutoffMs - Date.now()));
+    sawActiveWork = true;
+    const sleepMs = Math.min(safePollIntervalMs, Math.max(50, maxWaitCutoffMs - Date.now()));
     if (sleepMs <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, sleepMs));
   }
-  if (Date.now() < maxWaitCutoffMs - 15_000) {
-    await new Promise((resolve) => setTimeout(resolve, 12_000));
+  if (sawActiveWork && safePostLockSettleMs > 0 && Date.now() < maxWaitCutoffMs - safePostLockSettleMs) {
+    await new Promise((resolve) => setTimeout(resolve, safePostLockSettleMs));
   }
 }
 

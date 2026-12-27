@@ -567,6 +567,7 @@ export default async function handler(req, res) {
       }
     }
 
+    let didCommitInvalidate = false;
     if ((entityDirectWritten || (hasUpdates && hasEntityWrites && directRes?.handled)) && batchCommitTabs.size > 0) {
       await commitTableDataBatchDirect({
         clientSheetId: cleanClientSheetId,
@@ -577,6 +578,9 @@ export default async function handler(req, res) {
         skipPrimaryRelationalInputsSync:
           canonicalSheetName === "Outgoings" || canonicalSheetName === "NBtoFind",
       });
+      didCommitInvalidate = true;
+    } else if (hasUpdates && directRes?.handled && !hasEntityWrites) {
+      didCommitInvalidate = true;
     }
 
     if (!directRes?.handled && hasUpdates) {
@@ -596,27 +600,29 @@ export default async function handler(req, res) {
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName);
     }
 
-    // Invalidate caches for this client across both Portal and PMA
-    try {
-      const sbCtx = await import("../../../services/masterEngineService.js")
-        .then(({ resolveSupabaseSheetContext }) =>
-          resolveSupabaseSheetContext({ clientName: verifiedClientName, spreadsheetId: cleanClientSheetId })
-        )
-        .catch(() => null);
-      await invalidatePmaClientCache(cleanClientSheetId, sbCtx?.masterSheetId || null, [
-        "outgoings",
-        "expenses",
-        "salaries",
-        "nbtofind",
-        "budget",
-        "views",
-        "dashboard",
-        "performance",
-        "cash",
-        "jobs",
-      ]);
-    } catch (cacheErr) {
-      console.warn("⚠️ Cache invalidation warning:", cacheErr.message);
+    // Invalidate caches for this client across both Portal and PMA (skip when direct commit already invalidated)
+    if (!didCommitInvalidate) {
+      try {
+        const sbCtx = await import("../../../services/masterEngineService.js")
+          .then(({ resolveSupabaseSheetContext }) =>
+            resolveSupabaseSheetContext({ clientName: verifiedClientName, spreadsheetId: cleanClientSheetId })
+          )
+          .catch(() => null);
+        await invalidatePmaClientCache(cleanClientSheetId, sbCtx?.masterSheetId || null, [
+          "outgoings",
+          "expenses",
+          "salaries",
+          "nbtofind",
+          "budget",
+          "views",
+          "dashboard",
+          "performance",
+          "cash",
+          "jobs",
+        ]);
+      } catch (cacheErr) {
+        console.warn("⚠️ Cache invalidation warning:", cacheErr.message);
+      }
     }
 
     // Log Activity asynchronously without blocking response

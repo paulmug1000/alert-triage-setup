@@ -448,6 +448,18 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
           pre.totalAlerts = Array.isArray(nextAlerts) ? nextAlerts.length : 0;
           pre.noActionCount = Array.isArray(nextNoAction) ? nextNoAction.length : 0;
           await redisClient.set("triage_precomputed", JSON.stringify(pre), { EX: 86400 * 7 });
+          if (pre?.computedAt) {
+            await redisClient.set(
+              "triage_precomputed:meta",
+              JSON.stringify({
+                computedAt: pre.computedAt,
+                alertsCount: pre.totalAlerts,
+                noActionCount: pre.noActionCount,
+                updatedAt: new Date().toISOString(),
+              }),
+              { EX: 86400 * 7 }
+            ).catch(() => {});
+          }
         }
       }
     }

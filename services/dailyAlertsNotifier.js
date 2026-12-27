@@ -1729,6 +1729,7 @@ export async function runParityMonitorWorkerSuite({
     phase6dReady = false,
     phase7aReady = false,
     pulseAlertsReady = false,
+    skipPhase12StageAudits = false,
   } = _phaseFlags;
 
   if (suiteGroup === "client_calc_part") {
@@ -1838,7 +1839,9 @@ export async function runParityMonitorWorkerSuite({
         return r?.parityReport || { results: [] };
       })
       : noopSuite,
-    runSuiteSafe_("Typed metadata & bank balances", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Typed metadata & bank balances", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const { data: clRows } = await sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true });
@@ -1886,7 +1889,9 @@ export async function runParityMonitorWorkerSuite({
         }),
       };
     }),
-    runSuiteSafe_("Jobs & retainers FK integrity", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Jobs & retainers FK integrity", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const fetchAll_ = async (table, cols) => {
@@ -1950,31 +1955,41 @@ export async function runParityMonitorWorkerSuite({
         }),
       };
     }),
-    runSuiteSafe_("Inputs, multi-dividends & N-FY budget", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Inputs, multi-dividends & N-FY budget", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const r = await auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
-    runSuiteSafe_("Master ingestion, comparisons & automators", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Master ingestion, comparisons & automators", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const r = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
-    runSuiteSafe_("Bank recon & cashflow recon integrity", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Bank recon & cashflow recon integrity", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const r = await auditPhase12Stage6ReconIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
-    runSuiteSafe_("EoM reporting & setup integrity", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("EoM reporting & setup integrity", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const r = await auditPhase12Stage7EomAndSetupIntegrity({ supabase: sb });
       return { results: Array.isArray(r?.results) ? r.results : [] };
     }),
-    runSuiteSafe_("Phase 12 bridge & firewall health", suiteFailures, async () => {
+    skipPhase12StageAudits
+      ? noopSuite
+      : runSuiteSafe_("Phase 12 bridge & firewall health", suiteFailures, async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return { results: [] };
       const r = await auditPhase12Stage8FirewallAndBridgeHealth({ supabase: sb });
@@ -2050,6 +2065,7 @@ async function runFullActiveClientsParityCheck_({
   cronSecret = "",
   bypassToken = "",
   healStaleSheetRecalc = false,
+  precomputedIntegrityPromise = null,
 } = {}) {
   const checkStartMs = Date.now();
   const sb = getSupabaseAdmin();
@@ -2257,6 +2273,9 @@ async function runFullActiveClientsParityCheck_({
   }
 
   const suiteFailures = [];
+  const hasPrecomputedIntegrity = Boolean(
+    precomputedIntegrityPromise && typeof precomputedIntegrityPromise.then === "function"
+  );
   const phaseFlags = {
     phase4Ready,
     phase4ReconReady,
@@ -2266,24 +2285,8 @@ async function runFullActiveClientsParityCheck_({
     phase6dReady,
     phase7aReady,
     pulseAlertsReady,
+    skipPhase12StageAudits: hasPrecomputedIntegrity,
   };
-
-  // Dynamically shard Native client calc into chunks of <= 10 clients (never exceeding /api/cron's 50-client cap)
-  // while keeping "Get Better" isolated in its own smaller shard of up to 5 clients.
-  const calcCandidateNames = activeClients.map((c) => c.client_name);
-  const shardBSet = new Set(["Get Better"]);
-  for (const name of calcCandidateNames) {
-    if (shardBSet.size >= 5) break;
-    if (!shardBSet.has(name)) shardBSet.add(name);
-  }
-  const calcLeadShard = calcCandidateNames.filter((n) => shardBSet.has(n));
-  const calcRemaining = calcCandidateNames.filter((n) => !shardBSet.has(n));
-  const CALC_SHARD_SIZE = 10;
-  const calcShards = [];
-  if (calcLeadShard.length > 0) calcShards.push(calcLeadShard);
-  for (let i = 0; i < calcRemaining.length; i += CALC_SHARD_SIZE) {
-    calcShards.push(calcRemaining.slice(i, i + CALC_SHARD_SIZE));
-  }
 
   const invokeParityWorker_ = async (payload) => {
     const canDispatchHttp = Boolean(baseUrl && cronSecret);
@@ -2330,26 +2333,10 @@ async function runFullActiveClientsParityCheck_({
     return inlineRes;
   };
 
-  const runWithLimit = async (items, limit, fn) => {
-    const out = new Array(items.length);
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < items.length) {
-        const idx = cursor++;
-        out[idx] = await fn(items[idx], idx);
-      }
-    };
-    const nWorkers = Math.min(limit, items.length);
-    await Promise.all(Array.from({ length: nWorkers }, worker));
-    return out;
-  };
-
-  const [bridgedHealthRes, calcShardResults, relMasterRes] = await Promise.all([
+  const [bridgedHealthRes, relMasterRes, precomputedIntegrityRes] = await Promise.all([
     invokeParityWorker_({ suiteGroup: "bridged_and_health", healStaleSheetRecalc: Boolean(healStaleSheetRecalc) }),
-    runWithLimit(calcShards, 4, (shardNames) =>
-      invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: shardNames, phaseFlags })
-    ),
     invokeParityWorker_({ suiteGroup: "relational_and_master", hasUnretiredClients, phaseFlags }),
+    hasPrecomputedIntegrity ? Promise.resolve(precomputedIntegrityPromise).catch(() => null) : Promise.resolve(null),
   ]);
 
   const sheetReport = bridgedHealthRes?.sheetReport || { results: [] };
@@ -2365,10 +2352,55 @@ async function runFullActiveClientsParityCheck_({
         : new Map(Object.entries(rawHealth.perClientIssues || {})),
     platformIssues: Array.isArray(rawHealth.platformIssues) ? [...rawHealth.platformIssues] : [],
   };
-  const natClientRep = {
-    results: calcShardResults.flatMap((res) => res?.report?.results || []),
-  };
-  const relReports = relMasterRes?.reports || {};
+  const natClientRep = { results: [] };
+  const relReports = { ...(relMasterRes?.reports || {}) };
+
+  if (hasPrecomputedIntegrity) {
+    const p12 = precomputedIntegrityRes?._phase12Reports || null;
+    if (p12) {
+      relReports.typedMetaRep = p12.typedMetaRep || { results: [] };
+      relReports.jobsFkRep = p12.jobsFkRep || { results: [] };
+      relReports.stage4InputsBudgetRep = p12.stage4InputsBudgetRep || { results: [] };
+      relReports.stage5MasterAutoRep = p12.stage5MasterAutoRep || { results: [] };
+      relReports.stage6ReconRep = p12.stage6ReconRep || { results: [] };
+      relReports.stage7EomSetupRep = p12.stage7EomSetupRep || { results: [] };
+      relReports.stage8BridgeFirewallRep = p12.stage8BridgeFirewallRep || { results: [] };
+      for (const te of Array.isArray(precomputedIntegrityRes?.telemetryErrors) ? precomputedIntegrityRes.telemetryErrors : []) {
+        if (/^phase12_stage/i.test(String(te?.check || ""))) {
+          suiteFailures.push({ label: te.check, error: te.error || "Phase 12 stage audit error" });
+        }
+      }
+    } else if (sb) {
+      // Fallback: if precomputedIntegrityPromise failed or omitted reports, run Phase 12 audits inline
+      const fallbackS = await Promise.all([
+        runSuiteSafe_("Inputs, multi-dividends & N-FY budget", suiteFailures, async () => {
+          const r = await auditPhase12Stage4InputsAndBudgetIntegrity({ supabase: sb });
+          return { results: Array.isArray(r?.results) ? r.results : [] };
+        }),
+        runSuiteSafe_("Master ingestion, comparisons & automators", suiteFailures, async () => {
+          const r = await auditPhase12Stage5MasterAndAutomatorsIntegrity({ supabase: sb });
+          return { results: Array.isArray(r?.results) ? r.results : [] };
+        }),
+        runSuiteSafe_("Bank recon & cashflow recon integrity", suiteFailures, async () => {
+          const r = await auditPhase12Stage6ReconIntegrity({ supabase: sb });
+          return { results: Array.isArray(r?.results) ? r.results : [] };
+        }),
+        runSuiteSafe_("EoM reporting & setup integrity", suiteFailures, async () => {
+          const r = await auditPhase12Stage7EomAndSetupIntegrity({ supabase: sb });
+          return { results: Array.isArray(r?.results) ? r.results : [] };
+        }),
+        runSuiteSafe_("Phase 12 bridge & firewall health", suiteFailures, async () => {
+          const r = await auditPhase12Stage8FirewallAndBridgeHealth({ supabase: sb });
+          return { results: Array.isArray(r?.results) ? r.results : [] };
+        }),
+      ]);
+      relReports.stage4InputsBudgetRep = fallbackS[0];
+      relReports.stage5MasterAutoRep = fallbackS[1];
+      relReports.stage6ReconRep = fallbackS[2];
+      relReports.stage7EomSetupRep = fallbackS[3];
+      relReports.stage8BridgeFirewallRep = fallbackS[4];
+    }
+  }
   const {
     jobsDbRep = { results: [] },
     inputsDbRep = { results: [] },
@@ -3081,6 +3113,7 @@ export async function checkAndNotifyClientParity({
   cronSecret = "",
   bypassToken = "",
   requireConsecutiveMismatchRuns = 2,
+  precomputedIntegrityPromise = null,
 } = {}) {
   const sb = getSupabaseAdmin();
   const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
@@ -3121,6 +3154,7 @@ export async function checkAndNotifyClientParity({
       cronSecret,
       bypassToken,
       healStaleSheetRecalc: shouldPersistState,
+      precomputedIntegrityPromise,
     });
     nowIso = report?.checkedAt || new Date().toISOString();
     if (sb) {

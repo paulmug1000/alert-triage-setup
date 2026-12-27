@@ -358,6 +358,7 @@ async function applyPostMutationSync_(supabase, sbCtx, tabName) {
     clientId: sbCtx.clientId,
     clientName: sbCtx.clientName,
     persist: true,
+    dirtyDomains: [tabName === "Pipeline" ? "pipeline" : "confirmed"],
   });
   await invalidatePmaClientCache(sbCtx.clientSheetId, sbCtx.masterSheetId).catch(() => {});
   if (sbCtx.sheetBridgeMode === "live" && sbCtx.clientName) {

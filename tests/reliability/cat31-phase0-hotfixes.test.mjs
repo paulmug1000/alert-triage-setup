@@ -97,11 +97,17 @@ test("P0-6: refreshWithConcurrencyLock refuses unlocked fallback on contention a
   );
 });
 
-test("P0-10: dailyAlertsNotifier dynamically shards parity calc workers below cron's 50-client limit", () => {
+test("P0-10: dailyAlertsNotifier no longer dispatches retired client_calc_part or legacy calcShardA workers", () => {
   const notifierSrc = readRel("services/dailyAlertsNotifier.js");
-  assert.ok(notifierSrc.includes("const CALC_SHARD_SIZE = 10;"), "Expected dynamic CALC_SHARD_SIZE = 10");
   assert.ok(!notifierSrc.includes("calcShardA"), "Legacy 2-shard calcShardA must be removed");
-  assert.ok(notifierSrc.includes("runWithLimit(calcShards, 4,"), "Calc shards should dispatch with bounded concurrency");
+  assert.ok(
+    !notifierSrc.includes('suiteGroup: "client_calc_part"'),
+    "Retired client_calc_part HTTP shards must no longer be dispatched in Stage 6"
+  );
+  assert.ok(
+    notifierSrc.includes('if (suiteGroup === "client_calc_part") {\n    return { suiteGroup, suiteFailures, report: { results: [] } };'),
+    "client_calc_part remains a backward-compatible no-op in runParityMonitorWorkerSuite"
+  );
 });
 
 test("P0-5: /api/portal/notes enforces expectedClientName cross-client note binding across all mutations", () => {

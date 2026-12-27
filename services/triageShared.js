@@ -316,6 +316,7 @@ export function evaluateJobVatScope_({
 const ALERT_MEMORY_TAB = "AlertMemory";
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
+export const PRECOMPUTED_META_KEY = "triage_precomputed:meta";
 
 export const PRECOMPUTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -433,13 +434,42 @@ export async function bumpPrecomputedCacheVersion() {
 }
 
 /**
+ * Writes lightweight precomputed metadata (`computedAt`, counts) so the health watchdog
+ * can evaluate freshness without fetching and parsing the multi-MB `triage_precomputed` blob.
+ */
+export async function writePrecomputedMetaKey_(preObj) {
+  if (!redisClient?.isOpen || !preObj || typeof preObj !== "object" || !preObj.computedAt) return;
+  try {
+    const metaPayload = JSON.stringify({
+      computedAt: preObj.computedAt,
+      alertsCount: Array.isArray(preObj.alerts) ? preObj.alerts.length : (Number(preObj.totalAlerts) || 0),
+      noActionCount: Array.isArray(preObj.noActionAlerts) ? preObj.noActionAlerts.length : (Number(preObj.noActionCount) || 0),
+      updatedAt: new Date().toISOString(),
+    });
+    await redisClient.set(PRECOMPUTED_META_KEY, metaPayload, { EX: 86400 * 7 });
+  } catch { }
+}
+
+/**
  * Persists `triage_precomputed` to Redis, bumps the shared version key, and refreshes local RAM cache.
  */
 export async function writePrecomputedCache(preObjOrStr) {
+  let preObj = null;
+  if (typeof preObjOrStr === "string") {
+    try {
+      const parsed = JSON.parse(preObjOrStr);
+      if (parsed && typeof parsed === "object") preObj = parsed;
+    } catch { }
+  } else if (preObjOrStr && typeof preObjOrStr === "object") {
+    preObj = preObjOrStr;
+  }
   const serialized = typeof preObjOrStr === "string" ? preObjOrStr : JSON.stringify(preObjOrStr);
   await ensureRedisConnected(2000).catch(() => false);
   if (redisClient?.isOpen) {
     await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: 86400 * 7 });
+    if (preObj?.computedAt) {
+      await writePrecomputedMetaKey_(preObj);
+    }
     const verStr = await bumpPrecomputedCacheVersion();
     _precomputedMemoryCache = serialized;
     _precomputedMemoryVer = verStr || _precomputedMemoryVer;

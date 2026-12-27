@@ -927,6 +927,18 @@ async function rewriteTriageRedisAndBustCaches_({
         const res = renameClientReferencesRecursive_(pre, oldClientName, newClientName);
         if (res.changed) {
           await redisClient.set("triage_precomputed", JSON.stringify(res.value), { EX: 86400 * 7 });
+          if (res.value?.computedAt) {
+            await redisClient.set(
+              "triage_precomputed:meta",
+              JSON.stringify({
+                computedAt: res.value.computedAt,
+                alertsCount: Array.isArray(res.value.alerts) ? res.value.alerts.length : (Number(res.value.totalAlerts) || 0),
+                noActionCount: Array.isArray(res.value.noActionAlerts) ? res.value.noActionAlerts.length : (Number(res.value.noActionCount) || 0),
+                updatedAt: new Date().toISOString(),
+              }),
+              { EX: 86400 * 7 }
+            ).catch(() => {});
+          }
         }
       }
     } catch (_) {}

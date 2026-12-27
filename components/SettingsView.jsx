@@ -184,9 +184,9 @@ export default function SettingsView({
   const prefLoadedRef = useRef(false);
   const systemAdminInitRef = useRef(false);
 
-  // Initialize user preferences when viewing system or notifications settings (not client settings)
+  // Initialize user preferences when viewing notifications settings (admin system mode loads preferences in get_admin_settings_bundle)
   useEffect(() => {
-    if (settingsMode === "client" || prefLoadedRef.current) {
+    if (settingsMode === "client" || (settingsMode === "system" && effectiveIsAdmin) || prefLoadedRef.current) {
       if (settingsMode === "client") setPrefLoading(false);
       return;
     }
@@ -210,7 +210,7 @@ export default function SettingsView({
       });
 
     return () => { isMounted = false; };
-  }, [settingsMode]);
+  }, [settingsMode, effectiveIsAdmin]);
 
   // Handle immediate save of daily digest email preference
   const handleDailyAlertsEmailChange = async (e) => {
@@ -243,7 +243,7 @@ export default function SettingsView({
     }
   };
 
-  // Initialize admin data only when viewing PMA system settings (Admin only)
+  // Initialize admin data in a single round-trip when viewing PMA system settings (Admin only)
   useEffect(() => {
     if (settingsMode !== "system" || !effectiveIsAdmin) {
       setSettingsLoading(false);
@@ -254,28 +254,102 @@ export default function SettingsView({
       return;
     }
     systemAdminInitRef.current = true;
+    prefLoadedRef.current = true;
 
+    let isMounted = true;
     setSettingsLoading(true);
-    if (!sweepScheduleLoaded) loadSweepSchedule();
-    if (!flagSweepLogLoaded) loadFlagSweepLog();
-    if (!buildOptionsLogLoaded) loadBuildOptionsLog();
-    if (!precomputeLogLoaded) loadPrecomputeLog();
-    if (!securityLogsLoaded) loadSecurityLogs();
+    setPrefLoading(true);
+    setSweepScheduleLoading(true);
+    setFlagSweepLogLoading(true);
+    setBuildOptionsLogLoading(true);
+    setPrecomputeLogLoading(true);
+    setSecurityLogsLoading(true);
+
+    const fallbackIndividualLoads = () => {
+      if (!isMounted) return;
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_user_preferences" }),
+      })
+        .then(r => r.json())
+        .then(d => {
+          if (isMounted && d.success && d.dailyAlertsEmail) {
+            setDailyAlertsEmail(d.dailyAlertsEmail);
+          }
+        })
+        .catch(e => console.error("get_user_preferences error:", e))
+        .finally(() => {
+          if (isMounted) setPrefLoading(false);
+        });
+      if (!sweepScheduleLoaded) loadSweepSchedule();
+      if (!flagSweepLogLoaded) loadFlagSweepLog();
+      if (!buildOptionsLogLoaded) loadBuildOptionsLog();
+      if (!precomputeLogLoaded) loadPrecomputeLog();
+      if (!securityLogsLoaded) loadSecurityLogs();
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_claude_settings" }),
+      })
+        .then(r => r.json())
+        .then(d => {
+          if (isMounted && d.success) {
+            setSettingsData(d);
+            setSettingsEditHourly(d.config?.hourlyLimit ?? 10);
+            setSettingsEditDaily(d.config?.dailyLimit ?? 30);
+            setSettingsEditAnomaly(d.config?.anomalyThreshold ?? 15);
+          }
+        })
+        .catch(e => console.error("get_claude_settings error:", e))
+        .finally(() => {
+          if (isMounted) setSettingsLoading(false);
+        });
+    };
 
     fetch("/api/triage", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get_claude_settings" })
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "get_admin_settings_bundle", limit: 100 }),
     })
-      .then(r => r.json()).then(d => {
-        if (d.success) {
-          setSettingsData(d);
-          setSettingsEditHourly(d.config?.hourlyLimit ?? 10);
-          setSettingsEditDaily(d.config?.dailyLimit ?? 30);
-          setSettingsEditAnomaly(d.config?.anomalyThreshold ?? 15);
+      .then(r => r.json())
+      .then(d => {
+        if (!isMounted) return;
+        if (!d?.success) {
+          fallbackIndividualLoads();
+          return;
         }
+        if (d.dailyAlertsEmail) setDailyAlertsEmail(d.dailyAlertsEmail);
+        setPrefLoading(false);
+        setSweepSchedule(d.schedule || {});
+        setSweepScheduleLoaded(true);
+        setSweepScheduleLoading(false);
+        setFlagSweepLog(Array.isArray(d.flagSweepRuns) ? d.flagSweepRuns : []);
+        setFlagSweepLogLoaded(true);
+        setFlagSweepLogLoading(false);
+        setBuildOptionsLog(Array.isArray(d.buildOptionsRuns) ? d.buildOptionsRuns : []);
+        setBuildOptionsLogLoaded(true);
+        setBuildOptionsLogLoading(false);
+        setPrecomputeLog(Array.isArray(d.precomputeRuns) ? d.precomputeRuns : []);
+        setPrecomputeLogLoaded(true);
+        setPrecomputeLogLoading(false);
+        setSecurityLogs(Array.isArray(d.securityLogs) ? d.securityLogs : []);
+        setSecurityLogsLoaded(true);
+        setSecurityLogsLoading(false);
+        if (d.claudeSettings) {
+          setSettingsData({ success: true, ...d.claudeSettings });
+          setSettingsEditHourly(d.claudeSettings.config?.hourlyLimit ?? 10);
+          setSettingsEditDaily(d.claudeSettings.config?.dailyLimit ?? 30);
+          setSettingsEditAnomaly(d.claudeSettings.config?.anomalyThreshold ?? 15);
+        }
+        setSettingsLoading(false);
       })
-      .catch(e => console.error("get_claude_settings error:", e))
-      .finally(() => setSettingsLoading(false));
+      .catch(e => {
+        console.error("get_admin_settings_bundle error:", e);
+        fallbackIndividualLoads();
+      });
+
+    return () => { isMounted = false; };
   }, [
     settingsMode, effectiveIsAdmin,
     buildOptionsLogLoaded, flagSweepLogLoaded,
@@ -283,7 +357,11 @@ export default function SettingsView({
     loadSweepSchedule, precomputeLogLoaded, setSettingsData,
     setSettingsEditAnomaly, setSettingsEditDaily, setSettingsEditHourly,
     setSettingsLoading, sweepScheduleLoaded,
-    loadSecurityLogs, securityLogsLoaded
+    loadSecurityLogs, securityLogsLoaded,
+    setSweepSchedule, setSweepScheduleLoaded, setSweepScheduleLoading,
+    setFlagSweepLog, setFlagSweepLogLoaded, setFlagSweepLogLoading,
+    setBuildOptionsLog, setBuildOptionsLogLoaded, setBuildOptionsLogLoading,
+    setPrecomputeLog, setPrecomputeLogLoaded, setPrecomputeLogLoading,
   ]);
 
   const saveSettings = async () => {

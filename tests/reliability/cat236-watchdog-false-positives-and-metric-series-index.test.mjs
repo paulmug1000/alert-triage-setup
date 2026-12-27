@@ -114,8 +114,8 @@ function buildCashRowsFromCalc(clientId, calcResult) {
   return rows;
 }
 
-test("cat236.1: SYSTEM_VERSION >= 3.135 and static contract removes .order('id') on pulse_metric_series and normalizes contractor inserts", () => {
-  assert.ok(Number(SYSTEM_VERSION) >= 3.135, `Expected SYSTEM_VERSION >= 3.135, got ${SYSTEM_VERSION}`);
+test("cat236.1: SYSTEM_VERSION >= 3.136 and static contract removes .order('id') on pulse_metric_series, aligns error-token probes with 0085 partial indexes, and hardens restore inserts", () => {
+  assert.ok(Number(SYSTEM_VERSION) >= 3.136, `Expected SYSTEM_VERSION >= 3.136, got ${SYSTEM_VERSION}`);
   const appRoot = process.cwd();
   for (const rel of [
     "services/systemHealthWatchdog.js",
@@ -135,6 +135,39 @@ test("cat236.1: SYSTEM_VERSION >= 3.135 and static contract removes .order('id')
       `${rel} must not paginate pulse_metric_series with .order("id")`
     );
   }
+  const mig0085Path = path.join(appRoot, "supabase/migrations/0085_watchdog_error_text_partial_indexes.sql");
+  assert.ok(fs.existsSync(mig0085Path), "0085_watchdog_error_text_partial_indexes.sql must exist");
+  const mig0085 = fs.readFileSync(mig0085Path, "utf8");
+  for (const idxName of [
+    "idx_pulse_metric_series_client_text_pattern",
+    "idx_pulse_pl_adjustments_client_acct_pattern",
+    "idx_pulse_outg_period_txns_client_cat_pattern",
+    "idx_pulse_outg_period_txns_client_sup_pattern",
+  ]) {
+    assert.ok(mig0085.includes(idxName), `0085 migration must declare ${idxName}`);
+  }
+  const mig0085SqlBody = mig0085.replace(/^\s*--.*$/gm, "");
+  assert.equal((mig0085SqlBody.match(/text_pattern_ops/g) || []).length, 4, "0085 migration must use text_pattern_ops on all 4 partial indexes");
+
+  const watchdogSrc = fs.readFileSync(path.join(appRoot, "services/systemHealthWatchdog.js"), "utf8");
+  assert.match(watchdogSrc, /probeMetricSeriesErrorsForClient_\(/, "watchdog must call probeMetricSeriesErrorsForClient_");
+  assert.match(watchdogSrc, /\.like\(\s*["']text_value["']\s*,\s*["']#%["']\s*\)/, "watchdog must use .like('text_value', '#%')");
+  assert.match(watchdogSrc, /\.or\(\s*["']category\.like\.#%,supplier_desc\.like\.#%["']\s*\)/, "watchdog must use .or('category.like.#%,supplier_desc.like.#%')");
+  assert.match(watchdogSrc, /\.like\(\s*["']account_name["']\s*,\s*["']#%["']\s*\)/, "watchdog must use .like('account_name', '#%')");
+  assert.doesNotMatch(watchdogSrc, /\.ilike\(\s*["']text_value["']\s*,\s*["']#%["']\s*\)/, "watchdog must not use .ilike('text_value', '#%')");
+
+  const backupSrc = fs.readFileSync(path.join(appRoot, "services/supabaseBackupService.js"), "utf8");
+  assert.match(
+    backupSrc,
+    /\.from\(\s*["']pulse_note_replies["']\s*\)\.insert\(stampedReplies\.slice\(i,\s*i\s*\+\s*200\),\s*\{\s*defaultToNull:\s*false\s*\}\)/,
+    "supabaseBackupService.js must pass { defaultToNull: false } on pulse_note_replies restore insert"
+  );
+  assert.match(
+    backupSrc,
+    /\.from\(tbl\)\.insert\(stampedExtra\.slice\(i,\s*i\s*\+\s*200\),\s*\{\s*defaultToNull:\s*false\s*\}\)/,
+    "supabaseBackupService.js must pass { defaultToNull: false } on CLIENT_NAME_BACKUP_TABLES restore insert"
+  );
+
   const reconSrc = fs.readFileSync(path.join(appRoot, "services/relationalInputsReconcileAndParityService.js"), "utf8");
   const preserveIdx = reconSrc.indexOf("preserveContractorEntriesPhase1Meta({");
   const deleteObsIdx = reconSrc.indexOf('supabase.from("pulse_contractor_entries").delete()');
@@ -684,4 +717,176 @@ test("cat236.5: reconcileClientOperatingInputsFromGrids normalizes NOT NULL AP c
   assert.equal(insertedBill.override_payment_date, "2026-06-15", "Inserted bill split must preserve override_payment_date");
   assert.deepEqual(insertedPh.accounting_line_ids, [], "Inserted placeholder must emit uniform empty array accounting_line_ids");
   assert.equal(insertedPh.override_payment_date, "", "Inserted placeholder must emit uniform empty string override_payment_date");
+});
+
+test("cat236.6: pulse_metric_series_errors falls back across all 12 scopes on statement timeout (57014) without suppressing non-timeout errors", async () => {
+  const clientId = makeSyntheticUuid(236061);
+  const nowIso = new Date().toISOString();
+  const baseSeed = {
+    clients: [
+      makeClientRowRecord({
+        clientId,
+        clientName: "TimeoutFallback Co",
+        clientSheetId: "sb-timeout-fb",
+        masterSheetId: "sb-master-tfb",
+        modes: { sheet_bridge_mode: "off", alerts_exec_mode: "legacy" },
+      }),
+    ],
+    client_setup_state: [{ client_name: "TimeoutFallback Co", setup_status: "live" }],
+    tenant_key_info: [
+      {
+        id: makeSyntheticUuid(236062),
+        client_id: clientId,
+        client_name: "TimeoutFallback Co",
+        fy_start_date: "2025-07-01",
+        fy_count: 3,
+        sheet_fy_start_date: "2025-07-01",
+      },
+    ],
+    pulse_jobs: [],
+    pulse_financial_statements: [
+      { id: makeSyntheticUuid(236063), client_id: clientId, statement_type: "dashboard", row_index: 12, fy1_months: [0], fy2_months: [], fy3_months: [], updated_at: nowIso },
+      { id: makeSyntheticUuid(236064), client_id: clientId, statement_type: "performance", row_index: 5, fy1_months: [0], fy2_months: [], fy3_months: [], updated_at: nowIso },
+    ],
+    pulse_cashflow_lines: [{ id: makeSyntheticUuid(236065), client_id: clientId, row_index: 76, monthly_values: [0] }],
+    pulse_vat_schedules: [{ id: makeSyntheticUuid(236066), client_id: clientId, row_index: 4, fy1_months: [0], fy2_months: [], fy3_months: [] }],
+    pulse_calc_dag_states: [
+      {
+        id: makeSyntheticUuid(236067),
+        client_id: clientId,
+        scenario_id: "base",
+        fy_start_date: "2025-07-01",
+        fy_count: 3,
+        computed_at: nowIso,
+        updated_at: nowIso,
+        inputs_dirty_seq: 0,
+        calc_clean_seq: 0,
+        dirty_marked_at: null,
+      },
+    ],
+    pulse_metric_series: [
+      { id: makeSyntheticUuid(236071), client_id: clientId, scenario_id: "base", statement_scope: "dashboard", metric_key: "R12", product_line_key: "", row_index: 12, period_ym: "2025-07", numeric_value: 0, text_value: null },
+      { id: makeSyntheticUuid(236072), client_id: clientId, scenario_id: "base", statement_scope: "performance", metric_key: "R5", product_line_key: "", row_index: 5, period_ym: "2025-07", numeric_value: 0, text_value: null },
+      { id: makeSyntheticUuid(236073), client_id: clientId, scenario_id: "base", statement_scope: "cashflow", metric_key: "R76", product_line_key: "", row_index: 76, period_ym: "2025-07", numeric_value: 0, text_value: null },
+      { id: makeSyntheticUuid(236074), client_id: clientId, scenario_id: "base", statement_scope: "vat", metric_key: "R4", product_line_key: "", row_index: 4, period_ym: "2025-07", numeric_value: 0, text_value: null },
+      { id: makeSyntheticUuid(236075), client_id: clientId, scenario_id: "base", statement_scope: "outgoings", metric_key: "R19", product_line_key: "", row_index: 19, period_ym: "2025-07", numeric_value: null, text_value: "#REF!" },
+    ],
+  };
+
+  function wrapPrimaryErrorProxy(rawSb, injectedError) {
+    const probedScopes = [];
+    const proxy = new Proxy(rawSb, {
+      get(target, prop, receiver) {
+        if (prop === "from") {
+          return (tableName) => {
+            const qb = target.from(tableName);
+            let sawLikeHash = false;
+            let scopeValue = null;
+            const wrapBuilder = (builder) =>
+              new Proxy(builder, {
+                get(bTarget, bProp) {
+                  if (bProp === "like") {
+                    return (col, val) => {
+                      if (tableName === "pulse_metric_series" && col === "text_value" && val === "#%") {
+                        sawLikeHash = true;
+                      }
+                      return wrapBuilder(bTarget.like(col, val));
+                    };
+                  }
+                  if (bProp === "eq") {
+                    return (col, val) => {
+                      if (tableName === "pulse_metric_series" && col === "statement_scope") {
+                        scopeValue = val;
+                      }
+                      return wrapBuilder(bTarget.eq(col, val));
+                    };
+                  }
+                  if (bProp === "then") {
+                    return (resolve, reject) => {
+                      if (tableName === "pulse_metric_series" && sawLikeHash) {
+                        if (!scopeValue) {
+                          return Promise.resolve({ data: null, error: injectedError }).then(resolve, reject);
+                        }
+                        probedScopes.push(scopeValue);
+                      }
+                      return bTarget.then(resolve, reject);
+                    };
+                  }
+                  const val = Reflect.get(bTarget, bProp, bTarget);
+                  if (typeof val === "function") {
+                    return (...args) => {
+                      const out = val.apply(bTarget, args);
+                      return out === bTarget ? wrapBuilder(out) : out;
+                    };
+                  }
+                  return val;
+                },
+              });
+            return wrapBuilder(qb);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { sb: proxy, probedScopes };
+  }
+
+  // Case A: Statement timeout (57014) -> falls back across all 12 scopes, 0 telemetryErrors, still catches #REF!
+  resetOfflineHarness({ supabaseSeed: baseSeed });
+  resetStage7SchemaStatusCache();
+  resetPulseAlertsSchemaStatusCache();
+  invalidateSystemHealthCache();
+
+  const timeoutWrap = wrapPrimaryErrorProxy(globalThis.__pulseOfflineSupabase, {
+    code: "57014",
+    message: "canceling statement due to statement timeout",
+  });
+  const timeoutTel = await collectAndPersistSystemIntegrityTelemetry({ sb: timeoutWrap.sb });
+  assert.equal(
+    timeoutTel.telemetryErrors.filter((e) => e.check === "pulse_metric_series_errors").length,
+    0,
+    `Expected 0 pulse_metric_series_errors after 12-scope timeout fallback, got ${JSON.stringify(timeoutTel.telemetryErrors)}`
+  );
+  const expectedScopes = [
+    "performance",
+    "pnl",
+    "dashboard",
+    "cashflow",
+    "vat",
+    "gp_by_pl",
+    "budget",
+    "nb_to_find",
+    "year0",
+    "calcs",
+    "outgoings",
+    "salaries",
+  ];
+  assert.deepEqual(
+    [...new Set(timeoutWrap.probedScopes)].sort(),
+    [...expectedScopes].sort(),
+    "Timeout fallback must probe all 12 DB-permitted statement_scope values"
+  );
+  const errClient = timeoutTel.criticalErrorClients.find((c) => c.clientName === "TimeoutFallback Co");
+  assert.ok(
+    errClient && errClient.samples.includes("outgoings!R19@2025-07"),
+    `Expected #REF! sample outgoings!R19@2025-07 to be detected via fallback, got ${JSON.stringify(timeoutTel.criticalErrorClients)}`
+  );
+
+  // Case B: Non-timeout error (42501) -> NOT swallowed, recorded in telemetryErrors without scope fallback
+  resetOfflineHarness({ supabaseSeed: baseSeed });
+  resetStage7SchemaStatusCache();
+  resetPulseAlertsSchemaStatusCache();
+  invalidateSystemHealthCache();
+
+  const authErrWrap = wrapPrimaryErrorProxy(globalThis.__pulseOfflineSupabase, {
+    code: "42501",
+    message: "permission denied for table pulse_metric_series",
+  });
+  const authErrTel = await collectAndPersistSystemIntegrityTelemetry({ sb: authErrWrap.sb });
+  assert.equal(authErrWrap.probedScopes.length, 0, "Non-timeout error must not trigger scope fallback");
+  const authTelemErr = authErrTel.telemetryErrors.find((e) => e.check === "pulse_metric_series_errors");
+  assert.ok(
+    authTelemErr && /permission denied/i.test(authTelemErr.error),
+    `Expected non-timeout error to be recorded in telemetryErrors, got ${JSON.stringify(authErrTel.telemetryErrors)}`
+  );
 });

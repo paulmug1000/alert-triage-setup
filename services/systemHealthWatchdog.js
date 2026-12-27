@@ -1142,6 +1142,59 @@ async function selectWatchdogClients_(client) {
   return primary;
 }
 
+const ALL_METRIC_SERIES_ERROR_SCOPES = [
+  "performance",
+  "pnl",
+  "dashboard",
+  "cashflow",
+  "vat",
+  "gp_by_pl",
+  "budget",
+  "nb_to_find",
+  "year0",
+  "calcs",
+  "outgoings",
+  "salaries",
+];
+
+export async function probeMetricSeriesErrorsForClient_(client, clientId) {
+  const primaryRes = await client
+    .from("pulse_metric_series")
+    .select("statement_scope, metric_key, period_ym, text_value")
+    .eq("client_id", clientId)
+    .eq("scenario_id", "base")
+    .not("text_value", "is", null)
+    .like("text_value", "#%")
+    .limit(20);
+  if (!primaryRes?.error) return primaryRes;
+
+  const errText = `${primaryRes.error?.code || ""} ${primaryRes.error?.message || primaryRes.error || ""}`;
+  if (!/statement timeout|57014/i.test(errText)) return primaryRes;
+
+  const collected = [];
+  let firstScopeError = null;
+  await runWatchdogWithConcurrency_(ALL_METRIC_SERIES_ERROR_SCOPES, 3, async (scope) => {
+    const res = await client
+      .from("pulse_metric_series")
+      .select("statement_scope, metric_key, period_ym, text_value")
+      .eq("client_id", clientId)
+      .eq("scenario_id", "base")
+      .eq("statement_scope", scope)
+      .not("text_value", "is", null)
+      .like("text_value", "#%")
+      .limit(20);
+    if (res?.error && !isBenignOptionalSchemaErr_(res.error)) {
+      if (!firstScopeError) firstScopeError = res.error;
+      return;
+    }
+    if (Array.isArray(res?.data) && res.data.length > 0) {
+      collected.push(...res.data);
+    }
+  });
+  if (firstScopeError) return { data: collected.slice(0, 20), error: firstScopeError };
+  return { data: collected.slice(0, 20), error: null };
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, includePhase12Reports = false } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
@@ -1927,16 +1980,11 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
               .maybeSingle(),
             { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_calc_dag_states" }
           ),
-          safeWatchdogQuery_(() =>
-            client
-              .from("pulse_metric_series")
-              .select("statement_scope, metric_key, period_ym, text_value")
-              .eq("client_id", c.id)
-              .eq("scenario_id", "base")
-              .ilike("text_value", "#%")
-              .limit(20),
-            { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_metric_series_errors" }
-          ),
+          safeWatchdogQuery_(() => probeMetricSeriesErrorsForClient_(client, c.id), {
+            telemetryErrors: b.telemetryErrors,
+            clientName: cName,
+            check: "pulse_metric_series_errors",
+          }),
           hasNonBlankJobs
             ? safeWatchdogQuery_(() =>
                 client
@@ -1953,7 +2001,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
               .from("pulse_outgoing_period_transactions")
               .select("period_ym, category, supplier_desc")
               .eq("client_id", c.id)
-              .or("category.ilike.#%,supplier_desc.ilike.#%")
+              .or("category.like.#%,supplier_desc.like.#%")
               .limit(10),
             { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_outgoing_period_transactions" }
           ),
@@ -1962,7 +2010,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null, inc
               .from("pulse_pl_adjustments")
               .select("month_key, account_name, amount")
               .eq("client_id", c.id)
-              .ilike("account_name", "#%")
+              .not("account_name", "is", null)
+              .like("account_name", "#%")
               .limit(20),
             { telemetryErrors: b.telemetryErrors, clientName: cName, check: "pulse_pl_adjustments" }
           ),

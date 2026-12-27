@@ -1645,7 +1645,7 @@ export async function restoreClientSnapshot({
           .map((r) => sanitizeAndStampRow_(r, "pulse_note_replies"))
           .filter((r) => r?.note_id && ownedNoteIdSet.has(String(r.note_id)));
         for (let i = 0; i < stampedReplies.length; i += 200) {
-          const { error: repInsErr } = await sb.from("pulse_note_replies").insert(stampedReplies.slice(i, i + 200));
+          const { error: repInsErr } = await sb.from("pulse_note_replies").insert(stampedReplies.slice(i, i + 200), { defaultToNull: false });
           if (repInsErr) throw new Error(`Format v2 restore insert failed on pulse_note_replies: ${repInsErr.message}`);
         }
         restoredRowsCount += stampedReplies.length;
@@ -1661,7 +1661,7 @@ export async function restoreClientSnapshot({
           return clean;
         });
         for (let i = 0; i < stampedExtra.length; i += 200) {
-          const { error: exInsErr } = await sb.from(tbl).insert(stampedExtra.slice(i, i + 200));
+          const { error: exInsErr } = await sb.from(tbl).insert(stampedExtra.slice(i, i + 200), { defaultToNull: false });
           if (exInsErr) throw new Error(`Format v2 restore insert failed on ${tbl}: ${exInsErr.message}`);
         }
         restoredRowsCount += stampedExtra.length;

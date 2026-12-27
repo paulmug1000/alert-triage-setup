@@ -597,6 +597,7 @@ export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, par
 export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
   const exact = new Map();
   const derived = new Map();
+  const fallbackDerived = new Map();
   if (!Array.isArray(invFromAppRows) || invFromAppRows.length < 2) {
     return { exact, derived };
   }
@@ -687,7 +688,8 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
 
     if (isCreditNote) {
       // Prefix credit note derived keys with cn- so they never collide with INV numbers
-      const digitsOnly = (strippedHash.match(/(\d+)/) || [])[1] || "";
+      const groups = strippedHash.match(/\d+/g);
+      const digitsOnly = groups ? groups[groups.length - 1] : "";
       if (digitsOnly) {
         if (rule === "right3" || rule === "right4" || rule === "right5") {
           const n = parseInt(rule.replace("right", ""), 10);
@@ -711,8 +713,24 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
           const tail = strippedHash.slice(-n);
           if (!derived.has(tail)) derived.set(tail, entry);
         }
+        const dispKey = String(
+          formatInvoiceRefForDisplay(rawInvNo, invFormatRule, {
+            invoiceType: invType,
+            isCreditNote: false,
+          }) || ""
+        )
+          .replace(/^['#]+/, "")
+          .trim()
+          .toLowerCase();
+        if (dispKey && !fallbackDerived.has(dispKey)) {
+          fallbackDerived.set(dispKey, entry);
+        }
       }
     }
+  }
+
+  for (const [k, v] of fallbackDerived.entries()) {
+    if (!derived.has(k)) derived.set(k, v);
   }
 
   return { exact, derived };
@@ -840,6 +858,7 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
   const rule = String(invFormatRule || "").trim().toLowerCase();
   let exactMatchRow = null;
   let derivedMatchRow = null;
+  let displayFallbackRow = null;
 
   for (let r = 1; r < invFromAppRows.length; r++) {
     const row = invFromAppRows[r];
@@ -873,13 +892,27 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
           const tailNoZeros = tail.replace(/^0+(?=\d)/, "");
           if (tail === cleanQuery || tailNoZeros === cleanQueryNoZeros) {
             derivedMatchRow = row;
+            continue;
+          }
+        }
+        if (!displayFallbackRow) {
+          const dispKey = String(
+            formatInvoiceRefForDisplay(rawInvNo, invFormatRule, {
+              invoiceType: row[cType] || "",
+            }) || ""
+          )
+            .replace(/^['#]+/, "")
+            .trim()
+            .toLowerCase();
+          if (dispKey && (dispKey === cleanQuery || dispKey.replace(/^0+(?=\d)/, "") === cleanQueryNoZeros)) {
+            displayFallbackRow = row;
           }
         }
       }
     }
   }
 
-  const row = exactMatchRow || derivedMatchRow;
+  const row = exactMatchRow || derivedMatchRow || displayFallbackRow;
   if (!row) return null;
 
   const rateRaw = parseInvDetailNum_(row[cRate], 1);
@@ -1162,6 +1195,7 @@ export function matchInvoiceRowByNumberAndRule(rows, invFormatRule = "", invoice
   const rule = String(invFormatRule || "").trim().toLowerCase();
 
   let derivedMatch = null;
+  let displayFallback = null;
   for (const row of rows) {
     if (!row) continue;
     const rawInvNo = String(getInvNo(row) ?? "").replace(/^'/, "").trim();
@@ -1192,12 +1226,27 @@ export function matchInvoiceRowByNumberAndRule(rows, invFormatRule = "", invoice
           const tailNoZeros = tail.replace(/^0+(?=\d)/, "");
           if (tail === cleanQuery || tailNoZeros === cleanQueryNoZeros) {
             derivedMatch = row;
+            continue;
+          }
+        }
+        if (!displayFallback) {
+          const dispKey = String(
+            formatInvoiceRefForDisplay(rawInvNo, invFormatRule, {
+              invoiceType: row?.invoice_type || row?.invoiceType || "",
+              isCreditNote: Boolean(row?.isCreditNote),
+            }) || ""
+          )
+            .replace(/^['#]+/, "")
+            .trim()
+            .toLowerCase();
+          if (dispKey && (dispKey === cleanQuery || dispKey.replace(/^0+(?=\d)/, "") === cleanQueryNoZeros)) {
+            displayFallback = row;
           }
         }
       }
     }
   }
-  return derivedMatch;
+  return derivedMatch || displayFallback;
 }
 
 /**

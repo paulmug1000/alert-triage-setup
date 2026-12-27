@@ -269,6 +269,7 @@ export function matchAccountingInvoiceRecord(acctRows, exactMap, invFormatRule =
   const rule = String(invFormatRule || "").trim().toLowerCase();
 
   let derivedMatch = null;
+  let displayFallbackMatch = null;
   for (const row of acctRows) {
     if (!row) continue;
     const strippedHash = normalizeInvRefKey(row.invoiceNumber);
@@ -295,12 +296,27 @@ export function matchAccountingInvoiceRecord(acctRows, exactMap, invFormatRule =
           const tailNoZeros = tail.replace(/^0+(?=\d)/, "");
           if (tail === cleanQuery || tailNoZeros === cleanNoZeros) {
             derivedMatch = row;
+            continue;
+          }
+        }
+        if (!displayFallbackMatch) {
+          const formattedDisp = normalizeInvRefKey(
+            formatInvoiceRefForDisplay(row.invoiceNumber, invFormatRule, {
+              invoiceType: row.invoiceType || "",
+              isCreditNote: Boolean(row.isCreditNote),
+            })
+          );
+          if (formattedDisp) {
+            const formattedNoZeros = formattedDisp.replace(/^0+(?=\d)/, "");
+            if (formattedDisp === cleanQuery || formattedNoZeros === cleanNoZeros) {
+              displayFallbackMatch = row;
+            }
           }
         }
       }
     }
   }
-  return derivedMatch;
+  return derivedMatch || displayFallbackMatch;
 }
 
 export function resolvePortalInvoiceCanonicalStatus({

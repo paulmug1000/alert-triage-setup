@@ -63,9 +63,16 @@ const {
 const { reconcileInboundSheetJobSlotsWithBridgeMap } = await import("../../services/phase8BridgeLayoutService.js");
 const { applyTriageSplitInvoiceDirect } = await import("../../services/relationalTriageService.js");
 const { formatInvoiceRefForDisplay } = await import("../../utils/helpers.js");
-const { resolveCanonicalInvoiceMatch } = await import("../../services/sharedHelpers.js");
+const {
+  resolveCanonicalInvoiceMatch,
+  buildInvFromAppMetaMap,
+  lookupInvFromAppMeta,
+  findInvoiceDetailInInvFromApp,
+  matchInvoiceRowByNumberAndRule,
+} = await import("../../services/sharedHelpers.js");
 const {
   assembleUnifiedPortalInvoices,
+  matchAccountingInvoiceRecord,
   matchesPortalJobSearch,
 } = await import("../../utils/portalInvoicesHelpers.js");
 const { checkPartPaidBalancesFromEntities_ } = await import("../../services/proactiveEntitySecondaryChecks.js");
@@ -1324,4 +1331,130 @@ test("Cat199.9: part_paid_balance preserves custom alphabetic invoice prefixes w
     assert.ok(found.detail.includes(`invoice ${tc.expected}`), `Expected detail to include "invoice ${tc.expected}", got: ${found.detail}`);
     assert.equal(found.detail.includes("INV-RV-"), false);
   }
+});
+
+test("Cat199.10: Right3/Right4 matching resolves letter-suffixed invoice refs (e.g. INV-0062b <-> 0062) across portal assembly and sharedHelpers without duplicating into Inbox", () => {
+  // 10a. matchAccountingInvoiceRecord matches INV-0062b for "0062" under Right4,
+  //      and prefers INV-0062 over INV-0062b regardless of row order.
+  const acct62b = {
+    id: "acct-62b",
+    invoiceNumber: "INV-0062b",
+    invoiceType: "ACCREC",
+    isCreditNote: false,
+    contactName: "Transform UK",
+    status: "PAID",
+    subTotal: 2950,
+    taxTotal: 590,
+    total: 3540,
+    amountPaid: 3540,
+    amountDue: 0,
+  };
+  const acct62 = {
+    id: "acct-62",
+    invoiceNumber: "INV-0062",
+    invoiceType: "ACCREC",
+    isCreditNote: false,
+    contactName: "Transform UK",
+    status: "PAID",
+    subTotal: 1000,
+    taxTotal: 200,
+    total: 1200,
+    amountPaid: 1200,
+    amountDue: 0,
+  };
+  assert.equal(
+    matchAccountingInvoiceRecord([acct62b], new Map([["inv-0062b", acct62b]]), "Right4", "0062")?.id,
+    "acct-62b"
+  );
+  assert.equal(
+    matchAccountingInvoiceRecord([acct62b, acct62], new Map([["inv-0062b", acct62b], ["inv-0062", acct62]]), "Right4", "0062")?.id,
+    "acct-62"
+  );
+
+  // Also check Right3 and credit-note handling
+  assert.equal(
+    matchAccountingInvoiceRecord([acct62b], new Map([["inv-0062b", acct62b]]), "Right3", "062")?.id,
+    "acct-62b"
+  );
+  const cn65 = {
+    id: "cn-65",
+    invoiceNumber: "CN-00065",
+    invoiceType: "ACCRECCREDIT",
+    isCreditNote: true,
+    contactName: "Transform UK",
+    status: "PAID",
+  };
+  assert.equal(
+    matchAccountingInvoiceRecord([cn65], new Map([["cn-00065", cn65]]), "Right4", "CN-0065")?.id,
+    "cn-65"
+  );
+
+  // 10b. assembleUnifiedPortalInvoices merges unlinked Confirmed slot "0062" with INV-0062b under Right4
+  const unified = assembleUnifiedPortalInvoices({
+    confirmedJobs: [
+      {
+        id: "confirmed-76",
+        type: "Confirmed",
+        rowNumber: 76,
+        client: "Transform UK",
+        jobName: "Jane Barrett Coaching (Q2 2026) - erroneously raised invoice",
+        revenue: 0,
+        directCosts: 0,
+        vat: "Yes",
+        invoices: [
+          {
+            ref: "0062",
+            amount: 2950,
+            sendDate: "1-May-26",
+            days: 14,
+            status: "Paid",
+            accountingInvoiceId: null,
+          },
+        ],
+      },
+    ],
+    pipelineJobs: [],
+    accountingInvoices: [acct62b],
+    invFormatRule: "Right4",
+  });
+  assert.equal(unified.length, 1);
+  assert.equal(unified.filter((r) => r.isUnassigned).length, 0);
+  assert.equal(unified[0].isUnassigned, false);
+  assert.equal(unified[0].hasAccountingMatch, true);
+  assert.equal(unified[0].accountingInvoiceId, "acct-62b");
+  assert.equal(unified[0].canonicalInvoiceNo, "INV-0062b");
+  assert.equal(unified[0].displayRef, "0062");
+
+  // 10c. sharedHelpers: buildInvFromAppMetaMap + lookupInvFromAppMeta, findInvoiceDetailInInvFromApp,
+  //      and matchInvoiceRowByNumberAndRule all match 0062 -> INV-0062b under Right4 and prefer INV-0062.
+  const headerRow = [
+    "InvoiceID", "ContactName", "InvoiceNumber", "Reference", "Type",
+    "Date", "DueDate", "Status", "AmountDue", "AmountPaid",
+    "Total", "FullyPaidOnDate", "SentToContact", "SubTotal", "TotalTax",
+    "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineBreakdown", "CreditNoteMeta",
+  ];
+  const makeAppRow = (id, invNo, subTotal, invType = "ACCREC") => [
+    id, "Transform UK", invNo, `Ref for ${invNo}`, invType,
+    "2026-05-01", "2026-05-01", "PAID", 0, subTotal * 1.2,
+    subTotal * 1.2, "2026-05-15", true, subTotal, subTotal * 0.2,
+    "GBP", 1, 0, JSON.stringify([{ d: `Line for ${invNo}`, a: subTotal, ac: "200", an: "Sales", r: 0 }]), "",
+  ];
+  const row62b = makeAppRow("id-62b", "INV-0062b", 2950);
+  const row62 = makeAppRow("id-62", "INV-0062", 1000);
+
+  const metaSingle = buildInvFromAppMetaMap([headerRow, row62b], "Right4");
+  assert.equal(lookupInvFromAppMeta(metaSingle, "0062")?.lineItems?.[0]?.description, "Line for INV-0062b");
+  const metaBoth = buildInvFromAppMetaMap([headerRow, row62b, row62], "Right4");
+  assert.equal(lookupInvFromAppMeta(metaBoth, "0062")?.lineItems?.[0]?.description, "Line for INV-0062");
+
+  const detailSingle = findInvoiceDetailInInvFromApp([headerRow, row62b], "Right4", "0062");
+  assert.equal(detailSingle?.invoiceNumber, "INV-0062b");
+  const detailBoth = findInvoiceDetailInInvFromApp([headerRow, row62b, row62], "Right4", "0062");
+  assert.equal(detailBoth?.invoiceNumber, "INV-0062");
+
+  const dbRow62b = { id: "db-62b", invoice_number: "INV-0062b", invoice_type: "ACCREC" };
+  const dbRow62 = { id: "db-62", invoice_number: "INV-0062", invoice_type: "ACCREC" };
+  assert.equal(matchInvoiceRowByNumberAndRule([dbRow62b], "Right4", "0062")?.id, "db-62b");
+  assert.equal(matchInvoiceRowByNumberAndRule([dbRow62b, dbRow62], "Right4", "0062")?.id, "db-62");
+  assert.equal(matchInvoiceRowByNumberAndRule([dbRow62b], "Right3", "062")?.id, "db-62b");
 });

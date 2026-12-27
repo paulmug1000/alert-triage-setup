@@ -3500,7 +3500,7 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
         : "Project dates changed across closed months";
     }
     case "sheet_bridge_retainer_edit":
-      return "Direct sheet edit on retainer invoice";
+      return isAdmin ? "Direct sheet edit on retainer invoice" : "Direct edit on retainer invoice";
     case "duplicate_confirmed_job":
       return "Duplicate confirmed job entry is double-counting revenue";
     case "autolog_error": {

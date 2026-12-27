@@ -47,6 +47,153 @@ import {
   commitDirectRelationalProjectionToEngine_,
 } from "./masterEngineRecomputeService.js";
 
+const EMPTY_BRIDGE_OVERFLOW_SUMMARY = Object.freeze({
+  totalOverflowCount: 0,
+  unpinnedJobsCount: 0,
+  salariesOverflowCount: 0,
+  outgoingsOverflowCount: 0,
+  budgetOverflowCount: 0,
+  detailsText: "",
+});
+
+/**
+ * Computes fixed Google Sheet tab band overflow / unpinned active entity counts
+ * for a bridged client across Jobs, Salaries, Outgoings, and Budget.
+ * @param {object} [params]
+ * @param {any[]} [params.jobs]
+ * @param {Set<any>} [params.layoutJobIds]
+ * @param {any[]} [params.employees]
+ * @param {any[]} [params.outgoingItems]
+ * @param {any[]} [params.budgetItems]
+ */
+export function computeClientBridgeBandOverflowSummary({
+  jobs = [],
+  layoutJobIds = new Set(),
+  employees = [],
+  outgoingItems = [],
+  budgetItems = [],
+} = {}) {
+  let unpinnedJobsCount = 0;
+  for (const j of jobs || []) {
+    if (!j) continue;
+    const rn = Number(j.sheet_row_num);
+    const maxRow = String(j.tab_type || "").toLowerCase() === "pipeline" ? 10000 : 25000;
+    const hasValidRow = j.sheet_row_num != null && Number.isInteger(rn) && rn >= 2;
+    const hasLayoutPin = Boolean(j.id && layoutJobIds instanceof Set && layoutJobIds.has(j.id));
+    if ((!hasValidRow && !hasLayoutPin) || (hasValidRow && rn > maxRow)) {
+      unpinnedJobsCount++;
+    }
+  }
+
+  // Salaries band: rows 4..53 (50 slots)
+  let salariesOverflowCount = 0;
+  const usedSalRows = new Set();
+  for (const e of employees || []) {
+    const rn = Number(e?.sheet_row_num);
+    if (e?.sheet_row_num != null && Number.isInteger(rn) && rn >= 4 && rn <= 53) {
+      usedSalRows.add(rn);
+    }
+  }
+  for (const e of employees || []) {
+    if (!e) continue;
+    const rn = Number(e.sheet_row_num);
+    if (e.sheet_row_num != null && Number.isInteger(rn) && rn >= 4 && rn <= 53) continue;
+    let placed = false;
+    for (let cand = 4; cand <= 53; cand++) {
+      if (!usedSalRows.has(cand)) {
+        usedSalRows.add(cand);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) salariesOverflowCount++;
+  }
+
+  // Outgoings section bands
+  let outgoingsOverflowCount = 0;
+  const activeOutgoings = (outgoingItems || []).filter(
+    (it) => it && !it.is_system_row && String(it.row_type || "").toLowerCase() !== "total"
+  );
+  const usedOutRows = new Set();
+  for (const it of activeOutgoings) {
+    const rn = Number(it.sheet_row_num);
+    if (it.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 291) {
+      usedOutRows.add(rn);
+    }
+  }
+  const claimFreeOut_ = (minR, maxR) => {
+    for (let r = minR; r <= maxR; r++) {
+      if (!usedOutRows.has(r)) {
+        usedOutRows.add(r);
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const it of activeOutgoings) {
+    const rn = Number(it.sheet_row_num);
+    if (it.sheet_row_num != null && Number.isInteger(rn) && rn >= 13 && rn <= 291) continue;
+    const sec = String(it.section || "").trim().toLowerCase();
+    let placed = false;
+    if (sec === "contractor" || sec === "contractors") placed = claimFreeOut_(13, 110);
+    else if (sec === "making_up_cos") placed = claimFreeOut_(112, 112);
+    else if (sec === "dividend" || sec === "dividends") placed = claimFreeOut_(118, 119);
+    else if (sec === "expense" || sec === "expenses") {
+      placed = /^depreciation expense$/i.test(String(it.name || "").trim())
+        ? claimFreeOut_(224, 224) || claimFreeOut_(126, 223)
+        : claimFreeOut_(126, 223) || claimFreeOut_(224, 224);
+    } else if (sec === "non_op_income") placed = claimFreeOut_(262, 271);
+    else if (sec === "non_op_expense") placed = claimFreeOut_(282, 291);
+    else placed = true;
+    if (!placed) outgoingsOverflowCount++;
+  }
+
+  // Budget section bands (per-FY buckets for salary/contractor/expense when fy_start_ym present)
+  let budgetOverflowCount = 0;
+  const budList = (budgetItems || []).filter(Boolean);
+  const perFyActive = budList.some((it) => Boolean(String(it.fy_start_ym || "").trim()));
+  const countSectionOverflow_ = (list, cap) => (list.length > cap ? list.length - cap : 0);
+  const bySec = new Map();
+  for (const it of budList) {
+    const sec = String(it.section || "").trim().toLowerCase();
+    const isPerFySec = perFyActive && (sec === "salary" || sec === "contractor" || sec === "expense");
+    const key = isPerFySec ? `${sec}|${String(it.fy_start_ym || "shared").trim()}` : sec;
+    if (!bySec.has(key)) bySec.set(key, []);
+    bySec.get(key).push(it);
+  }
+  for (const [key, list] of bySec.entries()) {
+    const sec = key.split("|")[0];
+    if (sec === "revenue") budgetOverflowCount += countSectionOverflow_(list, 10);
+    else if (sec === "direct_cost") budgetOverflowCount += countSectionOverflow_(list, 5);
+    else if (sec === "dividend") budgetOverflowCount += countSectionOverflow_(list, 3);
+    else if (sec === "making_up_cos") budgetOverflowCount += countSectionOverflow_(list, 1);
+    else if (sec === "salary") budgetOverflowCount += countSectionOverflow_(list, 55);
+    else if (sec === "contractor") budgetOverflowCount += countSectionOverflow_(list, perFyActive ? 16 : 17);
+    else if (sec === "expense") budgetOverflowCount += countSectionOverflow_(list, 103);
+  }
+
+  const totalOverflowCount =
+    unpinnedJobsCount + salariesOverflowCount + outgoingsOverflowCount + budgetOverflowCount;
+  const parts = [];
+  if (unpinnedJobsCount > 0) parts.push(`${unpinnedJobsCount} unpinned job${unpinnedJobsCount === 1 ? "" : "s"}`);
+  if (salariesOverflowCount > 0) parts.push(`${salariesOverflowCount} salaries row${salariesOverflowCount === 1 ? "" : "s"}`);
+  if (outgoingsOverflowCount > 0) parts.push(`${outgoingsOverflowCount} outgoings row${outgoingsOverflowCount === 1 ? "" : "s"}`);
+  if (budgetOverflowCount > 0) parts.push(`${budgetOverflowCount} budget row${budgetOverflowCount === 1 ? "" : "s"}`);
+  const detailsText =
+    parts.length > 0
+      ? `${parts.join(", ")} exceed Google Sheet tab capacity and remain stored in Supabase only.`
+      : "";
+
+  return {
+    totalOverflowCount,
+    unpinnedJobsCount,
+    salariesOverflowCount,
+    outgoingsOverflowCount,
+    budgetOverflowCount,
+    detailsText,
+  };
+}
+
 /**
  * Full 1-click migration of a client's Master Sheet & Recon Sheet into Supabase Stage 2 tables
  */
@@ -1870,6 +2017,95 @@ export async function getStage2Status(targetClientName = "APPTEST", { includeLeg
       }
     }
 
+    const bridgedClientIds = (clientsData || [])
+      .filter((c) => {
+        const bm = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+        return c?.id && (bm === "live" || bm === "dry_run");
+      })
+      .map((c) => c.id);
+
+    const overflowByClientId = new Map();
+    if (bridgedClientIds.length > 0) {
+      const [ovJobsRes, ovLayoutRes, ovEmpsRes, ovOutgRes, ovBudRes] = await Promise.all([
+        fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_jobs")
+            .select("id, client_id, tab_type, sheet_row_num")
+            .in("client_id", bridgedClientIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] })),
+        fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .select("client_id, entity_id, sheet_row_num")
+            .in("client_id", bridgedClientIds)
+            .eq("entity_type", "job")
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] })),
+        fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_employees")
+            .select("id, client_id, sheet_row_num")
+            .in("client_id", bridgedClientIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] })),
+        fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_outgoing_items")
+            .select("id, client_id, section, row_type, is_system_row, name, sheet_row_num")
+            .in("client_id", bridgedClientIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] })),
+        fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_budget_items")
+            .select("id, client_id, section, fy_start_ym, sheet_row_num")
+            .in("client_id", bridgedClientIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] })),
+      ]);
+
+      const groupByCid_ = (rows) => {
+        const m = new Map();
+        for (const r of rows || []) {
+          if (!r?.client_id) continue;
+          if (!m.has(r.client_id)) m.set(r.client_id, []);
+          m.get(r.client_id).push(r);
+        }
+        return m;
+      };
+      const jobsByCid = groupByCid_(ovJobsRes?.data);
+      const layoutByCid = new Map();
+      for (const lm of ovLayoutRes?.data || []) {
+        if (!lm?.client_id || !lm?.entity_id) continue;
+        const rn = Number(lm.sheet_row_num);
+        if (!Number.isInteger(rn) || rn < 2) continue;
+        if (!layoutByCid.has(lm.client_id)) layoutByCid.set(lm.client_id, new Set());
+        layoutByCid.get(lm.client_id).add(lm.entity_id);
+      }
+      const empsByCid = groupByCid_(ovEmpsRes?.data);
+      const outgByCid = groupByCid_(ovOutgRes?.data);
+      const budByCid = groupByCid_(ovBudRes?.data);
+
+      for (const cid of bridgedClientIds) {
+        overflowByClientId.set(
+          cid,
+          computeClientBridgeBandOverflowSummary({
+            jobs: jobsByCid.get(cid) || [],
+            layoutJobIds: layoutByCid.get(cid) || new Set(),
+            employees: empsByCid.get(cid) || [],
+            outgoingItems: outgByCid.get(cid) || [],
+            budgetItems: budByCid.get(cid) || [],
+          })
+        );
+      }
+    }
+
     enrichedClients = (clientsData || []).map((c) => {
       const cKey = String(c.client_name || "").trim().toUpperCase();
       const ki = kiByClient.get(cKey) || null;
@@ -1894,6 +2130,7 @@ export async function getStage2Status(targetClientName = "APPTEST", { includeLeg
         hasRealReconSheet: Boolean(c.recon_sheet_id && !isVirtualSupabaseSheetId(c.recon_sheet_id)),
         sheetBridgeMode: String(c.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
         sheetBridgeState: c.metadata?.sheet_bridge_state || null,
+        sheetBridgeOverflow: overflowByClientId.get(c.id) || EMPTY_BRIDGE_OVERFLOW_SUMMARY,
         jobsMode: "relational",
         jobsReadMode: "relational",
         relationalJobsState: c.metadata?.relational_jobs_state || null,

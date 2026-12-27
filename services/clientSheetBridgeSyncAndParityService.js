@@ -1,7 +1,7 @@
 // Split module from services/clientSheetBridgeService.js — verbatim extraction (no logic changes).
 
 import { waitUntil } from "@vercel/functions";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { withRetry, getSheetGid, getPrimaryRawGoogleClients } from "./sheetsClient.js";
 import { resolveSupabaseSheetContext, invalidateMasterEngineCache, invalidateSheetContextCache, flushPendingClientRecomputes, isVirtualSupabaseSheetId, colIdx0ToLetter, getTabWriteRevision_, markClientRecentDirectEdit } from "./masterEngineService.js";
@@ -16,10 +16,213 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
-import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
+import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/clientSheetBridgeSyncAndParityService.js must never run in browser code.");
+}
+
+/**
+ * Persists and auto-resolves proactive `autolog_error` alerts for broken user
+ * formulas quarantined on bidirectional Google Sheet tabs so they never corrupt
+ * Supabase while remaining visible until fixed on the Sheet.
+ */
+export async function recordAndAlertQuarantinedBridgeFormulaErrors_(
+  supabase,
+  ctx,
+  quarantinedErrors = [],
+  { checkedBidirectionalTabs = [] } = {}
+) {
+  if (!supabase || !ctx?.clientId) return { activeCount: 0, resolvedCount: 0 };
+  const list = Array.isArray(quarantinedErrors) ? quarantinedErrors : [];
+  const checkedTabsSet = new Set(
+    (Array.isArray(checkedBidirectionalTabs) ? checkedBidirectionalTabs : []).filter(Boolean)
+  );
+  if (list.length === 0 && checkedTabsSet.size === 0) {
+    return { activeCount: 0, resolvedCount: 0 };
+  }
+
+  const { checkPulseAlertsSchemaStatus } = await import("./pulseAlertsSchemaStatus.js");
+  const schema = await checkPulseAlertsSchemaStatus(supabase).catch(() => ({ alertsTableReady: false }));
+  if (!schema?.alertsTableReady) return { activeCount: 0, resolvedCount: 0 };
+
+  const existingRes = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_alerts")
+      .select("id, status, subject_key, legacy_alert_key, handled_condition_hash, payload")
+      .eq("client_id", ctx.clientId)
+      .eq("alert_type", "autolog_error")
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+  const existingQuarantineRows = (existingRes?.data || []).filter((row) => {
+    const meta = row?.payload?.metadata;
+    return (
+      meta?.bridgeFormulaQuarantine === true ||
+      String(row?.legacy_alert_key || "").includes("|sheet_bridge_formula_error|")
+    );
+  });
+  const existingByKey = new Map();
+  const activeKeySet = new Set();
+  for (const row of existingQuarantineRows) {
+    const legacyKey = String(row?.legacy_alert_key || row?.payload?.alertKey || "");
+    if (legacyKey) existingByKey.set(legacyKey, row);
+    const meta = row?.payload?.metadata || {};
+    const tabKey = String(meta.tabName || "").trim();
+    const cellKey = String(meta.cellA1 || "").trim();
+    if (row?.status === "active" && tabKey && cellKey) {
+      activeKeySet.add(`${tabKey}|${cellKey}`);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const currentTabCellSet = new Set();
+  const newlyQuarantined = [];
+  const upsertRows = [];
+
+  if (list.length > 0) {
+    const { deriveAlertSubjectAndCondition } = await import("./relationalAlertsIdentityService.js");
+    const seenKeys = new Set();
+    for (const q of list) {
+      const tabName = String(q?.tabName || "").trim();
+      const cellA1 = String(q?.cellA1 || "").trim();
+      if (!tabName || !cellA1) continue;
+      const tabCellKey = `${tabName}|${cellA1}`;
+      if (seenKeys.has(tabCellKey)) continue;
+      seenKeys.add(tabCellKey);
+      currentTabCellSet.add(tabCellKey);
+
+      const alertKey = `autolog_error|${ctx.clientName}|sheet_bridge_formula_error|${tabName}|${cellA1}`;
+      const sheetValStr = String(q?.sheetVal || "#ERROR!").trim();
+      const sheetFormStr = String(q?.sheetForm || "").trim();
+      const preservedLabel =
+        q?.preservedVal === "" || q?.preservedVal === null || q?.preservedVal === undefined
+          ? "blank"
+          : String(q.preservedVal);
+      const heading = `Formula error quarantined on ${tabName}!${cellA1} (${sheetValStr})`;
+      const detail = `Google Sheet cell ${tabName}!${cellA1}${sheetFormStr ? ` (${sheetFormStr})` : ""} evaluated to ${sheetValStr}. Pulse kept the previous valid value (${preservedLabel}) until the formula is fixed.`;
+
+      const alertObj = {
+        alertType: "autolog_error",
+        alertKey,
+        legacyAlertKey: alertKey,
+        heading,
+        detail,
+        summary: heading,
+        metadata: {
+          summary: heading,
+          bridgeFormulaQuarantine: true,
+          tabName,
+          cellA1,
+          sheetVal: sheetValStr,
+          sheetForm: sheetFormStr,
+          preservedVal: preservedLabel,
+        },
+      };
+      const derived = deriveAlertSubjectAndCondition(alertObj, {
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+      });
+      const existingRow = existingByKey.get(alertKey) || null;
+      const preserveHandled = Boolean(
+        existingRow &&
+        (existingRow.status === "ignored" || existingRow.status === "snoozed") &&
+        existingRow.handled_condition_hash === derived.conditionHash
+      );
+      if (!activeKeySet.has(tabCellKey) && !preserveHandled) {
+        newlyQuarantined.push({ tabName, cellA1, heading, detail });
+      }
+      upsertRows.push({
+        client_id: derived.clientId,
+        client_name: derived.clientName,
+        category: derived.category,
+        alert_type: derived.alertType,
+        subject_key: derived.subjectKey,
+        condition_hash: derived.conditionHash,
+        legacy_fingerprint_hash: derived.legacyFingerprintHash || "",
+        legacy_alert_key: alertKey,
+        status: preserveHandled ? existingRow.status : "active",
+        auto_resolved_reason: "",
+        alert_summary: detail.slice(0, 1000),
+        payload: { ...alertObj, detectedAt: nowIso },
+        history: existingRow?.status === "active"
+          ? undefined
+          : [{ at: nowIso, event: "quarantined", status: preserveHandled ? existingRow.status : "active", source: "sheet_bridge_formula_guard" }],
+        first_seen_at: nowIso,
+        last_seen_at: nowIso,
+        last_rechecked_at: nowIso,
+      });
+    }
+  }
+
+  if (newlyQuarantined.length > 0) {
+    const safeSan = (s) => String(s || "").replace(/[|\r\n]+/g, " ").trim();
+    const logEntries = newlyQuarantined.map((nq) => ({
+      loggedAt: nowIso,
+      timestampDisplay: nowIso.slice(0, 16).replace("T", " "),
+      category: "Sheet Bridge",
+      summary: safeSan(nq.heading),
+      details: `[Sheet Bridge Formula Guard] ${safeSan(nq.detail)}`,
+    }));
+    const { insertAutomationLogEntries } = await import("./nativeSyncOrchestratorService.js");
+    await insertAutomationLogEntries(ctx, logEntries, { source: "sheet_bridge" }).catch(() => { });
+  }
+
+  if (upsertRows.length > 0) {
+    const cleanedRows = upsertRows.map((r) => {
+      if (r.history === undefined) {
+        const { history: _omit, first_seen_at: _fs, ...rest } = r;
+        return rest;
+      }
+      return r;
+    });
+    const newUpserts = upsertRows.filter((r) => r.history !== undefined);
+    const activeRefreshUpserts = cleanedRows.filter((r) => !newUpserts.some((n) => n.subject_key === r.subject_key));
+    if (newUpserts.length > 0) {
+      const { error: upErr } = await supabase
+        .from("pulse_alerts")
+        .upsert(newUpserts, { onConflict: "client_id,alert_type,subject_key" });
+      if (upErr) {
+        console.warn(`[clientSheetBridge] Formula quarantine upsert warning for ${ctx.clientName}:`, upErr.message);
+      }
+    }
+    if (activeRefreshUpserts.length > 0) {
+      const { error: refErr } = await supabase
+        .from("pulse_alerts")
+        .upsert(activeRefreshUpserts, { onConflict: "client_id,alert_type,subject_key" });
+      if (refErr) {
+        console.warn(`[clientSheetBridge] Formula quarantine refresh warning for ${ctx.clientName}:`, refErr.message);
+      }
+    }
+  }
+
+  const idsToResolve = [];
+  for (const row of existingQuarantineRows) {
+    if (row?.status !== "active" || !row?.id) continue;
+    const meta = row?.payload?.metadata || {};
+    const tabName = String(meta.tabName || "").trim();
+    const cellA1 = String(meta.cellA1 || "").trim();
+    if (!tabName || !checkedTabsSet.has(tabName)) continue;
+    if (!currentTabCellSet.has(`${tabName}|${cellA1}`)) {
+      idsToResolve.push(row.id);
+    }
+  }
+  if (idsToResolve.length > 0) {
+    const { error: resErr } = await supabase
+      .from("pulse_alerts")
+      .update({
+        status: "auto_resolved",
+        auto_resolved_reason: "Formula error cleared on Google Sheet",
+        last_rechecked_at: nowIso,
+      })
+      .in("id", idsToResolve)
+      .eq("client_id", ctx.clientId);
+    if (resErr) {
+      console.warn(`[clientSheetBridge] Formula quarantine resolve warning for ${ctx.clientName}:`, resErr.message);
+    }
+  }
+
+  return { activeCount: currentTabCellSet.size, resolvedCount: idsToResolve.length };
 }
 
 export function normalizeBridgeDirtyTabs(dirtyTabs = []) {
@@ -619,8 +822,8 @@ export async function checkAndSyncClientSheetBridge(
 
   const runPromise = (async () => {
     const requireRedisLock = effectiveMode === "live" && wantsOutboundOuter;
-    const lockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
-    if (!lockToken && !force) {
+    let activeLockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
+    if (!activeLockToken && !force) {
       if (requireRedisLock && !redisClient?.isOpen) {
         return {
           skipped: true,
@@ -722,6 +925,17 @@ export async function checkAndSyncClientSheetBridge(
           inboundChanged: false,
           outboundChanged: false,
         };
+      }
+
+      if (effectiveMode === "live" && canPullInbound && activeLockToken === "no-redis" && !force) {
+        activeLockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: true });
+        if (!activeLockToken) {
+          return {
+            skipped: true,
+            lockUnavailable: true,
+            reason: "Bridge lock unavailable (Redis offline) — failing closed before live inbound commit.",
+          };
+        }
       }
 
       let redisDirtyTabs = [];
@@ -968,6 +1182,7 @@ export async function checkAndSyncClientSheetBridge(
 
       const codecMode = resolveBridgeCodecMode_(ctx);
       const isDirectSqlCodec = codecMode === "direct_sql";
+      const mergeContextMeta = { fetchedSheetDriveVersion: String(driveMeta.version || "") };
       let sheetBundle = null;
       const preloadedSupaByTab = createSafeMap_();
       const preloadedRevByTab = createSafeMap_();
@@ -1033,9 +1248,11 @@ export async function checkAndSyncClientSheetBridge(
           const baseLast = findLastActiveJobRowCount_(baseline.tabs?.[tName]?.values || []);
           minRowHorizonByTab[tName] = Math.max(supaLast, baseLast);
         }
+        const fetchedSheetDriveVersion = String(driveMeta.version || "");
         sheetBundle = await fetchRealSheetTabsAndNotes_(rawSheets, ctx.clientSheetId, tabsToLoad, {
           minRowHorizonByTab,
         });
+        /** @type {any} */ (mergeContextMeta).fetchedSheetDriveVersion = fetchedSheetDriveVersion;
       }
 
       const mergeResults = [];
@@ -1044,6 +1261,9 @@ export async function checkAndSyncClientSheetBridge(
       const allInboundDiffs = [];
       const allOutboundDiffs = [];
       const allConflicts = [];
+      const allQuarantinedErrors = [];
+      const allHealedFormulas = [];
+      const allRevertedOutboundOnlyEdits = [];
       let totalFormulaProtected = 0;
       const outboundValueRanges = [];
       const outboundNoteRequests = [];
@@ -1142,6 +1362,7 @@ export async function checkAndSyncClientSheetBridge(
           sheetUnchanged: Boolean(hasExistingBaselineTab && initialSheetUnchanged),
           authorizedRowReorder: activeReordersByTab?.[tabName] || null,
           deliveredTargetCoord: resolveDeliveredTargetCoord_(ctx),
+          hasExistingBaseline: hasExistingBaselineTab,
         });
         if (tabName === "Outgoings" && Array.isArray(merge.inboundNoteChanges) && merge.inboundNoteChanges.length > 0) {
           normalizeInboundOutgoingsCopiedPlaceholders_(merge, {
@@ -1174,6 +1395,15 @@ export async function checkAndSyncClientSheetBridge(
         }
         if (merge.conflicts.length > 0) {
           allConflicts.push(...merge.conflicts);
+        }
+        if (Array.isArray(merge.quarantinedErrorCells) && merge.quarantinedErrorCells.length > 0) {
+          allQuarantinedErrors.push(...merge.quarantinedErrorCells);
+        }
+        if (Array.isArray(merge.healedFormulaCells) && merge.healedFormulaCells.length > 0) {
+          allHealedFormulas.push(...merge.healedFormulaCells);
+        }
+        if (Array.isArray(merge.revertedOutboundOnlyEdits) && merge.revertedOutboundOnlyEdits.length > 0) {
+          allRevertedOutboundOnlyEdits.push(...merge.revertedOutboundOnlyEdits);
         }
         totalFormulaProtected += merge.formulaCellsProtectedCount;
 
@@ -1284,6 +1514,22 @@ export async function checkAndSyncClientSheetBridge(
 
       let finalDriveVersion = driveMeta.version;
       let finalModifiedTime = driveMeta.modifiedTime;
+      let concurrentHumanEditDetected = false;
+      const checkedBidirectionalTabs = tabsToProcess.filter(
+        (t) => BRIDGE_BIDIRECTIONAL_TAB_SET.has(t) && Boolean(sheetBundle?.resultByTab?.[t])
+      );
+      if (effectiveMode === "live" && (allQuarantinedErrors.length > 0 || checkedBidirectionalTabs.length > 0)) {
+        try {
+          await recordAndAlertQuarantinedBridgeFormulaErrors_(supabase, ctx, allQuarantinedErrors, {
+            checkedBidirectionalTabs,
+          });
+        } catch (qErr) {
+          console.warn(
+            `[clientSheetBridge] Formula quarantine alert skipped for ${ctx.clientName}:`,
+            qErr?.message || qErr
+          );
+        }
+      }
       const hasOutgoingsDeliveryPctFormatHeal = Boolean(
         wantsOutbound &&
           mergeResults.some(
@@ -1386,6 +1632,11 @@ export async function checkAndSyncClientSheetBridge(
       }
 
       if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
+        const fetchedSheetDriveVersion = String(mergeContextMeta.fetchedSheetDriveVersion || "");
+        let outboundWriteApiCallCount = 0;
+        const preWriteMeta = fetchedSheetDriveVersion
+          ? await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => null)
+          : null;
         const resolveRealGid_ = async (tabName) => {
           const cached = sheetBundle?.sheetPropsByTitle?.[tabName]?.sheetId;
           if (cached !== null && cached !== undefined) return cached;
@@ -1470,6 +1721,7 @@ export async function checkAndSyncClientSheetBridge(
               requestBody: { requests: postShiftExpandBatch },
             })
           );
+          outboundWriteApiCallCount++;
         }
 
         // Filter out any trailing blank clear ranges/notes beyond post-delete sheet bounds
@@ -1503,6 +1755,7 @@ export async function checkAndSyncClientSheetBridge(
                 },
               })
             );
+            outboundWriteApiCallCount++;
           }
         }
 
@@ -1522,6 +1775,7 @@ export async function checkAndSyncClientSheetBridge(
                 requestBody: { requests: noteChunk },
               })
             );
+            outboundWriteApiCallCount++;
           }
         }
 
@@ -1575,6 +1829,7 @@ export async function checkAndSyncClientSheetBridge(
                 requestBody: { requests: fmtChunk },
               })
             );
+            outboundWriteApiCallCount++;
           }
           if (hasOutgoingsDeliveryPctFormatHeal && hasOutgoingsDelPctReqs) {
             appliedOutgoingsDeliveryPctFormatHeal = true;
@@ -1655,6 +1910,7 @@ export async function checkAndSyncClientSheetBridge(
                     requestBody: { requests: reconciledCosBatch },
                   })
                 );
+                outboundWriteApiCallCount++;
               }
             }
           } catch (cosErr) {
@@ -1675,7 +1931,7 @@ export async function checkAndSyncClientSheetBridge(
           }
         }
 
-        await maybeHealStaleCashRecalcAfterOutboundPush_({
+        const cashHealRes = await maybeHealStaleCashRecalcAfterOutboundPush_({
           rawSheets,
           spreadsheetId: ctx.clientSheetId,
           clientName: ctx.clientName,
@@ -1685,9 +1941,37 @@ export async function checkAndSyncClientSheetBridge(
           allOutboundDiffs,
           touchedTabNames: tabsToProcess,
         });
+        outboundWriteApiCallCount += Number(cashHealRes?.writeCallCount || 0);
 
         const postMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => null);
-        if (postMeta?.version) {
+        const preWriteChangedByNonSa = Boolean(
+          preWriteMeta?.version &&
+            fetchedSheetDriveVersion &&
+            String(preWriteMeta.version) !== fetchedSheetDriveVersion &&
+            !(preWriteMeta.lastModifyingEmail && serviceAccountEmails.includes(preWriteMeta.lastModifyingEmail))
+        );
+        const baseVerNum = Number(preWriteMeta?.version || fetchedSheetDriveVersion);
+        const postVerNum = Number(postMeta?.version);
+        const postWriteJumpedBeyondOurCalls = Boolean(
+          Number.isFinite(baseVerNum) &&
+            baseVerNum > 0 &&
+            Number.isFinite(postVerNum) &&
+            postVerNum > baseVerNum + outboundWriteApiCallCount &&
+            !(postMeta?.lastModifyingEmail && serviceAccountEmails.includes(postMeta.lastModifyingEmail))
+        );
+        const postModifiedByHuman = Boolean(
+          postMeta?.version &&
+            fetchedSheetDriveVersion &&
+            String(postMeta.version) !== fetchedSheetDriveVersion &&
+            postMeta.lastModifyingEmail &&
+            !serviceAccountEmails.includes(postMeta.lastModifyingEmail)
+        );
+        concurrentHumanEditDetected =
+          preWriteChangedByNonSa || postWriteJumpedBeyondOurCalls || postModifiedByHuman;
+        if (concurrentHumanEditDetected) {
+          finalDriveVersion = baseline.driveVersion || fetchedSheetDriveVersion;
+          finalModifiedTime = driveMeta.modifiedTime;
+        } else if (postMeta?.version) {
           finalDriveVersion = postMeta.version;
           finalModifiedTime = postMeta.modifiedTime;
         }
@@ -1817,6 +2101,27 @@ export async function checkAndSyncClientSheetBridge(
       if (allConflicts.length > 0) {
         summaryParts.push(`${allConflicts.length} same-cell conflict(s) (Sheet kept)`);
       }
+      if (allQuarantinedErrors.length > 0) {
+        summaryParts.push(
+          `Quarantined ${allQuarantinedErrors.length} formula error cell(s) (${allQuarantinedErrors
+            .slice(0, 3)
+            .map((q) => `${q.tabName}!${q.cellA1}`)
+            .join(", ")}${allQuarantinedErrors.length > 3 ? ", …" : ""})`
+        );
+      }
+      if (allHealedFormulas.length > 0) {
+        summaryParts.push(
+          `${effectiveMode === "live" && wantsOutbound ? "Restored" : "Would restore"} ${allHealedFormulas.length} canonical formula cell(s)`
+        );
+      }
+      if (allRevertedOutboundOnlyEdits.length > 0) {
+        summaryParts.push(
+          `${effectiveMode === "live" && wantsOutbound ? "Reverted" : "Would revert"} ${allRevertedOutboundOnlyEdits.length} direct sheet edit(s) on read-only tab(s) (${[...new Set(allRevertedOutboundOnlyEdits.map((e) => e.tabName))].join(", ")})`
+        );
+      }
+      if (concurrentHumanEditDetected) {
+        summaryParts.push("Detected concurrent Google Sheet edit during push — queued immediate inbound recheck");
+      }
       if (appliedOutgoingsDeliveryPctFormatHeal) {
         summaryParts.push("Restored percentage formatting on Outgoings delivery % column");
       } else if (effectiveMode === "dry_run" && hasOutgoingsDeliveryPctFormatHeal) {
@@ -1833,6 +2138,10 @@ export async function checkAndSyncClientSheetBridge(
         allInboundDiffs.length > 0 ||
         allOutboundDiffs.length > 0 ||
         allConflicts.length > 0 ||
+        allQuarantinedErrors.length > 0 ||
+        allHealedFormulas.length > 0 ||
+        allRevertedOutboundOnlyEdits.length > 0 ||
+        concurrentHumanEditDetected ||
         effectiveStructuralCount > 0 ||
         appliedOutgoingsDeliveryPctFormatHeal;
 
@@ -1847,6 +2156,10 @@ export async function checkAndSyncClientSheetBridge(
           rangeCount: outboundValueRanges.length,
           structuralCount: effectiveStructuralCount,
           conflictCount: allConflicts.length,
+          quarantinedErrorCount: allQuarantinedErrors.length,
+          healedFormulaCount: allHealedFormulas.length,
+          revertedOutboundOnlyCount: allRevertedOutboundOnlyEdits.length,
+          revertedOutboundOnlySample: allRevertedOutboundOnlyEdits.slice(0, 10),
           formulaProtectedCount: totalFormulaProtected,
           summary: summaryText,
           readableRows,
@@ -1863,14 +2176,21 @@ export async function checkAndSyncClientSheetBridge(
         ...(shouldApplyInboundNow ? { lastInboundAt: nowIso } : {}),
         ...(wantsOutbound && effectiveMode === "live" ? { lastOutboundCheckedAt: nowIso } : {}),
         ...(wantsOutbound && effectiveMode === "live" && hasOutboundWork
-          ? { lastOutboundAt: nowIso, lastPulseWrittenVersion: finalDriveVersion }
+          ? {
+              lastOutboundAt: nowIso,
+              ...(concurrentHumanEditDetected ? {} : { lastPulseWrittenVersion: finalDriveVersion }),
+            }
           : {}),
         ...(effectiveMode === "dry_run" ? { lastDryRunAt: nowIso } : {}),
       };
       await updateClientBridgeState_(supabase, ctx.clientName, statePatch, logEntry);
 
       let followUpSync = null;
-      if (wantsOutbound && effectiveMode === "live" && (dirtiedMidFlightTabs.length > 0 || rerunRequested)) {
+      if (concurrentHumanEditDetected && wantsOutbound && effectiveMode === "live") {
+        const nextTabs = [...new Set([...BRIDGE_BIDIRECTIONAL_TABS, ...dirtiedMidFlightTabs])];
+        markBridgeDirtyTabsInRedis_(key, nextTabs);
+        followUpSync = { dirtyTabs: nextTabs, forceInboundRecheck: true };
+      } else if (wantsOutbound && effectiveMode === "live" && (dirtiedMidFlightTabs.length > 0 || rerunRequested)) {
         const nextTabs = dirtiedMidFlightTabs.length > 0 ? dirtiedMidFlightTabs : tabsToProcess;
         markBridgeDirtyTabsInRedis_(key, nextTabs);
         followUpSync = { dirtyTabs: nextTabs };
@@ -1901,6 +2221,11 @@ export async function checkAndSyncClientSheetBridge(
         outboundRangesCount: outboundValueRanges.length,
         structuralCount: effectiveStructuralCount,
         conflictCount: allConflicts.length,
+        quarantinedErrorCount: allQuarantinedErrors.length,
+        healedFormulaCount: allHealedFormulas.length,
+        revertedOutboundOnlyCount: allRevertedOutboundOnlyEdits.length,
+        revertedOutboundOnlySample: allRevertedOutboundOnlyEdits.slice(0, 10),
+        concurrentHumanEditDetected,
         formulaCellsProtectedCount: totalFormulaProtected,
         summary: summaryText,
         readableRows,
@@ -1923,7 +2248,7 @@ export async function checkAndSyncClientSheetBridge(
       ).catch(() => { });
       throw err;
     } finally {
-      if (lockToken && lockToken !== "no-redis") await releaseRedisBridgeLock_(key, lockToken);
+      if (activeLockToken && activeLockToken !== "no-redis") await releaseRedisBridgeLock_(key, activeLockToken);
     }
   })();
 
@@ -1939,10 +2264,12 @@ export async function checkAndSyncClientSheetBridge(
   }
   if (res?._followUpSync && _rerunDepth < 2) {
     const nextTabs = res._followUpSync.dirtyTabs;
+    const forceInboundRecheck = Boolean(res._followUpSync.forceInboundRecheck);
     delete res._followUpSync;
     await checkAndSyncClientSheetBridge(ctx.clientName, {
       direction: "both",
       dirtyTabsHint: nextTabs,
+      ...(forceInboundRecheck ? { force: true } : {}),
       _rerunDepth: _rerunDepth + 1,
     }).catch((err) => {
       console.warn(`[clientSheetBridge] Follow-up sync warning (${ctx.clientName}):`, err?.message);
@@ -2875,8 +3202,6 @@ function extractParityRowLabel_(sRow = [], gRow = [], r0 = 0) {
   return `Row ${r0 + 1}`;
 }
 
-const SPREADSHEET_ERROR_TOKEN_RE = /^#(REF!|VALUE!|NAME\?|ERROR!|N\/A|NUM!|DIV\/0!)/i;
-
 function compareHeadlineTabGrid_(
   tabName,
   sheetVals = [],
@@ -2899,7 +3224,7 @@ function compareHeadlineTabGrid_(
       const strG = String(gV).trim();
       const strS = String(sV).trim();
 
-      if (SPREADSHEET_ERROR_TOKEN_RE.test(strG) || SPREADSHEET_ERROR_TOKEN_RE.test(strS)) {
+      if (BRIDGE_SPREADSHEET_ERROR_RE.test(strG) || BRIDGE_SPREADSHEET_ERROR_RE.test(strS)) {
         mismatches.push({
           tab: tabName,
           cell: `${colIdx0ToLetter(c)}${r + 1}`,
@@ -2965,7 +3290,7 @@ function scanPureSupabaseHeadlineTabs_(dashVals = [], year0Vals = [], cashVals =
       const rowLabel = extractParityRowLabel_(row, [], r);
       for (let c = minC; c < maxC; c++) {
         const s = String(row[c] ?? "").trim();
-        if (SPREADSHEET_ERROR_TOKEN_RE.test(s)) {
+        if (BRIDGE_SPREADSHEET_ERROR_RE.test(s)) {
           out.push({
             tab: tabName,
             cell: `${colIdx0ToLetter(c)}${r + 1}`,
@@ -3275,27 +3600,32 @@ async function maybeHealStaleCashRecalcAfterOutboundPush_({
     );
     const staleCells = detectStaleCashWaterfallCells_(cashResp?.data?.values || []);
     if (staleCells.length === 0) {
-      return { checked: true, healed: false, staleCount: 0 };
+      return { checked: true, healed: false, staleCount: 0, writeCallCount: 0 };
     }
 
     const first = staleCells[0];
     console.warn(
       `[SheetBridge:${clientName || spreadsheetId}] Detected ${staleCells.length} stale Cash opening balance cell(s) after outbound push (${first.cellA1}: diff ${first.diff}); nudging Cash formula recalculation.`
     );
-    await nudgeCashTabFormulaRecalc_({
+    const nudgeRes = await nudgeCashTabFormulaRecalc_({
       rawSheets,
       spreadsheetId,
       cashSheetId,
       loggerPrefix: `[SheetBridge:${clientName || spreadsheetId}]`,
     });
     await new Promise((resolve) => setTimeout(resolve, 1500));
-    return { checked: true, healed: true, staleCount: staleCells.length };
+    return {
+      checked: true,
+      healed: true,
+      staleCount: staleCells.length,
+      writeCallCount: nudgeRes?.nudged ? 1 : 0,
+    };
   } catch (err) {
     console.warn(
       `[SheetBridge:${clientName || spreadsheetId}] Non-fatal post-push Cash recalc check warning:`,
       err?.message || err
     );
-    return { checked: false, healed: false, error: err?.message || String(err) };
+    return { checked: false, healed: false, writeCallCount: 0, error: err?.message || String(err) };
   }
 }
 

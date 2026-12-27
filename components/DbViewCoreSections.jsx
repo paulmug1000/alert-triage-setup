@@ -770,6 +770,23 @@ export default function DbViewCoreSections({ ctx }) {
                               </span>
                             ) : null
                           )}
+                          {(c.sheetBridgeMode === "live" || c.sheetBridgeMode === "dry_run") &&
+                            Number(c.sheetBridgeOverflow?.totalOverflowCount || 0) > 0 && (
+                              <span
+                                title={c.sheetBridgeOverflow.detailsText || "One or more records exceed Google Sheet tab capacity"}
+                                style={{
+                                  padding: "2px 7px",
+                                  borderRadius: "999px",
+                                  fontWeight: 600,
+                                  fontSize: "10px",
+                                  background: "#ffedd5",
+                                  color: "#9a3412",
+                                  border: "1px solid #fed7aa",
+                                }}
+                              >
+                                {`${c.sheetBridgeOverflow.totalOverflowCount} sheet overflow`}
+                              </span>
+                            )}
                         </div>
                       </td>
                       <td style={{ padding: "8px 10px", color: "#334155" }}>{tools}</td>
@@ -951,6 +968,24 @@ export default function DbViewCoreSections({ ctx }) {
                   <strong>Last error:</strong> {activeSheetBridgeState.lastError}
                 </div>
               )}
+              {(activeSheetBridgeMode === "live" || activeSheetBridgeMode === "dry_run") &&
+                Number(activeClientObj?.sheetBridgeOverflow?.totalOverflowCount || 0) > 0 && (
+                  <div
+                    style={{
+                      fontSize: "11px",
+                      color: "#9a3412",
+                      background: "#ffedd5",
+                      border: "1px solid #fed7aa",
+                      borderRadius: "6px",
+                      padding: "6px 9px",
+                      marginTop: "6px",
+                    }}
+                  >
+                    <strong>Sheet capacity warning:</strong>{" "}
+                    {activeClientObj.sheetBridgeOverflow.detailsText ||
+                      `${activeClientObj.sheetBridgeOverflow.totalOverflowCount} record(s) exceed Google Sheet tab capacity and remain stored in Supabase only.`}
+                  </div>
+                )}
             </div>
 
             <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>

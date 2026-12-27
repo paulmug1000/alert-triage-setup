@@ -466,7 +466,7 @@ export function rewriteRow2TemplateFormula_(templateFormula, targetRow1, fromRow
   );
 }
 
-function defaultBwFormulaForRow_(tabName, row1) {
+export function defaultBwFormulaForRow_(tabName, row1) {
   if (tabName === "Confirmed") {
     return (
       `=IF(OR(A${row1}="", B${row1}=""), "-",\n` +
@@ -489,7 +489,7 @@ function defaultBwFormulaForRow_(tabName, row1) {
   );
 }
 
-function defaultDcFormulaForRow_(row1) {
+export function defaultDcFormulaForRow_(row1) {
   return (
     `=IF(OR(A${row1}="", B${row1}=""), "-",\n` +
     `  IF(AND(LEN(AL${row1})=0, N(AH${row1})=0), "-",\n` +

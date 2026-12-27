@@ -66,7 +66,17 @@ import {
   buildJobRowGroupSyncRequests,
   buildCanonicalInsertedRowFormulaRequests_,
   extractCanonicalJobTabFormulaTemplates_,
+  rewriteRow2TemplateFormula_,
+  defaultBwFormulaForRow_,
+  defaultDcFormulaForRow_,
 } from "./sheetBridge/sheetBridgeFormattingSync.js";
+
+export const BRIDGE_SPREADSHEET_ERROR_RE =
+  /^#(REF!|VALUE!|NAME\?|ERROR!|N\/A|NUM!|DIV\/0!|NULL!|CALC!|SPILL!|GETTING_DATA)/i;
+
+export function isBridgeSpreadsheetErrorToken(val) {
+  return typeof val === "string" && BRIDGE_SPREADSHEET_ERROR_RE.test(val.trim());
+}
 
 function resolveDeliveredTargetCoord_(ctx) {
   const rawCell = ctx?.metadata?.btb_conversations_cell || DEFAULT_BTB_CONVERSATIONS_CELL;
@@ -1633,11 +1643,16 @@ export function isCellAllowedForOutboundBridgeWrite(
     tabName === "Budget" &&
     row0 === 114 &&
     ((col0 >= 6 && col0 <= 17) || (col0 >= 21 && col0 <= 32) || (col0 >= 36 && col0 <= 47));
+  const isNonEditableFormulaRestore =
+    Boolean(options.allowNonEditableFormulaRestore) &&
+    isNextFormula &&
+    (!isSheetFormula || /#REF!/i.test(String(sheetFormulaCell || "")));
   if (
     !isCellInEditableBridgePosition(tabName, row0, col0, options) &&
     !isMissingBudgetColFFormulaHeal &&
     !isPerFyBudgetSummaryFormulaHeal &&
-    !isBudgetEaRowOutbound
+    !isBudgetEaRowOutbound &&
+    !isNonEditableFormulaRestore
   ) {
     return false;
   }
@@ -1884,8 +1899,11 @@ export function computeThreeWayTabMerge({
   sheetUnchanged = false,
   authorizedRowReorder = null,
   deliveredTargetCoord = undefined,
+  hasExistingBaseline = null,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
+  const effectiveHasExistingBaseline =
+    hasExistingBaseline !== null ? Boolean(hasExistingBaseline) : baselineValues.length > 0;
   const effectiveForceHeal =
     Boolean(forceHealSheetDrift) && !allowInbound && !BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const supportsNotes =
@@ -1916,10 +1934,46 @@ export function computeThreeWayTabMerge({
   const inboundCellChanges = [];
   const outboundCellChanges = [];
   const conflicts = [];
+  const quarantinedErrorCells = [];
+  const healedFormulaCells = [];
+  const revertedOutboundOnlyEdits = [];
   const consumedFormulaOverrides = [];
   let formulaCellsProtectedCount = 0;
 
   const isJobsTab = tabName === "Confirmed" || tabName === "Pipeline";
+  const jobCanonicalTemplates = isJobsTab
+    ? extractCanonicalJobTabFormulaTemplates_(sheetFormulas)
+    : { canonicalBwTemplate: null, canonicalDcTemplate: null };
+  const jobTabTemplateColsPresent = new Set();
+  if (isJobsTab && Array.isArray(sheetFormulas)) {
+    const candidateCols = [12, 13, 14, 33, 40, 74, 106];
+    for (let sr = 1; sr < sheetFormulas.length; sr++) {
+      const fRow = sheetFormulas[sr];
+      if (!Array.isArray(fRow)) continue;
+      for (const cc of candidateCols) {
+        if (jobTabTemplateColsPresent.has(cc)) continue;
+        if (typeof fRow[cc] === "string" && fRow[cc].trim().startsWith("=")) {
+          jobTabTemplateColsPresent.add(cc);
+        }
+      }
+      if (jobTabTemplateColsPresent.size === candidateCols.length) break;
+    }
+  }
+  const outgoingsTotalFormulaColsPresent = new Set();
+  if (tabName === "Outgoings" && Array.isArray(sheetFormulas)) {
+    const totalCols = [19, 34, 49];
+    for (let sr = 12; sr < sheetFormulas.length; sr++) {
+      const fRow = sheetFormulas[sr];
+      if (!Array.isArray(fRow)) continue;
+      for (const cc of totalCols) {
+        if (outgoingsTotalFormulaColsPresent.has(cc)) continue;
+        if (typeof fRow[cc] === "string" && fRow[cc].trim().startsWith("=")) {
+          outgoingsTotalFormulaColsPresent.add(cc);
+        }
+      }
+      if (outgoingsTotalFormulaColsPresent.size === totalCols.length) break;
+    }
+  }
   const isBudgetPerFyGrid =
     tabName === "Budget" &&
     (Boolean(supaValues?.[56]?.[20]) || Boolean(supaValues?.[56]?.[67]));
@@ -2111,7 +2165,82 @@ export function computeThreeWayTabMerge({
         (supaVal !== "" || (sheetVal !== "" && baseVal !== ""));
       if (directRelationalProjection && !isEditablePos && !isMissingBudgetColFHealCandidate && !isBudgetEaRowWriteCandidate) {
         const isSheetFormNonEditable = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
-        const isSheetErrNonEditable = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
+        const isSheetErrNonEditable = isBridgeSpreadsheetErrorToken(sheetVal);
+        const isWipedOrRefBrokenNonEditable =
+          !isSheetFormNonEditable || /#REF!/i.test(String(sheetForm || ""));
+        const nonEditableCellChangedFromBase = !areBridgeCellsEquivalent(
+          sheetVal,
+          baseVal,
+          isBridgeTextOnlyCell_(tabName, r, c) ? { strictText: true } : undefined
+        );
+        let canonicalNonEditableFormula = "";
+        if (isSupaFormula && isWipedOrRefBrokenNonEditable && !isUnoccupiedTailTemplateRow) {
+          canonicalNonEditableFormula = supaForm;
+        } else if (
+          isJobsTab &&
+          r >= 1 &&
+          (isSheetRowOccupied || isSupaRowOccupied) &&
+          !isUnoccupiedTailTemplateRow &&
+          isWipedOrRefBrokenNonEditable &&
+          (jobTabTemplateColsPresent.has(c) || nonEditableCellChangedFromBase || /#REF!/i.test(String(sheetForm || "")))
+        ) {
+          const r1 = r + 1;
+          if (c === 40) {
+            canonicalNonEditableFormula = `=if(AL${r1}>AM${r1},"Err","")`;
+          } else if (c === 74) {
+            canonicalNonEditableFormula = jobCanonicalTemplates.canonicalBwTemplate
+              ? rewriteRow2TemplateFormula_(jobCanonicalTemplates.canonicalBwTemplate.formula, r1, jobCanonicalTemplates.canonicalBwTemplate.row1)
+              : defaultBwFormulaForRow_(tabName, r1);
+          } else if (c === 106) {
+            canonicalNonEditableFormula = jobCanonicalTemplates.canonicalDcTemplate
+              ? rewriteRow2TemplateFormula_(jobCanonicalTemplates.canonicalDcTemplate.formula, r1, jobCanonicalTemplates.canonicalDcTemplate.row1)
+              : defaultDcFormulaForRow_(r1);
+          } else if (isJobCosting) {
+            if (c === 12) canonicalNonEditableFormula = `=AG${r1}/KeyInfo!$D$12`;
+            else if (c === 13) canonicalNonEditableFormula = `=M${r1}*KeyInfo!$D$13`;
+            else if (c === 14) canonicalNonEditableFormula = `=N${r1}-K${r1}`;
+            else if (c === 33) canonicalNonEditableFormula = `=if(K${r1}+Q${r1}=0,"",K${r1}+Q${r1})`;
+          }
+        } else if (
+          tabName === "Outgoings" &&
+          (c === 19 || c === 34 || c === 49) &&
+          ((r >= 12 && r <= 109) || r === 111 || r === 117 || r === 118 || (r >= 125 && r <= 223) || r === 237 || (r >= 261 && r <= 270) || (r >= 281 && r <= 290)) &&
+          String(uRow[0] ?? sRow[0] ?? "").trim() !== "" &&
+          String(uRow[0] ?? "").trim().toLowerCase() !== "hide" &&
+          isWipedOrRefBrokenNonEditable &&
+          (outgoingsTotalFormulaColsPresent.has(c) || nonEditableCellChangedFromBase || /#REF!/i.test(String(sheetForm || "")))
+        ) {
+          const r1 = r + 1;
+          if (c === 19) canonicalNonEditableFormula = `=SUM(G${r1}:R${r1})`;
+          else if (c === 34) canonicalNonEditableFormula = `=SUM(V${r1}:AG${r1})`;
+          else if (c === 49) canonicalNonEditableFormula = `=SUM(AK${r1}:AV${r1})`;
+        }
+        if (
+          canonicalNonEditableFormula &&
+          isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, canonicalNonEditableFormula, {
+            isJobCosting,
+            headerRow,
+            deliveredTargetCoord,
+            allowNonEditableFormulaRestore: true,
+          })
+        ) {
+          const healEntry = {
+            tabName,
+            row0: r,
+            col0: c,
+            cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
+            from: isSheetFormNonEditable ? sheetForm : sheetVal,
+            to: canonicalNonEditableFormula,
+            isFormula: true,
+            isFormulaHeal: true,
+          };
+          outboundCellChanges.push(healEntry);
+          healedFormulaCells.push(healEntry);
+          mergedValues[r][c] = supaVal;
+          mergedFormulas[r][c] = canonicalNonEditableFormula;
+          nextBaseRow[c] = applyOutboundToBaseline && supaVal !== "" ? supaVal : baseVal;
+          continue;
+        }
         if (isJobsTab && (!isSheetFormNonEditable || isSheetErrNonEditable)) {
           mergedValues[r][c] = supaVal;
           mergedFormulas[r][c] = isSupaFormula ? supaForm : supaVal;
@@ -2230,8 +2359,8 @@ export function computeThreeWayTabMerge({
             }
         );
       }
-      const isSheetErrorVal = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
-      const isSupaErrorVal = typeof supaVal === "string" && supaVal.trim().startsWith("#");
+      const isSheetErrorVal = isBridgeSpreadsheetErrorToken(sheetVal);
+      const isSupaErrorVal = isBridgeSpreadsheetErrorToken(supaVal);
       const hasExplicitCashStaticOverride = Boolean(
         tabName === "Cash" &&
         /** @type {any} */ (supaNotes)?.__cashStaticOverrideCells &&
@@ -2427,6 +2556,30 @@ export function computeThreeWayTabMerge({
         Number.isFinite(supaVal) &&
         areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts);
 
+      const isQuarantinedBrokenSheetCell =
+        !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
+        isEditablePos &&
+        isSheetErrorVal &&
+        (isSheetFormula || !isTextOnlyCell) &&
+        !isSupaErrorVal &&
+        !isDirectUnoccupiedSpacerRow &&
+        !isUnoccupiedTailTemplateRow;
+      if (isQuarantinedBrokenSheetCell) {
+        quarantinedErrorCells.push({
+          tabName,
+          cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
+          row0: r,
+          col0: c,
+          sheetVal: String(sheetVal).trim(),
+          sheetForm: isSheetFormula ? String(sheetForm).trim() : "",
+          preservedVal: supaVal,
+        });
+        mergedValues[r][c] = supaVal;
+        mergedFormulas[r][c] = isSupaFormula ? supaForm : supaVal;
+        nextBaseRow[c] = baseVal;
+        continue;
+      }
+
       const inChanged =
         !isCoercedSheetArtifact &&
         !isSheetTextCurrencyArtifact &&
@@ -2579,6 +2732,26 @@ export function computeThreeWayTabMerge({
         } else {
           const isAllowedFormula =
             typeof supaForm === "string" && supaForm.trim().startsWith("=");
+          if (
+            BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
+            effectiveHasExistingBaseline &&
+            !isPureFormulaRecalcDrift &&
+            !isSheetErrorVal &&
+            !isCoercedSheetArtifact &&
+            !isSheetTextCurrencyArtifact &&
+            !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)
+          ) {
+            revertedOutboundOnlyEdits.push({
+              tabName,
+              cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
+              row0: r,
+              col0: c,
+              sheetVal,
+              supaVal: isAllowedFormula ? supaForm : supaVal,
+              conflictWinner: "supabase",
+              reason: "outbound_only_tab_heal",
+            });
+          }
           outboundCellChanges.push({
             tabName,
             row0: r,
@@ -2701,6 +2874,19 @@ export function computeThreeWayTabMerge({
           const keptNote = applyOutboundToBaseline ? uN : bN;
           if (keptNote) nextBaselineNotes[k] = keptNote;
         } else {
+          if (BRIDGE_OUTBOUND_ONLY_SET.has(tabName) && effectiveHasExistingBaseline && sN !== bN) {
+            revertedOutboundOnlyEdits.push({
+              tabName,
+              cellA1,
+              row0: coords.r0,
+              col0: coords.c0,
+              isNote: true,
+              sheetVal: sN,
+              supaVal: uN,
+              conflictWinner: "supabase",
+              reason: "outbound_only_tab_heal",
+            });
+          }
           outboundNoteChanges.push({ tabName, row0: coords.r0, col0: coords.c0, cellA1, from: sN, to: uN });
           const keptNote = applyOutboundToBaseline ? uN : bN;
           if (keptNote) nextBaselineNotes[k] = keptNote;
@@ -2732,6 +2918,9 @@ export function computeThreeWayTabMerge({
     inboundNoteChanges,
     outboundNoteChanges,
     conflicts,
+    quarantinedErrorCells,
+    healedFormulaCells,
+    revertedOutboundOnlyEdits,
     formulaCellsProtectedCount,
     consumedFormulaOverrides,
   };
@@ -4651,6 +4840,7 @@ export {
   normalizeBridgeDirtyTabs,
   nudgeCashTabFormulaRecalc_,
   pushSupabaseClientToSheet,
+  recordAndAlertQuarantinedBridgeFormulaErrors_,
   repackIdleBridgedClientSheetsIfDue,
   runScheduledSheetBridgeSweep,
   scheduleOutboundSheetBridgeSync,

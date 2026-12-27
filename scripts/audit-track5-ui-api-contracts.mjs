@@ -251,17 +251,30 @@ function resolveHandlerSource(apiFilePath) {
   return src;
 }
 
-function extractAcceptedMethods(apiSrc) {
+export function extractAcceptedMethods(apiSrc) {
+  const src = String(apiSrc || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
   const methods = new Set();
-  if (/req\.method\s*!==\s*["'](GET|POST|PUT|PATCH|DELETE)["']/.test(apiSrc)) {
-    const m = apiSrc.match(/req\.method\s*!==\s*["'](GET|POST|PUT|PATCH|DELETE)["']/g) || [];
-    for (const hit of m) {
-      const k = hit.match(/(GET|POST|PUT|PATCH|DELETE)/)?.[1];
-      if (k) methods.add(k);
-    }
+  const eqMatches = [...src.matchAll(/req\.method\s*===\s*["'`](GET|POST|PUT|PATCH|DELETE)["'`]/g)].map((m) => m[1]);
+  const revEqMatches = [...src.matchAll(/["'`](GET|POST|PUT|PATCH|DELETE)["'`]\s*===\s*req\.method/g)].map((m) => m[1]);
+  const caseMatches = [...src.matchAll(/\bcase\s+["'`](GET|POST|PUT|PATCH|DELETE)["'`]\s*:/g)].map((m) => m[1]);
+  /** @type {string[]} */
+  const inclMatches = [];
+  for (const im of src.matchAll(/\[([^\]]+)\]\.includes\s*\(\s*req\.method\s*\)/g)) {
+    for (const mm of im[1].matchAll(/["'`](GET|POST|PUT|PATCH|DELETE)["'`]/g)) inclMatches.push(mm[1]);
+  }
+  const positive = new Set([...eqMatches, ...revEqMatches, ...caseMatches, ...inclMatches]);
+  const neqMatches = [...src.matchAll(/req\.method\s*!==\s*["'`](GET|POST|PUT|PATCH|DELETE)["'`]/g)].map((m) => m[1]);
+  for (const k of neqMatches) positive.add(k);
+  if (positive.size > 0) {
+    return positive;
+  }
+  if (/\breq\.method\b/.test(src)) {
+    return methods;
   }
   for (const meth of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
-    if (new RegExp(`["'\`]${meth}["'\`]`).test(apiSrc)) methods.add(meth);
+    if (new RegExp(`["'\`]${meth}["'\`]`).test(src)) methods.add(meth);
   }
   return methods;
 }
@@ -389,7 +402,7 @@ function scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract
             const arg0 = init.arguments[0];
             let urlText = null;
             if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) urlText = arg0.text;
-            else if (ts.isTemplateExpression(arg0)) urlText = arg0.head.text + arg0.templateSpans.map((s) => "${x}" + s.literal.text).join("");
+            else if (ts.isTemplateExpression(arg0)) urlText = arg0.head.text + arg0.templateSpans.map((s) => "$" + "{x}" + s.literal.text).join("");
             if (urlText && urlText.startsWith("/api/") && ts.isIdentifier(n.name)) {
               resVarToUrl.set(n.name.text, urlText);
             }
@@ -477,7 +490,354 @@ function scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract
   return mismatches;
 }
 
-function run() {
+const ADMIN_ONLY_PMA_FILES = new Set([
+  "components/AdminSheetWindowCard.jsx",
+  "components/AdminWorkbookInspectorModal.jsx",
+  "components/AdminRelationalInspectorModal.jsx",
+  "components/AdminSettingNoteTooltip.jsx",
+  "components/AllStagesParitySuite.jsx",
+  "components/ClientRegistryCard.jsx",
+  "components/ClientSheetModal.jsx",
+  "components/DbView.jsx",
+  "components/DbViewCoreSections.jsx",
+  "components/EditableSheetEditor.jsx",
+  "components/FormattedVirtualSheetModal.jsx",
+  "components/MasterComparisonSheetModal.jsx",
+  "components/OnboardClientModal.jsx",
+  "components/OnboardingChecklistView.jsx",
+  "components/ReconSheetModal.jsx",
+  "components/SupabaseBackupManagerPanel.jsx",
+  "components/TimeCompSheetModal.jsx",
+  "components/SettingsView.jsx",
+]);
+
+const PMA_SPREAD_RE =
+  /\b(master sheet|client sheet|recon sheet|static sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets|importrange)\b/i;
+
+const ADMIN_GUARD_IDENT_RE =
+  /\b(?:isSysAdmin|isAdmin|isUserAdmin|effectiveIsAdmin|showAdminDiagnostics|canViewSheetDiagnostics)\b|role\s*===\s*["']Admin["']/;
+
+/**
+ * Detect local thin `fetch` wrapper functions in a UI source string and return
+ * call sites passing a literal `/api/...` route as argument 0.
+ * @param {string} src
+ * @param {string} relPath
+ * @returns {Array<{ file: string, line: number, url: string, method: string | null, wrapperName: string }>}
+ */
+export function scanThinFetchWrapperCalls(src, relPath) {
+  if (!src || !src.includes("fetch(")) return [];
+  const kind = relPath.endsWith(".jsx") || relPath.endsWith(".tsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true, kind);
+  /** @type {Map<string, { method: string | null, dynamicOpts: boolean }>} */
+  const wrappers = new Map();
+
+  /** @param {ts.Node} fnNode @param {string} name */
+  const inspectWrapperDef = (fnNode, name) => {
+    if (
+      !name ||
+      !(ts.isFunctionDeclaration(fnNode) || ts.isArrowFunction(fnNode) || ts.isFunctionExpression(fnNode)) ||
+      !fnNode.parameters?.length ||
+      !fnNode.body
+    ) {
+      return;
+    }
+    const p0 = fnNode.parameters[0].name;
+    if (!ts.isIdentifier(p0)) return;
+    const urlParamName = p0.text;
+    let foundFetch = false;
+    /** @type {string | null} */
+    let method = null;
+    let dynamicOpts = false;
+
+    const visitBody = (n) => {
+      if (foundFetch) return;
+      if (
+        ts.isCallExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === "fetch" &&
+        n.arguments.length >= 1
+      ) {
+        const a0 = n.arguments[0];
+        let matchesParam = false;
+        if (ts.isIdentifier(a0) && a0.text === urlParamName) {
+          matchesParam = true;
+        } else if (ts.isTemplateExpression(a0)) {
+          const headSpan = a0.templateSpans[0];
+          if (a0.head.text === "" && headSpan && ts.isIdentifier(headSpan.expression) && headSpan.expression.text === urlParamName) {
+            matchesParam = true;
+          }
+        }
+        if (matchesParam) {
+          foundFetch = true;
+          const a1 = n.arguments[1];
+          if (a1 && ts.isObjectLiteralExpression(a1)) {
+            for (const prop of a1.properties) {
+              if (ts.isSpreadAssignment(prop)) dynamicOpts = true;
+              if (
+                ts.isPropertyAssignment(prop) &&
+                prop.name &&
+                (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+                prop.name.text === "method"
+              ) {
+                if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
+                  method = prop.initializer.text.toUpperCase();
+                } else {
+                  dynamicOpts = true;
+                }
+              }
+            }
+          } else if (a1) {
+            dynamicOpts = true;
+          } else {
+            method = "GET";
+          }
+        }
+      }
+      ts.forEachChild(n, visitBody);
+    };
+    visitBody(fnNode.body);
+    if (foundFetch) wrappers.set(name, { method, dynamicOpts });
+  };
+
+  const collectWrappers = (n) => {
+    if (ts.isFunctionDeclaration(n) && n.name) {
+      inspectWrapperDef(n, n.name.text);
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
+      if (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)) {
+        inspectWrapperDef(n.initializer, n.name.text);
+      }
+    }
+    ts.forEachChild(n, collectWrappers);
+  };
+  collectWrappers(sf);
+  if (wrappers.size === 0) return [];
+
+  /** @type {Array<{ file: string, line: number, url: string, method: string | null, wrapperName: string }>} */
+  const calls = [];
+  const collectCalls = (n) => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && wrappers.has(n.expression.text)) {
+      const wName = n.expression.text;
+      const meta = /** @type {{ method: string | null, dynamicOpts: boolean }} */ (wrappers.get(wName));
+      const a0 = n.arguments[0];
+      let rawUrl = null;
+      if (a0 && (ts.isStringLiteral(a0) || ts.isNoSubstitutionTemplateLiteral(a0))) rawUrl = a0.text;
+      else if (a0 && ts.isTemplateExpression(a0)) {
+        rawUrl = a0.head.text + a0.templateSpans.map((s) => "$" + "{x}" + s.literal.text).join("");
+      }
+      if (rawUrl && rawUrl.startsWith("/api/")) {
+        let method = meta.method;
+        const a1 = n.arguments[1];
+        if (a1 && ts.isObjectLiteralExpression(a1)) {
+          for (const prop of a1.properties) {
+            if (
+              ts.isPropertyAssignment(prop) &&
+              prop.name &&
+              (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+              prop.name.text === "method" &&
+              (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+            ) {
+              method = prop.initializer.text.toUpperCase();
+            }
+          }
+        }
+        calls.push({
+          file: relPath,
+          line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+          url: rawUrl.split("?")[0],
+          method: method || (meta.dynamicOpts ? null : "GET"),
+          wrapperName: wName,
+        });
+      }
+    }
+    ts.forEachChild(n, collectCalls);
+  };
+  collectCalls(sf);
+  return calls;
+}
+
+/**
+ * Scan a non-admin-reachable PMA component/page via TS AST for unguarded Rule 13
+ * spreadsheet jargon literals.
+ * @param {string} src
+ * @param {string} relPath
+ * @returns {Array<{ file: string, line: number, literal: string }>}
+ */
+export function scanPmaNonAdminSpreadsheetJargon(src, relPath) {
+  if (!src || !PMA_SPREAD_RE.test(src)) return [];
+  if (
+    relPath.startsWith("pages/api/") ||
+    relPath.startsWith("components/portal/") ||
+    relPath.startsWith("pages/portal/") ||
+    relPath.startsWith("pages/pulse/") ||
+    ADMIN_ONLY_PMA_FILES.has(relPath)
+  ) {
+    return [];
+  }
+  const kind = relPath.endsWith(".jsx") || relPath.endsWith(".tsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true, kind);
+  /** @type {Array<{ file: string, line: number, literal: string }>} */
+  const leaks = [];
+
+  const isInsideAdminGuard = (node) => {
+    let cur = node.parent;
+    while (cur) {
+      if (ts.isJsxOpeningElement(cur) || ts.isJsxSelfClosingElement(cur)) {
+        const tag = cur.tagName.getText(sf);
+        if (/^Admin/.test(tag)) return true;
+      }
+      if (
+        ts.isCallExpression(cur) &&
+        ts.isPropertyAccessExpression(cur.expression) &&
+        ts.isIdentifier(cur.expression.expression) &&
+        cur.expression.expression.text === "console"
+      ) {
+        return true;
+      }
+      if (
+        ts.isCallExpression(cur) &&
+        ts.isIdentifier(cur.expression) &&
+        /^(?:sanitizeSpreadsheetTerms|renderCellRef|renderAdminNote)$/.test(cur.expression.text)
+      ) {
+        return true;
+      }
+      if (
+        ts.isCallExpression(cur) &&
+        ts.isIdentifier(cur.expression) &&
+        cur.expression.text === "renderAccountingSyncRulesCard" &&
+        cur.arguments[4] &&
+        node.getStart(sf) >= cur.arguments[4].getStart(sf) &&
+        node.getEnd() <= cur.arguments[4].getEnd()
+      ) {
+        return true;
+      }
+      if (
+        ts.isPropertyAssignment(cur) &&
+        cur.name &&
+        (ts.isIdentifier(cur.name) || ts.isStringLiteral(cur.name)) &&
+        /^(?:cell|cellRef|adminNote|adminCell|noteKey)$/.test(cur.name.text)
+      ) {
+        return true;
+      }
+      if (ts.isConditionalExpression(cur)) {
+        const condText = cur.condition.getText(sf);
+        if (ADMIN_GUARD_IDENT_RE.test(condText)) {
+          const negated = /^!\s*(?:isSysAdmin|isAdmin|isUserAdmin|effectiveIsAdmin|showAdminDiagnostics|canViewSheetDiagnostics)/.test(
+            condText.trim()
+          );
+          const inTrue =
+            node.getStart(sf) >= cur.whenTrue.getStart(sf) && node.getEnd() <= cur.whenTrue.getEnd();
+          const inFalse =
+            node.getStart(sf) >= cur.whenFalse.getStart(sf) && node.getEnd() <= cur.whenFalse.getEnd();
+          if (!negated && inTrue) return true;
+          if (negated && inFalse) return true;
+        }
+      }
+      if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        const leftText = cur.left.getText(sf);
+        if (ADMIN_GUARD_IDENT_RE.test(leftText) && node.getStart(sf) >= cur.right.getStart(sf)) {
+          return true;
+        }
+      }
+      if (ts.isIfStatement(cur)) {
+        const condText = cur.expression.getText(sf);
+        if (
+          ADMIN_GUARD_IDENT_RE.test(condText) &&
+          !/^!/.test(condText.trim()) &&
+          node.getStart(sf) >= cur.thenStatement.getStart(sf) &&
+          node.getEnd() <= cur.thenStatement.getEnd()
+        ) {
+          return true;
+        }
+      }
+      if (ts.isBlock(cur)) {
+        for (const st of cur.statements) {
+          if (st.getEnd() >= node.getStart(sf)) break;
+          if (
+            ts.isIfStatement(st) &&
+            /^!\s*(?:isSysAdmin|isAdmin|isUserAdmin|effectiveIsAdmin|showAdminDiagnostics|canViewSheetDiagnostics)/.test(
+              st.expression.getText(sf).trim()
+            ) &&
+            /\breturn\b/.test(st.thenStatement.getText(sf))
+          ) {
+            return true;
+          }
+        }
+      }
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  /** Check whether a local variable declaration like `const cellRange = ...` is only read inside admin guards. */
+  const isAdminOnlyLocalVar = (node) => {
+    let cur = node.parent;
+    while (cur && (ts.isConditionalExpression(cur) || ts.isParenthesizedExpression(cur))) {
+      cur = cur.parent;
+    }
+    if (cur && ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) {
+      return checkIdentReadsAreAdminGuarded(cur.name.text, cur);
+    }
+    return false;
+  };
+
+  const checkIdentReadsAreAdminGuarded = (varName, declNode) => {
+    let fnScope = declNode.parent;
+    while (
+      fnScope &&
+      !ts.isFunctionDeclaration(fnScope) &&
+      !ts.isFunctionExpression(fnScope) &&
+      !ts.isArrowFunction(fnScope) &&
+      !ts.isMethodDeclaration(fnScope) &&
+      !ts.isSourceFile(fnScope)
+    ) {
+      fnScope = fnScope.parent;
+    }
+    if (!fnScope) return false;
+    let sawRead = false;
+    let allGuarded = true;
+    const walk = (n) => {
+      if (!allGuarded) return;
+      if (ts.isIdentifier(n) && n.text === varName && n !== declNode.name) {
+        const up = n.parent;
+        if (up && ts.isPropertyAccessExpression(up) && up.name === n) return;
+        sawRead = true;
+        if (!isInsideAdminGuard(n)) allGuarded = false;
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(fnScope);
+    return sawRead && allGuarded;
+  };
+
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n)) return;
+    if (
+      ts.isStringLiteral(n) ||
+      ts.isNoSubstitutionTemplateLiteral(n) ||
+      ts.isTemplateHead(n) ||
+      ts.isTemplateMiddle(n) ||
+      ts.isTemplateTail(n) ||
+      ts.isJsxText(n)
+    ) {
+      const txt = String(n.text || "").trim();
+      if (txt.length >= 3 && PMA_SPREAD_RE.test(txt) && !/^[a-zA-Z0-9_./:?=&-]+$/.test(txt)) {
+        const lineText = sf.text.split(/\r?\n/)[sf.getLineAndCharacterOfPosition(n.getStart(sf)).line] || "";
+        if (!isAllowedPortalLiteral(txt, lineText) && !isInsideAdminGuard(n) && !isAdminOnlyLocalVar(n)) {
+          leaks.push({
+            file: relPath,
+            line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            literal: txt.slice(0, 120),
+          });
+        }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return leaks;
+}
+
+export function run() {
   const uiDirs = ["components", "hooks", "contexts", "pages"].map((d) => path.join(APP_ROOT, d));
   const uiFiles = [];
   for (const d of uiDirs) {
@@ -519,6 +879,7 @@ function run() {
   const retiredFieldHits = [];
   const mutationWithoutRefreshHints = [];
   const portalSpreadLeaks = [];
+  const pmaSpreadLeaks = [];
   const totalFetchCalls = [];
 
   // 5.1 & 5.2 & 5.3 & 5.4: Scan all fetch("/api/...") calls (static and template literals)
@@ -623,7 +984,29 @@ function run() {
       }
     }
 
-    // 5.5: Check Portal components (`components/portal/` & `pages/portal/`) for unguarded Rule 13 spreadsheet terms
+    // 5.5a: Check thin local fetch wrapper calls (`postJson("/api/...")`)
+    for (const wCall of scanThinFetchWrapperCalls(src, rel)) {
+      totalFetchCalls.push({ file: wCall.file, line: wCall.line, url: wCall.url, method: wCall.method || "UNKNOWN" });
+      const resolved = getResolvedRoute(wCall.url);
+      if (!resolved) {
+        missingRoutes.push({ file: wCall.file, line: wCall.line, url: wCall.url, method: wCall.method || "WRAPPER" });
+        continue;
+      }
+      if (wCall.method) {
+        const accepted = getAcceptedMethods(resolved);
+        if (accepted.size > 0 && !accepted.has(wCall.method)) {
+          methodMismatches.push({
+            file: wCall.file,
+            line: wCall.line,
+            url: wCall.url,
+            callerMethod: wCall.method,
+            routeAccepted: [...accepted],
+          });
+        }
+      }
+    }
+
+    // 5.5b: Check Portal components (`components/portal/` & `pages/portal/`) for unguarded Rule 13 spreadsheet terms
     if (
       rel.startsWith("components/portal/") ||
       rel.startsWith("pages/portal/") ||
@@ -656,6 +1039,9 @@ function run() {
           }
         }
       }
+    } else if (rel.startsWith("components/") || rel.startsWith("pages/")) {
+      // 5.5c: AST-accurate Rule 13 check on non-admin-reachable PMA components & pages
+      pmaSpreadLeaks.push(...scanPmaNonAdminSpreadsheetJargon(src, rel));
     }
   }
 
@@ -700,6 +1086,7 @@ function run() {
     retiredBackupSheetHits: retiredFieldHits,
     mutationWithoutRefreshHints,
     portalSpreadLeaks,
+    pmaSpreadLeaks,
   };
 
   const outFile = path.join(APP_ROOT, "scratch/track5-ui-api-report.json");
@@ -716,6 +1103,7 @@ function run() {
   console.log(`Retired backupSheetUrl/Id hits: ${retiredFieldHits.length}`);
   console.log(`Mutations without refresh/state hints: ${mutationWithoutRefreshHints.length}`);
   console.log(`Portal spreadsheet-jargon literal hits: ${portalSpreadLeaks.length}`);
+  console.log(`PMA non-admin spreadsheet-jargon hits: ${pmaSpreadLeaks.length}`);
   if (missingRoutes.length > 0) console.log("Missing routes:", missingRoutes);
   if (methodMismatches.length > 0) console.log("Method mismatches:", methodMismatches);
   if (actionMismatches.length > 0) console.log("Action mismatches:", actionMismatches);
@@ -723,6 +1111,7 @@ function run() {
   if (responseKeyMismatches.length > 0) console.log("Response key mismatches:", responseKeyMismatches);
   if (retiredFieldHits.length > 0) console.log("Retired backup refs:", retiredFieldHits);
   if (portalSpreadLeaks.length > 0) console.log("Portal leaks:", portalSpreadLeaks);
+  if (pmaSpreadLeaks.length > 0) console.log("PMA non-admin leaks:", pmaSpreadLeaks);
   console.log(`Report written to: ${outFile}`);
 
   if (
@@ -733,10 +1122,16 @@ function run() {
     responseKeyMismatches.length > 0 ||
     retiredFieldHits.length > 0 ||
     mutationWithoutRefreshHints.length > 0 ||
-    portalSpreadLeaks.length > 0
+    portalSpreadLeaks.length > 0 ||
+    pmaSpreadLeaks.length > 0
   ) {
     process.exitCode = 1;
   }
 }
 
-run();
+const isDirectCli = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]).endsWith("audit-track5-ui-api-contracts.mjs")
+);
+if (isDirectCli) {
+  run();
+}

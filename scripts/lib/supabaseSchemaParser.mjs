@@ -235,21 +235,41 @@ function serializeSchemaForCache(fingerprint, schema) {
     }
     columnTypesObj[tbl] = inner;
   }
+  /** @type {Record<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }>} */
+  const functionsObj = {};
+  if (schema.functions instanceof Map) {
+    for (const [fnName, meta] of schema.functions.entries()) {
+      functionsObj[fnName] = {
+        params: Array.isArray(meta.params) ? [...meta.params] : [],
+        hasVariadic: Boolean(meta.hasVariadic),
+        fileName: String(meta.fileName || ""),
+        bodySql: String(meta.bodySql || ""),
+      };
+    }
+  }
   return JSON.stringify({
-    v: 1,
+    v: 2,
     fingerprint,
     migrationCount: schema.migrationCount,
     tables: tablesObj,
     columnTypes: columnTypesObj,
     views: [...schema.views],
+    functions: functionsObj,
     strippedMigrations: schema.strippedMigrations,
   });
 }
 
 function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
   const parsed = JSON.parse(rawJson);
-  if (!parsed || parsed.v !== 1 || parsed.fingerprint !== expectedFingerprint) return null;
-  if (!parsed.tables || !parsed.columnTypes || !Array.isArray(parsed.views) || !Array.isArray(parsed.strippedMigrations)) {
+  if (!parsed || parsed.v !== 2 || parsed.fingerprint !== expectedFingerprint) return null;
+  if (
+    !parsed.tables ||
+    !parsed.columnTypes ||
+    !Array.isArray(parsed.views) ||
+    !parsed.functions ||
+    typeof parsed.functions !== "object" ||
+    !Array.isArray(parsed.strippedMigrations)
+  ) {
     return null;
   }
   /** @type {Map<string, Set<string>>} */
@@ -269,14 +289,138 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
     }
     columnTypes.set(tbl, inner);
   }
+  /** @type {Map<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }>} */
+  const functions = new Map();
+  for (const [fnName, meta] of Object.entries(parsed.functions)) {
+    if (meta && typeof meta === "object") {
+      functions.set(fnName, {
+        params: Array.isArray(meta.params) ? meta.params : [],
+        hasVariadic: Boolean(meta.hasVariadic),
+        fileName: String(meta.fileName || ""),
+        bodySql: String(meta.bodySql || ""),
+      });
+    }
+  }
   return {
     migrationsDir: resolvedDir,
     migrationCount: Number(parsed.migrationCount) || parsed.strippedMigrations.length,
     tables,
     columnTypes,
     views: new Set(parsed.views),
+    functions,
     strippedMigrations: parsed.strippedMigrations,
   };
+}
+
+function isPublicOrUnqualifiedSchema(rawName) {
+  const parts = String(rawName || "")
+    .trim()
+    .split(".")
+    .map((p) => normalizeIdentifier(p))
+    .filter(Boolean);
+  if (parts.length <= 1) return true;
+  return parts[0] === "public";
+}
+
+function readFunctionBodyAfterParams(sql, startIdx) {
+  let i = startIdx;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'" && !inDouble) {
+      if (inSingle && next === "'") {
+        i += 2;
+        continue;
+      }
+      inSingle = !inSingle;
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      i++;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      else if (ch === ";" && depth === 0) {
+        return "";
+      } else if (ch === "$") {
+        const tagMatch = sql.slice(i).match(/^(\$[A-Za-z0-9_]*\$)/);
+        if (tagMatch) {
+          const tag = tagMatch[1];
+          const bodyStart = i + tag.length;
+          const closeIdx = sql.indexOf(tag, bodyStart);
+          if (closeIdx !== -1) {
+            return sql.slice(bodyStart, closeIdx);
+          }
+          return "";
+        }
+      }
+    }
+    i++;
+  }
+  return "";
+}
+
+function parseSqlFunctionParams(paramsInner) {
+  const params = [];
+  let hasVariadic = false;
+  for (const rawItem of splitTopLevelCommas(paramsInner)) {
+    let item = rawItem.trim();
+    if (!item) continue;
+    // Skip PostgreSQL OUT-only parameters (return columns, not callable RPC input args).
+    if (/^OUT\s+/i.test(item)) continue;
+    if (/^VARIADIC\s+/i.test(item)) {
+      hasVariadic = true;
+      item = item.replace(/^VARIADIC\s+/i, "");
+    } else {
+      item = item.replace(/^(?:IN|INOUT)\s+/i, "");
+    }
+    const pm = item.match(/^("?[a-zA-Z_][a-zA-Z0-9_]*"?)\s+(.+)$/s);
+    if (pm) {
+      params.push(normalizeIdentifier(pm[1]));
+    }
+  }
+  return { params, hasVariadic };
+}
+
+function collectSqlFunctionsFromMigration(sql, fileName, functionsMap) {
+  /** @type {Array<{ kind: "drop" | "create", index: number, rawName: string, openParenIdx?: number }>} */
+  const events = [];
+  const dropFnRe = /\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_."]+)/gi;
+  let m;
+  while ((m = dropFnRe.exec(sql)) !== null) {
+    events.push({ kind: "drop", index: m.index, rawName: m[1] });
+  }
+  const createFnRe = /\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-zA-Z0-9_."]+)\s*\(/gi;
+  while ((m = createFnRe.exec(sql)) !== null) {
+    events.push({
+      kind: "create",
+      index: m.index,
+      rawName: m[1],
+      openParenIdx: m.index + m[0].length - 1,
+    });
+  }
+  events.sort((a, b) => a.index - b.index);
+  for (const ev of events) {
+    if (!isPublicOrUnqualifiedSchema(ev.rawName)) continue;
+    const fnName = normalizeTableName(ev.rawName);
+    if (!fnName) continue;
+    if (ev.kind === "drop") {
+      functionsMap.delete(fnName);
+    } else if (typeof ev.openParenIdx === "number") {
+      const paramsBlock = readBalancedParens(sql, ev.openParenIdx);
+      if (!paramsBlock) continue;
+      const { params, hasVariadic } = parseSqlFunctionParams(paramsBlock.inner);
+      const bodySql = readFunctionBodyAfterParams(sql, paramsBlock.endIdx + 1);
+      functionsMap.set(fnName, { params, hasVariadic, fileName, bodySql });
+    }
+  }
 }
 
 export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache = true } = {}) {
@@ -326,6 +470,8 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
   /** @type {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} */
   const columnTypes = new Map();
   const views = new Set();
+  /** @type {Map<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }>} */
+  const functions = new Map();
   /** @type {Array<{ fileName: string, sql: string }>} */
   const strippedMigrations = [];
 
@@ -460,6 +606,9 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
         }
       }
     }
+
+    // 5. DROP FUNCTION / CREATE [OR REPLACE] FUNCTION (in source-offset order)
+    collectSqlFunctionsFromMigration(sql, fileName, functions);
   }
 
   const schema = {
@@ -468,6 +617,7 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
     tables,
     columnTypes,
     views,
+    functions,
     strippedMigrations,
   };
 

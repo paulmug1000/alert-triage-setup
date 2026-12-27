@@ -21,7 +21,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { SPLIT_MODULE_FAMILIES } from "../tests/reliability/helpers/readSplitSource.mjs";
 
-const LINT_ROOT_PREFIXES = ["pages/", "components/", "hooks/", "contexts/", "services/", "utils/", "config/"];
+const LINT_ROOT_PREFIXES = ["pages/", "components/", "hooks/", "contexts/", "services/", "utils/", "config/", "scripts/", "tests/"];
 const LINT_EXT_RE = /\.(?:js|jsx|mjs|ts|tsx)$/i;
 const DEP_GRAPH_SCAN_DIRS = [
   "services",

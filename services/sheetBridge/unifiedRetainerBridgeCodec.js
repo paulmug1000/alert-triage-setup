@@ -119,7 +119,9 @@ function groupItemsByPeriod_(job, periods, invoices, expenses) {
   const periodByOffset = new Map();
   sortedPeriods.forEach((p, idx) => {
     const mo = Number(p?.metadata?.sourceRowOffset);
-    const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) ?? idx) + 1;
+    const off = Number.isInteger(mo) && mo > 0
+      ? mo
+      : (p.period_index != null && Number.isFinite(Number(p.period_index)) ? Number(p.period_index) : idx) + 1;
     periodByOffset.set(off, p);
   });
 

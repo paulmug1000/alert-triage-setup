@@ -1600,10 +1600,24 @@ export function evaluateRelationalInvDomain({
     let X = "";
     if (S !== 1 && !isBlankCell(F) && !isBlankCell(I)) {
       const iInt = Math.floor(gsN(toSerialOrNull(I) ?? I));
+      const hasMatchingArTrancheDate_ = (invId) => {
+        if (!invId || !Array.isArray(entityInputs?.paymentTranches)) return false;
+        for (const tr of entityInputs.paymentTranches) {
+          if (!tr || tr.domain !== "ar_invoice" || tr.job_invoice_id !== invId) continue;
+          const trDate = tr.override_payment_date || tr.expected_or_paid_date || "";
+          if (trDate && Math.floor(gsN(toSerialOrNull(trDate) ?? 0)) === iInt) {
+            return true;
+          }
+        }
+        return false;
+      };
       if (isMultiMatched) {
         let foundMatch = false;
         for (const rObj of matchedRightObjs) {
-          if (Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === iInt) {
+          if (
+            Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === iInt ||
+            hasMatchingArTrancheDate_(rObj?.jobInvoiceId)
+          ) {
             foundMatch = true;
             break;
           }
@@ -1611,18 +1625,7 @@ export function evaluateRelationalInvDomain({
         X = foundMatch ? "" : 1;
       } else {
         const qInt = Math.floor(gsN(toSerialOrNull(Q) ?? Q));
-        let trancheMatched = false;
-        const mInvId = matchedRightObj?.jobInvoiceId;
-        if (iInt !== qInt && mInvId && Array.isArray(entityInputs?.paymentTranches)) {
-          for (const tr of entityInputs.paymentTranches) {
-            if (!tr || tr.domain !== "ar_invoice" || tr.job_invoice_id !== mInvId) continue;
-            const trDate = tr.override_payment_date || tr.expected_or_paid_date || "";
-            if (trDate && Math.floor(gsN(toSerialOrNull(trDate) ?? 0)) === iInt) {
-              trancheMatched = true;
-              break;
-            }
-          }
-        }
+        const trancheMatched = iInt !== qInt && hasMatchingArTrancheDate_(matchedRightObj?.jobInvoiceId);
         X = iInt !== qInt && !trancheMatched ? 1 : "";
       }
     }
@@ -3615,7 +3618,7 @@ export function evaluateRelationalCrmDomain({
 
     let AY = !isBlankCell(Z) && isBlankCell(AO) ? 1 : "";
     const hasAO = !isBlankCell(AO);
-    let AZ = hasAO && !gsValEq(AP, X) ? 1 : "";
+    let AZ = hasAO && !gsValEq(AP, X) && !crmTextEq(AP, X) ? 1 : "";
     let BA = String(AO ?? "").trim() !== "" && !gsEq(String(AQ ?? "").trim(), String(Y ?? "").trim()) ? 1 : "";
     let BB = hasAO && !(isConfMode ? gsValEq(AR, AA) : pipelineNumEq(AR, AA)) ? 1 : "";
     let BC = isDirectCostsMapped && hasAO && !(isJobCosting || !isConfMode ? pipelineNumEq(AS, AB) : gsValEq(AS, AB)) ? 1 : "";
@@ -3844,7 +3847,7 @@ export function evaluateRelationalCrmDomain({
     const hasCostOverrideRight = Boolean(ovRightFields.directCosts || (isJobCosting && ovRightFields.externalCosts));
 
     const FE = !isBlankCell(EG) && isBlankCell(EU) ? 1 : "";
-    let FF = FE === 1 ? "" : !gsValEq(EF, EV) ? 1 : "";
+    let FF = FE === 1 ? "" : !gsValEq(EF, EV) && !crmTextEq(EF, EV) ? 1 : "";
     let FG = FE === 1 ? "" : !gsEq(String(EG ?? "").trim(), String(EW ?? "").trim()) ? 1 : "";
     let FH = FE === 1 ? "" : !(isConfMode ? gsValEq(EI, EX) : pipelineNumEq(EI, EX)) ? 1 : "";
     let FI = (FE === 1 || !isDirectCostsMapped) ? "" : !(isJobCosting || !isConfMode ? pipelineNumEq(EJ, EY) : gsValEq(EJ, EY)) ? 1 : "";

@@ -396,3 +396,127 @@ test("cat233: computeClientBridgeBandOverflowSummary counts overflow across Jobs
   assert.match(dbViewSrc, /sheet overflow/);
   assert.match(dbViewSrc, /Sheet capacity warning:/);
 });
+
+test("cat233: JobCosting col AH preserves legacy static direct_costs, restores damaged legacy rows, and heals genuine JobCosting rows", () => {
+  const makeJcRow = (len = 108) => new Array(len).fill("");
+  const hdr = makeJcRow();
+  hdr[0] = "Client";
+  hdr[1] = "Job";
+  hdr[10] = "Contractor costs";
+  hdr[12] = "Equiv no of days in project";
+  hdr[13] = "Equiv contr costs";
+  hdr[14] = "Cont. costs check";
+  hdr[16] = "External costs";
+  hdr[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  hdr[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+
+  // Row 2: Legacy pre-JobCosting row (K="", Q="", static AH=25000 on Sheet & Supabase)
+  const r2v = makeJcRow();
+  r2v[0] = "Chelsea";
+  r2v[1] = "Legacy Project";
+  r2v[32] = 25000;
+  r2v[33] = 25000;
+  const r2f = [...r2v];
+  r2f[12] = "=AG2/KeyInfo!$D$12";
+  r2f[13] = "=M2*KeyInfo!$D$13";
+  r2f[14] = "=N2-K2";
+  r2f[40] = '=if(AL2>AM2,"Err","")';
+  r2f[74] = '=IF(OR(A2="",B2=""),"-",N(AG2))';
+  r2f[106] = '=IF(OR(A2="",B2=""),"-",N(AH2))';
+
+  // Row 3: Damaged legacy row (K="", Q="", Supabase AH=28780.64, Sheet AH overwritten with =if(K3+Q3=0,"",K3+Q3) -> "")
+  const r3Base = makeJcRow();
+  r3Base[0] = "Just";
+  r3Base[1] = "Damaged Legacy";
+  r3Base[32] = 35000;
+  r3Base[33] = 28780.64;
+  const r3SheetV = [...r3Base];
+  r3SheetV[33] = "";
+  const r3SheetF = [...r3SheetV];
+  r3SheetF[12] = "=AG3/KeyInfo!$D$12";
+  r3SheetF[13] = "=M3*KeyInfo!$D$13";
+  r3SheetF[14] = "=N3-K3";
+  r3SheetF[33] = '=if(K3+Q3=0,"",K3+Q3)';
+  r3SheetF[40] = '=if(AL3>AM3,"Err","")';
+  r3SheetF[74] = '=IF(OR(A3="",B3=""),"-",N(AG3))';
+  r3SheetF[106] = '=IF(OR(A3="",B3=""),"-",N(AH3))';
+
+  // Row 4: Genuine JobCosting row (K=15000, Q=10000, Supabase AH=25000, wiped Sheet AH="")
+  const r4Base = makeJcRow();
+  r4Base[0] = "Acme";
+  r4Base[1] = "Active JobCosting";
+  r4Base[10] = 15000;
+  r4Base[16] = 10000;
+  r4Base[32] = 40000;
+  r4Base[33] = 25000;
+  const r4SheetV = [...r4Base];
+  r4SheetV[33] = "";
+  const r4SheetF = [...r4SheetV];
+  r4SheetF[12] = "=AG4/KeyInfo!$D$12";
+  r4SheetF[13] = "=M4*KeyInfo!$D$13";
+  r4SheetF[14] = "=N4-K4";
+  r4SheetF[40] = '=if(AL4>AM4,"Err","")';
+  r4SheetF[74] = '=IF(OR(A4="",B4=""),"-",N(AG4))';
+  r4SheetF[106] = '=IF(OR(A4="",B4=""),"-",N(AH4))';
+
+  // Row 5: Template row with canonical AH formula so jobTabTemplateColsPresent.has(33) is true
+  const r5v = makeJcRow();
+  r5v[0] = "Template";
+  r5v[1] = "JC Template";
+  r5v[10] = 1000;
+  r5v[32] = 2000;
+  r5v[33] = 1000;
+  const r5f = [...r5v];
+  r5f[12] = "=AG5/KeyInfo!$D$12";
+  r5f[13] = "=M5*KeyInfo!$D$13";
+  r5f[14] = "=N5-K5";
+  r5f[33] = '=if(K5+Q5=0,"",K5+Q5)';
+  r5f[40] = '=if(AL5>AM5,"Err","")';
+  r5f[74] = '=IF(OR(A5="",B5=""),"-",N(AG5))';
+  r5f[106] = '=IF(OR(A5="",B5=""),"-",N(AH5))';
+
+  const merge = computeThreeWayTabMerge({
+    tabName: "Confirmed",
+    isJobCosting: true,
+    baselineValues: [hdr, r2v, r3Base, r4Base, r5v],
+    sheetValues: [hdr, r2v, r3SheetV, r4SheetV, r5v],
+    sheetFormulas: [hdr, r2f, r3SheetF, r4SheetF, r5f],
+    supaValues: [hdr, r2v, r3Base, r4Base, r5v],
+    supaFormulas: [hdr, r2v, r3Base, r4Base, r5v],
+    directRelationalProjection: true,
+    allowInbound: true,
+  });
+
+  // 1. Legacy intact static AH2=25000 must stay untouched
+  assert.equal(merge.mergedValues[1][33], 25000);
+  assert.equal(
+    merge.healedFormulaCells.some((h) => h.cellA1 === "AH2"),
+    false,
+    "Must never overwrite legacy static AH with =if(K+Q=0,\"\",K+Q)"
+  );
+  assert.equal(
+    merge.outboundCellChanges.some((c) => c.cellA1 === "AH2"),
+    false,
+    "Intact legacy static AH2 must emit zero outbound changes"
+  );
+
+  // 2. Damaged legacy row AH3 must emit outbound restore to static numeric 28780.64
+  const ah3Restore = merge.outboundCellChanges.find((c) => c.cellA1 === "AH3");
+  assert.ok(ah3Restore, "Expected outbound restore for damaged legacy row AH3");
+  assert.equal(ah3Restore.to, 28780.64);
+  assert.equal(ah3Restore.isFormula, false);
+  assert.equal(ah3Restore.allowLegacyJobCostingStaticDcRestore, true);
+  assert.equal(
+    isCellAllowedForOutboundBridgeWrite("Confirmed", 2, 33, '=if(K3+Q3=0,"",K3+Q3)', 28780.64, {
+      isJobCosting: true,
+      headerRow: hdr,
+      allowLegacyJobCostingStaticDcRestore: true,
+    }),
+    true
+  );
+
+  // 3. Genuine JobCosting row AH4 (K+Q == supaVal) still heals to canonical formula
+  const ah4Heal = merge.healedFormulaCells.find((h) => h.cellA1 === "AH4");
+  assert.ok(ah4Heal, "Expected canonical formula heal for genuine JobCosting row AH4");
+  assert.equal(ah4Heal.to, '=if(K4+Q4=0,"",K4+Q4)');
+});

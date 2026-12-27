@@ -835,13 +835,69 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
     );
     const existingExps = repo.getExpensesForJob(job.id);
+    const existingPeriodsPre = repo.getPeriodsForJob(job.id);
     const parentInvsAll = existingInvs.filter((i) => (Number(i.row_offset) || 0) === 0);
     const parentInvNetSum = parentInvsAll.reduce(
       (sum, i) => sum + (parseMoneyLocal_(i.amount) - parseMoneyLocal_(i.of_which_recharged)),
       0
     );
     const parentInvAmt = Math.max(0, parentInvNetSum);
-    if (parentInvAmt > 0) continue;
+    let jobTargetDay = targetDay;
+    if (parentInvAmt > 0) {
+      const hasAnyChildOrPeriod =
+        existingInvs.some((i) => (Number(i.row_offset) || 0) >= 1) ||
+        existingExps.some((e) => (Number(e.row_offset) || 0) >= 1) ||
+        existingPeriodsPre.length > 0;
+      const isFiniteEndPre = Boolean(endD && !Number.isNaN(endD.getTime()) && endD.getFullYear() < 2035);
+      const safeDurationPre = isFiniteEndPre ? computeInclusiveRetainerMonths_(startD, endD, retainerDurMode) : 999;
+      const effectiveEndValPre = isFiniteEndPre
+        ? startD.getFullYear() * 12 + startD.getMonth() + safeDurationPre - 1
+        : 2050 * 12 + 11;
+      const isMultiMonthActiveOrFuture =
+        (!isFiniteEndPre || safeDurationPre > 1) && !(isFiniteEndPre && effectiveEndValPre < currentMonthVal);
+      const allParentInvsAreUnbilledPlaceholders =
+        parentInvsAll.length > 0 &&
+        parentInvsAll.every((inv) => {
+          if (!inv) return true;
+          if (String(inv.accounting_invoice_id || "").trim()) return false;
+          const st = String(inv.status || "").trim().toLowerCase();
+          if (st === "paid" || st === "sent" || st.includes("part")) return false;
+          const ref = String(inv.invoice_ref || "").trim();
+          if (!ref || ref === "0") return true;
+          return isPlaceholderInvoice_(ref) || Boolean(inv.is_placeholder && /^(?:place|manual|unrecon)/i.test(ref));
+        });
+      if (hasAnyChildOrPeriod || !isMultiMonthActiveOrFuture || !allParentInvsAreUnbilledPlaceholders) {
+        continue;
+      }
+
+      let parentSeedDay = null;
+      for (const pInv of parentInvsAll) {
+        const pDt = parseDateAny_(pInv?.send_date);
+        if (pDt && !Number.isNaN(pDt.getTime())) {
+          const diffM = Math.abs(
+            pDt.getFullYear() * 12 + pDt.getMonth() - (startD.getFullYear() * 12 + startD.getMonth())
+          );
+          if (diffM <= 1) {
+            parentSeedDay = pDt.getDate();
+            break;
+          }
+        }
+      }
+      if (parentSeedDay) jobTargetDay = parentSeedDay;
+
+      for (const pInv of parentInvsAll) {
+        if (pInv?.id) repo.removeInvoice(job.id, pInv.id);
+      }
+      for (let idx = existingInvs.length - 1; idx >= 0; idx--) {
+        if ((Number(existingInvs[idx]?.row_offset) || 0) === 0) {
+          existingInvs.splice(idx, 1);
+        }
+      }
+      repo.markJobTabDirty("Confirmed");
+      logs.push(
+        `[Retainers - Confirmed] Cleared ${parentInvsAll.length} unbilled parent-row placeholder invoice(s) for ${job.customer_name} | ${job.job_name} before generating monthly child schedule.`
+      );
+    }
 
     // Build childEntries ordered by row_offset >= 1 (mirroring Confirmed child rows, summing all slots)
     const childOffsetsSet = new Set();
@@ -921,7 +977,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
     if (childEntries.length === 0) {
       const prevMonth = new Date(startD.getFullYear(), startD.getMonth() - intervalMonths, 1);
       const maxDayPrev = new Date(prevMonth.getFullYear(), prevMonth.getMonth() + 1, 0).getDate();
-      lastDate = new Date(prevMonth.getFullYear(), prevMonth.getMonth(), Math.min(targetDay, maxDayPrev));
+      lastDate = new Date(prevMonth.getFullYear(), prevMonth.getMonth(), Math.min(jobTargetDay, maxDayPrev));
     }
 
     const isFiniteEnd = endD && !Number.isNaN(endD.getTime()) && endD.getFullYear() < 2035;
@@ -1040,7 +1096,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
         } else {
           const prevMonthT = new Date(startD.getFullYear(), startD.getMonth() - intervalMonths, 1);
           const maxDayPrevT = new Date(prevMonthT.getFullYear(), prevMonthT.getMonth() + 1, 0).getDate();
-          lastDate = new Date(prevMonthT.getFullYear(), prevMonthT.getMonth(), Math.min(targetDay, maxDayPrevT));
+          lastDate = new Date(prevMonthT.getFullYear(), prevMonthT.getMonth(), Math.min(jobTargetDay, maxDayPrevT));
         }
       }
     }
@@ -1119,7 +1175,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
       const lastPeriodRec = usePeriodTimeline ? periods[periods.length - 1] : null;
       const lastPeriodYmMatch = /^(\d{4})-(\d{2})$/.exec(String(lastPeriodRec?.period_ym || "").trim());
       const anchorBaseDate = lastPeriodYmMatch
-        ? new Date(parseInt(lastPeriodYmMatch[1], 10), parseInt(lastPeriodYmMatch[2], 10) - 1, Math.min(targetDay, 28))
+        ? new Date(parseInt(lastPeriodYmMatch[1], 10), parseInt(lastPeriodYmMatch[2], 10) - 1, Math.min(jobTargetDay, 28))
         : lastDate;
 
       let rowsToAdd = 0;
@@ -1132,7 +1188,7 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
 
       if (rowsToAdd > 0) {
         const baseOffset = actualMaxChildOffset + 1;
-        const desiredDay = childDates.length > 0 ? lastDate.getDate() : targetDay;
+        const desiredDay = childDates.length > 0 ? lastDate.getDate() : jobTargetDay;
         const jobVat = job.vat_applicable || "Yes";
         job.extra_fields = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
         // Track multi-month billing_group_key continuation across existing trailing periods

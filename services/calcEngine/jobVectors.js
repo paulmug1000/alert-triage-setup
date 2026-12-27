@@ -930,7 +930,9 @@ export function computeJobVectors({
     const periodKeyByOffset = new Map();
     jobPeriods.forEach((p, idx) => {
       const mo = Number(p.metadata?.sourceRowOffset);
-      const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) ?? idx) + 1;
+      const off = Number.isInteger(mo) && mo > 0
+        ? mo
+        : (p.period_index != null && Number.isFinite(Number(p.period_index)) ? Number(p.period_index) : idx) + 1;
       periodKeyByOffset.set(off, `id:${p.id}`);
     });
 
@@ -1249,7 +1251,7 @@ export function computeJobVectors({
         const mo = Number(p.metadata?.sourceRowOffset);
         const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || idx) + 1;
         childEntries.push({
-          sortIdx: Number(p.period_index) ?? idx,
+          sortIdx: p.period_index != null && Number.isFinite(Number(p.period_index)) ? Number(p.period_index) : idx,
           off,
           periodRec: p,
           cInvs: childInvsByKey.get(key) || [],

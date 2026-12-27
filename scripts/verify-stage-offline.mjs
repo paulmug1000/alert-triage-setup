@@ -146,6 +146,7 @@ async function main() {
         "services",
         "utils",
         "config",
+        "scripts",
       ],
       cwd: appRoot,
     },

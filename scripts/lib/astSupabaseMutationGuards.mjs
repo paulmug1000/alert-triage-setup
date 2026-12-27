@@ -92,6 +92,58 @@ function getObjectLiteralErrorIdent(obj) {
   return null;
 }
 
+function bindingDeclaresIdent(binding, identName) {
+  if (!binding) return false;
+  if (ts.isIdentifier(binding)) return binding.text === identName;
+  if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
+    for (const el of binding.elements) {
+      if (el && !ts.isOmittedExpression(el) && bindingDeclaresIdent(el.name, identName)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scopeShadowsIdent(node, root, identName, afterPos = -1) {
+  if (!node || node === root) return false;
+  // Never treat the block (or ancestor block) that actually contains the declaration as shadowing it.
+  if (afterPos >= 0 && node.getStart() <= afterPos && afterPos <= node.getEnd()) {
+    return false;
+  }
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node)
+  ) {
+    if (node.parameters?.some((p) => bindingDeclaresIdent(p.name, identName))) {
+      return true;
+    }
+  } else if (ts.isCatchClause(node) && node.variableDeclaration?.name) {
+    if (bindingDeclaresIdent(node.variableDeclaration.name, identName)) {
+      return true;
+    }
+  } else if (ts.isBlock(node)) {
+    for (const st of node.statements) {
+      if (ts.isVariableStatement(st)) {
+        for (const decl of st.declarationList.declarations) {
+          if (bindingDeclaresIdent(decl.name, identName)) return true;
+        }
+      }
+    }
+  } else if (
+    (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    for (const decl of node.initializer.declarations) {
+      if (bindingDeclaresIdent(decl.name, identName)) return true;
+    }
+  }
+  return false;
+}
+
 function hasIdentifierRead(root, identName, afterPos = -1, excludeNode = null) {
   if (!root || !identName) return false;
   if (identName === "__destructured__") return true;
@@ -99,6 +151,7 @@ function hasIdentifierRead(root, identName, afterPos = -1, excludeNode = null) {
   const walk = (n) => {
     if (found) return;
     if (n === excludeNode) return;
+    if (scopeShadowsIdent(n, root, identName, afterPos)) return;
     if (ts.isIdentifier(n) && n.text === identName && n.getStart() > afterPos) {
       const p = n.parent;
       // Ignore declaration name itself, property names (`obj.error`), and non-shorthand object keys
@@ -124,6 +177,7 @@ function hasErrorPropAccess(root, identName, afterPos = -1) {
   let found = false;
   const walk = (n) => {
     if (found) return;
+    if (scopeShadowsIdent(n, root, identName, afterPos)) return;
     if (n.getStart() > afterPos) {
       if (
         (ts.isPropertyAccessExpression(n) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(n))) &&

@@ -1647,16 +1647,30 @@ export function isCellAllowedForOutboundBridgeWrite(
     Boolean(options.allowNonEditableFormulaRestore) &&
     isNextFormula &&
     (!isSheetFormula || /#REF!/i.test(String(sheetFormulaCell || "")));
+  const isLegacyJobCostingStaticDcRestore =
+    Boolean(options.allowLegacyJobCostingStaticDcRestore) &&
+    (tabName === "Confirmed" || tabName === "Pipeline") &&
+    col0 === 33 &&
+    !isNextFormula &&
+    typeof nextFormulaOrVal === "number" &&
+    Number.isFinite(nextFormulaOrVal) &&
+    (!isSheetFormula || /^=\s*if\(\s*K\d+\s*\+\s*Q\d+\s*=\s*0/i.test(String(sheetFormulaCell || "").trim()));
   if (
     !isCellInEditableBridgePosition(tabName, row0, col0, options) &&
     !isMissingBudgetColFFormulaHeal &&
     !isPerFyBudgetSummaryFormulaHeal &&
     !isBudgetEaRowOutbound &&
-    !isNonEditableFormulaRestore
+    !isNonEditableFormulaRestore &&
+    !isLegacyJobCostingStaticDcRestore
   ) {
     return false;
   }
-  if (isSheetFormula && !isNextFormula && !options.allowOverrideEditableFormula) {
+  if (
+    isSheetFormula &&
+    !isNextFormula &&
+    !options.allowOverrideEditableFormula &&
+    !isLegacyJobCostingStaticDcRestore
+  ) {
     const isJc = Boolean(
       options.isJobCosting !== undefined
         ? options.isJobCosting
@@ -2173,6 +2187,16 @@ export function computeThreeWayTabMerge({
           baseVal,
           isBridgeTextOnlyCell_(tabName, r, c) ? { strictText: true } : undefined
         );
+        const rowKVal = Number(uRow[10] !== "" && uRow[10] !== undefined ? uRow[10] : sRow[10]) || 0;
+        const rowQVal = Number(uRow[16] !== "" && uRow[16] !== undefined ? uRow[16] : sRow[16]) || 0;
+        const rowKqSum = rowKVal + rowQVal;
+        const supaDcNum = Number(supaVal) || 0;
+        const isLegacyStaticJobCostingDcRow =
+          isJobsTab &&
+          isJobCosting &&
+          c === 33 &&
+          Math.abs(supaDcNum) > 0.01 &&
+          Math.abs(rowKqSum) <= 0.01;
         let canonicalNonEditableFormula = "";
         if (isSupaFormula && isWipedOrRefBrokenNonEditable && !isUnoccupiedTailTemplateRow) {
           canonicalNonEditableFormula = supaForm;
@@ -2199,7 +2223,9 @@ export function computeThreeWayTabMerge({
             if (c === 12) canonicalNonEditableFormula = `=AG${r1}/KeyInfo!$D$12`;
             else if (c === 13) canonicalNonEditableFormula = `=M${r1}*KeyInfo!$D$13`;
             else if (c === 14) canonicalNonEditableFormula = `=N${r1}-K${r1}`;
-            else if (c === 33) canonicalNonEditableFormula = `=if(K${r1}+Q${r1}=0,"",K${r1}+Q${r1})`;
+            else if (c === 33 && !isLegacyStaticJobCostingDcRow && Math.abs(supaDcNum - rowKqSum) <= 0.01) {
+              canonicalNonEditableFormula = `=if(K${r1}+Q${r1}=0,"",K${r1}+Q${r1})`;
+            }
           }
         } else if (
           tabName === "Outgoings" &&
@@ -2239,6 +2265,32 @@ export function computeThreeWayTabMerge({
           mergedValues[r][c] = supaVal;
           mergedFormulas[r][c] = canonicalNonEditableFormula;
           nextBaseRow[c] = applyOutboundToBaseline && supaVal !== "" ? supaVal : baseVal;
+          continue;
+        }
+        if (
+          isLegacyStaticJobCostingDcRow &&
+          (!isSheetFormNonEditable || /^=\s*if\(\s*K\d+\s*\+\s*Q\d+\s*=\s*0/i.test(String(sheetForm || "").trim())) &&
+          Math.abs((Number(sheetVal) || 0) - supaDcNum) > 0.01 &&
+          isCellAllowedForOutboundBridgeWrite(tabName, r, c, sheetForm, supaDcNum, {
+            isJobCosting,
+            headerRow,
+            deliveredTargetCoord,
+            allowLegacyJobCostingStaticDcRestore: true,
+          })
+        ) {
+          outboundCellChanges.push({
+            tabName,
+            row0: r,
+            col0: c,
+            cellA1: `${colIdx0ToLetter(c)}${r + 1}`,
+            from: isSheetFormNonEditable ? sheetForm : sheetVal,
+            to: supaDcNum,
+            isFormula: false,
+            allowLegacyJobCostingStaticDcRestore: true,
+          });
+          mergedValues[r][c] = supaDcNum;
+          mergedFormulas[r][c] = supaDcNum;
+          nextBaseRow[c] = applyOutboundToBaseline ? supaDcNum : baseVal;
           continue;
         }
         if (isJobsTab && (!isSheetFormNonEditable || isSheetErrNonEditable)) {

@@ -90,13 +90,12 @@ function makeTestTenant({
 test("Cat121-1: Pure helpers enforce hard financial rule, £0 default hiding, prototype safety, and 7-month window math", () => {
   // Prototype pollution and malformed FY keys rejected
   const cleanMap = sanitizeFyVisibilityMap({
-    "2025-04": "pinned",
+    "2025-04": "PINNED",
     "2026-04": "hidden",
     __proto__: "pinned",
     constructor: "pinned",
     prototype: "pinned",
     "2025-4": "pinned",
-    "2025-04": "PINNED",
   });
   assert.deepEqual(cleanMap, { "2025-04": "pinned", "2026-04": "hidden" });
 

@@ -205,6 +205,30 @@ function matchSimpleCondition(row, col, op, val) {
   }
 }
 
+function extractOrExpressionCols(expr) {
+  const cols = [];
+  for (const rawClause of parseOrExpression(String(expr || ""))) {
+    const trimmed = rawClause.trim();
+    if (!trimmed) continue;
+    if (/^(?:and|or)\s*\(/i.test(trimmed) && trimmed.endsWith(")")) {
+      const inner = trimmed.slice(trimmed.indexOf("(") + 1, -1);
+      cols.push(...extractOrExpressionCols(inner));
+      continue;
+    }
+    const firstDot = trimmed.indexOf(".");
+    if (firstDot === -1) continue;
+    const col = trimmed.slice(0, firstDot).trim();
+    const rest = trimmed.slice(firstDot + 1);
+    const secondDot = rest.indexOf(".");
+    if (secondDot === -1) continue;
+    const op = rest.slice(0, secondDot).trim().toLowerCase();
+    if (/^(?:eq|neq|gt|gte|lt|lte|like|ilike|is|in|not|cs|cd|ov)$/.test(op) && col) {
+      cols.push(col);
+    }
+  }
+  return cols;
+}
+
 function matchOrClause(row, clause) {
   const trimmed = String(clause || "").trim();
   if (/^and\s*\(/i.test(trimmed) && trimmed.endsWith(")")) {
@@ -350,7 +374,10 @@ function buildConflictTupleKey(row, cols) {
 export function createInMemorySupabase(seedTables = {}, options = {}) {
   const maxRows = Number.isFinite(options.maxRows) ? options.maxRows : DEFAULT_MAX_ROWS;
   const strictSchema = Boolean(options.strictSchema);
-  const schemaTables = strictSchema ? getMigrationSchema().tables : null;
+  const allowUnmigratedRpc = Boolean(options.allowUnmigratedRpc);
+  const schemaObj = strictSchema ? getMigrationSchema() : null;
+  const schemaTables = schemaObj ? schemaObj.tables : null;
+  const schemaFunctions = schemaObj ? schemaObj.functions : null;
   const tables = new Map();
   const conflictIndexes = new Map();
   const scopeBuckets = new Map();
@@ -358,6 +385,7 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
   const failureQueue = [];
   const opLog = [];
   const rpcHandlers = new Map(Object.entries(options.rpcHandlers || {}));
+  const rpcHandlerOpts = new Map();
 
   function invalidateTableIndexes(tableName) {
     conflictIndexes.delete(tableName);
@@ -1011,6 +1039,26 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         state.filters.push((r) => !matchSimpleCondition(r, col, op, val));
         return builder;
       },
+      filter(col, op, val) {
+        state.filterCols.push(col);
+        const opStr = String(op || "").trim();
+        if (opStr.startsWith("not.")) {
+          const innerOp = opStr.slice(4);
+          state.filters.push((r) => !matchSimpleCondition(r, col, innerOp, val));
+        } else {
+          state.filters.push((r) => matchSimpleCondition(r, col, opStr, val));
+        }
+        return builder;
+      },
+      match(queryObj = {}) {
+        if (queryObj && typeof queryObj === "object") {
+          for (const [col, val] of Object.entries(queryObj)) {
+            state.filterCols.push(col);
+            state.filters.push((r) => matchSimpleCondition(r, col, "eq", val));
+          }
+        }
+        return builder;
+      },
       gte(col, val) {
         state.filterCols.push(col);
         state.filters.push(
@@ -1070,7 +1118,11 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         return builder;
       },
       or(expr) {
-        const clauses = parseOrExpression(String(expr || ""));
+        const exprStr = String(expr || "");
+        for (const col of extractOrExpressionCols(exprStr)) {
+          state.filterCols.push(col);
+        }
+        const clauses = parseOrExpression(exprStr);
         state.filters.push((r) => clauses.some((c) => matchOrClause(r, c)));
         return builder;
       },
@@ -1116,6 +1168,35 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       const err = consumeFailure(fnName, "rpc");
       opLog.push({ table: fnName, op: "rpc", args, error: err ? err.message : null });
       if (err) return { data: null, error: err };
+      if (strictSchema && schemaFunctions) {
+        const cleanFn = String(fnName || "").trim().replace(/^public\./i, "").toLowerCase();
+        const fnMeta = schemaFunctions.get(cleanFn);
+        const handlerMeta = rpcHandlerOpts.get(fnName);
+        const isAllowedUnmigrated = allowUnmigratedRpc || Boolean(handlerMeta?.allowUnmigratedRpc);
+        if (!fnMeta && !isAllowedUnmigrated) {
+          return {
+            data: null,
+            error: {
+              message: `Could not find the function public.${fnName} in the schema cache (strictSchema rpc)`,
+              code: "PGRST202",
+            },
+          };
+        }
+        if (fnMeta && args && typeof args === "object" && !Array.isArray(args)) {
+          const allowedParams = new Set(fnMeta.params.map((p) => String(p).toLowerCase()));
+          for (const k of Object.keys(args)) {
+            if (!allowedParams.has(k.toLowerCase())) {
+              return {
+                data: null,
+                error: {
+                  message: `Could not find the function public.${fnName}(${Object.keys(args).join(", ")}) — unknown parameter "${k}" (strictSchema rpc)`,
+                  code: "PGRST202",
+                },
+              };
+            }
+          }
+        }
+      }
       if (rpcHandlers.has(fnName)) {
         return await rpcHandlers.get(fnName)(args, client);
       }
@@ -1190,8 +1271,11 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       tables.set(tableName, Array.isArray(rows) ? rows.map((r) => clone(r)) : []);
       invalidateTableIndexes(tableName);
     },
-    __registerRpc(fnName, handler) {
+    __registerRpc(fnName, handler, handlerOpts = {}) {
       rpcHandlers.set(fnName, handler);
+      if (handlerOpts && typeof handlerOpts === "object") {
+        rpcHandlerOpts.set(fnName, handlerOpts);
+      }
     },
   };
 

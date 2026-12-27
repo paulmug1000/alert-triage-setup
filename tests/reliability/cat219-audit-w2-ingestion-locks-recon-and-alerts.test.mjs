@@ -24,6 +24,11 @@ const {
 } = await import("../../services/proactiveEntityChecks.js");
 const { checkUnconfiguredInitialTaxPlaceholders_ } = await import("../../services/proactiveAdvisoryAndActionChecks.js");
 const { pullNativeCrmDeals } = await import("../../services/nativeCrmPullService.js");
+const { auditRetainerInvoicesOnRepo_ } = await import("../../services/automators/pureInvoiceAutomatorService.js");
+const {
+  evaluateRelationalInvDomain,
+  evaluateRelationalCrmDomain,
+} = await import("../../services/relationalComparisonEngine.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -565,4 +570,304 @@ test("Cat219 W2 (v3.120): fixed-retainer expense overflow folding, nested MIN() 
   assert.equal(crmRes.nextGrid[1][0], "Channel 4");
   assert.equal(crmRes.nextGrid[1][1], "Strategy");
   assert.equal(crmRes.nextGrid[1][2], 5833.333333);
+});
+
+test("Cat219 v3.131: retainer parent-row placeholder auto-expansion, multi-job split paymentTranches, and CRM client trailing-space trim", () => {
+  // 1A. Multi-month Confirmed fixed retainer with 0 child rows and 1 unbilled parent-row placeholder expands to 6 child rows
+  const cedarJob = {
+    id: "job-cedar-ret",
+    client_id: "c-thrive",
+    client_name: "Thrive",
+    tab_type: "confirmed",
+    customer_name: "Cedar Recruitment Ltd",
+    job_name: "SEO & AI Search Retainer",
+    job_type: "Retainer",
+    vat_applicable: "Yes",
+    start_date: "1-Jan-27",
+    end_date: "30-Jun-27",
+    no_end_date: false,
+    revenue: 1010,
+    direct_costs: 0,
+    sheet_row_num: 407,
+    sheet_child_row_count: 0,
+    extra_fields: {},
+  };
+  const cedarInvs = [
+    {
+      id: "inv-cedar-parent",
+      job_id: cedarJob.id,
+      row_offset: 0,
+      slot_index: 0,
+      amount: 1010,
+      invoice_ref: "",
+      send_date: "1-Jan-27",
+      days_to_pay: 15,
+      status: "",
+      is_placeholder: true,
+      accounting_invoice_id: null,
+    },
+  ];
+  const cedarPeriods = [];
+  let uuidSeq = 1;
+  const makeMockRetRepo = (job, invs, periods) => ({
+    clientId: job.client_id,
+    clientName: job.client_name,
+    confirmedJobs: [job],
+    seriesById: new Map(),
+    retainerRateTiers: [],
+    newUuid: () => `mock-uuid-${uuidSeq++}`,
+    getInvoicesForJob: (id) => (id === job.id ? invs : []),
+    getExpensesForJob: () => [],
+    getPeriodsForJob: (id) => (id === job.id ? periods : []),
+    removeInvoice: (_jid, invId) => {
+      const idx = invs.findIndex((i) => i.id === invId);
+      if (idx !== -1) invs.splice(idx, 1);
+    },
+    removeExpense: () => {},
+    upsertInvoice: (inv) => {
+      const idx = invs.findIndex((i) => i.id === inv.id);
+      if (idx !== -1) invs[idx] = inv;
+      else invs.push(inv);
+    },
+    upsertPeriod: (p) => {
+      const idx = periods.findIndex((x) => x.id === p.id);
+      if (idx !== -1) periods[idx] = p;
+      else periods.push(p);
+    },
+    syncInvoiceRawCells: () => {},
+    upsertJob: () => {},
+    markJobTabDirty: () => {},
+  });
+
+  const alertGrid = Array.from({ length: 55 }, () => Array(10).fill(""));
+  alertGrid[50][1] = "1"; // B51 target day
+  alertGrid[51][1] = "15"; // B52 default days
+  const kiGrid = Array.from({ length: 25 }, () => Array(10).fill(""));
+  kiGrid[17][5] = "Raw date rounding"; // F18
+
+  const cedarRepo = makeMockRetRepo(cedarJob, cedarInvs, cedarPeriods);
+  const cedarRes = auditRetainerInvoicesOnRepo_(cedarRepo, {
+    alertGrid,
+    keyInfoGrid: kiGrid,
+    nowDate: new Date("2026-12-27T11:00:00Z"),
+  });
+  assert.ok(cedarRes.count >= 1);
+  assert.equal(cedarJob.sheet_child_row_count, 6);
+  assert.equal(cedarInvs.filter((i) => (Number(i.row_offset) || 0) === 0).length, 0, "parent placeholder removed");
+  assert.equal(cedarPeriods.length, 6);
+  assert.equal(cedarInvs.length, 6);
+  assert.deepEqual(
+    cedarInvs.map((i) => [i.row_offset, i.send_date, i.amount]),
+    [
+      [1, "1-Jan-27", 1010],
+      [2, "1-Feb-27", 1010],
+      [3, "1-Mar-27", 1010],
+      [4, "1-Apr-27", 1010],
+      [5, "1-May-27", 1010],
+      [6, "1-Jun-27", 1010],
+    ]
+  );
+
+  // 1B. Historical Paid invoice on parent row of a Confirmed retainer remains untouched
+  const histJob = {
+    ...cedarJob,
+    id: "job-hist-paid",
+    start_date: "1-Jan-27",
+    end_date: "30-Jun-27",
+    sheet_child_row_count: 0,
+    extra_fields: {},
+  };
+  const histInvs = [
+    {
+      id: "inv-hist-paid",
+      job_id: histJob.id,
+      row_offset: 0,
+      slot_index: 0,
+      amount: 1010,
+      invoice_ref: "2068",
+      send_date: "9-Jan-27",
+      days_to_pay: 15,
+      status: "Paid",
+      is_placeholder: false,
+      accounting_invoice_id: null,
+    },
+  ];
+  const histPeriods = [];
+  const histRes = auditRetainerInvoicesOnRepo_(makeMockRetRepo(histJob, histInvs, histPeriods), {
+    alertGrid,
+    keyInfoGrid: kiGrid,
+    nowDate: new Date("2026-12-27T11:00:00Z"),
+  });
+  assert.equal(histRes.count, 0);
+  assert.equal(histInvs.length, 1);
+  assert.equal(histInvs[0].id, "inv-hist-paid");
+  assert.equal(histPeriods.length, 0);
+
+  // 2. Multi-job split part-paid invoice checks entityInputs.paymentTranches (no false paid-date mismatch)
+  const invDashHeaders = ["Client", "Job name", "Gross", "Net", "VAT", "Inv no", "Sent date", "Paid date", "Status", "Tag", "Extra1", "Extra2", "Extra3", "Extra4"];
+  const invDashRow2 = Array(90).fill("");
+  invDashHeaders.forEach((h, i) => { invDashRow2[76 + i] = h; });
+  const invCompHeaderRow5 = Array(60).fill("");
+  invDashHeaders.slice(0, 11).forEach((h, i) => { invCompHeaderRow5[45 + i] = h; });
+  const invCompSeed = [
+    ["Months", "Sort", "Count", "Start", "On"],
+    ["12", "Sent date", "", "", "TRUE"],
+    [],
+    [],
+    invCompHeaderRow5,
+  ];
+  const invDomain = evaluateRelationalInvDomain({
+    clientId: "c-thrive",
+    clientName: "Thrive",
+    masterBundle: {
+      accountingInvoices: [
+        {
+          id: "acc-2250",
+          invoice_number: "2250",
+          contact_name: "Harvey Nash",
+          invoice_type: "ACCREC",
+          status: "AWAITING_PAYMENT",
+          total: 3930,
+          sub_total: 3930,
+          amount_due: 12,
+          amount_paid: 3918,
+          issue_date: 46369, // 13-Dec-26
+          due_date: 46384, // 28-Dec-26
+          fully_paid_date: 46372, // 16-Dec-26
+          sent_to_contact: "true",
+          currency_code: "GBP",
+        },
+      ],
+      config: { master_key_info_grid: [], inv_app_list_meta: {} },
+      tenantKeyInfo: { accounting_tool: "QuickBooks", vat_rate: 0.2, fy_start_date: "2026-01-01" },
+    },
+    invAppListSeed: [["", ""], ["", ""]],
+    invDashListSeed: [[], invDashRow2],
+    invCompSeed,
+    entityInputs: {
+      preferEntityInputs: true,
+      tenantKeyInfo: { accounting_tool: "QuickBooks", vat_rate: 0.2, fy_start_date: "2026-01-01" },
+      confirmedJobs: [
+        { id: "j-hn-1", tab_type: "confirmed", customer_name: "Harvey Nash", job_name: "USA Landing Pages", sheet_row_num: 10, sheet_child_row_count: 0, vat_applicable: "No", revenue: 3000 },
+        { id: "j-hn-2", tab_type: "confirmed", customer_name: "Harvey Nash", job_name: "Bonus Banner", sheet_row_num: 11, sheet_child_row_count: 0, vat_applicable: "No", revenue: 930 },
+      ],
+      invoicesByJobId: new Map([
+        ["j-hn-1", [{ id: "ji-1", job_id: "j-hn-1", accounting_invoice_id: "acc-2250", accounting_line_ids: ["line-1"], row_offset: 0, slot_index: 0, amount: 3000, invoice_ref: "2250", send_date: 46369, days_to_pay: 15, status: "Part-paid", of_which_recharged: 0 }]],
+        ["j-hn-2", [{ id: "ji-2", job_id: "j-hn-2", accounting_invoice_id: "acc-2250", accounting_line_ids: ["line-2"], row_offset: 0, slot_index: 0, amount: 930, invoice_ref: "2250", send_date: 46369, days_to_pay: 15, status: "Part-paid", of_which_recharged: 0 }]],
+      ]),
+      paymentTranches: [
+        { domain: "ar_invoice", job_invoice_id: "ji-1", expected_or_paid_date: "2026-12-16", override_payment_date: "" },
+        { domain: "ar_invoice", job_invoice_id: "ji-1", expected_or_paid_date: "2026-12-28", override_payment_date: "" },
+      ],
+    },
+  });
+  const appVsPulseFlags = invDomain.flaggedRows.filter((r) => r.side === "app_vs_pulse");
+  assert.equal(appVsPulseFlags.length, 0, JSON.stringify(appVsPulseFlags));
+
+  // 3. CRMComp Client Name comparison ignores trailing whitespace in raw_scalars["0"]
+  const crmCompHeaderRow5 = Array(180).fill("");
+  ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "Likelihood"].forEach((h, i) => {
+    crmCompHeaderRow5[i] = h;
+  });
+  crmCompHeaderRow5[23] = "Client";
+  crmCompHeaderRow5[24] = "Job name";
+  crmCompHeaderRow5[25] = "Project code";
+  crmCompHeaderRow5[26] = "Revenue";
+  crmCompHeaderRow5[27] = "Direct costs";
+  crmCompHeaderRow5[28] = "Start date";
+  crmCompHeaderRow5[29] = "End date";
+  crmCompHeaderRow5[30] = "Likelihood";
+  crmCompHeaderRow5[40] = "Project code";
+  crmCompHeaderRow5[41] = "Client";
+  crmCompHeaderRow5[42] = "Job name";
+  crmCompHeaderRow5[43] = "Revenue";
+  crmCompHeaderRow5[44] = "Direct costs";
+  crmCompHeaderRow5[45] = "Start date";
+  crmCompHeaderRow5[46] = "End date";
+  crmCompHeaderRow5[47] = "Likelihood";
+  crmCompHeaderRow5[116] = "Project code";
+  crmCompHeaderRow5[117] = "Client";
+  crmCompHeaderRow5[118] = "Job name";
+  crmCompHeaderRow5[119] = "Revenue";
+  crmCompHeaderRow5[120] = "Direct costs";
+  crmCompHeaderRow5[121] = "Start date";
+  crmCompHeaderRow5[122] = "End date";
+  crmCompHeaderRow5[123] = "Likelihood";
+  crmCompHeaderRow5[135] = "Client";
+  crmCompHeaderRow5[136] = "Job name";
+  crmCompHeaderRow5[137] = "Project code";
+  crmCompHeaderRow5[138] = "Revenue";
+  crmCompHeaderRow5[139] = "Direct costs";
+  crmCompHeaderRow5[140] = "Start date";
+  crmCompHeaderRow5[141] = "End date";
+  crmCompHeaderRow5[142] = "Likelihood";
+  crmCompHeaderRow5[150] = "Project code";
+  crmCompHeaderRow5[151] = "Client";
+  crmCompHeaderRow5[152] = "Job name";
+  crmCompHeaderRow5[153] = "Revenue";
+  crmCompHeaderRow5[154] = "Direct costs";
+  crmCompHeaderRow5[155] = "Start date";
+  crmCompHeaderRow5[156] = "End date";
+  crmCompHeaderRow5[157] = "Likelihood";
+  const crmCompSeed = [Array(180).fill(""), Array(180).fill(""), Array(180).fill(""), Array(180).fill(""), crmCompHeaderRow5];
+  crmCompSeed[1][0] = "12"; // A2 months
+  crmCompSeed[1][1] = "Confirmed";
+  crmCompSeed[1][4] = "TRUE";
+
+  const crmListSeed = [Array(140).fill(""), Array(140).fill(""), Array(140).fill("")];
+  const srcHdrs = ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "Likelihood"];
+  srcHdrs.forEach((h, i) => { crmListSeed[2][103 + i] = h; });
+  crmListSeed[1][107] = "Likelihood = 100%"; // DD2 confirmed def
+
+  const crmDomain = evaluateRelationalCrmDomain({
+    clientId: "c-btb",
+    clientName: "BtB",
+    crmMode: "Confirmed",
+    masterBundle: {
+      crmDeals: [
+        {
+          id: "deal-n15",
+          company_name: "Next 15",
+          deal_name: "Breakfast Club",
+          project_code: "code-n15",
+          revenue: 15000,
+          direct_costs: 0,
+          start_date: 46402,
+          end_date: 46741,
+          likelihood: 1,
+          status: "Won",
+          deal_type: "Project",
+        },
+      ],
+      config: { crm_raw_headers: [], crm_list_config: {} },
+      tenantKeyInfo: { crm_tool: "Excel", crm_drives: "Both", fy_start_date: "2026-01-01" },
+    },
+    crmListSeed,
+    crmCompSeed,
+    entityInputs: {
+      preferEntityInputs: true,
+      tenantKeyInfo: { crm_tool: "Excel", crm_drives: "Both", fy_start_date: "2026-01-01" },
+      confirmedJobs: [
+        {
+          id: "job-n15",
+          tab_type: "confirmed",
+          customer_name: "Next 15",
+          job_name: "Breakfast Club",
+          project_code: "code-n15",
+          revenue: 15000,
+          direct_costs: 0,
+          start_date: 46402,
+          end_date: 46741,
+          likelihood_pct: 1,
+          job_type: "Project",
+          sheet_row_num: 10,
+          sheet_child_row_count: 0,
+          raw_scalars: { "0": "Next 15 ", "1": "Breakfast Club" },
+          extra_fields: {},
+        },
+      ],
+      pipelineJobs: [],
+    },
+  });
+  assert.equal(crmDomain.flaggedRows.length, 0, JSON.stringify(crmDomain.flaggedRows));
 });

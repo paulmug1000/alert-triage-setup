@@ -1333,7 +1333,7 @@ function parseSetupTemplateSheetRows_(rows = []) {
     const taskId = String(r[4] || "").trim();
     const taskTitle = String(r[5] || "").trim();
     if (taskId && taskTitle) {
-      const taskOrder = Number(r[6]) !== undefined && !isNaN(Number(r[6])) ? Number(r[6]) : ((idx + 1) * 10);
+      const taskOrder = r[6] !== undefined && r[6] !== null && r[6] !== "" && !isNaN(Number(r[6])) ? Number(r[6]) : ((idx + 1) * 10);
       const autoCompletable = String(r[7] || "").toUpperCase() === "TRUE";
       const description = String(r[8] || "").trim();
       const active = r[9] === undefined || String(r[9] || "").toUpperCase() !== "FALSE";

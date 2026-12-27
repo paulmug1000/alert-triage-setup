@@ -131,11 +131,25 @@ function detectClosedBodyOptionsKeys(fnNode, paramName) {
       if (ts.isObjectBindingPattern(decl.name) && decl.initializer) {
         let init = decl.initializer;
         while (ts.isParenthesizedExpression(init)) init = init.expression;
+        let matchedParamNode = null;
         if (ts.isIdentifier(init) && init.text === paramName) {
+          matchedParamNode = init;
+        } else if (
+          ts.isBinaryExpression(init) &&
+          (init.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+            init.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) &&
+          ts.isIdentifier(init.left) &&
+          init.left.text === paramName &&
+          ts.isObjectLiteralExpression(init.right) &&
+          init.right.properties.length === 0
+        ) {
+          matchedParamNode = init.left;
+        }
+        if (matchedParamNode) {
           const info = getDestructuredKeys(decl.name);
           if (!info.hasRest && !destructuredKeys) {
             destructuredKeys = info.keys;
-            destructDeclNode = init;
+            destructDeclNode = matchedParamNode;
           } else {
             hasRest = true;
           }
@@ -267,6 +281,7 @@ function analyzeFnSignature(fnNode) {
   }
 
   return {
+    isAsync,
     maxArity: hasRest || usesArguments ? Infinity : params.length,
     paramShapes,
     closedReturnKeys: returnAnalyzable && sawReturnObj ? closedReturnKeys : null,
@@ -567,13 +582,25 @@ export function scanAstCallAndReturnShapes(
       }
 
       // 7a. Direct destructuring from call: const { badKey } = await fn(...)
-      if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer) {
+      //     + missing await check: const { a } = asyncFn(...)
+      if (ts.isVariableDeclaration(node) && (ts.isObjectBindingPattern(node.name) || ts.isArrayBindingPattern(node.name)) && node.initializer) {
         let init = node.initializer;
-        while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+        let hasAwait = false;
+        while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) {
+          if (ts.isAwaitExpression(init)) hasAwait = true;
+          init = init.expression;
+        }
         if (ts.isCallExpression(init)) {
           const resolved = resolveCallee(init.expression);
-          if (resolved?.sig?.closedReturnKeys) {
-            const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          if (!hasAwait && resolved?.sig?.isAsync) {
+            violations.push({
+              rule: "AST_MISSING_AWAIT_ON_ASYNC_CALL",
+              file,
+              line,
+              message: `Destructures result of async function ${resolved.label}() without await.`,
+            });
+          } else if (ts.isObjectBindingPattern(node.name) && resolved?.sig?.closedReturnKeys) {
             const { keys } = getDestructuredKeys(node.name);
             for (const k of keys) {
               if (!OBJ_BUILTIN_PROPS.has(k) && !resolved.sig.closedReturnKeys.has(k)) {
@@ -598,11 +625,18 @@ export function scanAstCallAndReturnShapes(
           for (const decl of st.declarationList.declarations) {
             if (ts.isIdentifier(decl.name) && decl.initializer) {
               let init = decl.initializer;
-              while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+              let hasAwait = false;
+              while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) {
+                if (ts.isAwaitExpression(init)) hasAwait = true;
+                init = init.expression;
+              }
               if (ts.isCallExpression(init)) {
                 const resolved = resolveCallee(init.expression);
-                if (resolved?.sig && (resolved.sig.closedReturnKeys || resolved.sig.alwaysArray)) {
-                  varSigs.set(decl.name.text, { ...resolved, reassigned: !isConst });
+                if (
+                  resolved?.sig &&
+                  (resolved.sig.closedReturnKeys || resolved.sig.alwaysArray || (!hasAwait && resolved.sig.isAsync))
+                ) {
+                  varSigs.set(decl.name.text, { ...resolved, reassigned: !isConst, unawaitedAsync: !hasAwait && resolved.sig.isAsync });
                 }
               }
             }
@@ -679,7 +713,17 @@ export function scanAstCallAndReturnShapes(
                   parent.left === n;
                 const prop = n.name.text;
                 if (!isLhs && !OBJ_BUILTIN_PROPS.has(prop)) {
-                  if (entry.sig.closedReturnKeys && !entry.sig.closedReturnKeys.has(prop)) {
+                  if (entry.unawaitedAsync) {
+                    if (!PROMISE_CHAIN_METHODS.has(prop)) {
+                      const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+                      violations.push({
+                        rule: "AST_MISSING_AWAIT_ON_ASYNC_CALL",
+                        file,
+                        line,
+                        message: `Reads "${n.expression.text}.${prop}" synchronously from un-awaited async call ${entry.label}().`,
+                      });
+                    }
+                  } else if (entry.sig.closedReturnKeys && !entry.sig.closedReturnKeys.has(prop)) {
                     const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
                     violations.push({
                       rule: "AST_CALL_UNKNOWN_RETURN_PROP",
@@ -705,16 +749,28 @@ export function scanAstCallAndReturnShapes(
         }
       }
 
-      // 7c. Direct chained property access: (await fn()).badKey
-      if (ts.isPropertyAccessExpression(node)) {
+      // 7c. Direct chained property access: (await fn()).badKey or asyncFn().badKey
+      if (ts.isPropertyAccessExpression(node) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(node))) {
         /** @type {ts.Expression} */
         let target = node.expression;
-        while (ts.isParenthesizedExpression(target) || ts.isAwaitExpression(target)) target = target.expression;
+        let hasAwait = false;
+        while (ts.isParenthesizedExpression(target) || ts.isAwaitExpression(target)) {
+          if (ts.isAwaitExpression(target)) hasAwait = true;
+          target = target.expression;
+        }
         if (ts.isCallExpression(target)) {
           const resolved = resolveCallee(target.expression);
           const prop = node.name.text;
           if (resolved?.sig && !OBJ_BUILTIN_PROPS.has(prop) && !PROMISE_CHAIN_METHODS.has(prop)) {
-            if (resolved.sig.closedReturnKeys && !resolved.sig.closedReturnKeys.has(prop)) {
+            if (!hasAwait && resolved.sig.isAsync) {
+              const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+              violations.push({
+                rule: "AST_MISSING_AWAIT_ON_ASYNC_CALL",
+                file,
+                line,
+                message: `Reads ".${prop}" synchronously from async function ${resolved.label}() without await.`,
+              });
+            } else if (resolved.sig.closedReturnKeys && !resolved.sig.closedReturnKeys.has(prop)) {
               const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
               violations.push({
                 rule: "AST_CALL_UNKNOWN_RETURN_PROP",

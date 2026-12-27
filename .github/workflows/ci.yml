@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  offline-stage-gate-and-build:
+    name: Static guards, types, contracts, tests, lint, build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Cache verification and Next.js caches
+        uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-next-gate-cache-${{ hashFiles('package-lock.json', 'supabase/migrations/*.sql') }}
+          restore-keys: |
+            ${{ runner.os }}-next-gate-cache-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run offline stage gate (check:static + check:types + contracts + test + lint)
+        run: npm run verify:stage:offline
+
+      - name: Build production bundle
+        run: npx next build
+
+  security-audit:
+    name: Production dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Run production npm audit
+        run: npm audit --omit=dev --audit-level=high

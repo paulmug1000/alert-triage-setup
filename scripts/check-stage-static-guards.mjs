@@ -26,6 +26,10 @@ import {
 } from "./lib/supabaseSchemaParser.mjs";
 import { scanAstCallAndReturnShapes } from "./lib/astCallSignatureGuards.mjs";
 import { scanUncheckedSupabaseMutations } from "./lib/astSupabaseMutationGuards.mjs";
+import {
+  validateSqlFunctionTableReferences,
+  scanAstSupabaseRpcAndExtendedChains,
+} from "./lib/sqlAndRpcStaticGuards.mjs";
 import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
 import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
 
@@ -1614,6 +1618,46 @@ export function validateForeignKeyCoveringIndexes(appRoot, schema) {
   return violations;
 }
 
+export function validateClientGasMirrorParity(appRoot, { fileCache = null } = {}) {
+  const mirrorPath = path.join(appRoot, "gas-mirrors", "client-Code.gs");
+  if (!fs.existsSync(mirrorPath)) {
+    return [
+      {
+        rule: "GAS_MIRROR_MISSING",
+        file: "gas-mirrors/client-Code.gs",
+        line: 1,
+        message: "Missing canonical Client GAS mirror gas-mirrors/client-Code.gs.",
+      },
+    ];
+  }
+  const mirrorSrc = getCachedFile(mirrorPath, fileCache).src;
+  if (!mirrorSrc.trim()) {
+    return [
+      {
+        rule: "GAS_MIRROR_MISSING",
+        file: "gas-mirrors/client-Code.gs",
+        line: 1,
+        message: "Canonical Client GAS mirror gas-mirrors/client-Code.gs is empty.",
+      },
+    ];
+  }
+  const upstreamPath = path.resolve(appRoot, "..", "client-GAS-scripts", "Code.gs");
+  if (fs.existsSync(upstreamPath)) {
+    const upstreamSrc = fs.readFileSync(upstreamPath, "utf8");
+    if (mirrorSrc.replace(/\r\n/g, "\n") !== upstreamSrc.replace(/\r\n/g, "\n")) {
+      return [
+        {
+          rule: "GAS_MIRROR_DRIFT",
+          file: "gas-mirrors/client-Code.gs",
+          line: 1,
+          message: "gas-mirrors/client-Code.gs is out of sync with ../client-GAS-scripts/Code.gs.",
+        },
+      ];
+    }
+  }
+  return [];
+}
+
 const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
@@ -1641,7 +1685,14 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     ...walkFilesCached(path.join(appRoot, "pages", "api"), [".js"], dirCache),
   ];
   const scriptFiles = walkFilesCached(path.join(appRoot, "scripts"), [".mjs"], dirCache).filter(
-    (f) => !f.endsWith("check-stage-static-guards.mjs") && !f.endsWith("supabaseSchemaParser.mjs")
+    (f) =>
+      !f.endsWith("check-stage-static-guards.mjs") &&
+      !f.endsWith("supabaseSchemaParser.mjs") &&
+      !f.endsWith("sqlAndRpcStaticGuards.mjs")
+  );
+  const utilFiles = walkFilesCached(path.join(appRoot, "utils"), [".js"], dirCache);
+  const uiPageFiles = walkFilesCached(path.join(appRoot, "pages"), [".js", ".jsx"], dirCache).filter(
+    (f) => !path.relative(appRoot, f).replace(/\\/g, "/").startsWith("pages/api/")
   );
   const clientFiles = [
     ...walkFilesCached(path.join(appRoot, "components"), [".js", ".jsx"], dirCache),
@@ -1661,6 +1712,8 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
   violations.push(...scanEntityUuidReactKeys(appRoot, { fileCache, dirCache }));
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
   violations.push(...validateForeignKeyCoveringIndexes(appRoot, schema));
+  violations.push(...validateSqlFunctionTableReferences(schema));
+  violations.push(...validateClientGasMirrorParity(appRoot, { fileCache }));
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
   const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache, astCache });
   violations.push(...astRes.violations);
@@ -1684,28 +1737,62 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     violations.push(...checkJsRes.violations);
   }
 
+  const seenViolKeys = new Set(
+    violations.map((v) => `${v.rule}|${v.file}|${v.line}|${v.message}`)
+  );
+  const pushUniqueViolations = (list) => {
+    for (const v of list) {
+      const k = `${v.rule}|${v.file}|${v.line}|${v.message}`;
+      if (seenViolKeys.has(k)) continue;
+      seenViolKeys.add(k);
+      violations.push(v);
+    }
+  };
+
   for (const absPath of serviceAndApiFiles) {
     const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+    pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+    pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
   }
 
   for (const absPath of scriptFiles) {
     const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+    pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+    pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+  }
+
+  for (const absPath of utilFiles) {
+    const src = getCachedFile(absPath, fileCache).src;
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
+    pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+  }
+
+  for (const absPath of uiPageFiles) {
+    const src = getCachedFile(absPath, fileCache).src;
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
+    pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
   }
 
   for (const absPath of clientFiles) {
     const src = getCachedFile(absPath, fileCache).src;
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
-    violations.push(...scanClientBundleBoundaries(src, relPath));
-    violations.push(...scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
+    pushUniqueViolations(scanClientBundleBoundaries(src, relPath));
+    pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
+    pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
   }
 
   return {
     appRoot,
-    filesScanned: serviceAndApiFiles.length + scriptFiles.length + clientFiles.length,
+    filesScanned:
+      serviceAndApiFiles.length +
+      scriptFiles.length +
+      utilFiles.length +
+      uiPageFiles.length +
+      clientFiles.length,
     tablesParsed: schema.tables.size,
     violations,
   };

@@ -80,7 +80,7 @@ export default function CashBankBreakdownModal({
         accountId: ea.accountId || "",
         accountRole: ea.accountRole || "operating",
         amount: String(ea.amount ?? ""),
-        isCustom: true || labelsInferred,
+        isCustom: true, // unmatched saved rows remain editable regardless of labelsInferred
       });
     });
 

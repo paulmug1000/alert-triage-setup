@@ -1861,11 +1861,6 @@ export default function PortalShell({
             display: none !important;
           }
         }
-        @media (max-width: 900px) {
-          .portal-main-has-native-tabs {
-            padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)) !important;
-          }
-        }
         @media (max-width: 768px) {
           .portal-header-bar-inner {
             padding: 0.5rem 1rem 0.5rem 0.625rem !important;
@@ -1912,6 +1907,19 @@ export default function PortalShell({
           .portal-main-content-wrapper {
             padding-left: max(2.25rem, calc(env(safe-area-inset-left, 0px) + 1rem)) !important;
             padding-right: max(2.25rem, calc(env(safe-area-inset-right, 0px) + 1rem)) !important;
+          }
+        }
+        @media (max-width: 900px) {
+          .portal-main-content-wrapper.portal-main-has-native-tabs {
+            padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px)) !important;
+          }
+        }
+        @media (orientation: landscape) and (max-height: 520px) {
+          .portal-native-bottom-tabs {
+            display: none !important;
+          }
+          .portal-main-content-wrapper.portal-main-has-native-tabs {
+            padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px)) !important;
           }
         }
       `}</style>

@@ -604,4 +604,22 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
     "utf8"
   );
   assert.ok(proguard.includes("PulseAuthPlugin"));
+
+  // 7. iOS CFBundleName shows "Pulse" (not "App") in ASWebAuthenticationSession dialog
+  const infoPlist = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App/Info.plist"),
+    "utf8"
+  );
+  assert.ok(
+    /<key>CFBundleName<\/key>\s*<string>Pulse<\/string>/.test(infoPlist),
+    "Info.plist must set CFBundleName to Pulse"
+  );
+
+  // 8. Native bottom tab bar bottom padding overrides mobile wrapper padding and hides in tight landscape
+  const portalShellSrc = readAppFile("components/portal/PortalShell.jsx");
+  const mobilePadIdx = portalShellSrc.indexOf("padding: 0.75rem 1rem 4.5rem !important;");
+  const nativePadIdx = portalShellSrc.indexOf(".portal-main-content-wrapper.portal-main-has-native-tabs");
+  assert.ok(mobilePadIdx !== -1 && nativePadIdx > mobilePadIdx, "Native tabs padding rule must appear after @media (max-width: 768px) wrapper padding");
+  assert.ok(portalShellSrc.includes("calc(6.75rem + env(safe-area-inset-bottom, 0px)) !important;"));
+  assert.ok(portalShellSrc.includes("@media (orientation: landscape) and (max-height: 520px)"));
 });

@@ -77,7 +77,7 @@ const GLOBAL_STYLES = `
     .pma-taxes-page-container,
     .pma-budget-page-container,
     .pma-compact1400-skeleton {
-      padding: 12px 16px 88px !important;
+      padding: 12px 16px calc(88px + env(safe-area-inset-bottom, 0px)) !important;
     }
     .pma-host-header-card {
       padding: 10px 12px !important;

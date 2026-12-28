@@ -93,7 +93,7 @@ async function main() {
   const { data: baseAdjs, error: adjErr } = await fetchAllPagedRows((from, to) =>
     supabase
       .from("pulse_cash_adjustments")
-      .select("id, client_id, sheet_row_num, period_ym, formula, semantic_formula, numeric_value")
+      .select("id, client_id, sheet_row_num, sheet_col_idx, period_ym, formula, semantic_formula, numeric_value")
       .order("id", { ascending: true })
       .range(from, to)
   );

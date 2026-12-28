@@ -48,12 +48,18 @@ export function useAuth(initialUser = null) {
       // 1. Try session endpoint
       const res = await fetch("/api/auth/session");
       if (res.ok) {
-        const data = await res.json();
-        if (data.authenticated && data.user) {
+        const data = await res.json().catch(() => null);
+        if (data && data.authenticated && data.user) {
           if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = data.user;
           setUser(data.user);
           setIsAuthenticated(true);
           setAuthChecking(false);
+          return;
+        }
+        if (data && data.authenticated === false) {
+          try {
+            localStorage.removeItem("pulse_access_token");
+          } catch {}
           return;
         }
       }

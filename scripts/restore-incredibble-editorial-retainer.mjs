@@ -153,7 +153,22 @@ async function main() {
     const tokenRes = await rawDrive.context._options.auth.getAccessToken();
     const token = typeof tokenRes === "string" ? tokenRes : tokenRes?.token;
     const url = `https://docs.google.com/spreadsheets/export?id=${ctx.clientSheetId}&revision=${REVISION_ID}&exportFormat=xlsx`;
-    const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    let resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "manual",
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get("location") || "";
+      const nextUrl = loc ? new URL(loc, url) : null;
+      const allowedHost =
+        nextUrl &&
+        nextUrl.protocol === "https:" &&
+        (nextUrl.hostname === "docs.google.com" || nextUrl.hostname.endsWith(".googleusercontent.com"));
+      if (!allowedHost) {
+        throw new Error(`Blocked unexpected redirect host exporting revision ${REVISION_ID}: ${nextUrl?.hostname || "unknown"}`);
+      }
+      resp = await fetch(nextUrl.toString(), { redirect: "manual" });
+    }
     if (!resp.ok) throw new Error(`Failed exporting revision ${REVISION_ID}: HTTP ${resp.status}`);
     buf = Buffer.from(await resp.arrayBuffer());
     if (cachePath) {

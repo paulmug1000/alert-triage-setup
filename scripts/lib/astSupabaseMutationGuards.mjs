@@ -866,16 +866,16 @@ export function scanSourceForUncheckedSupabaseMutations(src, relPath, sfOverride
   return violations;
 }
 
-function walkJsFiles(dir, dirCache = null) {
-  const cacheKey = `${dir}::.js`;
+function walkCodeFiles(dir, exts = [".js"], dirCache = null) {
+  const cacheKey = `${dir}::${exts.join(",")}`;
   if (dirCache && dirCache.has(cacheKey)) return dirCache.get(cacheKey);
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === "node_modules" || ent.name === ".next" || ent.name.startsWith(".")) continue;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...walkJsFiles(full));
-    else if (ent.name.endsWith(".js")) out.push(full);
+    if (ent.isDirectory()) out.push(...walkCodeFiles(full, exts));
+    else if (exts.some((ext) => ent.name.endsWith(ext))) out.push(full);
   }
   const sorted = out.sort();
   if (dirCache) dirCache.set(cacheKey, sorted);
@@ -887,8 +887,9 @@ export function scanUncheckedSupabaseMutations(
   { fileCache = null, astCache = null, dirCache = null } = {}
 ) {
   const files = [
-    ...walkJsFiles(path.join(appRoot, "services"), dirCache),
-    ...walkJsFiles(path.join(appRoot, "pages", "api"), dirCache),
+    ...walkCodeFiles(path.join(appRoot, "services"), [".js"], dirCache),
+    ...walkCodeFiles(path.join(appRoot, "pages", "api"), [".js"], dirCache),
+    ...walkCodeFiles(path.join(appRoot, "scripts"), [".js", ".mjs"], dirCache),
   ];
   const violations = [];
   for (const absPath of files) {

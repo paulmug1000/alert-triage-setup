@@ -12,7 +12,7 @@ import { getIntegrationTokens, saveIntegrationTokens, getSharedXeroGrant, linkCl
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../services/connectionNotifier.js";
-import { isReadOnlySession, resolveClientNameBySheetId, isUserAuthorizedForClient, assertSetupClientSheetBinding } from "../../../services/userPermissions.js";
+import { isReadOnlySession, resolveClientNameBySheetId, assertSetupClientSheetBinding } from "../../../services/userPermissions.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -89,9 +89,6 @@ export default async function handler(req, res) {
       }
       if (bindCheck.clientName) resolvedClientKey = bindCheck.clientName;
       if (!masterSheetId && bindCheck.masterSheetId) masterSheetId = bindCheck.masterSheetId;
-    }
-    if (sessionUser && !sessionUser.isAdmin && (!resolvedClientKey || !isUserAuthorizedForClient(sessionUser, resolvedClientKey))) {
-      return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
 
     // 2. Load existing token record from Vault

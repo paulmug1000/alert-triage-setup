@@ -11,6 +11,7 @@
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "../services/supabaseClient.js";
 import { getPrimaryRawGoogleClients } from "../services/sheetsClient.js";
+import { escapeIlikeExact } from "../utils/helpers.js";
 
 const ROW_START = 13;
 const ROW_END = 110;
@@ -105,7 +106,7 @@ async function main() {
   const { data: clients, error: clientErr } = await sb
     .from("clients")
     .select("id, client_name, client_sheet_id")
-    .ilike("client_name", args.client)
+    .ilike("client_name", escapeIlikeExact(args.client))
     .limit(5);
 
   if (clientErr) {

@@ -674,9 +674,12 @@ async function main() {
                 },
               },
             };
-            await supabase
+            const { error: pmUpsertErr } = await supabase
               .from("system_config")
               .upsert({ key: "client_parity_monitor_state", value: nextPmVal }, { onConflict: "key" });
+            if (pmUpsertErr) {
+              throw new Error(`Failed updating client_parity_monitor_state for ${cl.client_name}: ${pmUpsertErr.message}`);
+            }
             console.log(`    -> Adjusted parity monitor confirmedJobsCount baseline for ${cl.client_name} by -${mergedConfirmedCount}.`);
           }
         }

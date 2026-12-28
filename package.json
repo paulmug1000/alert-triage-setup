@@ -20,6 +20,7 @@
     "verify:audit:shadow": "node --env-file=.env.local scripts/audit-track4-shadow-dry-run.mjs",
     "verify:quick": "node scripts/verify-quick.mjs",
     "verify:stage:offline": "node scripts/verify-stage-offline.mjs",
+    "verify:stage:offline:build": "node scripts/verify-stage-offline.mjs --with-build",
     "verify:stage:live": "node scripts/verify-stage-live-fleet.mjs",
     "verify:stage:live:full": "node scripts/verify-stage-live-fleet.mjs --full",
     "verify:stage:live:sheets": "node --env-file=.env.local scripts/verify-live-sheets-parity.mjs"

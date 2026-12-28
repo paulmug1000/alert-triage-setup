@@ -153,6 +153,25 @@ async function main() {
   ];
 
   const results = await Promise.all(tasks.map(runTask));
+  const withBuild = process.argv.includes("--with-build");
+  let anyFailed = results.some((r) => r.code !== 0);
+
+  if (withBuild && !anyFailed) {
+    const nextBin = path.join(appRoot, "node_modules", "next", "dist", "bin", "next");
+    if (!fs.existsSync(nextBin)) {
+      throw new Error(`Unable to locate Next.js CLI at ${nextBin}`);
+    }
+    const buildRes = await runTask({
+      name: "next build",
+      cmd: process.execPath,
+      args: [nextBin, "build"],
+      cwd: appRoot,
+      env: process.env,
+    });
+    results.push(buildRes);
+    anyFailed = buildRes.code !== 0;
+  }
+
   const wallSec = (performance.now() - wallStart) / 1000;
 
   for (const res of results) {
@@ -166,7 +185,6 @@ async function main() {
   }
   console.log(`  ${"Total wall time".padEnd(24)} ${"".padEnd(16)} ${wallSec.toFixed(2)}s`);
 
-  const anyFailed = results.some((r) => r.code !== 0);
   process.exit(anyFailed ? 1 : 0);
 }
 

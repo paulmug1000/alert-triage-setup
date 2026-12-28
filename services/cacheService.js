@@ -10,7 +10,40 @@
 
 import { safeCloneCacheValue } from "../utils/boundedLruMap.js";
 
-class MemoryCache {
+/**
+ * Linear-time glob matcher supporting `*` wildcards without RegExp backtracking (ReDoS-safe).
+ * @param {string} text
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function matchesWildcardPattern_(text, pattern) {
+  const s = String(text ?? "");
+  const p = String(pattern ?? "");
+  let si = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < s.length) {
+    if (pi < p.length && p[pi] === s[si]) {
+      si++;
+      pi++;
+    } else if (pi < p.length && p[pi] === "*") {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] === "*") pi++;
+  return pi === p.length;
+}
+
+export class MemoryCache {
   constructor(defaultTtlSeconds = 60, maxEntries = 250) {
     this.defaultTtlSeconds = defaultTtlSeconds;
     this.maxEntries = Math.max(10, Math.trunc(Number(maxEntries) || 250));
@@ -77,15 +110,8 @@ class MemoryCache {
   del(keyOrPattern) {
     if (!keyOrPattern) return;
     if (keyOrPattern.includes("*")) {
-      const regexStr =
-        "^" +
-        keyOrPattern
-          .replace(/[-[\]{}()+?.,\\^$|#\s]/g, "\\$&")
-          .replace(/\*/g, ".*") +
-        "$";
-      const regex = new RegExp(regexStr);
       for (const k of this.cache.keys()) {
-        if (regex.test(k)) {
+        if (matchesWildcardPattern_(k, keyOrPattern)) {
           this.cache.delete(k);
         }
       }

@@ -166,10 +166,13 @@ async function processSpreadsheetTarget_({
         }
       }
       if (changed) {
-        await supabase
+        const { error: snapUpdErr } = await supabase
           .from("system_config")
           .update({ value: nextVal, updated_at: new Date().toISOString() })
           .eq("key", "provisioning_template_snapshots");
+        if (snapUpdErr) {
+          throw new Error(`Failed updating provisioning_template_snapshots: ${snapUpdErr.message}`);
+        }
         summary.snapshotCleaned = true;
       }
     }

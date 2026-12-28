@@ -20,7 +20,15 @@ export default async function handler(req, res) {
     const payload = result && !result.success && result.message
       ? { ...result, error: result.message }
       : result;
-    return res.status(200).json(payload);
+    const msgLower = String(result?.message || "").toLowerCase();
+    const statusCode = result?.success
+      ? 200
+      : msgLower.includes("internal server error")
+        ? 500
+        : msgLower.includes("too many") || msgLower.includes("please wait")
+          ? 429
+          : 400;
+    return res.status(statusCode).json(payload);
   } catch (error) {
     console.error("❌ /api/auth/send-code error:", error);
     const msg = "Failed to send verification code. Please try again.";

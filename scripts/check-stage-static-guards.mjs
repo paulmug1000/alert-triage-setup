@@ -1658,6 +1658,351 @@ export function validateClientGasMirrorParity(appRoot, { fileCache = null } = {}
   return [];
 }
 
+const PUBLIC_API_ROUTE_ALLOWLIST = new Set([
+  "auth/send-code.js",
+  "auth/verify-code.js",
+  "auth/logout.js",
+  "auth/sso-verify.js",
+  "auth/mobile-bridge.js",
+  "well-known/apple-app-site-association.js",
+  "well-known/assetlinks.js",
+  "dev-login.js",
+]);
+
+/**
+ * Strip SQL block and line comments without executing DDL.
+ * @param {string} sql
+ * @returns {string}
+ */
+function stripSqlCommentsForGuard(sql) {
+  return String(sql || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\n]*/g, "");
+}
+
+/**
+ * Load comment-stripped migrations from parsed schema cache or disk.
+ * @param {string} appRoot
+ * @param {any} schema
+ * @returns {Array<{ fileName: string, sql: string }>}
+ */
+function loadStrippedMigrationsForGuard(appRoot, schema) {
+  if (Array.isArray(schema?.strippedMigrations) && schema.strippedMigrations.length > 0) {
+    return schema.strippedMigrations;
+  }
+  const migDir = path.join(appRoot, "supabase", "migrations");
+  if (!fs.existsSync(migDir)) return [];
+  return fs
+    .readdirSync(migDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .map((f) => ({
+      fileName: f,
+      sql: stripSqlCommentsForGuard(fs.readFileSync(path.join(migDir, f), "utf8")),
+    }));
+}
+
+/**
+ * Verify every live table in `schema.tables` has ROW LEVEL SECURITY enabled in
+ * `supabase/migrations/*.sql` (accounting for ENABLE/DISABLE ordering).
+ * @param {string} appRoot
+ * @param {any} schema
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function validateMigrationsRlsEnabled(appRoot, schema) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if (!(schema?.tables instanceof Map)) return violations;
+  const migrations = loadStrippedMigrationsForGuard(appRoot, schema);
+  /** @type {Map<string, boolean>} */
+  const rlsState = new Map();
+  const re =
+    /\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:[a-z0-9_]+\.)?"?([a-z0-9_]+)"?\s+(ENABLE|DISABLE)\s+ROW\s+LEVEL\s+SECURITY\b/gi;
+  for (const { sql } of migrations) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(sql)) !== null) {
+      rlsState.set(m[1].toLowerCase(), m[2].toUpperCase() === "ENABLE");
+    }
+  }
+  for (const tbl of schema.tables.keys()) {
+    if (rlsState.get(tbl) !== true) {
+      violations.push({
+        rule: "MIGRATION_TABLE_MISSING_RLS",
+        file: "supabase/migrations",
+        line: 1,
+        message: `Live table "${tbl}" does not have ROW LEVEL SECURITY enabled in supabase/migrations/*.sql.`,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Check whether a raw SQL function name targets the public/unqualified schema.
+ * @param {string} rawName
+ * @returns {boolean}
+ */
+function isPublicSchemaFnName(rawName) {
+  const parts = String(rawName || "")
+    .trim()
+    .split(".")
+    .map((p) => p.replace(/^"+|"+$/g, "").toLowerCase())
+    .filter(Boolean);
+  return parts.length <= 1 || parts[0] === "public";
+}
+
+/**
+ * Verify every live SECURITY DEFINER function pins `SET search_path` in
+ * `supabase/migrations/*.sql` (tracking DROP/CREATE/ALTER ordering).
+ * @param {string} appRoot
+ * @param {any} schema
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if (!(schema?.functions instanceof Map)) return violations;
+  const migrations = loadStrippedMigrationsForGuard(appRoot, schema);
+  /** @type {Map<string, { isSecDef: boolean, hasSearchPath: boolean, fileName: string }>} */
+  const fnState = new Map();
+
+  for (const { fileName, sql } of migrations) {
+    /** @type {Array<{ kind: "drop" | "create" | "alter", index: number, rawName: string }>} */
+    const events = [];
+    const dropRe = /\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_."]+)/gi;
+    const createRe = /\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-zA-Z0-9_."]+)\s*\(/gi;
+    const alterRe = /\bALTER\s+FUNCTION\s+([a-zA-Z0-9_."]+)\s*\(/gi;
+
+    let m;
+    while ((m = dropRe.exec(sql)) !== null) {
+      events.push({ kind: "drop", index: m.index, rawName: m[1] });
+    }
+    while ((m = createRe.exec(sql)) !== null) {
+      events.push({ kind: "create", index: m.index, rawName: m[1] });
+    }
+    while ((m = alterRe.exec(sql)) !== null) {
+      events.push({ kind: "alter", index: m.index, rawName: m[1] });
+    }
+    events.sort((a, b) => a.index - b.index);
+
+    for (const ev of events) {
+      if (!isPublicSchemaFnName(ev.rawName)) continue;
+      const parts = ev.rawName.split(".").map((p) => p.replace(/^"+|"+$/g, "").toLowerCase()).filter(Boolean);
+      const fnName = parts[parts.length - 1] || "";
+      if (!fnName) continue;
+
+      if (ev.kind === "drop") {
+        fnState.delete(fnName);
+        continue;
+      }
+
+      if (ev.kind === "create") {
+        const tail = sql.slice(ev.index, Math.min(sql.length, ev.index + 80000));
+        const dollarMatch = tail.match(/\$[A-Za-z0-9_]*\$/);
+        let combined = "";
+        if (dollarMatch && typeof dollarMatch.index === "number") {
+          const header = tail.slice(0, dollarMatch.index);
+          const tag = dollarMatch[0];
+          const closeIdx = tail.indexOf(tag, dollarMatch.index + tag.length);
+          let trailer = "";
+          if (closeIdx !== -1) {
+            const after = tail.slice(closeIdx + tag.length);
+            const semiIdx = after.indexOf(";");
+            trailer = semiIdx !== -1 ? after.slice(0, semiIdx) : after.slice(0, 400);
+          }
+          combined = `${header} ${trailer}`;
+        } else {
+          const semiIdx = tail.indexOf(";");
+          combined = semiIdx !== -1 ? tail.slice(0, semiIdx) : tail.slice(0, 800);
+        }
+        fnState.set(fnName, {
+          isSecDef: /\bSECURITY\s+DEFINER\b/i.test(combined),
+          hasSearchPath: /\bSET\s+search_path\s*(?:=|TO)\s*/i.test(combined),
+          fileName,
+        });
+        continue;
+      }
+
+      if (ev.kind === "alter") {
+        const prev = fnState.get(fnName);
+        if (!prev) continue;
+        const tail = sql.slice(ev.index);
+        const semiIdx = tail.indexOf(";");
+        const stmt = semiIdx !== -1 ? tail.slice(0, semiIdx) : tail.slice(0, 400);
+        const next = { ...prev, fileName };
+        if (/\bSET\s+search_path\s*(?:=|TO)\s*/i.test(stmt)) {
+          next.hasSearchPath = true;
+        }
+        if (/\bSECURITY\s+DEFINER\b/i.test(stmt)) {
+          next.isSecDef = true;
+        } else if (/\bSECURITY\s+INVOKER\b/i.test(stmt)) {
+          next.isSecDef = false;
+        }
+        fnState.set(fnName, next);
+      }
+    }
+  }
+
+  for (const fnName of schema.functions.keys()) {
+    const meta = fnState.get(fnName);
+    if (meta && meta.isSecDef && !meta.hasSearchPath) {
+      violations.push({
+        rule: "MIGRATION_SECDEF_MISSING_SEARCH_PATH",
+        file: `supabase/migrations/${meta.fileName}`,
+        line: 1,
+        message: `Live SECURITY DEFINER function "public.${fnName}" lacks a pinned SET search_path clause.`,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Resolve `export { default } from "..."` API route re-export chains.
+ * @param {string} apiRoot
+ * @param {string} absPath
+ * @param {Map<string, { src: string, codeOnly: string | null }> | null} fileCache
+ * @returns {{ relPath: string, src: string }}
+ */
+function resolveApiRouteReexport(apiRoot, absPath, fileCache) {
+  /** @type {Set<string>} */
+  const visited = new Set();
+  let cur = absPath;
+  while (!visited.has(cur)) {
+    visited.add(cur);
+    const src = getCachedFile(cur, fileCache).src;
+    const hasDefaultHandler = /\bexport\s+default\s+/.test(src);
+    const reexportMatch = src.match(/export\s+\{\s*default\s*\}\s+from\s+["']([^"']+)["'];?/);
+    if (hasDefaultHandler || !reexportMatch) {
+      return { relPath: path.relative(apiRoot, cur).replace(/\\/g, "/"), src };
+    }
+    const candidate = path.resolve(path.dirname(cur), reexportMatch[1]);
+    cur = fs.existsSync(candidate) ? candidate : (fs.existsSync(`${candidate}.js`) ? `${candidate}.js` : candidate);
+    if (!fs.existsSync(cur)) {
+      return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src };
+    }
+  }
+  return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src: getCachedFile(absPath, fileCache).src };
+}
+
+/**
+ * Verify every Next.js API route enforces authentication, CSRF origin, portal
+ * suspension, or cron/OAuth verification (mirroring cat0 API security contracts).
+ * @param {string} appRoot
+ * @param {{ fileCache?: Map<string, { src: string, codeOnly: string | null }> | null, dirCache?: Map<string, string[]> | null }} [opts]
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirCache = null } = {}) {
+  const apiRoot = path.join(appRoot, "pages", "api");
+  if (!fs.existsSync(apiRoot)) return [];
+  const files = walkFilesCached(apiRoot, [".js"], dirCache).sort();
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+
+  for (const absPath of files) {
+    const origRel = path.relative(apiRoot, absPath).replace(/\\/g, "/");
+    const { relPath, src } = resolveApiRouteReexport(apiRoot, absPath, fileCache);
+    const fileLabel = `pages/api/${origRel}`;
+
+    if (PUBLIC_API_ROUTE_ALLOWLIST.has(relPath)) {
+      if (relPath === "dev-login.js" && !/NODE_ENV\s*===\s*["']production["']/.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: "dev-login.js must fail closed when NODE_ENV === \"production\".",
+        });
+      }
+      if (relPath === "auth/sso-verify.js" && !/410/.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: "auth/sso-verify.js must remain retired with HTTP 410.",
+        });
+      }
+      if (
+        relPath === "auth/mobile-bridge.js" &&
+        (!/consumeMobileBrowserBridgeTicket/.test(src) || !/checkRateLimit/.test(src))
+      ) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: "auth/mobile-bridge.js must consume a single-use ticket and enforce checkRateLimit.",
+        });
+      }
+      if (relPath.startsWith("well-known/") && /POST|PUT|PATCH|DELETE/.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_TRUSTED_ORIGIN",
+          file: fileLabel,
+          line: 1,
+          message: `${fileLabel} must remain read-only.`,
+        });
+      }
+      continue;
+    }
+
+    const isCronRoute = relPath === "cron.js" || relPath.startsWith("cron/");
+    if (isCronRoute) {
+      if (!/CRON_SECRET|x-cron-secret|verifyCron|isCronAuthorized|safeCompareSecret/.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: `Cron route ${fileLabel} is missing cron secret authorization guard.`,
+        });
+      }
+      continue;
+    }
+
+    const isOAuthRoute = /callback\.js$/.test(relPath) || relPath.startsWith("auth/oauth");
+    if (isOAuthRoute) {
+      if (!/oauthState|decryptState|verifyState|state/i.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: `OAuth route ${fileLabel} is missing state verification.`,
+        });
+      }
+      continue;
+    }
+
+    if (!/resolveLiveSessionUser\s*\(/.test(src)) {
+      violations.push({
+        rule: "API_ROUTE_MISSING_AUTH",
+        file: fileLabel,
+        line: 1,
+        message: `API route ${fileLabel} is missing resolveLiveSessionUser(...) check.`,
+      });
+    }
+
+    const acceptsMutation =
+      /["'`](POST|PUT|PATCH|DELETE)["'`]/.test(src) || /req\.method\s*!==\s*["'`]POST["'`]/.test(src);
+    if (acceptsMutation && !/assertTrustedOrigin\s*\(/.test(src)) {
+      violations.push({
+        rule: "API_ROUTE_MISSING_TRUSTED_ORIGIN",
+        file: fileLabel,
+        line: 1,
+        message: `Mutating API route ${fileLabel} is missing assertTrustedOrigin(...) check.`,
+      });
+    }
+
+    if (origRel.startsWith("portal/") && origRel !== "portal/clients.js" && !/assertClientPortalLive\s*\(/.test(src)) {
+      violations.push({
+        rule: "API_PORTAL_MISSING_LIVE_GUARD",
+        file: fileLabel,
+        line: 1,
+        message: `Portal API route ${fileLabel} is missing assertClientPortalLive(...) check.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 const isDirectCli = Boolean(
   process.argv[1] && path.resolve(process.argv[1]).endsWith("check-stage-static-guards.mjs")
 );
@@ -1713,6 +2058,9 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
   violations.push(...validateAlertTypeManifestGuard(appRoot, { fileCache }));
   violations.push(...validateForeignKeyCoveringIndexes(appRoot, schema));
   violations.push(...validateSqlFunctionTableReferences(schema));
+  violations.push(...validateMigrationsRlsEnabled(appRoot, schema));
+  violations.push(...validateMigrationsSecurityDefinerSearchPath(appRoot, schema));
+  violations.push(...validateApiRouteSecurityGuards(appRoot, { fileCache, dirCache }));
   violations.push(...validateClientGasMirrorParity(appRoot, { fileCache }));
   violations.push(...scanMaxSourceFileLines(appRoot, { fileCache, dirCache }));
   const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache, astCache });

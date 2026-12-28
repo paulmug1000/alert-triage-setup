@@ -1697,11 +1697,13 @@ async function main() {
       pulseAlertsSchemaReady: Boolean(pulseAlertsSchema.alertsTableReady),
     });
     for (const am of freshAlertSim.rehashPlan.alertMemory) {
-      await sb.from("alert_memory").update({ fingerprint_hash: am.newHash, alert_summary: am.alertSummary }).eq("id", am.id);
-      await sb.from("pma_tasks").update({ fingerprint_hash: am.newHash }).eq("fingerprint_hash", am.oldHash);
+      const { error: amErr } = await sb.from("alert_memory").update({ fingerprint_hash: am.newHash, alert_summary: am.alertSummary }).eq("id", am.id);
+      if (amErr) throw new Error(`Failed updating alert_memory ${am.id}: ${amErr.message}`);
+      const { error: tskErr } = await sb.from("pma_tasks").update({ fingerprint_hash: am.newHash }).eq("fingerprint_hash", am.oldHash);
+      if (tskErr) throw new Error(`Failed updating pma_tasks for fingerprint ${am.oldHash}: ${tskErr.message}`);
     }
     for (const pa of freshAlertSim.rehashPlan.pulseAlerts) {
-      await sb
+      const { error: paErr } = await sb
         .from("pulse_alerts")
         .update({
           subject_key: pa.newSubjectKey,
@@ -1712,8 +1714,10 @@ async function main() {
           alert_summary: pa.alertSummary,
         })
         .eq("id", pa.id);
+      if (paErr) throw new Error(`Failed updating pulse_alerts ${pa.id}: ${paErr.message}`);
       if (pa.oldSubjectKey !== pa.newSubjectKey) {
-        await sb.from("pma_tasks").update({ subject_key: pa.newSubjectKey }).eq("client_id", client.id).eq("subject_key", pa.oldSubjectKey);
+        const { error: tskSkErr } = await sb.from("pma_tasks").update({ subject_key: pa.newSubjectKey }).eq("client_id", client.id).eq("subject_key", pa.oldSubjectKey);
+        if (tskSkErr) throw new Error(`Failed updating pma_tasks subject_key ${pa.oldSubjectKey}: ${tskSkErr.message}`);
       }
     }
     if (Object.keys(freshAlertSim.rehashPlan.handledHashMap).length > 0) {

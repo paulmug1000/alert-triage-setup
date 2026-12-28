@@ -222,6 +222,7 @@ async function main() {
   const { resolveSupabaseSheetContext, commitDirectRelationalProjectionToEngine_ } = await import("../services/masterEngineService.js");
   const { invalidatePmaClientCache } = await import("../services/cacheService.js");
   const { checkSubZeroCashDips_, checkUnconfiguredInitialTaxPlaceholders_ } = await import("../services/proactiveChecks.js");
+  const { escapeIlikeExact } = await import("../utils/helpers.js");
 
   const sb = getSupabaseAdmin();
   const { rawSheets: sheets } = getPrimaryRawGoogleClients();
@@ -247,7 +248,7 @@ async function main() {
     .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
   if (opts.client) {
-    query = query.ilike("client_name", opts.client);
+    query = query.ilike("client_name", escapeIlikeExact(opts.client));
   }
   const { data: clients, error: clErr } = await query;
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
@@ -413,7 +414,13 @@ async function main() {
           )
           .map((r) => r.id);
         if (toZeroIds.length > 0) {
-          await sb.from("pulse_metric_series").update({ numeric_value: 0 }).in("id", toZeroIds);
+          const { error: seriesErr } = await sb
+            .from("pulse_metric_series")
+            .update({ numeric_value: 0 })
+            .in("id", toZeroIds);
+          if (seriesErr) {
+            throw new Error(`Failed zeroing pulse_metric_series for ${c.client_name}: ${seriesErr.message}`);
+          }
           cRep.dbSeriesCleaned = toZeroIds.length;
         }
       }
@@ -423,22 +430,28 @@ async function main() {
     if (opts.apply && isLive) {
       const subZeroNow = await checkSubZeroCashDips_({ supabase: sb, clientId: c.id, clientName: c.client_name }).catch(() => null);
       if (Array.isArray(subZeroNow) && subZeroNow.length === 0) {
-        const { data: delRows } = await sb
+        const { data: delRows, error: delSubErr } = await sb
           .from("alert_memory")
           .delete()
           .eq("client_name", c.client_name)
           .eq("alert_type", "sub_zero_cash_dip")
           .select("id");
+        if (delSubErr) {
+          console.warn(`[cleanup-initial-tax-placeholders] Failed clearing sub_zero_cash_dip alert_memory for ${c.client_name}:`, delSubErr.message);
+        }
         cRep.staleAlertCleared += (delRows || []).length;
       }
       const taxNow = await checkUnconfiguredInitialTaxPlaceholders_({ supabase: sb, clientId: c.id, clientName: c.client_name }).catch(() => null);
       if (Array.isArray(taxNow) && taxNow.length === 0) {
-        const { data: delTax } = await sb
+        const { data: delTax, error: delTaxErr } = await sb
           .from("alert_memory")
           .delete()
           .eq("client_name", c.client_name)
           .eq("alert_type", "unconfigured_initial_tax_placeholder")
           .select("id");
+        if (delTaxErr) {
+          console.warn(`[cleanup-initial-tax-placeholders] Failed clearing unconfigured_initial_tax_placeholder alert_memory for ${c.client_name}:`, delTaxErr.message);
+        }
         cRep.staleAlertCleared += (delTax || []).length;
       }
     }

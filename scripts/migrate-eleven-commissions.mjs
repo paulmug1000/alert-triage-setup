@@ -525,7 +525,7 @@ async function main() {
     }
   }
   const nextRawScalars = { ...(refRowCurr.raw_scalars || {}), _commissionExclusiveRow: true };
-  await targetSb
+  const { error: outUpdErr } = await targetSb
     .from("pulse_outgoing_items")
     .update({
       monthly_ym_amounts: nextYmAmounts,
@@ -536,6 +536,9 @@ async function main() {
     })
     .eq("client_id", ELEVEN_CLIENT_ID)
     .eq("id", referralItemId);
+  if (outUpdErr) {
+    throw new Error(`Failed updating pulse_outgoing_items ${referralItemId}: ${outUpdErr.message}`);
+  }
 
   console.log(`Cleared legacy manual Referral fees forecast in open months (>= ${firstOpenForecastYm}):`);
   console.log(`  ${clearedManualMonths.join(", ") || "none"}\n`);

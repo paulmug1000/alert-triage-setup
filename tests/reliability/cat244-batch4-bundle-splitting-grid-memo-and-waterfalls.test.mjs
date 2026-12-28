@@ -100,7 +100,8 @@ test("Cat244.2: Help contexts, NavShell PortalShell, Notes/Compare drawers, and 
   assert.doesNotMatch(portalHelp, /masterSheetSettingNotes|MASTER_SHEET_SETTING_NOTES/);
 
   const navShell = readSrc("components/NavShell.jsx");
-  assert.match(navShell, /const\s+PortalShell\s*=\s*dynamic\(/);
+  assert.doesNotMatch(navShell, /import\s+PortalShell\s+from/);
+  assert.match(navShell, /<PulseTransitionSkeleton/);
 
   const notesCtx = readSrc("contexts/PulseNotesContext.jsx");
   assert.match(notesCtx, /const\s+PulseNotesDrawer\s*=\s*dynamic\(/);

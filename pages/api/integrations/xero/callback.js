@@ -13,10 +13,9 @@ import { exchangeCodeForTokens, getXeroConnections } from "../../../../services/
 import {
   saveIntegrationTokens,
   saveSharedXeroGrant,
-  linkClientToSharedXero,
-  matchTenantToClient,
   getIntegrationTokens
 } from "../../../../services/vaultService.js";
+import { unwrapSheetId } from "../../../../services/sheetTokenService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { DEFAULT_AC_SHEET_ID, matchesClientName } from "../../../../services/userPermissions.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
@@ -40,6 +39,50 @@ function parseCookies(cookieHeader) {
     }
     return acc;
   }, {});
+}
+
+function decodeJwtAuthEventId_(accessToken) {
+  try {
+    const parts = String(accessToken || "").split(".");
+    if (parts.length < 2) return "";
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return String(payload?.authentication_event_id || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function resolveDeterministicXeroTenant_({
+  tenants = [],
+  accessToken = "",
+  existingTenantId = "",
+  clientName = "",
+}) {
+  if (!Array.isArray(tenants) || tenants.length === 0) return null;
+  if (tenants.length === 1) return tenants[0];
+
+  const authEventId = decodeJwtAuthEventId_(accessToken);
+  if (authEventId) {
+    const byEvent = tenants.filter((t) => String(t?.authEventId || "").trim() === authEventId);
+    if (byEvent.length === 1) return byEvent[0];
+  }
+
+  const cleanExisting = String(existingTenantId || "").trim().toLowerCase();
+  if (cleanExisting) {
+    const byExisting = tenants.find((t) => String(t?.tenantId || "").trim().toLowerCase() === cleanExisting);
+    if (byExisting) return byExisting;
+  }
+
+  const cleanClient = String(clientName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (cleanClient.length >= 3 && cleanClient !== "client" && cleanClient !== "apptest") {
+    const exactMatches = tenants.filter((t) => {
+      const tClean = String(t?.tenantName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      return tClean === cleanClient;
+    });
+    if (exactMatches.length === 1) return exactMatches[0];
+  }
+
+  return null;
 }
 
 export default async function handler(req, res) {
@@ -120,7 +163,14 @@ export default async function handler(req, res) {
 
     const clientKey = statePayload.clientKey || statePayload.clientName;
     const clientName = statePayload.clientName || clientKey;
-    let masterSheetId = statePayload.masterSheetId;
+    const rawMasterSheetId = statePayload.masterSheetId ? String(statePayload.masterSheetId).trim() : "";
+    const unwrappedMasterSheetId = rawMasterSheetId ? unwrapSheetId(rawMasterSheetId) : "";
+    let masterSheetId =
+      unwrappedMasterSheetId &&
+      unwrappedMasterSheetId !== "__INVALID_WS_TOKEN__" &&
+      unwrappedMasterSheetId !== "__RAW_SHEET_ID_FORBIDDEN__"
+        ? (extractSheetIdFromUrl(unwrappedMasterSheetId) || unwrappedMasterSheetId)
+        : "";
 
     // CRITICAL: The Central Advisor Shared Grant should ONLY ever be updated when the connection
     // was initiated explicitly for the central advisor account (clientKey === "advisor" or mode === "advisor" with no specific client).
@@ -130,12 +180,15 @@ export default async function handler(req, res) {
     const isAdvisorConnection = (isAdvisorKey || isAdvisorName) && statePayload?.mode === "advisor";
     const isDedicated = !isAdvisorConnection;
 
-    // Fallback: If masterSheetId wasn't passed in statePayload, resolve it from Supabase or legacy AutoUpdates
-    if (!masterSheetId && clientName && !isAdvisorConnection) {
+    let sbCtx = null;
+    if ((clientName || masterSheetId) && !isAdvisorConnection) {
       try {
-        const supaCtx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
-        if (supaCtx?.masterSheetId) {
-          masterSheetId = supaCtx.masterSheetId;
+        sbCtx = await resolveSupabaseSheetContext({
+          clientName,
+          ...(masterSheetId ? { spreadsheetId: masterSheetId } : {}),
+        }).catch(() => null);
+        if (!masterSheetId && sbCtx?.masterSheetId) {
+          masterSheetId = sbCtx.masterSheetId;
           console.log(`🔗 Xero Callback: Auto-resolved masterSheetId for "${clientName}" -> ${masterSheetId}`);
         }
       } catch (lookupErr) {
@@ -143,80 +196,104 @@ export default async function handler(req, res) {
       }
     }
 
-    // Smart Tenant Selection for the initiating client:
-    let matchedTenant = matchTenantToClient(clientName, tenants);
-    if (!matchedTenant) {
-      const sortedByDate = [...tenants].sort((a, b) => {
-        const timeA = a.createdDateUtc ? new Date(a.createdDateUtc).getTime() : 0;
-        const timeB = b.createdDateUtc ? new Date(b.createdDateUtc).getTime() : 0;
-        return timeB - timeA;
-      });
-      matchedTenant = sortedByDate[0] || tenants[0];
-    }
-
-    const primaryTenant = matchedTenant;
-    const tenantId = primaryTenant.tenantId;
-    const tenantName = primaryTenant.tenantName;
+    let matchedTenant = null;
+    let tenantId = "";
+    let tenantName = "";
 
     if (isDedicated) {
       // =========================================================================
       // DEDICATED CLIENT CONNECTION FLOW
       // =========================================================================
-      // The client user connected directly via the client setup gate, or an admin
-      // explicitly configured a dedicated account. Store credentials strictly in
-      // this client's isolated Vault record without touching the shared grant.
-      await saveIntegrationTokens({
-        clientKey,
-        clientName,
-        masterSheetId,
-        tool: "xero",
-        tokens,
-        metadata: {
-          isSharedGrant: false,
-          tenantId,
-          tenantName,
-          availableTenants: tenants
+      // Resolve deterministically (single org, JWT authEventId, existing bound tenantId,
+      // or unique exact normalized name match). Never fall back to fuzzy or newest-org guessing.
+      let existingTenantId = "";
+      try {
+        const existingRec = await getIntegrationTokens({ clientKey, masterSheetId, tool: "xero" }).catch(() => null);
+        if (existingRec && !existingRec.isSharedGrant && existingRec.tenantId) {
+          existingTenantId = String(existingRec.tenantId).trim();
         }
-      });
-      console.log(`🔒 Vault: Successfully stored DEDICATED Xero connection for client "${clientName}" (Org: ${tenantName}).`);
+      } catch (_) { }
+      if (!existingTenantId && sbCtx?.clientId) {
+        try {
+          const sb = getSupabaseAdmin();
+          if (sb) {
+            const { data: tkiRow } = await sb
+              .from("tenant_key_info")
+              .select("key_info_extra")
+              .eq("client_id", sbCtx.clientId)
+              .maybeSingle();
+            if (tkiRow?.key_info_extra?.xeroTenantId) {
+              existingTenantId = String(tkiRow.key_info_extra.xeroTenantId).trim();
+            }
+          }
+        } catch (_) { }
+      }
 
+      matchedTenant = resolveDeterministicXeroTenant_({
+        tenants,
+        accessToken: tokens.accessToken,
+        existingTenantId,
+        clientName,
+      });
+
+      if (matchedTenant) {
+        tenantId = matchedTenant.tenantId;
+        tenantName = matchedTenant.tenantName;
+        await saveIntegrationTokens({
+          clientKey,
+          clientName,
+          masterSheetId,
+          tool: "xero",
+          tokens,
+          metadata: {
+            isSharedGrant: false,
+            tenantId,
+            tenantName,
+            availableTenants: tenants
+          }
+        });
+        console.log(`🔒 Vault: Successfully stored DEDICATED Xero connection for client "${clientName}" (Org: ${tenantName}).`);
+      } else {
+        await saveIntegrationTokens({
+          clientKey,
+          clientName,
+          masterSheetId,
+          tool: "xero",
+          tokens,
+          metadata: {
+            isSharedGrant: false,
+            tenantId: "",
+            tenantName: "",
+            status: "tenant_selection_required",
+            availableTenants: tenants
+          }
+        });
+        console.log(`🔒 Vault: Stored DEDICATED Xero connection for client "${clientName}" pending explicit org selection (${tenants.length} orgs).`);
+      }
     } else {
       // =========================================================================
       // CENTRAL ADVISOR SHARED CONNECTION FLOW
       // =========================================================================
-      // The advisor connected via PMA. Store tokens in the Central Shared Grant
-      // and link only the initiating client; other clients must be explicitly confirmed
-      // via PMA > Integrations (never auto-linked on fuzzy name match).
+      // The advisor connected via PMA. Store tokens in the Central Shared Grant only;
+      // individual clients must be explicitly linked via PMA > Integrations (/api/integrations/set-tenant).
       await saveSharedXeroGrant({
         tokens,
         availableTenants: tenants,
-        connectedBy: clientName
+        connectedBy: clientName || "advisor"
       });
-
-      // Link the initiating client if this connection was initiated for a specific client
-      if (!isAdvisorKey && !isAdvisorName) {
-        await linkClientToSharedXero({
-          clientKey,
-          clientName,
-          masterSheetId,
-          tenantId,
-          tenantName,
-          availableTenants: tenants
-        });
-      }
     }
 
-    // 5. Update KeyInfo!X2 and AutoLog for initiating client if needed
-    if (masterSheetId || clientName) {
+    // 5. Update KeyInfo!X2 and AutoLog ONLY for dedicated connections with a deterministically resolved tenant
+    if (isDedicated && matchedTenant && (masterSheetId || clientName)) {
       try {
-        const sbCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+        const writeSbCtx = sbCtx || await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
         const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
-        if (sbCtx && sbCtx.masterMode === "supabase") {
-          await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: tenantId });
+        if (writeSbCtx && writeSbCtx.masterMode === "supabase") {
+          await persistMasterAccountingOrgIdDirect(writeSbCtx, { xeroTenantId: tenantId });
           try {
             await insertAutomationLogEntries(
-              sbCtx,
-              [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Central Shared Grant). Org: ${tenantName}`]],
+              writeSbCtx,
+              [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Dedicated connection). Org: ${tenantName}`]],
               { source: "oauth_callback" }
             );
           } catch (_) { }
@@ -239,7 +316,7 @@ export default async function handler(req, res) {
                 valueInputOption: "RAW",
                 insertDataOption: "INSERT_ROWS",
                 requestBody: {
-                  values: [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Central Shared Grant). Org: ${tenantName}`]]
+                  values: [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Dedicated connection). Org: ${tenantName}`]]
                 }
               })
             );
@@ -263,12 +340,17 @@ export default async function handler(req, res) {
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
     const redirectParams = new URLSearchParams({
       integration: "xero",
-      status: "success",
-      tenant: tenantName || ""
     });
-    if (isDedicated) {
+    if (isDedicated && !matchedTenant) {
+      redirectParams.set("status", "tenant_selection_required");
+      redirectParams.set("mode", "dedicated");
+      redirectParams.set("linkedCount", String(tenants.length));
+    } else if (isDedicated) {
+      redirectParams.set("status", "success");
+      redirectParams.set("tenant", tenantName || "");
       redirectParams.set("mode", "dedicated");
     } else {
+      redirectParams.set("status", "success");
       redirectParams.set("shared", "true");
       redirectParams.set("linkedCount", String(tenants.length));
     }

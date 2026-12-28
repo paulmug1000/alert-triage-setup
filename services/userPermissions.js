@@ -1226,11 +1226,15 @@ export async function createOrUpdateUser(sheets, {
     }
   }
 
-  const prevClients = Array.isArray(existingUser?.assignedClients) ? [...existingUser.assignedClients].sort().join(",") : String(existingUser?.assignedClients || "");
-  const nextClients = normalizedRole === "Admin" ? "*" : [...clientList].sort().join(",");
+  const prevClientArr = Array.isArray(existingUser?.assignedClients) ? existingUser.assignedClients : [];
+  const removedAnyClient =
+    existingUser &&
+    (existingUser.assignedClients === "*"
+      ? normalizedRole !== "Admin"
+      : prevClientArr.some((c) => !clientList.includes(c)));
   const shouldBumpRevokedAt =
     normalizedStatus === "Suspended" ||
-    (existingUser && (existingUser.role !== normalizedRole || prevClients !== nextClients));
+    Boolean(existingUser && (existingUser.role !== normalizedRole || removedAnyClient));
 
   if (shouldBumpRevokedAt) {
     const revTs = Math.floor(Date.now() / 1000);

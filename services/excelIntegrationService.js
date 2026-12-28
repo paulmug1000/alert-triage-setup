@@ -11,11 +11,20 @@
  * 2. Enterprise Client Credentials (Azure AD App Registration: Tenant ID, Client ID, Client Secret).
  */
 
-import { getSheetsClient, withRetry } from "./sheetsClient.js";
+import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
 import { detectCandidateHeaderRow, suggestCrmColumnMapping } from "./googleSheetService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { readSpreadsheetCrmConfigDirect, saveSpreadsheetCrmIntegrationDirect } from "./tenantKeyInfoService.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
+
+function normalizeMasterSheetId_(raw) {
+  const unwrapped = unwrapSheetId(String(raw || "").trim());
+  if (!unwrapped || unwrapped === "__INVALID_WS_TOKEN__" || unwrapped === "__RAW_SHEET_ID_FORBIDDEN__") {
+    return "";
+  }
+  return extractSheetIdFromUrl(unwrapped) || unwrapped;
+}
 
 const MS_OAUTH_BASE = "https://login.microsoftonline.com";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,8 +133,12 @@ export async function exchangeExcelCodeForTokens({ code, redirectUri, tenantId =
     body: body.toString(),
     redirect: "manual",
   });
-
-  const data = await res.json().catch(() => ({}));
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Microsoft token exchange failed: unexpected redirect (HTTP ${res.status}).`);
+  }
+  const rawText = await res.text();
+  let data = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
   if (!res.ok || data.error) {
     throw new Error(`Microsoft token exchange failed: ${formatMicrosoftOAuthError(data, res.statusText)}`);
   }
@@ -167,8 +180,12 @@ export async function refreshExcelTokens(refreshToken, tenantId = "common") {
     body: body.toString(),
     redirect: "manual",
   });
-
-  const data = await res.json().catch(() => ({}));
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Microsoft token refresh failed: unexpected redirect (HTTP ${res.status}).`);
+  }
+  const rawText = await res.text();
+  let data = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
   if (!res.ok || data.error) {
     throw new Error(`Microsoft token refresh failed: ${formatMicrosoftOAuthError(data, res.statusText)}`);
   }
@@ -213,8 +230,12 @@ export async function getAzureClientCredentialsToken(tenantId, clientId, clientS
     body: body.toString(),
     redirect: "manual",
   });
-
-  const data = await res.json();
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Azure authentication failed: unexpected redirect (HTTP ${res.status}).`);
+  }
+  const rawText = await res.text();
+  let data = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
   if (!res.ok || !data.access_token) {
     throw new Error(`Azure authentication failed: ${data.error_description || data.error || res.statusText}`);
   }
@@ -267,7 +288,12 @@ async function fetchGraphJson(url, token) {
     headers: { Authorization: `Bearer ${token}` },
     redirect: "manual",
   });
-  const data = await res.json().catch(() => ({}));
+  if (res.status >= 300 && res.status < 400) {
+    return { res, data: { error: { message: `Unexpected redirect (HTTP ${res.status})` } } };
+  }
+  const rawText = await res.text();
+  let data = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
   return { res, data };
 }
 
@@ -539,7 +565,12 @@ export async function inspectExcelWorkbook({
     headers: { Authorization: `Bearer ${accessToken}` },
     redirect: "manual",
   });
-  const sheetsData = await sheetsRes.json();
+  if (sheetsRes.status >= 300 && sheetsRes.status < 400) {
+    throw new Error(`Graph API worksheets error: unexpected redirect (HTTP ${sheetsRes.status}).`);
+  }
+  const sheetsRawText = await sheetsRes.text();
+  let sheetsData = {};
+  try { sheetsData = sheetsRawText ? JSON.parse(sheetsRawText) : {}; } catch { sheetsData = {}; }
 
   if (!sheetsRes.ok) {
     const errMsg = sheetsData.error?.message || sheetsRes.statusText || "";
@@ -571,7 +602,12 @@ export async function inspectExcelWorkbook({
       headers: { Authorization: `Bearer ${accessToken}` },
       redirect: "manual",
     });
-    const rangeData = await rangeRes.json();
+    if (rangeRes.status >= 300 && rangeRes.status < 400) {
+      throw new Error(`Graph API range error: unexpected redirect (HTTP ${rangeRes.status}).`);
+    }
+    const rangeRawText = await rangeRes.text();
+    let rangeData = {};
+    try { rangeData = rangeRawText ? JSON.parse(rangeRawText) : {}; } catch { rangeData = {}; }
 
     if (rangeRes.ok && Array.isArray(rangeData.values) && rangeData.values.length > 0) {
       rangeAddress = rangeData.address || "usedRange";
@@ -613,7 +649,7 @@ export async function inspectExcelWorkbook({
  */
 export async function linkExcelToClient({
   clientKey,
-  masterSheetId,
+  masterSheetId: rawMasterSheetId,
   tenantId = "",
   clientId = "",
   clientSecret = "",
@@ -625,7 +661,8 @@ export async function linkExcelToClient({
   headerRowNum = "1",
   keyHeaders = ""
 }) {
-  if (!masterSheetId) throw new Error("Missing masterSheetId parameter");
+  const masterSheetId = normalizeMasterSheetId_(rawMasterSheetId);
+  if (!masterSheetId) throw new Error("Missing or invalid masterSheetId parameter");
 
   let resolvedDriveId = driveId;
   let resolvedFileId = fileId;

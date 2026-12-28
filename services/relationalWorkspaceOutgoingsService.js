@@ -1271,7 +1271,11 @@ export async function saveExpenseBatchDirect({
 
       let savedUuid = existingSlotRow?.id || null;
       if (existingSlotRow?.id) {
-        const { error: upErr } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existingSlotRow.id);
+        const { error: upErr } = await supabase
+          .from("pulse_outgoing_items")
+          .update(payload)
+          .eq("id", existingSlotRow.id)
+          .eq("client_id", sbCtx.clientId);
         if (upErr) throw new Error(`Failed updating empty expense slot: ${upErr.message}`);
       } else {
         const { data: inserted, error: insErr } = await supabase

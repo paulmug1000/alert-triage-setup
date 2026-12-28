@@ -73,6 +73,15 @@ export async function recordUserRevokedAt(email, revokedAtSec = Math.floor(Date.
     _dbRevocationsCache[norm] = ts;
   }
 
+  try {
+    await ensureRedisConnected(400).catch(() => false);
+    if (redisClient?.isOpen) {
+      await redisClient
+        .set(`pma:user_revoked_at:${norm}`, String(ts), { EX: 7 * 86400 })
+        .catch(() => { });
+    }
+  } catch { }
+
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();

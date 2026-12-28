@@ -92,17 +92,30 @@ export function exchangeQBCodeForTokens({ code, redirectUri, codeVerifier, custo
     body: bodyParams.toString(),
     redirect: "manual",
   }).then(async (res) => {
-    const data = await res.json();
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`QuickBooks token exchange failed: unexpected redirect (HTTP ${res.status}).`);
+    }
+    const rawText = await res.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = {};
+    }
     if (!res.ok) {
-      const errorMsg = data.error_description || data.error || JSON.stringify(data);
+      const errorMsg = data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
       throw new Error(`QuickBooks token exchange failed: ${errorMsg}`);
+    }
+    if (!data.access_token) {
+      throw new Error("QuickBooks token exchange failed: missing access token in response.");
     }
 
     return {
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
       expiresIn: data.expires_in, // typically 3600s
-      refreshTokenExpiresIn: data.x_refresh_token_expires_in // typically ~100 days
+      refreshTokenExpiresIn: data.x_refresh_token_expires_in, // typically ~100 days
+      scope: data.scope || ""
     };
   });
 }
@@ -130,10 +143,22 @@ export function refreshQBTokens(refreshToken, customClientId, customClientSecret
     body: bodyParams.toString(),
     redirect: "manual",
   }).then(async (res) => {
-    const data = await res.json();
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`QuickBooks token refresh failed: unexpected redirect (HTTP ${res.status}).`);
+    }
+    const rawText = await res.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = {};
+    }
     if (!res.ok) {
-      const errorMsg = data.error_description || data.error || JSON.stringify(data);
+      const errorMsg = data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
       throw new Error(`QuickBooks token refresh failed: ${errorMsg}`);
+    }
+    if (!data.access_token) {
+      throw new Error("QuickBooks token refresh failed: missing access token in response.");
     }
 
     return {
@@ -170,7 +195,10 @@ export async function getQBCompanyInfo(accessToken, realmId, { fetchImpl = null,
     }
     if (!res.ok) {
       console.warn(`⚠️ getQBCompanyInfo returned HTTP ${res.status}`);
-      return null;
+      return {
+        errorStatus: res.status || 502,
+        errorMessage: `QuickBooks company verification failed (HTTP ${res.status}).`,
+      };
     }
 
     const data = res.json;
@@ -182,7 +210,10 @@ export async function getQBCompanyInfo(accessToken, realmId, { fetchImpl = null,
     };
   } catch (err) {
     console.warn("⚠️ getQBCompanyInfo fetch error:", err.message);
-    return null;
+    return {
+      errorStatus: 502,
+      errorMessage: err?.message || "QuickBooks company verification failed.",
+    };
   }
 }
 

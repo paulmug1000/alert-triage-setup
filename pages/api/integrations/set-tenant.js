@@ -52,6 +52,9 @@ export default async function handler(req, res) {
   const { clientId: rawClientId = "", clientKey, masterSheetId: rawMasterSheetId, tool = "xero", tenantId, tenantName } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
   const unwrappedMaster = rawMasterSheetId ? unwrapSheetId(String(rawMasterSheetId).trim()) : "";
+  if (unwrappedMaster === "__INVALID_WS_TOKEN__" || unwrappedMaster === "__RAW_SHEET_ID_FORBIDDEN__") {
+    return res.status(400).json({ success: false, error: "Invalid workspace sheet identifier." });
+  }
   let masterSheetId = unwrappedMaster ? (extractSheetIdFromUrl(unwrappedMaster) || unwrappedMaster) : "";
 
   if (!reqClientId && !clientKey && !masterSheetId) {
@@ -95,7 +98,7 @@ export default async function handler(req, res) {
     let record = await getIntegrationTokens({ clientKey: resolvedClientKey, masterSheetId, tool: cleanTool });
 
     const isTenantAllowed = (availableList) => {
-      if (!Array.isArray(availableList) || availableList.length === 0) return true;
+      if (!Array.isArray(availableList) || availableList.length === 0) return false;
       return availableList.some((t) => {
         const id = typeof t === "string" ? t : (t?.tenantId || t?.id || "");
         return String(id).trim().toLowerCase() === cleanTenantId.toLowerCase();

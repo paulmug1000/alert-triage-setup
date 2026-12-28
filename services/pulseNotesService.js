@@ -1581,13 +1581,18 @@ export async function markNoteRepliesRead({ sessionUser, clientName, noteIds = [
   const cleanIds = noteIds.map((id) => String(id || "").trim()).filter(Boolean).slice(0, 100);
   if (cleanIds.length === 0) return { updated: 0 };
 
-  const { data, error } = await sb
+  let updateQuery = sb
     .from("pulse_notes")
     .update({ client_unread_reply: false })
     .ilike("client_name", escapeIlikeExact(clientName))
     .in("id", cleanIds)
-    .eq("client_unread_reply", true)
-    .select("id");
+    .eq("client_unread_reply", true);
+
+  if (!canViewSalariesAndDividends(sessionUser)) {
+    updateQuery = updateQuery.eq("visibility_scope", "standard");
+  }
+
+  const { data, error } = await updateQuery.select("id");
 
   if (error) {
     if (!isMissingTableError(error)) {

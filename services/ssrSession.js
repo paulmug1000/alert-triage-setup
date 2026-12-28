@@ -297,11 +297,17 @@ export async function getSsrLiveSessionUser(req, res = null) {
     const normEmailForRev = String(sessionUser.email || "").toLowerCase().trim();
     const effectiveRevokedAt = await getEffectiveUserRevokedAt(normEmailForRev);
     if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0)) {
-      if (!sessionUser._jti) {
-        if (res) setSsrSessionCookie(res, "", 0);
-        return null;
-      }
       forceBypassUserCache = true;
+      if (sessionUser._jti) {
+        recordRevokedJtiLocal(sessionUser._jti);
+        if (redisClient?.isOpen) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const ttl = sessionUser._exp ? Math.max(60, Math.min(SESSION_MAX_AGE_SECS, Number(sessionUser._exp) - nowSec)) : SESSION_MAX_AGE_SECS;
+          await redisClient.set(`pma:revoked_jti:${String(sessionUser._jti)}`, "1", { EX: ttl }).catch(() => { });
+        }
+      }
+      if (res) setSsrSessionCookie(res, "", 0);
+      return null;
     }
   } catch { }
 
@@ -343,9 +349,23 @@ export async function getSsrLiveSessionUser(req, res = null) {
       refreshed.role !== sessionUser.role ||
       !areSsrAssignedClientsEqual(refreshed.assignedClients, sessionUser.assignedClients);
 
+    const ROLE_PRIVILEGE_RANK = {
+      Admin: 4,
+      ClientManager: 3,
+      ClientUser: 2,
+      "Senior (Restricted)": 1,
+    };
+    const oldRank = ROLE_PRIVILEGE_RANK[sessionUser.role] || 0;
+    const newRank = ROLE_PRIVILEGE_RANK[refreshed.role] || 0;
+    const roleDowngradedOrChanged =
+      sessionUser.role !== refreshed.role &&
+      (newRank === 0 || oldRank === 0 || newRank <= oldRank);
+
     const privilegesDowngraded =
       (sessionUser.isAdmin && !refreshed.isAdmin) ||
-      sessionUser.role !== refreshed.role ||
+      (!sessionUser.isSenior && refreshed.isSenior) ||
+      (!sessionUser.isReadOnly && refreshed.isReadOnly) ||
+      roleDowngradedOrChanged ||
       (Array.isArray(refreshed.assignedClients) &&
         (sessionUser.assignedClients === "*" ||
           (Array.isArray(sessionUser.assignedClients) &&
@@ -361,6 +381,9 @@ export async function getSsrLiveSessionUser(req, res = null) {
           await redisClient.set(`pma:revoked_jti:${String(sessionUser._jti)}`, "1", { EX: ttl }).catch(() => { });
         }
       }
+      if (res) setSsrSessionCookie(res, "", 0);
+      if (req) req._liveSessionUser = null;
+      return null;
     }
 
     if ((changed || !sessionUser._jti) && res && typeof res.setHeader === "function") {

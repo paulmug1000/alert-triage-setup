@@ -680,7 +680,7 @@ export async function saveIntegrationTokens({
     tenantName,
     realmId,
     companyName,
-    status: "connected",
+    status: metadata.status === "tenant_selection_required" && !tenantId ? "tenant_selection_required" : "connected",
     scope: (tokens && tokens.scope) || metadata.scope || "",
     isSharedGrant,
     expiresAt,
@@ -1072,7 +1072,8 @@ export async function getIntegrationStatus({ clientKey, masterSheetId = undefine
     // If dedicated non-shared record exists:
     if (record && !record.isSharedGrant) {
       const isReconnectRequired = record.status === "reconnect_required" || Boolean(record.reconnectRequired);
-      const isConnected = record.status === "connected" && !isReconnectRequired;
+      const needsTenantSelection = !record.tenantId && record.status === "tenant_selection_required";
+      const isConnected = record.status === "connected" && !isReconnectRequired && !needsTenantSelection;
       const isExpired = record.expiresAt && Date.now() > record.expiresAt;
 
       return {
@@ -1082,7 +1083,11 @@ export async function getIntegrationStatus({ clientKey, masterSheetId = undefine
         clientName: record.clientName,
         tenantId: record.tenantId || "",
         tenantName: record.tenantName || "",
-        status: isReconnectRequired ? "reconnect_required" : record.status,
+        status: isReconnectRequired
+          ? "reconnect_required"
+          : needsTenantSelection
+            ? "tenant_selection_required"
+            : record.status,
         reconnectRequired: isReconnectRequired,
         isExpired,
         expiresAt: record.expiresAt,

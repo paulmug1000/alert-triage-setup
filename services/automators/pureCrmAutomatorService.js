@@ -3163,26 +3163,36 @@ export async function runPureCrmSequenceDirect(
     userEmail === "system@cron" ||
     String(userEmail).startsWith("System (");
 
-  // Lock sequence_locks.crm in sync_schedules.flags
-  alertAcc.setCell(4, 8, "YES");
-  alertAcc.setCell(4, 9, nowDate);
+  // Lock sequence_locks.crm in sync_schedules.flags (fail closed before mutating)
   let crmLockHeld = false;
   let crmLockToken = "";
   if (!dryRun && ctx?.clientId) {
-    const lockRes = await acquireSequenceLock(ctx, "crm", nowDate, { force: Boolean(forceUnlock) }).catch(() => null);
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "crm", nowDate, { force: Boolean(forceUnlock) });
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
+    }
+    if (!lockRes || lockRes.ok === false) {
+      const reason = lockRes?.alreadyLocked
+        ? "The CRM automation sequence is already running for this client."
+        : `Unable to acquire CRM sequence lock${lockErrMsg ? `: ${lockErrMsg}` : lockRes?.reason ? `: ${lockRes.reason}` : "."}`;
       return {
         handled: true,
         success: false,
         skippedLocked: true,
-        alreadyLocked: true,
-        message: "The CRM automation sequence is already running for this client.",
-        logs: ["Skipped: CRM sequence lock is currently held by another active run."],
+        alreadyLocked: Boolean(lockRes?.alreadyLocked),
+        clientName: ctx.clientName,
+        message: reason,
+        logs: [`Skipped: ${reason}`],
       };
     }
-    crmLockHeld = Boolean(lockRes?.ok);
-    crmLockToken = lockRes?.lockToken || "";
+    crmLockHeld = true;
+    crmLockToken = lockRes.lockToken || "";
   }
+  alertAcc.setCell(4, 8, "YES");
+  alertAcc.setCell(4, 9, nowDate);
 
   let workingCrmCompGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMComp || []);
   let workingCrmListGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMList || []);
@@ -3855,7 +3865,7 @@ export async function runPureCrmSequenceDirect(
       if (ctx?.clientId) {
         await persistRollingExecHistory(ctx, "crm", rolling.historyJson, { nowDate }).catch(() => {});
         if (crmLockHeld) {
-          await releaseSequenceLock(ctx, "crm", nowDate, crmLockToken ? { lockToken: crmLockToken } : {}).catch(() => { });
+          await releaseSequenceLock(ctx, "crm", nowDate, { lockToken: crmLockToken }).catch(() => { });
         }
       }
       await syncMasterContextGridsToConfig(ctx, {

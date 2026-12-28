@@ -1601,7 +1601,8 @@ function XeroCard({
 }) {
   const xero = client.integrations?.xero || {};
   const isConnected = Boolean(xero.connected);
-  const isHealthy = isConnected && !xero.reconnectRequired;
+  const needsOrgSelection = xero.status === "tenant_selection_required";
+  const isHealthy = isConnected && !xero.reconnectRequired && !needsOrgSelection;
   const cardBg = isHealthy ? "#f0fdf4" : "#fef2f2";
   const cardBorder = isHealthy ? "1px solid #bbf7d0" : "1px solid #fecaca";
 
@@ -1643,11 +1644,13 @@ function XeroCard({
           >
             {xero.reconnectRequired
               ? "Re-auth needed"
-              : isConnected
-                ? (xero.isSharedGrant ? "Connected (advisor)" : "Connected")
-                : sharedXero?.connected
-                  ? "Not in advisor grant"
-                  : "Not connected"}
+              : needsOrgSelection
+                ? "Select organisation"
+                : isConnected
+                  ? (xero.isSharedGrant ? "Connected (advisor)" : "Connected")
+                  : sharedXero?.connected
+                    ? "Not in advisor grant"
+                    : "Not connected"}
           </span>
         </div>
 
@@ -1698,7 +1701,7 @@ function XeroCard({
         )}
 
         {/* Connected Details */}
-        {(isConnected || xero.reconnectRequired) && (
+        {(isConnected || xero.reconnectRequired || needsOrgSelection) && (
           <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Connection mode:</span>
@@ -1737,7 +1740,7 @@ function XeroCard({
                 </label>
                 <div style={{ display: "flex", gap: "6px" }}>
                   <select
-                    value={selectedTenantId || xero.tenantId}
+                    value={selectedTenantId || xero.tenantId || ""}
                     onChange={(e) => onSelectTenant(e.target.value)}
                     style={{
                       flex: 1,
@@ -1749,15 +1752,16 @@ function XeroCard({
                       color: "#0f172a"
                     }}
                   >
-                    {xero.availableTenants.map((t) => (
-                      <option key={t.tenantId} value={t.tenantId}>
-                        {t.tenantName}{t.tenantId === xero.tenantId ? " (Active)" : ""}
-                      </option>
-                    ))}
+                  <option value="" disabled={Boolean(xero.tenantId)}>Select organisation...</option>
+                  {xero.availableTenants.map((t) => (
+                    <option key={t.tenantId} value={t.tenantId}>
+                      {t.tenantName}{t.tenantId === xero.tenantId ? " (Active)" : ""}
+                    </option>
+                  ))}
                   </select>
                   <button
                     onClick={() => onSwitchTenant()}
-                    disabled={switchingTenant || selectedTenantId === xero.tenantId}
+                    disabled={switchingTenant || !(selectedTenantId || "") || selectedTenantId === xero.tenantId}
                     style={{
                       padding: "5px 10px",
                       borderRadius: "6px",

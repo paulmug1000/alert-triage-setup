@@ -4566,25 +4566,34 @@ export async function runPureInvoiceSequenceDirect(
   } = resolvePureAutomatorConfig(repo, { domain: "invoices" });
   const dca = makeMatrixAccessor_(alertGrid);
 
-  dca.setCell("B4", "YES");
-  dca.setCell("C4", nowDate);
   let invLockHeld = false;
   let invLockToken = "";
   if (!evalOnly && !dryRun && ctx?.clientId) {
-    const lockRes = await acquireSequenceLock(ctx, "invoice", nowDate, { force: Boolean(forceUnlock) }).catch(() => null);
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "invoice", nowDate, { force: Boolean(forceUnlock) });
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
+    }
+    if (!lockRes || lockRes.ok === false) {
+      const reason = lockRes?.alreadyLocked
+        ? "The invoice automation sequence is already running for this client."
+        : `Unable to acquire invoice sequence lock${lockErrMsg ? `: ${lockErrMsg}` : lockRes?.reason ? `: ${lockRes.reason}` : "."}`;
       return {
         handled: true,
         success: false,
         skippedLocked: true,
-        alreadyLocked: true,
-        message: "The invoice automation sequence is already running for this client.",
-        logs: ["Skipped: invoice sequence lock is currently held by another active run."],
+        alreadyLocked: Boolean(lockRes?.alreadyLocked),
+        message: reason,
+        logs: [`Skipped: ${reason}`],
       };
     }
-    invLockHeld = Boolean(lockRes?.ok);
-    invLockToken = lockRes?.lockToken || "";
+    invLockHeld = true;
+    invLockToken = lockRes.lockToken || "";
   }
+  dca.setCell("B4", "YES");
+  dca.setCell("C4", nowDate);
 
   const logs = [];
   let updateCount = 0;
@@ -4856,7 +4865,7 @@ export async function runPureInvoiceSequenceDirect(
         ).catch(() => {});
         await persistRollingExecHistory(ctx, "invoice", rolling.historyJson, { nowDate }).catch(() => {});
         if (invLockHeld) {
-          await releaseSequenceLock(ctx, "invoice", nowDate, invLockToken ? { lockToken: invLockToken } : {}).catch(() => { });
+          await releaseSequenceLock(ctx, "invoice", nowDate, { lockToken: invLockToken }).catch(() => { });
         }
       }
     }

@@ -68,6 +68,37 @@ const CASHFLOW_SNAPSHOTS_STATE_KEY = "monthly_cashflow_snapshot_state";
 const DEMO_REFRESH_INFLIGHT_KEY = "pulse:cron:demo_refresh_inflight";
 const ALERTS_BURNIN_CRON_LAST_KEY = "pulse:cron:alerts_burnin_last";
 
+function makeCronLockToken_(prefix = "cron") {
+  return `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function acquireCronInflightLock_(key, ttlSecs, tokenOverride = "") {
+  await ensureRedisConnected().catch(() => { });
+  if (!redisClient?.isOpen) return { acquired: true, token: "" };
+  const token = tokenOverride || makeCronLockToken_();
+  const res = await redisClient.set(key, token, { NX: true, EX: ttlSecs }).catch(() => null);
+  return { acquired: res === "OK", token: res === "OK" ? token : "" };
+}
+
+async function releaseCronInflightLock_(key, token) {
+  if (!key || !token) return;
+  await ensureRedisConnected().catch(() => { });
+  if (!redisClient?.isOpen) return;
+  try {
+    if (typeof redisClient.eval === "function") {
+      await redisClient.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        { keys: [key], arguments: [token] }
+      );
+    } else {
+      const cur = await redisClient.get(key).catch(() => null);
+      if (cur === token) {
+        await redisClient.del(key).catch(() => { });
+      }
+    }
+  } catch (_) { }
+}
+
 async function waitForMasterSyncQuietWindow_({ maxWaitMs = 25_000, pollMs = 2500 } = {}) {
   await ensureRedisConnected().catch(() => { });
   if (!redisClient?.isOpen) return;
@@ -264,8 +295,17 @@ export default async function handler(req, res) {
   );
 
   if (onlyDailyBackup) {
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedBackupTask = (async () => {
       try {
+        if (!inflightLockToken && !forceAll) {
+          const ownLock = await acquireCronInflightLock_(DAILY_BACKUP_INFLIGHT_KEY, 900);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping daily backup sweep (another worker already holds DAILY_BACKUP_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         const backupRes = await runDailyAutoBackupSweep({
           force: forceAll,
           triggeredBy: `System (cron_isolated)`,
@@ -278,10 +318,7 @@ export default async function handler(req, res) {
       } catch (bkErr) {
         console.warn("CRON (isolated daily backup) warning:", bkErr?.message || bkErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(DAILY_BACKUP_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(DAILY_BACKUP_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedBackupTask);
@@ -294,8 +331,17 @@ export default async function handler(req, res) {
       req.body?.forceExternalSheetLinks === true ||
       req.query?.forceExternalSheetLinks === "true"
     );
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedExtTask = (async () => {
       try {
+        if (!inflightLockToken && !skipExtWait) {
+          const ownLock = await acquireCronInflightLock_(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, 240);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping external Google Sheet links sync (another worker already holds EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         const extControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!extControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping external Google Sheet links sync (global Automations toggle is off).");
@@ -319,10 +365,7 @@ export default async function handler(req, res) {
       } catch (extErr) {
         console.warn("CRON (isolated external sheet links) warning:", extErr?.message || extErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedExtTask);
@@ -357,8 +400,17 @@ export default async function handler(req, res) {
   if (onlyParityMonitor) {
     const parityStartMs = Number(req.body?.cronStartMs || req.query?.cronStartMs || 0) || Date.now();
     const skipWait = Boolean(req.body?.forceParityCheck === true || req.query?.forceParityCheck === "true");
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedParityTask = (async () => {
       try {
+        if (!inflightLockToken && !skipWait) {
+          const ownLock = await acquireCronInflightLock_(PARITY_MONITOR_INFLIGHT_KEY, 480);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping parity monitor (another worker already holds PARITY_MONITOR_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         await waitForQuietWindowBeforeParity_({ startMs: parityStartMs, skipWait });
         const parityRes = await checkAndNotifyClientParity({
           triggerSource: "cron_isolated",
@@ -384,10 +436,7 @@ export default async function handler(req, res) {
             .catch(() => { });
         }
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(PARITY_MONITOR_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(PARITY_MONITOR_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedParityTask);
@@ -404,16 +453,13 @@ export default async function handler(req, res) {
           console.log("CRON (isolated): Skipping native master syncs (global Automations toggle is off).");
           return;
         }
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          lockToken = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
-          const acquired = await redisClient.set(MASTER_SYNC_INFLIGHT_KEY, lockToken, { NX: true, EX: 180 }).catch(() => null);
-          if (acquired !== "OK") {
-            console.log("CRON (isolated): Skipping native master syncs (another worker already holds MASTER_SYNC_INFLIGHT_KEY).");
-            return;
-          }
-          heldLock = true;
+        const lockRes = await acquireCronInflightLock_(MASTER_SYNC_INFLIGHT_KEY, 180);
+        if (!lockRes.acquired) {
+          console.log("CRON (isolated): Skipping native master syncs (another worker already holds MASTER_SYNC_INFLIGHT_KEY).");
+          return;
         }
+        heldLock = Boolean(lockRes.token);
+        lockToken = lockRes.token;
         console.log("CRON (isolated): Checking and dispatching due native master syncs across all tenants...");
         const syncDispatchRes = await dispatchDueNativeMasterSyncs({
           baseUrl,
@@ -435,13 +481,7 @@ export default async function handler(req, res) {
         console.error("❌ CRON (isolated master sync) failed:", syncErr.message);
       } finally {
         if (heldLock && lockToken) {
-          await ensureRedisConnected().catch(() => { });
-          if (redisClient?.isOpen) {
-            const cur = await redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null);
-            if (cur === lockToken) {
-              await redisClient.del(MASTER_SYNC_INFLIGHT_KEY).catch(() => { });
-            }
-          }
+          await releaseCronInflightLock_(MASTER_SYNC_INFLIGHT_KEY, lockToken);
         }
       }
     })();
@@ -451,16 +491,21 @@ export default async function handler(req, res) {
 
   if (onlySheetBridge) {
     const isolatedBridgeTask = (async () => {
+      let lockToken = "";
+      let heldLock = false;
       try {
         const execControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!execControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping sheet bridge sweep (global Automations toggle is off).");
           return;
         }
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.set(SHEET_BRIDGE_INFLIGHT_KEY, new Date().toISOString(), { EX: 180 }).catch(() => { });
+        const lockRes = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 180);
+        if (!lockRes.acquired) {
+          console.log("CRON (isolated): Skipping sheet bridge sweep (another worker already holds SHEET_BRIDGE_INFLIGHT_KEY).");
+          return;
         }
+        heldLock = Boolean(lockRes.token);
+        lockToken = lockRes.token;
         if (!forceAll) {
           await waitForMasterSyncQuietWindow_({ maxWaitMs: 20_000 });
         }
@@ -480,9 +525,8 @@ export default async function handler(req, res) {
       } catch (bridgeErr) {
         console.warn("⚠️ CRON (isolated sheet bridge) warning:", bridgeErr.message);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => { });
+        if (heldLock && lockToken) {
+          await releaseCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, lockToken);
         }
       }
     })();
@@ -492,8 +536,17 @@ export default async function handler(req, res) {
 
   if (onlyIntegrityCheck) {
     const skipIntegrityWait = Boolean(req.body?.forceIntegrityCheck === true || req.query?.forceIntegrityCheck === "true");
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedIntegrityTask = (async () => {
       try {
+        if (!inflightLockToken && !skipIntegrityWait) {
+          const ownLock = await acquireCronInflightLock_(INTEGRITY_CHECK_INFLIGHT_KEY, 300);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping integrity check (another worker already holds INTEGRITY_CHECK_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         if (!skipIntegrityWait) {
           await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
         }
@@ -510,10 +563,7 @@ export default async function handler(req, res) {
       } catch (intErr) {
         console.warn("⚠️ CRON (isolated integrity check) warning:", intErr?.message || intErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(INTEGRITY_CHECK_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(INTEGRITY_CHECK_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedIntegrityTask);
@@ -524,8 +574,17 @@ export default async function handler(req, res) {
     const skipPhase9Wait = Boolean(
       req.body?.forcePhase9BurnIn === true || req.query?.forcePhase9BurnIn === "true"
     );
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedBurnInTask = (async () => {
       try {
+        if (!inflightLockToken && !skipPhase9Wait) {
+          const ownLock = await acquireCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, 1200);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping Phase 9 burn-in parity (another worker already holds PHASE9_BURNIN_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         if (!skipPhase9Wait) {
           await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
         }
@@ -542,10 +601,7 @@ export default async function handler(req, res) {
       } catch (burnInErr) {
         console.warn("⚠️ CRON (isolated Phase 9 burn-in) warning:", burnInErr?.message || burnInErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(PHASE9_BURNIN_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedBurnInTask);
@@ -555,8 +611,17 @@ export default async function handler(req, res) {
   if (onlyPipelineSnapshots) {
     const captureSource = String(req.body?.captureSource || req.query?.captureSource || "weekly_cron").trim();
     const targetWeekStart = String(req.body?.weekStartDate || req.query?.weekStartDate || "").trim() || null;
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedSnapTask = (async () => {
       try {
+        if (!inflightLockToken && !forceAll) {
+          const ownLock = await acquireCronInflightLock_(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, 900);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping weekly pipeline snapshots (another worker already holds PIPELINE_SNAPSHOTS_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         const execControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!execControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping weekly pipeline snapshots (global Automations toggle is off).");
@@ -591,10 +656,7 @@ export default async function handler(req, res) {
       } catch (snapErr) {
         console.warn("⚠️ CRON (isolated pipeline snapshots) warning:", snapErr?.message || snapErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(PIPELINE_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedSnapTask);
@@ -603,8 +665,17 @@ export default async function handler(req, res) {
 
   if (onlyCashflowSnapshots) {
     const targetYm = String(req.body?.targetYm || req.query?.targetYm || "").trim();
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedCashSnapTask = (async () => {
       try {
+        if (!inflightLockToken && !forceAll) {
+          const ownLock = await acquireCronInflightLock_(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, 900);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping monthly cashflow snapshots (another worker already holds CASHFLOW_SNAPSHOTS_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         const execControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!execControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping monthly cashflow snapshots (global Automations toggle is off).");
@@ -639,10 +710,7 @@ export default async function handler(req, res) {
       } catch (cfErr) {
         console.warn("⚠️ CRON (isolated cashflow snapshots) warning:", cfErr?.message || cfErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedCashSnapTask);
@@ -650,8 +718,17 @@ export default async function handler(req, res) {
   }
 
   if (onlyDemoRefresh) {
+    let inflightLockToken = typeof req.body?.inflightLockToken === "string" ? req.body.inflightLockToken.trim() : "";
     const isolatedDemoTask = (async () => {
       try {
+        if (!inflightLockToken && !forceAll) {
+          const ownLock = await acquireCronInflightLock_(DEMO_REFRESH_INFLIGHT_KEY, 900);
+          if (!ownLock.acquired) {
+            console.log("CRON (isolated): Skipping demo client refresh (another worker already holds DEMO_REFRESH_INFLIGHT_KEY).");
+            return;
+          }
+          inflightLockToken = ownLock.token;
+        }
         const execControls = await getGlobalExecutionControls({ bypassCache: true });
         if (!execControls.automationsEnabled) {
           console.log("CRON (isolated): Skipping demo client refresh (global Automations toggle is off).");
@@ -670,10 +747,7 @@ export default async function handler(req, res) {
       } catch (demoErr) {
         console.warn("⚠️ CRON (isolated demo client refresh) warning:", demoErr?.message || demoErr);
       } finally {
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.del(DEMO_REFRESH_INFLIGHT_KEY).catch(() => { });
-        }
+        await releaseCronInflightLock_(DEMO_REFRESH_INFLIGHT_KEY, inflightLockToken);
       }
     })();
     waitUntil(isolatedDemoTask);
@@ -857,13 +931,23 @@ export default async function handler(req, res) {
         }
 
         if (bridgeFallbackNeeded && (await getGlobalExecutionControls({ bypassCache: true })).automationsEnabled) {
+          let fallbackBridgeLock = { acquired: true, token: "" };
           try {
-            const bridgeRes = await runScheduledSheetBridgeSweep();
-            if (bridgeRes?.checked > 0) {
-              console.log(`CRON: Fallback checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+            fallbackBridgeLock = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 180);
+            if (!fallbackBridgeLock.acquired) {
+              console.log("CRON: Skipping sheet bridge fallback (another worker already holds SHEET_BRIDGE_INFLIGHT_KEY).");
+            } else {
+              const bridgeRes = await runScheduledSheetBridgeSweep();
+              if (bridgeRes?.checked > 0) {
+                console.log(`CRON: Fallback checked ${bridgeRes.checked} synced client sheet bridge(s) (${bridgeRes.synced} synced).`);
+              }
             }
           } catch (bridgeErr) {
             console.warn("⚠️ CRON: Non-fatal error in runScheduledSheetBridgeSweep fallback:", bridgeErr.message);
+          } finally {
+            if (fallbackBridgeLock.token) {
+              await releaseCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, fallbackBridgeLock.token);
+            }
           }
         }
       } else {
@@ -914,11 +998,11 @@ export default async function handler(req, res) {
         }
         if (shouldRunIntegrityCheck) {
           let integrityInflightAcquired = true;
-          if (redisClient?.isOpen && !forceIntegrityCheck) {
-            const lockRes = await redisClient
-              .set(INTEGRITY_CHECK_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 300 })
-              .catch(() => null);
-            integrityInflightAcquired = lockRes === "OK";
+          let integrityLockToken = "";
+          if (!forceIntegrityCheck) {
+            const lockRes = await acquireCronInflightLock_(INTEGRITY_CHECK_INFLIGHT_KEY, 300);
+            integrityInflightAcquired = lockRes.acquired;
+            integrityLockToken = lockRes.token;
           }
           if (integrityInflightAcquired) {
             let dispatchedIsolatedIntegrity = false;
@@ -930,6 +1014,7 @@ export default async function handler(req, res) {
                 body: JSON.stringify({
                   onlyIntegrityCheck: true,
                   forceIntegrityCheck,
+                  ...(integrityLockToken ? { inflightLockToken: integrityLockToken } : {}),
                   secret: cronSecret,
                 }),
               });
@@ -957,9 +1042,7 @@ export default async function handler(req, res) {
                   `CRON: Integrity check evaluated ${integrityRes?.clientsEvaluated || 0} client(s) (bloated=${integrityRes?.bloatedClients?.length || 0}, drift=${integrityRes?.driftClients?.length || 0}, formulaErrors=${integrityRes?.criticalErrorClients?.length || 0}, wiped=${integrityRes?.wipedFormulaIssues?.length || 0}).`
                 );
               } finally {
-                if (redisClient?.isOpen) {
-                  await redisClient.del(INTEGRITY_CHECK_INFLIGHT_KEY).catch(() => { });
-                }
+                await releaseCronInflightLock_(INTEGRITY_CHECK_INFLIGHT_KEY, integrityLockToken);
               }
             }
           } else {
@@ -1138,13 +1221,12 @@ export default async function handler(req, res) {
           (backupPolicy?.autoDailyEnabled !== false && backupPolicy?.lastDailyBackupDate !== ukDateBackupStr)
         );
         if (backupDue) {
-          await ensureRedisConnected().catch(() => { });
           let backupLockAcquired = true;
-          if (redisClient?.isOpen && !forceAll) {
-            const locked = await redisClient
-              .set(DAILY_BACKUP_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
-              .catch(() => null);
-            backupLockAcquired = locked === "OK";
+          let backupLockToken = "";
+          if (!forceAll) {
+            const lockRes = await acquireCronInflightLock_(DAILY_BACKUP_INFLIGHT_KEY, 900);
+            backupLockAcquired = lockRes.acquired;
+            backupLockToken = lockRes.token;
           }
           if (backupLockAcquired) {
             let dispatchedBackup = false;
@@ -1153,7 +1235,12 @@ export default async function handler(req, res) {
                 method: "POST",
                 headers: cronHeaders,
                 redirect: "manual",
-                body: JSON.stringify({ onlyDailyBackup: true, forceAll, secret: cronSecret }),
+                body: JSON.stringify({
+                  onlyDailyBackup: true,
+                  forceAll,
+                  ...(backupLockToken ? { inflightLockToken: backupLockToken } : {}),
+                  secret: cronSecret,
+                }),
               });
               if (bkDispRes && bkDispRes.ok) {
                 dispatchedBackup = true;
@@ -1176,9 +1263,7 @@ export default async function handler(req, res) {
                   );
                 }
               } finally {
-                if (redisClient?.isOpen) {
-                  await redisClient.del(DAILY_BACKUP_INFLIGHT_KEY).catch(() => { });
-                }
+                await releaseCronInflightLock_(DAILY_BACKUP_INFLIGHT_KEY, backupLockToken);
               }
             }
           } else {
@@ -1227,17 +1312,17 @@ export default async function handler(req, res) {
           if (!alreadyRanToday) {
             await ensureRedisConnected().catch(() => { });
             let burnInLockAcquired = true;
-            if (redisClient?.isOpen && !forceAll) {
-              const lastRunRedis = allowPendingRetry
+            let burnInLockToken = "";
+            if (!forceAll) {
+              const lastRunRedis = allowPendingRetry || !redisClient?.isOpen
                 ? null
                 : await redisClient.get(PHASE9_BURNIN_CRON_LAST_KEY).catch(() => null);
               if (lastRunRedis) {
                 burnInLockAcquired = false;
               } else {
-                const locked = await redisClient
-                  .set(PHASE9_BURNIN_INFLIGHT_KEY, triggerSource, { NX: true, EX: 1200 })
-                  .catch(() => null);
-                burnInLockAcquired = locked === "OK";
+                const lockRes = await acquireCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, 1200);
+                burnInLockAcquired = lockRes.acquired;
+                burnInLockToken = lockRes.token;
               }
             }
             if (burnInLockAcquired) {
@@ -1245,15 +1330,17 @@ export default async function handler(req, res) {
                 method: "POST",
                 headers: cronHeaders,
                 redirect: "manual",
-                body: JSON.stringify({ onlyPhase9BurnIn: true, secret: cronSecret }),
+                body: JSON.stringify({
+                  onlyPhase9BurnIn: true,
+                  ...(burnInLockToken ? { inflightLockToken: burnInLockToken } : {}),
+                  secret: cronSecret,
+                }),
               });
               if (burnRes && burnRes.ok) {
                 console.log(`CRON: Dispatched isolated daily Phase 9 burn-in parity worker (${ukDateBurnInStr}).`);
               } else {
                 console.warn(`⚠️ CRON: Isolated Phase 9 burn-in dispatch returned HTTP ${burnRes?.status}.`);
-                if (redisClient?.isOpen) {
-                  await redisClient.del(PHASE9_BURNIN_INFLIGHT_KEY).catch(() => { });
-                }
+                await releaseCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, burnInLockToken);
               }
             }
           }
@@ -1284,13 +1371,12 @@ export default async function handler(req, res) {
               force: forceAll,
             });
             if (dueCheck.due) {
-              await ensureRedisConnected().catch(() => { });
               let snapLockAcquired = true;
-              if (redisClient?.isOpen && !forceAll) {
-                const locked = await redisClient
-                  .set(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
-                  .catch(() => null);
-                snapLockAcquired = locked === "OK";
+              let snapLockToken = "";
+              if (!forceAll) {
+                const lockRes = await acquireCronInflightLock_(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, 900);
+                snapLockAcquired = lockRes.acquired;
+                snapLockToken = lockRes.token;
               }
               if (snapLockAcquired) {
                 let dispatchedSnap = false;
@@ -1304,6 +1390,7 @@ export default async function handler(req, res) {
                       weekStartDate: dueCheck.currentWeekMondayYmd,
                       captureSource: dueCheck.captureSource,
                       forceAll,
+                      ...(snapLockToken ? { inflightLockToken: snapLockToken } : {}),
                       secret: cronSecret,
                     }),
                   });
@@ -1343,9 +1430,7 @@ export default async function handler(req, res) {
                       if (snapCfgErr) console.warn("⚠️ CRON (inline): Failed persisting pipeline snapshots state:", snapCfgErr.message);
                     }
                   } finally {
-                    if (redisClient?.isOpen) {
-                      await redisClient.del(PIPELINE_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
-                    }
+                    await releaseCronInflightLock_(PIPELINE_SNAPSHOTS_INFLIGHT_KEY, snapLockToken);
                   }
                 }
               }
@@ -1377,13 +1462,12 @@ export default async function handler(req, res) {
               force: forceAll,
             });
             if (cfDue.due) {
-              await ensureRedisConnected().catch(() => { });
               let cfLockAcquired = true;
-              if (redisClient?.isOpen && !forceAll) {
-                const locked = await redisClient
-                  .set(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
-                  .catch(() => null);
-                cfLockAcquired = locked === "OK";
+              let cfLockToken = "";
+              if (!forceAll) {
+                const lockRes = await acquireCronInflightLock_(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, 900);
+                cfLockAcquired = lockRes.acquired;
+                cfLockToken = lockRes.token;
               }
               if (cfLockAcquired) {
                 let dispatchedCf = false;
@@ -1396,6 +1480,7 @@ export default async function handler(req, res) {
                       onlyCashflowSnapshots: true,
                       targetYm: cfDue.currentYm,
                       forceAll,
+                      ...(cfLockToken ? { inflightLockToken: cfLockToken } : {}),
                       secret: cronSecret,
                     }),
                   });
@@ -1435,9 +1520,7 @@ export default async function handler(req, res) {
                       if (cfCfgErr) console.warn("⚠️ CRON (inline): Failed persisting cashflow snapshots state:", cfCfgErr.message);
                     }
                   } finally {
-                    if (redisClient?.isOpen) {
-                      await redisClient.del(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY).catch(() => { });
-                    }
+                    await releaseCronInflightLock_(CASHFLOW_SNAPSHOTS_INFLIGHT_KEY, cfLockToken);
                   }
                 }
               }
@@ -1468,13 +1551,12 @@ export default async function handler(req, res) {
               force: forceAll,
             });
             if (demoDue.anyDue) {
-              await ensureRedisConnected().catch(() => { });
               let demoLockAcquired = true;
-              if (redisClient?.isOpen && !forceAll) {
-                const locked = await redisClient
-                  .set(DEMO_REFRESH_INFLIGHT_KEY, triggerSource, { NX: true, EX: 900 })
-                  .catch(() => null);
-                demoLockAcquired = locked === "OK";
+              let demoLockToken = "";
+              if (!forceAll) {
+                const lockRes = await acquireCronInflightLock_(DEMO_REFRESH_INFLIGHT_KEY, 900);
+                demoLockAcquired = lockRes.acquired;
+                demoLockToken = lockRes.token;
               }
               if (demoLockAcquired) {
                 let dispatchedDemo = false;
@@ -1486,6 +1568,7 @@ export default async function handler(req, res) {
                     body: JSON.stringify({
                       onlyDemoRefresh: true,
                       forceAll,
+                      ...(demoLockToken ? { inflightLockToken: demoLockToken } : {}),
                       secret: cronSecret,
                     }),
                   });
@@ -1508,9 +1591,7 @@ export default async function handler(req, res) {
                       force: forceAll,
                     });
                   } finally {
-                    if (redisClient?.isOpen) {
-                      await redisClient.del(DEMO_REFRESH_INFLIGHT_KEY).catch(() => { });
-                    }
+                    await releaseCronInflightLock_(DEMO_REFRESH_INFLIGHT_KEY, demoLockToken);
                   }
                 }
               }
@@ -1648,11 +1729,11 @@ export default async function handler(req, res) {
           }
           if (shouldRunExtSheetSync) {
             let extLockAcquired = true;
-            if (redisClient?.isOpen && !forceAll) {
-              const locked = await redisClient
-                .set(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, triggerSource, { NX: true, EX: 240 })
-                .catch(() => null);
-              extLockAcquired = locked === "OK";
+            let extLockToken = "";
+            if (!forceAll) {
+              const lockRes = await acquireCronInflightLock_(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, 240);
+              extLockAcquired = lockRes.acquired;
+              extLockToken = lockRes.token;
             }
             if (extLockAcquired) {
               let dispatchedExt = false;
@@ -1661,7 +1742,11 @@ export default async function handler(req, res) {
                   method: "POST",
                   headers: cronHeaders,
                   redirect: "manual",
-                  body: JSON.stringify({ onlyExternalSheetLinks: true, secret: cronSecret }),
+                  body: JSON.stringify({
+                    onlyExternalSheetLinks: true,
+                    ...(extLockToken ? { inflightLockToken: extLockToken } : {}),
+                    secret: cronSecret,
+                  }),
                 });
                 if (extDispRes && extDispRes.ok) {
                   dispatchedExt = true;
@@ -1686,9 +1771,7 @@ export default async function handler(req, res) {
                     );
                   }
                 } finally {
-                  if (redisClient?.isOpen) {
-                    await redisClient.del(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY).catch(() => { });
-                  }
+                  await releaseCronInflightLock_(EXTERNAL_SHEET_LINKS_INFLIGHT_KEY, extLockToken);
                 }
               }
             }
@@ -1717,11 +1800,11 @@ export default async function handler(req, res) {
         }
         if (shouldRunParityCheck) {
           let inflightAcquired = true;
-          if (redisClient?.isOpen && !forceParityCheck) {
-            const lockRes = await redisClient
-              .set(PARITY_MONITOR_INFLIGHT_KEY, new Date().toISOString(), { NX: true, EX: 480 })
-              .catch(() => null);
-            inflightAcquired = lockRes === "OK";
+          let parityLockToken = "";
+          if (!forceParityCheck) {
+            const lockRes = await acquireCronInflightLock_(PARITY_MONITOR_INFLIGHT_KEY, 480);
+            inflightAcquired = lockRes.acquired;
+            parityLockToken = lockRes.token;
           }
           if (inflightAcquired) {
             let dispatchedIsolated = false;
@@ -1734,6 +1817,7 @@ export default async function handler(req, res) {
                   onlyParityMonitor: true,
                   cronStartMs,
                   forceParityCheck,
+                  ...(parityLockToken ? { inflightLockToken: parityLockToken } : {}),
                   secret: cronSecret,
                 }),
               });
@@ -1771,9 +1855,7 @@ export default async function handler(req, res) {
                 }
                 throw inlineErr;
               } finally {
-                if (redisClient?.isOpen) {
-                  await redisClient.del(PARITY_MONITOR_INFLIGHT_KEY).catch(() => { });
-                }
+                await releaseCronInflightLock_(PARITY_MONITOR_INFLIGHT_KEY, parityLockToken);
               }
             }
           } else {

@@ -3876,7 +3876,7 @@ async function mutateDurableStructuralOpsInBaseline_(clientName, mutatorFn, { th
         }
         return { pendingOps: nextPending, executedIds: nextExecuted };
       },
-      { ttlSecs: 60, maxWaitMs: 30000 }
+      { ttlSecs: 60, maxWaitMs: 30000, failClosed: true }
     );
   } catch (err) {
     console.warn(`[clientSheetBridge] Durable struct ops sync warning (${cleanName}):`, err?.message || err);

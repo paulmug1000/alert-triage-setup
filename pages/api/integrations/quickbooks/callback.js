@@ -15,7 +15,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../../s
 import { DEFAULT_AC_SHEET_ID, matchesClientName } from "../../../../services/userPermissions.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
-import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms, sanitizeFormulaInput } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
@@ -130,12 +130,20 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Fetch company metadata from QuickBooks API
+    // 2. Fetch company metadata from QuickBooks API (fail closed on verification error)
     let companyName = "";
     if (activeRealmId) {
       const companyInfo = await getQBCompanyInfo(tokens.accessToken, activeRealmId);
-      if (companyInfo?.authErrorStatus === 401 || companyInfo?.authErrorStatus === 403) {
-        return res.status(401).send("QuickBooks authorization failed verification (HTTP " + companyInfo.authErrorStatus + "). Please reconnect and authorize access to your company.");
+      if (!companyInfo || companyInfo.authErrorStatus || companyInfo.errorStatus) {
+        const separator = returnUrl.includes("?") ? "&" : "?";
+        const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+        const rawErrMsg = companyInfo?.authErrorStatus
+          ? `QuickBooks authorization failed verification (HTTP ${companyInfo.authErrorStatus}). Please reconnect and authorize access to your company.`
+          : (companyInfo?.errorMessage || "QuickBooks company verification failed. Please reconnect and try again.");
+        const safeMsg = initiatorCheck?.user?.isAdmin
+          ? sanitizeSpreadsheetTerms(rawErrMsg)
+          : "QuickBooks company verification failed. Please reconnect and try again.";
+        return res.redirect(`${returnUrl}${separator}integration=quickbooks&status=error&error=verification_failed&message=${encodeURIComponent(safeMsg)}${clientParam}`);
       }
       if (companyInfo?.companyName) {
         companyName = companyInfo.companyName;
@@ -193,10 +201,15 @@ export default async function handler(req, res) {
               sheets.spreadsheets.values.append({
                 spreadsheetId: masterSheetId,
                 range: "AutoLog!A:D",
-                valueInputOption: "USER_ENTERED",
+                valueInputOption: "RAW",
                 insertDataOption: "INSERT_ROWS",
                 requestBody: {
-                  values: [[nowStr, "CLIENT_AUTH", "QuickBooks Connected", `QuickBooks authorized via Pulse App. Company: ${effectiveCompanyName} (${activeRealmId})`]]
+                  values: [[
+                    sanitizeFormulaInput(nowStr),
+                    "CLIENT_AUTH",
+                    "QuickBooks Connected",
+                    sanitizeFormulaInput(`QuickBooks authorized via Pulse App. Company: ${effectiveCompanyName} (${activeRealmId})`),
+                  ]]
                 }
               })
             );

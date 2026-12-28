@@ -2588,37 +2588,42 @@ export async function repackIdleBridgedClientSheetsIfDue({
       }
 
       const bridgeKey = normalizeKey_(targetCtx.clientName);
-      const lockOk = await acquireRedisBridgeLock_(bridgeKey, 90, { failClosed: true });
+      const lockOk = await acquireRedisBridgeLock_(bridgeKey, 180, { failClosed: true });
       if (!lockOk) {
         results.push({ clientName: target.clientName, repacked: false, skippedLocked: true });
         continue;
       }
+      let repackFailedResult = null;
       try {
-        const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
-        const repackRes = await runWithBridgeLockHeldContext(targetCtx.clientName, () =>
-          repackClientBridgeLayoutMap(
+        await runWithBridgeLockHeldContext(targetCtx.clientName, async () => {
+          const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
+          const repackRes = await repackClientBridgeLayoutMap(
             { ...targetCtx, _suppressBridgeOutbound: true },
             {
               tabNames: ["Confirmed", "Pipeline"],
               recompute: true,
             }
-          )
-        );
-        if (repackRes && repackRes.success === false) {
-          results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
-          continue;
-        }
+          );
+          if (repackRes && repackRes.success === false) {
+            repackFailedResult = { clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." };
+            return;
+          }
+          await pushSupabaseClientToSheet(target.clientName);
+          const { error: clearRepackErr } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .update({ needs_repack: false })
+            .eq("client_id", target.clientId)
+            .eq("needs_repack", true);
+          if (clearRepackErr) {
+            throw new Error(`Failed clearing needs_repack after repack for ${targetCtx.clientName}: ${clearRepackErr.message}`);
+          }
+        });
       } finally {
         await releaseRedisBridgeLock_(bridgeKey, lockOk);
       }
-      await pushSupabaseClientToSheet(target.clientName);
-      const { error: clearRepackErr } = await supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .update({ needs_repack: false })
-        .eq("client_id", target.clientId)
-        .eq("needs_repack", true);
-      if (clearRepackErr) {
-        throw new Error(`Failed clearing needs_repack after repack for ${targetCtx.clientName}: ${clearRepackErr.message}`);
+      if (repackFailedResult) {
+        results.push(repackFailedResult);
+        continue;
       }
       results.push({ clientName: target.clientName, repacked: true });
     } catch (err) {

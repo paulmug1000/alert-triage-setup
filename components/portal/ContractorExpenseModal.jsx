@@ -128,14 +128,15 @@ export default function ContractorExpenseModal({
 
   React.useEffect(() => {
     if (Array.isArray(propJobsList) && propJobsList.length > 0) return;
-    if (!isOpen || isNew || !clientId) return;
+    if (!isOpen || isNew || !canManageBills || (!clientId && !clientName)) return;
     let cancelled = false;
     fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "get_direct_costs_jobs",
-        clientId,
+        clientId: clientId || "",
+        clientName: clientName || "",
         showAll: true,
       }),
     })
@@ -149,7 +150,7 @@ export default function ContractorExpenseModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, isNew, clientId, propJobsList]);
+  }, [isOpen, isNew, canManageBills, clientId, clientName, propJobsList]);
 
   const effectiveJobsList = Array.isArray(propJobsList) && propJobsList.length > 0 ? propJobsList : loadedJobsList;
 
@@ -922,7 +923,7 @@ export default function ContractorExpenseModal({
             />
           )}
 
-          {!isNew && !isPlaceholder && !isCommissionManaged && !isReadOnlyBlocked && Boolean(currentAppId && String(currentAppId).trim()) && (
+          {!isNew && !isPlaceholder && !isCommissionManaged && canManageBills && !isReadOnlyBlocked && Boolean(currentAppId && String(currentAppId).trim()) && (
             <BillLineSplitterPanel
               clientId={clientId || ""}
               clientName={clientName || ""}
@@ -932,7 +933,7 @@ export default function ContractorExpenseModal({
               billLines={Array.isArray(item?.billLines) ? item.billLines : []}
               jobsList={effectiveJobsList}
               isReadOnly={isReadOnlyBlocked}
-              canAssign={!isReadOnlyBlocked}
+              canAssign={Boolean(canManageBills && !isReadOnlyBlocked)}
               onMutated={async (json) => {
                 if (typeof onTimingMutated === "function") await onTimingMutated(json);
               }}

@@ -1076,16 +1076,11 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
       return null;
     }
 
-    const cookiesMap = req?.headers?.cookie ? parseCookies(req.headers.cookie) : {};
-    const isBearerPlayback = Boolean(!cookiesMap.pma_session && (req?.headers?.authorization || req?.headers?.["x-pma-token"]));
     if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0)) {
-      if (!sessionUser._jti || isBearerPlayback) {
-        if (sessionUser._jti) await revokeSessionJti(sessionUser._jti, sessionUser._exp);
-        if (res) clearSessionCookie(res);
-        if (req) req._liveSessionUser = null;
-        return null;
-      }
-      forceDirBypass = true;
+      if (sessionUser._jti) await revokeSessionJti(sessionUser._jti, sessionUser._exp);
+      if (res) clearSessionCookie(res);
+      if (req) req._liveSessionUser = null;
+      return null;
     }
 
     const users = forceDirBypass && !bypassCache
@@ -1132,9 +1127,23 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
       refreshed.role !== sessionUser.role ||
       !areAssignedClientsEqual(refreshed.assignedClients, sessionUser.assignedClients);
 
+    const ROLE_PRIVILEGE_RANK = {
+      Admin: 4,
+      ClientManager: 3,
+      ClientUser: 2,
+      "Senior (Restricted)": 1,
+    };
+    const oldRank = ROLE_PRIVILEGE_RANK[sessionUser.role] || 0;
+    const newRank = ROLE_PRIVILEGE_RANK[refreshed.role] || 0;
+    const roleDowngradedOrChanged =
+      sessionUser.role !== refreshed.role &&
+      (newRank === 0 || oldRank === 0 || newRank <= oldRank);
+
     const privilegesDowngraded =
       (sessionUser.isAdmin && !refreshed.isAdmin) ||
-      sessionUser.role !== refreshed.role ||
+      (!sessionUser.isSenior && refreshed.isSenior) ||
+      (!sessionUser.isReadOnly && refreshed.isReadOnly) ||
+      roleDowngradedOrChanged ||
       (Array.isArray(refreshed.assignedClients) &&
         (sessionUser.assignedClients === "*" ||
           (Array.isArray(sessionUser.assignedClients) &&
@@ -1145,6 +1154,9 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
       if (sessionUser._jti) {
         await revokeSessionJti(sessionUser._jti, sessionUser._exp);
       }
+      if (res) clearSessionCookie(res);
+      if (req) req._liveSessionUser = null;
+      return null;
     }
 
     if ((changed || !sessionUser._jti) && res && typeof res.setHeader === "function") {

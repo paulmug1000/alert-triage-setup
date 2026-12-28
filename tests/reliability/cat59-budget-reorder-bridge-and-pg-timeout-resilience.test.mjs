@@ -366,7 +366,7 @@ test("Cat59.4: Contention smoothing contracts in pureRelationalCalcEngine, relat
   const intStart = cronSrc.indexOf("if (integrityInflightAcquired)");
   const intBlock = cronSrc.slice(intStart, intStart + 1500);
   assert.match(intBlock, /waitForQuietWindowBeforeIntegrity_/);
-  assert.match(cronSrc.slice(cronSrc.indexOf("if (onlyIntegrityCheck)"), cronSrc.indexOf("if (onlyIntegrityCheck)") + 600), /waitForQuietWindowBeforeIntegrity_/);
+  assert.match(cronSrc.slice(cronSrc.indexOf("if (onlyIntegrityCheck)"), cronSrc.indexOf("if (onlyPhase9BurnIn)")), /waitForQuietWindowBeforeIntegrity_/);
 });
 
 test("Cat59.5: packDomainVectorsForStorage_ and unpackDomainVectorsFromStorage_ losslessly compress domain_vectors with backward-compatible pass-through across readers", () => {

@@ -19,6 +19,15 @@ import { saveIntegrationTokens, getIntegrationTokens, deleteIntegrationTokens } 
 import { DEFAULT_AC_SHEET_ID, resolveClientNameBySheetId, matchesClientName } from "./userPermissions.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { readSpreadsheetCrmConfigDirect, saveSpreadsheetCrmIntegrationDirect } from "./tenantKeyInfoService.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
+
+function normalizeMasterSheetId_(raw) {
+  const unwrapped = unwrapSheetId(String(raw || "").trim());
+  if (!unwrapped || unwrapped === "__INVALID_WS_TOKEN__" || unwrapped === "__RAW_SHEET_ID_FORBIDDEN__") {
+    return "";
+  }
+  return extractSheetIdFromUrl(unwrapped) || unwrapped;
+}
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -582,14 +591,15 @@ export async function inspectGoogleSpreadsheet({
  */
 export async function linkGoogleSheetToClient({
   clientKey,
-  masterSheetId,
+  masterSheetId: rawMasterSheetId,
   url,
   tabName,
   headerRowNum = 1,
   keyHeaders = "",
   spreadsheetTitle = ""
 }) {
-  if (!masterSheetId) throw new Error("Missing masterSheetId parameter");
+  const masterSheetId = normalizeMasterSheetId_(rawMasterSheetId);
+  if (!masterSheetId) throw new Error("Missing or invalid masterSheetId parameter");
   if (!url) throw new Error("Missing Google Sheet URL");
 
   const targetId = extractSheetIdFromUrl(url);

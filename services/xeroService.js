@@ -139,10 +139,22 @@ export async function exchangeCodeForTokens({ code, redirectUri, codeVerifier })
     redirect: "manual",
   });
 
-  const data = await res.json();
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Xero token exchange failed: unexpected redirect (HTTP ${res.status}).`);
+  }
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || JSON.stringify(data);
+    const errorMsg = data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
     throw new Error(`Xero token exchange failed: ${errorMsg}`);
+  }
+  if (!data.access_token) {
+    throw new Error("Xero token exchange failed: missing access token in response.");
   }
 
   return {
@@ -171,6 +183,9 @@ export async function getXeroConnections(accessToken) {
     redirect: "manual",
   });
 
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Failed to fetch Xero connections: unexpected redirect (HTTP ${res.status}).`);
+  }
   if (!res.ok) {
     const errorText = await res.text();
     throw new Error(`Failed to fetch Xero connections (${res.status}): ${errorText}`);
@@ -182,7 +197,9 @@ export async function getXeroConnections(accessToken) {
     tenantId: conn.tenantId,
     tenantType: conn.tenantType,
     tenantName: conn.tenantName,
-    createdDateUtc: conn.createdDateUtc
+    createdDateUtc: conn.createdDateUtc,
+    updatedDateUtc: conn.updatedDateUtc || "",
+    authEventId: conn.authEventId || "",
   }));
 }
 
@@ -213,10 +230,22 @@ export async function refreshXeroTokens(refreshToken) {
     redirect: "manual",
   });
 
-  const data = await res.json();
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`Xero token refresh failed: unexpected redirect (HTTP ${res.status}).`);
+  }
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || JSON.stringify(data);
+    const errorMsg = data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
     throw new Error(`Xero token refresh failed: ${errorMsg}`);
+  }
+  if (!data.access_token) {
+    throw new Error("Xero token refresh failed: missing access token in response.");
   }
 
   return {

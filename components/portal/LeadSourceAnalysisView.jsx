@@ -1223,21 +1223,33 @@ function SourcePieChart({
 }) {
   const pieItems = useMemo(() => viewData?.pieItems || [], [viewData?.pieItems]);
   const grandTotal = viewData?.grandTotal || 0;
+  const isMobilePie = useIsMobileViewport(640);
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
+  const fmtShortValue = (n) => {
+    if (n === 0) return `${currencySymbol}0`;
+    const abs = Math.abs(n);
+    if (abs >= 1000000) return `${n < 0 ? "-" : ""}${currencySymbol}${(abs / 1000000).toFixed(1)}m`;
+    if (abs >= 1000) return `${n < 0 ? "-" : ""}${currencySymbol}${Math.round(abs / 1000)}k`;
+    return `${n < 0 ? "-" : ""}${currencySymbol}${Math.round(abs)}`;
+  };
 
   const layout = useMemo(
     () =>
       computePie3DLayout({
         pieItems,
         grandTotal,
-        width: 860,
-        height: 440,
-        rx: 225,
-        ry: 142,
-        depth: 28,
+        width: isMobilePie ? 360 : 860,
+        height: isMobilePie ? 236 : 440,
+        rx: isMobilePie ? 148 : 225,
+        ry: isMobilePie ? 92 : 142,
+        depth: isMobilePie ? 22 : 28,
       }),
-    [pieItems, grandTotal]
+    [pieItems, grandTotal, isMobilePie]
   );
+
+  const svgViewBox = isMobilePie
+    ? `0 ${Math.floor(layout.cy - layout.ry - 12)} ${layout.width} ${Math.ceil(layout.ry * 2 + layout.depth + 24)}`
+    : layout.viewBox;
 
   const sortedByValue = useMemo(
     () => [...pieItems].sort((a, b) => b.value - a.value),
@@ -1310,22 +1322,30 @@ function SourcePieChart({
   };
 
   return (
-    <div className={isSolo ? "ls-pie-solo-layout" : undefined} style={isSolo ? undefined : { display: "flex", flexDirection: "column", gap: "12px" }}>
+    <div
+      className={isSolo ? "ls-pie-solo-layout" : "ls-pie-stacked-layout"}
+      style={isSolo ? undefined : { display: "flex", flexDirection: "column", gap: "12px", width: "100%", maxWidth: "100%", minWidth: 0 }}
+    >
       <style>{`
         .ls-pie-solo-layout {
           display: flex;
           align-items: center;
           gap: 18px;
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
         }
         .ls-pie-solo-chart {
           flex: 1 1 0%;
           min-width: 0;
+          max-width: 100%;
           display: flex;
           justify-content: center;
           overflow-x: auto;
         }
         .ls-pie-solo-list {
           flex: 0 0 300px;
+          min-width: 0;
           max-height: clamp(270px, calc(100vh - 305px), 460px);
           overflow-y: auto;
           border-left: 1px solid #f1f5f9;
@@ -1340,9 +1360,19 @@ function SourcePieChart({
             align-items: stretch;
             gap: 12px;
           }
+          .ls-pie-solo-chart {
+            flex: none;
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
+            display: block;
+            overflow-x: auto;
+          }
           .ls-pie-solo-list {
             flex: none;
             width: 100%;
+            max-width: 100%;
+            min-width: 0;
             max-height: none;
             overflow-y: visible;
             border-left: none;
@@ -1350,21 +1380,39 @@ function SourcePieChart({
             border-top: 1px solid #f1f5f9;
             padding-top: 10px;
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+          }
+        }
+        @media (max-width: 640px) {
+          .ls-pie-solo-chart,
+          .ls-pie-stacked-chart {
+            overflow-x: hidden;
+          }
+          .ls-pie-svg {
+            min-width: 0 !important;
+            max-width: 100% !important;
+          }
+          .ls-pie-solo-list {
+            grid-template-columns: minmax(0, 1fr);
           }
         }
       `}</style>
-      <div className={isSolo ? "ls-pie-solo-chart" : undefined} style={isSolo ? undefined : { width: "100%", overflowX: "auto" }}>
+      <div
+        className={isSolo ? "ls-pie-solo-chart" : "ls-pie-stacked-chart"}
+        style={isSolo ? undefined : { width: "100%", maxWidth: "100%", minWidth: 0, overflowX: isMobilePie ? "hidden" : "auto" }}
+      >
         <svg
-          viewBox={layout.viewBox}
+          className="ls-pie-svg"
+          viewBox={svgViewBox}
           preserveAspectRatio="xMidYMid meet"
           style={{
             width: "100%",
-            maxWidth: isSolo ? "920px" : undefined,
-            minWidth: isSolo ? "460px" : "420px",
-            maxHeight: isSolo ? "clamp(270px, calc(100vh - 305px), 460px)" : "380px",
+            maxWidth: isMobilePie ? "360px" : (isSolo ? "920px" : undefined),
+            minWidth: isMobilePie ? "0px" : (isSolo ? "460px" : "420px"),
+            maxHeight: isMobilePie ? "240px" : (isSolo ? "clamp(270px, calc(100vh - 305px), 460px)" : "380px"),
             height: "auto",
             display: "block",
+            margin: "0 auto",
           }}
           role="img"
           aria-label={`${metricLabel} by source 3D pie chart`}
@@ -1446,18 +1494,18 @@ function SourcePieChart({
                 ) : (
                   <path d={s.topPath} fill={s.color} stroke="#ffffff" strokeWidth="1.2" />
                 )}
-                {s.showInteriorLabel && (
+                {(isMobilePie ? s.frac >= 0.08 : s.showInteriorLabel) && (
                   <text
                     x={s.labelX}
                     y={s.labelY}
                     textAnchor="middle"
-                    fontSize="11.5"
+                    fontSize={isMobilePie ? "11" : "11.5"}
                     fontWeight="700"
                     fontStyle="italic"
                     fill={textColor}
                     style={{ fontFamily: "var(--font-pulse-sans)", pointerEvents: "none" }}
                   >
-                    {fmtMoney(s.value)}
+                    {isMobilePie ? fmtShortValue(s.value) : fmtMoney(s.value)}
                   </text>
                 )}
               </g>
@@ -1465,8 +1513,8 @@ function SourcePieChart({
           })}
 
           {/* Layer 3: Collision-free exterior callout leader lines & labels */}
-          {layout.leftCallouts.map((c) => renderCallout(c))}
-          {layout.rightCallouts.map((c) => renderCallout(c))}
+          {!isMobilePie && layout.leftCallouts.map((c) => renderCallout(c))}
+          {!isMobilePie && layout.rightCallouts.map((c) => renderCallout(c))}
         </svg>
       </div>
 
@@ -1480,8 +1528,11 @@ function SourcePieChart({
               : {
                   borderTop: "1px solid #f1f5f9",
                   paddingTop: "10px",
+                  width: "100%",
+                  maxWidth: "100%",
+                  minWidth: 0,
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                  gridTemplateColumns: isMobilePie ? "minmax(0, 1fr)" : "repeat(auto-fill, minmax(min(100%, 220px), 1fr))",
                   gap: "6px",
                 }
           }
@@ -1520,6 +1571,9 @@ function SourcePieChart({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: "8px",
+                  width: "100%",
+                  maxWidth: "100%",
+                  minWidth: 0,
                   padding: "6px 9px",
                   borderRadius: "6px",
                   border: `1px solid ${isHovered ? s.color : "#e2e8f0"}`,
@@ -1528,7 +1582,7 @@ function SourcePieChart({
                   textAlign: "left",
                 }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0, flex: "1 1 0%" }}>
                   <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
                   <span
                     style={{
@@ -1543,7 +1597,7 @@ function SourcePieChart({
                     {s.label}
                   </span>
                 </span>
-                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
                   {fmtMoney(s.value)}{" "}
                   <span style={{ fontWeight: 500, color: "#64748b" }}>({s.sharePct.toFixed(1)}%)</span>
                 </span>
@@ -2048,7 +2102,7 @@ export default function LeadSourceAnalysisView({
   };
 
   return (
-    <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "0.85rem", padding: "0.25rem 0 2rem 0", fontFamily: "var(--font-pulse-sans)" }}>
+    <div style={{ width: "100%", maxWidth: "100%", minWidth: 0, display: "flex", flexDirection: "column", gap: "0.85rem", padding: "0.25rem 0 2rem 0", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Action Bar Header */}
       <div
         className="portal-page-header"
@@ -2548,7 +2602,7 @@ export default function LeadSourceAnalysisView({
             </div>
           ) : (
             <>
-              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+              <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
                   <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                     {trendBreakdown === "total"
@@ -2608,15 +2662,22 @@ export default function LeadSourceAnalysisView({
         </div>
       ) : viewData && (
         <div
+          className="ls-charts-grid"
           style={{
             display: "grid",
-            gridTemplateColumns: effectiveChartView === "both" ? "repeat(auto-fit, minmax(min(100%, 480px), 1fr))" : "1fr",
+            gridTemplateColumns:
+              effectiveChartView === "both" && !isMobileViewport
+                ? "repeat(auto-fit, minmax(min(100%, 480px), 1fr))"
+                : "minmax(0, 1fr)",
             gap: "14px",
             alignItems: "start",
+            width: "100%",
+            maxWidth: "100%",
+            minWidth: 0,
           }}
         >
           {showMonthly && (
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
                 <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                   {metricLabel} per month
@@ -2643,13 +2704,13 @@ export default function LeadSourceAnalysisView({
           )}
 
           {showBySource && (
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", minWidth: 0, maxWidth: "100%", overflow: "hidden" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
                 <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                   {metric === "reductions" ? "Reductions by type" : `${metricLabel} by source`}
                 </h3>
                 <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
-                  Click any slice, label, or source row for jobs
+                  {isMobileViewport ? "Tap any slice or source row for jobs" : "Click any slice, label, or source row for jobs"}
                 </span>
               </div>
               <SourcePieChart
@@ -2770,32 +2831,42 @@ export default function LeadSourceAnalysisView({
           .ls-ctrl-right-group {
             display: contents !important;
           }
+          .ls-charts-grid {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
           .ls-ctrl-period {
             order: 1;
+            max-width: 100%;
           }
           .ls-ctrl-upto {
             order: 2;
             margin-left: auto;
+            max-width: 100%;
           }
           .ls-ctrl-metric {
             order: 3;
             width: 100%;
+            max-width: 100%;
             display: flex !important;
           }
           .ls-ctrl-metric button {
             flex: 1 1 0%;
+            min-width: 0;
             padding: 5px 4px !important;
             font-size: 11.5px !important;
             text-align: center;
-            white-space: nowrap;
+            white-space: normal;
+            line-height: 1.2;
           }
           .ls-ctrl-chartview {
             order: 4;
             width: 100%;
+            max-width: 100%;
             display: flex !important;
           }
           .ls-ctrl-chartview button {
             flex: 1 1 0%;
+            min-width: 0;
             padding: 5px 6px !important;
             font-size: 11.5px !important;
             text-align: center;

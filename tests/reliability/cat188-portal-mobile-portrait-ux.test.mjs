@@ -9,6 +9,10 @@ import {
   formatConciseMobileFinLabel,
   computeMobileMatrixColSizes,
 } from "../../hooks/useMobilePortrait.js";
+import {
+  computePie3DLayout,
+  LEAD_SOURCE_CHART_PALETTE,
+} from "../../utils/leadSourceAnalysisMath.js";
 
 const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   ? process.cwd()
@@ -989,4 +993,50 @@ test("Cat188.16: Tier 3 Item 1 Portal sub-sections, alert helpers, and everyday 
       excelSrc.includes('fontSize: isClientView ? "var(--pma-text-base, 13px)" : "var(--pma-text-sm, 12px)"'),
     "ExcelLinkModal client-view ternaries must use --pma-text-* tokens"
   );
+});
+
+test("Cat188.17: LeadSourceAnalysisView By source pie tab constrains layout and SVG width on mobile portrait without right-hand overflow", () => {
+  const lsSrc = readRel("components/portal/LeadSourceAnalysisView.jsx");
+
+  assert.ok(
+    lsSrc.includes("const isMobilePie = useIsMobileViewport(640);") &&
+      lsSrc.includes("width: isMobilePie ? 360 : 860") &&
+      lsSrc.includes('className="ls-pie-svg"') &&
+      lsSrc.includes("min-width: 0 !important;") &&
+      lsSrc.includes("!isMobilePie && layout.leftCallouts.map") &&
+      lsSrc.includes("!isMobilePie && layout.rightCallouts.map"),
+    "SourcePieChart must use compact mobile portrait dimensions, hide exterior callouts on mobile, and allow SVG shrinking"
+  );
+
+  assert.ok(
+    lsSrc.includes('className="ls-charts-grid"') &&
+      lsSrc.includes(".ls-charts-grid {\n            grid-template-columns: minmax(0, 1fr) !important;\n          }") &&
+      lsSrc.includes(".ls-pie-solo-list {\n            grid-template-columns: minmax(0, 1fr);\n          }") &&
+      lsSrc.includes('minWidth: 0, maxWidth: "100%", overflow: "hidden"') &&
+      lsSrc.includes('width: "100%",\n                  maxWidth: "100%",\n                  minWidth: 0,'),
+    "LeadSourceAnalysisView charts grid, card wrappers, and source breakdown buttons must enforce min-width: 0 and minmax(0, 1fr) on mobile portrait"
+  );
+
+  const mobileItems = [
+    { key: "s1", label: "Referral (existing client)", value: 120000, sharePct: 50, color: LEAD_SOURCE_CHART_PALETTE[0] },
+    { key: "s2", label: "Organic search", value: 72000, sharePct: 30, color: LEAD_SOURCE_CHART_PALETTE[1] },
+    { key: "s3", label: "LinkedIn outreach", value: 48000, sharePct: 20, color: LEAD_SOURCE_CHART_PALETTE[2] },
+  ];
+  const layout = computePie3DLayout({
+    pieItems: mobileItems,
+    grandTotal: 240000,
+    width: 360,
+    height: 236,
+    rx: 148,
+    ry: 92,
+    depth: 22,
+  });
+
+  assert.ok(layout.cx - layout.rx > 0, "Mobile pie left edge must stay within 360px canvas");
+  assert.ok(layout.cx + layout.rx < 360, "Mobile pie right edge must stay within 360px canvas");
+
+  const tightVbY = Math.floor(layout.cy - layout.ry - 12);
+  const tightVbH = Math.ceil(layout.ry * 2 + layout.depth + 24);
+  assert.ok(layout.cy - layout.ry >= tightVbY, "Mobile pie top edge must fit inside tight viewBox");
+  assert.ok(layout.cy + layout.ry + layout.depth <= tightVbY + tightVbH, "Mobile pie bottom extrusion must fit inside tight viewBox");
 });

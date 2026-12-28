@@ -161,7 +161,7 @@ export default function PulseCompareDrawer({
             background: "#f8fafc",
             borderBottom: "1px solid #e2e8f0",
             borderRadius: "8px 8px 0 0",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 700,
             color: "#0047AB",
             display: "flex",
@@ -178,7 +178,7 @@ export default function PulseCompareDrawer({
         </div>
         <div>{filtered.map((it, idx) => renderItem(it, idx, idx === filtered.length - 1))}</div>
         {footerNote && (
-          <div style={{ padding: "7px 12px", background: "#fafcff", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
+          <div style={{ padding: "7px 12px", background: "#fafcff", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
             {footerNote}
           </div>
         )}
@@ -248,10 +248,10 @@ export default function PulseCompareDrawer({
               <CompareScalesIcon size={17} strokeWidth={2.1} color="currentColor" />
             </span>
             <div style={{ minWidth: 0 }}>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0047AB" }}>
                 Figure comparison
               </h3>
-              <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                 {analysis.mode === "mixed_metrics"
                   ? `${selectedFigures.length} selected metrics`
                   : analysis.metricLabel}
@@ -270,7 +270,7 @@ export default function PulseCompareDrawer({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -288,7 +288,7 @@ export default function PulseCompareDrawer({
                 border: "1px solid #cbd5e1",
                 background: copied ? "#dcfce7" : "#ffffff",
                 color: copied ? "#166534" : "#334155",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -304,7 +304,7 @@ export default function PulseCompareDrawer({
                 background: "transparent",
                 border: "none",
                 color: "#64748b",
-                fontSize: "18px",
+                fontSize: "var(--pma-text-xl, 18px)",
                 cursor: "pointer",
                 padding: "4px 6px",
                 lineHeight: 1,
@@ -349,12 +349,12 @@ export default function PulseCompareDrawer({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                      <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748b" }}>
                         {idx === 0 ? "Baseline" : "Compared"} · {fig.periodLabel}
                       </span>
                       <span
                         style={{
-                          fontSize: "10px",
+                          fontSize: "var(--pma-text-2xs, 10px)",
                           fontWeight: 600,
                           padding: "1px 6px",
                           borderRadius: "999px",
@@ -365,12 +365,12 @@ export default function PulseCompareDrawer({
                         {st.label}
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
                       {fig.metricLabel}
                     </div>
                     <div
                       style={{
-                        fontSize: "18px",
+                        fontSize: "var(--pma-text-xl, 18px)",
                         fontWeight: 800,
                         color: "#0047AB",
                         fontVariantNumeric: "tabular-nums",
@@ -378,7 +378,7 @@ export default function PulseCompareDrawer({
                     >
                       {fig.displayValue}
                     </div>
-                    <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                       {fig.sourceBadge}{fig.fyLabel ? ` · ${fig.fyLabel}` : ""}
                     </div>
                   </div>
@@ -404,22 +404,22 @@ export default function PulseCompareDrawer({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
-                      <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#64748b" }}>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#64748b" }}>
                         {idx + 1}. {fig.periodLabel}
                       </span>
                       <button
                         type="button"
                         onClick={() => onRemoveFigure?.(fig.id)}
                         title="Remove figure"
-                        style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "12px", padding: 0 }}
+                        style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", padding: 0 }}
                       >
                         ×
                       </button>
                     </div>
-                    <div style={{ fontSize: "14px", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                       {fig.displayValue}
                     </div>
-                    <div style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {fig.sourceBadge}
                     </div>
                   </div>
@@ -430,23 +430,23 @@ export default function PulseCompareDrawer({
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "8px" }}>
                   {analysis.sumTotal !== null && (
                     <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
-                      <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Total</div>
-                      <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                      <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b" }}>Total</div>
+                      <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                         {fmtVal(analysis.sumTotal)}
                       </div>
                     </div>
                   )}
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
-                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Average</div>
-                    <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b" }}>Average</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                       {fmtVal(analysis.average)}
                     </div>
                   </div>
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
-                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Highest</div>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b" }}>Highest</div>
                     <div
                       style={{
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 700,
                         color: analysis.polarity === "cost_positive" ? "#b91c1c" : "#15803d",
                         fontVariantNumeric: "tabular-nums",
@@ -454,13 +454,13 @@ export default function PulseCompareDrawer({
                     >
                       {analysis.maxSnap?.displayValue}
                     </div>
-                    <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.maxSnap?.periodLabel}</div>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>{analysis.maxSnap?.periodLabel}</div>
                   </div>
                   <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px" }}>
-                    <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>Lowest</div>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b" }}>Lowest</div>
                     <div
                       style={{
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 700,
                         color: analysis.polarity === "cost_positive" ? "#15803d" : "#b91c1c",
                         fontVariantNumeric: "tabular-nums",
@@ -468,7 +468,7 @@ export default function PulseCompareDrawer({
                     >
                       {analysis.minSnap?.displayValue}
                     </div>
-                    <div style={{ fontSize: "10px", color: "#64748b" }}>{analysis.minSnap?.periodLabel}</div>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>{analysis.minSnap?.periodLabel}</div>
                   </div>
                 </div>
               )}
@@ -488,13 +488,13 @@ export default function PulseCompareDrawer({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-              <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#1e40af" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#1e40af" }}>
                 Summary
               </span>
               {analysis.mode === "pair_same_metric" && (
                 <span
                   style={{
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     padding: "2px 8px",
                     borderRadius: "999px",
@@ -520,7 +520,7 @@ export default function PulseCompareDrawer({
                 </span>
               )}
             </div>
-            <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.5, color: "#1e293b" }}>
+            <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.5, color: "#1e293b" }}>
               {analysis.narrative}
             </p>
           </div>
@@ -535,7 +535,7 @@ export default function PulseCompareDrawer({
             const gap = Math.max(6, Math.floor((w - 24 - barW * items.length) / Math.max(1, items.length - 1)));
             return (
               <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
-                <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB", marginBottom: "6px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0047AB", marginBottom: "6px" }}>
                   Selected periods
                 </div>
                 <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: "115px", display: "block" }}>
@@ -574,7 +574,7 @@ export default function PulseCompareDrawer({
                     background: "#f8fafc",
                     borderBottom: "1px solid #e2e8f0",
                     borderRadius: "8px 8px 0 0",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     color: "#0047AB",
                     display: "flex",
@@ -583,12 +583,12 @@ export default function PulseCompareDrawer({
                   }}
                 >
                   <span>Cashflow movements ({analysis.drivers.windowLabel})</span>
-                  <span style={{ fontSize: "11px", fontWeight: 700, color: analysis.drivers.windowNet >= 0 ? "#15803d" : "#b91c1c", fontVariantNumeric: "tabular-nums" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: analysis.drivers.windowNet >= 0 ? "#15803d" : "#b91c1c", fontVariantNumeric: "tabular-nums" }}>
                     Net {fmtSigned(analysis.drivers.windowNet)}
                   </span>
                 </div>
                 <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                  <table style={{ width: "100%", minWidth: "400px", borderCollapse: "collapse", fontSize: "12px" }}>
+                  <table style={{ width: "100%", minWidth: "400px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                     <tbody>
                       <tr style={{ borderBottom: "1px solid #e2e8f0", background: "#fafcff" }}>
                         <td style={{ padding: "7px 12px", fontWeight: 600, color: "#475569" }}>
@@ -603,7 +603,7 @@ export default function PulseCompareDrawer({
                           <td style={{ padding: "7px 12px", color: "#0f172a" }}>
                             <div style={{ fontWeight: 500 }}>{line.label}</div>
                             {Array.isArray(line.taxSubItems) && line.taxSubItems.length > 0 && (
-                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "1px" }}>
                                 {line.taxSubItems.map((t) => `${t.label}: ${fmtSigned(t.amount)}`).join(" · ")}
                               </div>
                             )}
@@ -655,7 +655,7 @@ export default function PulseCompareDrawer({
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     background: "#ffffff",
                   }}
                 />
@@ -683,13 +683,13 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div>{renderEntityPrimaryLine(it)}</div>
                         {subMeta && (
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                             {subMeta}
                           </div>
                         )}
@@ -724,13 +724,13 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div>{renderEntityPrimaryLine(it)}</div>
                         {subMeta && (
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                             {subMeta}
                           </div>
                         )}
@@ -755,7 +755,7 @@ export default function PulseCompareDrawer({
                       background: "#f8fafc",
                       borderBottom: "1px solid #e2e8f0",
                       borderRadius: "8px 8px 0 0",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       display: "flex",
@@ -768,7 +768,7 @@ export default function PulseCompareDrawer({
                     </span>
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 700,
                         color: getDeltaColor(analysis.delta, "favorable_up"),
                         fontVariantNumeric: "tabular-nums",
@@ -778,9 +778,9 @@ export default function PulseCompareDrawer({
                     </span>
                   </div>
                   <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                    <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
-                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>
                           <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
                           <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[0].periodLabel}</th>
                           <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[1].periodLabel}</th>
@@ -791,20 +791,20 @@ export default function PulseCompareDrawer({
                         {(analysis.drivers.pnlGroups || []).map((grp) => (
                           <React.Fragment key={grp.groupKey}>
                             <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                              <td style={{ padding: "5px 12px", fontWeight: 700, fontSize: "11px", color: "#334155" }}>
+                              <td style={{ padding: "5px 12px", fontWeight: 700, fontSize: "var(--pma-text-xs, 11px)", color: "#334155" }}>
                                 {grp.groupLabel}
                               </td>
-                              <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                              <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
                                 {fmtVal(grp.lineAmountA)}
                               </td>
-                              <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
+                              <td style={{ padding: "5px 8px", textAlign: "right", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", fontVariantNumeric: "tabular-nums" }}>
                                 {fmtVal(grp.lineAmountB)}
                               </td>
                               <td
                                 style={{
                                   padding: "5px 12px",
                                   textAlign: "right",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   color: getDeltaColor(grp.profitDelta, "favorable_up"),
                                   fontVariantNumeric: "tabular-nums",
@@ -860,7 +860,7 @@ export default function PulseCompareDrawer({
                     </table>
                   </div>
                   {analysis.drivers.unitemizedNote && (
-                    <div style={{ padding: "7px 12px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ padding: "7px 12px", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       {analysis.drivers.unitemizedNote}
                     </div>
                   )}
@@ -879,7 +879,7 @@ export default function PulseCompareDrawer({
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     background: "#ffffff",
                   }}
                 />
@@ -923,13 +923,13 @@ export default function PulseCompareDrawer({
                               justifyContent: "space-between",
                               alignItems: "flex-start",
                               gap: "12px",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                             }}
                           >
                             <div style={{ minWidth: 0 }}>
                               <div>{renderEntityPrimaryLine(it)}</div>
                               {subMeta && (
-                                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
                                   {subMeta}
                                 </div>
                               )}
@@ -949,7 +949,7 @@ export default function PulseCompareDrawer({
                       },
                       true,
                       unitemizedFooter,
-                      <span style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b" }}>Profit impact</span>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 500, color: "#64748b" }}>Profit impact</span>
                     )}
                   </React.Fragment>
                 );
@@ -970,7 +970,7 @@ export default function PulseCompareDrawer({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       color: "#475569",
                       fontFamily: "inherit",
@@ -995,7 +995,7 @@ export default function PulseCompareDrawer({
                             display: "flex",
                             justifyContent: "space-between",
                             gap: "10px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             color: "#475569",
                           }}
                         >
@@ -1023,7 +1023,7 @@ export default function PulseCompareDrawer({
             <>
               {analysis.drivers.subLineDiffs.length > 0 && (
                 <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     {analysis.metricKey === "total_overheads"
                       ? "Overheads breakdown"
                       : analysis.metricKey === "total_cos"
@@ -1033,9 +1033,9 @@ export default function PulseCompareDrawer({
                           : "Line breakdown"}
                   </div>
                   <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                    <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
-                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>
                           <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
                           <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[0].periodLabel}</th>
                           <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>{selectedFigures[1].periodLabel}</th>
@@ -1074,7 +1074,7 @@ export default function PulseCompareDrawer({
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     background: "#ffffff",
                   }}
                 />
@@ -1102,13 +1102,13 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div>{renderEntityPrimaryLine(it)}</div>
                         {subMeta && (
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                             {subMeta}
                           </div>
                         )}
@@ -1142,12 +1142,12 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div>{renderEntityPrimaryLine(it)}</div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
                           {fmtVal(it.amountA)} → {fmtVal(it.amountB)}
                           {subMeta ? ` · ${subMeta}` : ""}
                         </div>
@@ -1189,13 +1189,13 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div>{renderEntityPrimaryLine(it)}</div>
                         {subMeta && (
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                             {subMeta}
                           </div>
                         )}
@@ -1223,7 +1223,7 @@ export default function PulseCompareDrawer({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       color: "#475569",
                       fontFamily: "inherit",
@@ -1248,7 +1248,7 @@ export default function PulseCompareDrawer({
                             display: "flex",
                             justifyContent: "space-between",
                             gap: "10px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             color: "#475569",
                           }}
                         >
@@ -1271,15 +1271,15 @@ export default function PulseCompareDrawer({
             <>
               {(analysis.multiSubLineSummary || []).length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     {analysis.metricKey === "gross_profit" || analysis.metricKey === "op_profit"
                       ? "P&L line trends"
                       : "Line breakdown across periods"}
                   </div>
                   <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                    <table style={{ width: "100%", minWidth: "380px", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", minWidth: "380px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
-                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                        <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>
                           <th style={{ padding: "6px 12px", textAlign: "left", fontWeight: 600 }}>Line</th>
                           <th style={{ padding: "6px 8px", textAlign: "right", fontWeight: 600 }}>Average</th>
                           <th style={{ padding: "6px 12px", textAlign: "right", fontWeight: 600 }}>
@@ -1322,7 +1322,7 @@ export default function PulseCompareDrawer({
               )}
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                   Step-by-step movements
                 </div>
                 {analysis.stepTransitions.map((st, idx) => {
@@ -1345,7 +1345,7 @@ export default function PulseCompareDrawer({
                           justifyContent: "space-between",
                           alignItems: "center",
                           gap: "10px",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontFamily: "inherit",
                         }}
                       >
@@ -1374,7 +1374,7 @@ export default function PulseCompareDrawer({
                                 <span
                                   key={sIdx}
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     padding: "2px 6px",
                                     borderRadius: "4px",
                                     background: "#ffffff",
@@ -1394,7 +1394,7 @@ export default function PulseCompareDrawer({
                           {(st.topMovers.length > 0 ? st.topMovers : st.subLineDiffs.map((s) => ({ name: s.label, delta: s.delta, lineDelta: s.lineDelta ?? s.delta }))).map((m, mIdx) => {
                             const isCostProfitItem = isStepProfitBridge && (m.pnlGroup === "cos" || m.pnlGroup === "overheads");
                             return (
-                              <div key={mIdx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "11.5px", color: "#334155" }}>
+                              <div key={mIdx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                                 <span style={{ minWidth: 0 }}>
                                   {m.name}
                                   {isCostProfitItem && Number.isFinite(m.lineDelta) ? ` (${fmtSigned(m.lineDelta)} cost)` : ""}
@@ -1421,7 +1421,7 @@ export default function PulseCompareDrawer({
 
               {(analysis.biggestSwings || []).length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     Biggest swings across periods
                   </div>
                   {analysis.biggestSwings.map((sw, idx) => (
@@ -1434,7 +1434,7 @@ export default function PulseCompareDrawer({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
@@ -1442,7 +1442,7 @@ export default function PulseCompareDrawer({
                           {renderEntityPrimaryLine(sw)}
                           {getRoleTag(sw) ? ` (${getRoleTag(sw).toLowerCase()})` : ""}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
                           {fmtVal(sw.rawMin)} → {fmtVal(sw.rawMax)}
                           {sw.lineLabel ? ` · ${sw.lineLabel}` : ""}
                         </div>
@@ -1457,7 +1457,7 @@ export default function PulseCompareDrawer({
 
               {(analysis.topRevenueContributors || []).length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     Top revenue contributors
                   </div>
                   {analysis.topRevenueContributors.map((c, idx) => (
@@ -1469,7 +1469,7 @@ export default function PulseCompareDrawer({
                         display: "flex",
                         justifyContent: "space-between",
                         gap: "10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <span style={{ minWidth: 0 }}>
@@ -1486,7 +1486,7 @@ export default function PulseCompareDrawer({
 
               {(analysis.topCostContributors || []).length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     Top cost & overhead contributors
                   </div>
                   {analysis.topCostContributors.map((c, idx) => (
@@ -1498,7 +1498,7 @@ export default function PulseCompareDrawer({
                         display: "flex",
                         justifyContent: "space-between",
                         gap: "10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <span style={{ minWidth: 0 }}>
@@ -1516,7 +1516,7 @@ export default function PulseCompareDrawer({
 
               {analysis.topContributors.length > 0 && (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff", flexShrink: 0 }}>
-                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ padding: "8px 12px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", borderRadius: "8px 8px 0 0", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                     {analysis.metricKey === "total_overheads"
                       ? "Top overhead contributors"
                       : "Top contributors across selection"}
@@ -1530,7 +1530,7 @@ export default function PulseCompareDrawer({
                         display: "flex",
                         justifyContent: "space-between",
                         gap: "10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <span style={{ minWidth: 0 }}>
@@ -1553,17 +1553,17 @@ export default function PulseCompareDrawer({
               {selectedFigures.map((fig) => (
                 <div key={fig.id} style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-                    <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0047AB" }}>
                       {fig.metricLabel} · {fig.periodLabel}
                     </span>
-                    <span style={{ fontSize: "13px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                       {fig.displayValue}
                     </span>
                   </div>
                   {(fig.entities?.length || 0) > 0 ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                       {fig.entities.slice(0, 5).map((e, eIdx) => (
-                        <div key={eIdx} style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                        <div key={eIdx} style={{ display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                           <span style={{ minWidth: 0 }}>
                             {renderEntityPrimaryLine(e)}
                             {getRoleTag(e) ? ` (${getRoleTag(e).toLowerCase()})` : ""}
@@ -1575,14 +1575,14 @@ export default function PulseCompareDrawer({
                   ) : (fig.subLines?.length || 0) > 0 ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                       {fig.subLines.map((sl, sIdx) => (
-                        <div key={sIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569" }}>
+                        <div key={sIdx} style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                           <span>{sl.label}</span>
                           <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtVal(sl.amount, fig.valueKind)}</span>
                         </div>
                       ))}
                     </div>
                   ) : (
-                    <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                       No itemized sub-lines available for this figure.
                     </div>
                   )}
@@ -1617,7 +1617,7 @@ export default function PulseCompareDrawer({
               border: "1px solid #0047AB",
               background: "#eff6ff",
               color: "#0047AB",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
               fontFamily: "inherit",
@@ -1634,7 +1634,7 @@ export default function PulseCompareDrawer({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
               fontFamily: "inherit",

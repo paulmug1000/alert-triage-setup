@@ -1277,7 +1277,7 @@ export default function CashflowBreakdownView({
                 <div className="cash-bd-mobile-list" style={{ marginTop: "0.5rem", marginBottom: "1.5rem", width: "100%" }}>
                   {invoicesSentData?.confirmed?.length > 0 && (
                     <div style={{ marginBottom: "14px" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0", borderBottom: "1.5px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "15px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0", borderBottom: "1.5px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "var(--pma-text-lg, 15px)" }}>
                         <span>Confirmed</span>
                         <span style={{ fontVariantNumeric: "tabular-nums" }}>
                           {formatMoney(invoicesSentData.confirmed.reduce((sum, inv) => sum + inv.totalAmount, 0))}
@@ -1286,10 +1286,10 @@ export default function CashflowBreakdownView({
                       {invoicesSentData.confirmed.map((inv, idx) => (
                         <div key={`m-conf-${idx}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "13.5px", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
-                            <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13.5px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
+                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
+                            <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
                           </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                             <span style={{ minWidth: 0, flex: "1 1 160px" }}>
                               {inv.jobTarget && openJobModal ? (
                                 <button type="button" onClick={(e) => { e.stopPropagation(); openJobModal(inv.jobTarget); }} style={cfJobLinkBtnStyle}>
@@ -1297,11 +1297,11 @@ export default function CashflowBreakdownView({
                                 </button>
                               ) : inv.jobName}
                             </span>
-                            <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {formatMoney(inv.amountExVat)} ex · {formatMoney(inv.vatAmount)} VAT
                             </span>
                           </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "1px" }}>
                             <span>
                               {[DeepDiveEngine.formatShortDate(inv.sendDate), inv.type, inv.ref].filter(Boolean).join(" · ")}
                             </span>
@@ -1314,7 +1314,7 @@ export default function CashflowBreakdownView({
 
                   {invoicesSentData?.pipeline?.length > 0 && (
                     <div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0", borderBottom: "1.5px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "15px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0", borderBottom: "1.5px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "var(--pma-text-lg, 15px)" }}>
                         <span>Pipeline</span>
                         <span style={{ fontVariantNumeric: "tabular-nums" }}>
                           {formatMoney(invoicesSentData.pipeline.reduce((sum, inv) => sum + inv.totalAmount, 0))}
@@ -1323,10 +1323,10 @@ export default function CashflowBreakdownView({
                       {invoicesSentData.pipeline.map((inv, idx) => (
                         <div key={`m-pipe-${idx}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "13.5px", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
-                            <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13.5px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
+                            <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{inv.client}</span>
+                            <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(inv.totalAmount)}</span>
                           </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                             <span style={{ minWidth: 0, flex: "1 1 160px" }}>
                               {inv.jobTarget && openJobModal ? (
                                 <button type="button" onClick={(e) => { e.stopPropagation(); openJobModal(inv.jobTarget); }} style={cfJobLinkBtnStyle}>
@@ -1334,11 +1334,11 @@ export default function CashflowBreakdownView({
                                 </button>
                               ) : inv.jobName}
                             </span>
-                            <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {formatMoney(inv.amountExVat)} ex · {formatMoney(inv.vatAmount)} VAT
                             </span>
                           </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "1px" }}>
                             <span>
                               {[DeepDiveEngine.formatShortDate(inv.sendDate), inv.type, inv.ref].filter(Boolean).join(" · ")}
                             </span>
@@ -1351,14 +1351,14 @@ export default function CashflowBreakdownView({
                 </div>
               </>
             ) : isLoading ? (
-              <div style={{ padding: "3rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+              <div style={{ padding: "3rem 0", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-md, 14px)" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>
+                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                   Please wait - loading invoices...
                 </p>
               </div>
             ) : (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No invoices sent in this period.
               </div>
             )}
@@ -1402,7 +1402,7 @@ export default function CashflowBreakdownView({
                   <tr>
                     <td colSpan={8} style={{ padding: "3rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                       <Spinner size={28} color="#0047AB" />
-                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>
+                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                         Please wait - loading transactions...
                       </p>
                     </td>
@@ -1486,7 +1486,7 @@ export default function CashflowBreakdownView({
                             <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                               <span
                                 style={{
-                                  fontSize: "10px",
+                                  fontSize: "var(--pma-text-2xs, 10px)",
                                   color: "#64748b",
                                   transition: "transform 0.15s ease",
                                   transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
@@ -1498,7 +1498,7 @@ export default function CashflowBreakdownView({
                               <span>{group.vendor}</span>
                               <span
                                 style={{
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   padding: "1px 7px",
                                   borderRadius: "10px",
                                   background: "#e2e8f0",
@@ -1597,7 +1597,7 @@ export default function CashflowBreakdownView({
                               borderRadius: "999px",
                               background: adj.sourceKind === "recon_override" ? "#dcfce7" : "#ede9fe",
                               color: adj.sourceKind === "recon_override" ? "#166534" : "#5b21b6",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                             }}
                           >
@@ -1612,7 +1612,7 @@ export default function CashflowBreakdownView({
                               borderRadius: "999px",
                               background: "#fef3c7",
                               color: "#92400e",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                             }}
                           >
@@ -1651,25 +1651,25 @@ export default function CashflowBreakdownView({
           </div>
           <div className="cash-bd-mobile-list" style={{ width: "100%" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", padding: "8px 0 10px", borderBottom: "1.5px solid #cbd5e1", marginBottom: "6px" }}>
-              <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "14px" }}>
+              <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-md, 14px)" }}>
                 Contractor payments ({groupedNotesContractors.length} {groupedNotesContractors.length === 1 ? "contractor" : "contractors"})
               </span>
               <div style={{ textAlign: "right", flexShrink: 0 }}>
                 <div style={{ fontWeight: 700, color: "#0047AB", fontSize: "1.1rem", fontVariantNumeric: "tabular-nums" }}>
                   {formatMoney(finalDisplayTotal)}
                 </div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
                   {formatMoney(listData.reduce((sum, item) => sum + (item.amountNet || 0), 0))} ex · {formatMoney(listData.reduce((sum, item) => sum + (item.vatAmount || 0), 0))} VAT
                 </div>
               </div>
             </div>
             {isLoading ? (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-md, 14px)" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>Please wait - loading transactions...</p>
+                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>Please wait - loading transactions...</p>
               </div>
             ) : groupedNotesContractors.length === 0 ? (
-              <div style={{ padding: "2rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No contractor transactions in this period.
               </div>
             ) : (
@@ -1679,10 +1679,10 @@ export default function CashflowBreakdownView({
                   return (
                     <div key={`m-${group.key}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                        <span style={{ fontWeight: 700, color: "#111827", fontSize: "13.5px", lineHeight: 1.3, minWidth: 0 }}>{item.vendor || item.contractorName || "—"}</span>
-                        <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13.5px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(item.amount)}</span>
+                        <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{item.vendor || item.contractorName || "—"}</span>
+                        <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(item.amount)}</span>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                         <span style={{ minWidth: 0, flex: "1 1 160px" }}>
                           {item.jobTarget && openJobModal ? (
                             <>
@@ -1693,11 +1693,11 @@ export default function CashflowBreakdownView({
                             </>
                           ) : (item.itemDesc || "—")}
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                           {formatMoney(item.amountNet)} ex · {formatMoney(item.vatAmount)} VAT
                         </span>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "1px" }}>
                         <span>
                           {`Pay: ${DeepDiveEngine.formatShortDate(item.payDate)}${item.recDate ? ` · Rec: ${DeepDiveEngine.formatShortDate(item.recDate)}` : ""}`}
                         </span>
@@ -1715,17 +1715,17 @@ export default function CashflowBreakdownView({
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap", minWidth: 0 }}>
-                          <span style={{ fontSize: "10px", color: "#64748b", transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 0.15s ease", display: "inline-block" }}>▼</span>
-                          <span style={{ fontWeight: 700, color: "#111827", fontSize: "13.5px" }}>{group.vendor}</span>
-                          <span style={{ fontSize: "10.5px", padding: "1px 6px", borderRadius: "999px", background: "#e2e8f0", color: "#475569", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 0.15s ease", display: "inline-block" }}>▼</span>
+                          <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)" }}>{group.vendor}</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", padding: "1px 6px", borderRadius: "999px", background: "#e2e8f0", color: "#475569", fontWeight: 600 }}>
                             {group.items.length} payments
                           </span>
                         </div>
-                        <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13.5px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(group.amount)}</span>
+                        <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(group.amount)}</span>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "11.5px", color: "#64748b", paddingLeft: "17px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", paddingLeft: "17px" }}>
                         <span>{group.payDateSummary}</span>
-                        <span style={{ fontSize: "11px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                           {formatMoney(group.amountNet)} ex · {formatMoney(group.vatAmount)} VAT
                         </span>
                       </div>
@@ -1735,7 +1735,7 @@ export default function CashflowBreakdownView({
                         {group.items.map((tx, tIdx) => (
                           <div key={`m-${group.key}-tx-${tIdx}`} style={{ padding: "10px 12px 10px 22px", borderBottom: tIdx === group.items.length - 1 ? "none" : "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-                              <span style={{ fontSize: "12.5px", color: "#334155", minWidth: 0, flex: "1 1 160px" }}>
+                              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", minWidth: 0, flex: "1 1 160px" }}>
                                 {tx.jobTarget && openJobModal ? (
                                   <>
                                     <button type="button" onClick={(e) => { e.stopPropagation(); openJobModal(tx.jobTarget); }} style={cfJobLinkBtnStyle}>
@@ -1745,9 +1745,9 @@ export default function CashflowBreakdownView({
                                   </>
                                 ) : (tx.itemDesc || "—")}
                               </span>
-                              <span style={{ fontWeight: 600, color: "#0047AB", fontSize: "13px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(tx.amount)}</span>
+                              <span style={{ fontWeight: 600, color: "#0047AB", fontSize: "var(--pma-text-base, 13px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(tx.amount)}</span>
                             </div>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11px", color: "#64748b" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                               <span>{`Pay: ${DeepDiveEngine.formatShortDate(tx.payDate)}${tx.recDate ? ` · Rec: ${DeepDiveEngine.formatShortDate(tx.recDate)}` : ""}`}</span>
                               <span style={{ fontVariantNumeric: "tabular-nums" }}>{formatMoney(tx.amountNet)} ex · {formatMoney(tx.vatAmount)} VAT</span>
                             </div>
@@ -1764,7 +1764,7 @@ export default function CashflowBreakdownView({
             )}
             {activeAdjustmentItems.length > 0 ? (
               activeAdjustmentItems.map((adj) => (
-                <div key={`m-adj-${adj.id}`} style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", opacity: adj.supersededByRecon ? 0.68 : 1, marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "12.5px" }}>
+                <div key={`m-adj-${adj.id}`} style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", opacity: adj.supersededByRecon ? 0.68 : 1, marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   <span style={{ color: "#475569", minWidth: 0 }}>
                     <strong>{adj.title}</strong>
                     {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
@@ -1775,7 +1775,7 @@ export default function CashflowBreakdownView({
                 </div>
               ))
             ) : Math.abs(manualAdjustment) > 2 && (
-              <div style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "12.5px" }}>
+              <div style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <span style={{ color: "#64748b", fontStyle: "italic" }}>{manualAdjustmentLabel}</span>
                 <span style={{ fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>{formatMoney(manualAdjustment)}</span>
               </div>
@@ -1788,7 +1788,7 @@ export default function CashflowBreakdownView({
           <div className="breakdown-scroll-wrapper cash-bd-desktop-table" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch", paddingBottom: "10px" }}>
             <table style={{ width: "100%", minWidth: "600px", borderCollapse: "collapse", textAlign: "left", fontSize: "0.95em", whiteSpace: "nowrap" }}>
               <thead>
-                <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "2px solid #e2e8f0", fontSize: "12px" }}>
+                <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "2px solid #e2e8f0", fontSize: "var(--pma-text-xs, 12px)" }}>
                   <th style={{ padding: "10px 10px 10px 0", fontWeight: 600 }}>Pay date</th>
                   {activeCategory === "cashDirCosts" ? (
                     <>
@@ -1815,7 +1815,7 @@ export default function CashflowBreakdownView({
                   <tr>
                     <td colSpan={7} style={{ padding: "3rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                       <Spinner size={28} color="#0047AB" />
-                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>
+                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                         Please wait - loading transactions...
                       </p>
                     </td>
@@ -1879,7 +1879,7 @@ export default function CashflowBreakdownView({
                                   style={{
                                     display: "inline-block",
                                     marginTop: "2px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     color: "#92400e",
                                     background: "#fffbeb",
@@ -1945,16 +1945,16 @@ export default function CashflowBreakdownView({
           </div>
           <div className="cash-bd-mobile-list" style={{ width: "100%" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "8px 0 10px", borderBottom: "1.5px solid #cbd5e1", marginBottom: "4px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.4px" }}>Total</span>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.4px" }}>Total</span>
               <span style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>{formatMoney(finalDisplayTotal)}</span>
             </div>
             {isLoading ? (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-md, 14px)" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>Please wait - loading transactions...</p>
+                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>Please wait - loading transactions...</p>
               </div>
             ) : listData.length === 0 ? (
-              <div style={{ padding: "2rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No transactions in this period
               </div>
             ) : (
@@ -1974,11 +1974,11 @@ export default function CashflowBreakdownView({
                 return (
                   <div key={`m-cf-${idx}`} style={{ padding: "11px 0", borderBottom: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "3px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                      <span style={{ fontWeight: 700, color: "#111827", fontSize: "13.5px", lineHeight: 1.3, minWidth: 0 }}>{primaryName}</span>
-                      <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13.5px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(item.amount)}</span>
+                      <span style={{ fontWeight: 700, color: "#111827", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3, minWidth: 0 }}>{primaryName}</span>
+                      <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>{formatMoney(item.amount)}</span>
                     </div>
                     {(jobDisplay || isSlow) && (
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                         {jobDisplay && (
                           item.jobTarget && openJobModal ? (
                             <button type="button" onClick={(e) => { e.stopPropagation(); openJobModal(item.jobTarget); }} style={cfJobLinkBtnStyle}>
@@ -1989,13 +1989,13 @@ export default function CashflowBreakdownView({
                           )
                         )}
                         {isSlow && (
-                          <span style={{ fontSize: "10px", fontWeight: 600, color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "9999px", padding: "1px 6px" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "9999px", padding: "1px 6px" }}>
                             Typically pays in {slowStat.medianDaysToPay}d
                           </span>
                         )}
                       </div>
                     )}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b", marginTop: "1px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "1px" }}>
                       <span style={{ minWidth: 0 }}>
                         {[DeepDiveEngine.formatShortDate(item.payDate), item.type && item.type !== "—" ? item.type : "", detailDesc].filter(Boolean).join(" · ")}
                       </span>
@@ -2006,7 +2006,7 @@ export default function CashflowBreakdownView({
               })
             )}
             {Math.abs(manualAdjustment) > 2 && (
-              <div style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "12.5px" }}>
+              <div style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <span style={{ color: "#64748b", fontStyle: "italic" }}>{manualAdjustmentLabel}</span>
                 <span style={{ fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>{formatMoney(manualAdjustment)}</span>
               </div>
@@ -2034,12 +2034,12 @@ export default function CashflowBreakdownView({
             {isLoading ? (
               <div style={{ padding: "3rem 0", textAlign: "center", color: "#64748b" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>
+                <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                   Please wait - loading transactions...
                 </p>
               </div>
             ) : listData.length === 0 ? (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No other expenses recorded for this period.
               </div>
             ) : (
@@ -2062,10 +2062,10 @@ export default function CashflowBreakdownView({
                         display: "flex",
                         justifyContent: "space-between",
                         alignItems: "center",
-                        fontSize: "13.3px",
+                        fontSize: "var(--pma-text-base, 13.3px)",
                       }}
                     >
-                      <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "12.3px" }}>
+                      <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "var(--pma-text-sm, 12.3px)" }}>
                         {manualAdjustmentLabel || item.name}
                       </span>
                       <span style={{ fontWeight: 700, color: "#0047AB" }}>
@@ -2103,7 +2103,7 @@ export default function CashflowBreakdownView({
                           cursor: "pointer",
                           fontWeight: 600,
                           color: "#0047AB",
-                          fontSize: "14px",
+                          fontSize: "var(--pma-text-md, 14px)",
                           userSelect: "none",
                           transition: "background 0.15s ease",
                         }}
@@ -2111,7 +2111,7 @@ export default function CashflowBreakdownView({
                         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               transition: "transform 0.15s ease",
                               transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
                               display: "inline-block",
@@ -2122,7 +2122,7 @@ export default function CashflowBreakdownView({
                           <span style={{ color: "#0f172a", fontWeight: 700 }}>{item.name}</span>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               padding: "2px 8px",
                               borderRadius: "10px",
                               background: "#e2e8f0",
@@ -2141,7 +2141,7 @@ export default function CashflowBreakdownView({
                       {isExpanded && (
                         <>
                         <div className="breakdown-scroll-wrapper cash-bd-desktop-table" style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                             <thead>
                               <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, width: "140px" }}>Date</th>
@@ -2167,7 +2167,7 @@ export default function CashflowBreakdownView({
                                       transition: "background 0.1s ease",
                                     }}
                                   >
-                                    <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "12px" }}>
+                                    <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "var(--pma-text-xs, 12px)" }}>
                                       {dateDisplay}
                                     </td>
                                     <td style={{ padding: "8px 16px", color: "#0f172a" }}>
@@ -2176,7 +2176,7 @@ export default function CashflowBreakdownView({
                                         {txn.isUnreconciled && (
                                           <span
                                             style={{
-                                              fontSize: "10px",
+                                              fontSize: "var(--pma-text-2xs, 10px)",
                                               padding: "1px 5px",
                                               borderRadius: "3px",
                                               background: "#fef3c7",
@@ -2192,13 +2192,13 @@ export default function CashflowBreakdownView({
                                         )}
                                       </div>
                                     </td>
-                                    <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                                    <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                                       {txn.ref || "—"}
                                     </td>
-                                    <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+                                    <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", fontVariantNumeric: "tabular-nums" }}>
                                       {txn.net !== undefined ? formatMoney(txn.net) : "—"}
                                     </td>
-                                    <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+                                    <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", fontVariantNumeric: "tabular-nums" }}>
                                       {txn.vat ? formatMoney(txn.vat) : "—"}
                                     </td>
                                     <td style={{ padding: "8px 16px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
@@ -2228,24 +2228,24 @@ export default function CashflowBreakdownView({
                                 }}
                               >
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                                  <span style={{ fontWeight: 600, color: "#0f172a", fontSize: "13px", lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
+                                  <span style={{ fontWeight: 600, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
                                     {txn.supplier || "—"}
                                   </span>
-                                  <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                                  <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
                                     {formatMoney(txn.gross !== undefined ? txn.gross : txn.amount)}
                                   </span>
                                 </div>
-                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                   <span>{[dateDisplay, txn.ref && txn.ref !== "—" ? txn.ref : ""].filter(Boolean).join(" · ")}</span>
                                   {(txn.net !== undefined || txn.vat) && (
-                                    <span style={{ fontSize: "11px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                                       {[txn.net !== undefined ? `${formatMoney(txn.net)} ex` : "", txn.vat ? `${formatMoney(txn.vat)} VAT` : ""].filter(Boolean).join(" · ")}
                                     </span>
                                   )}
                                 </div>
                                 {txn.isUnreconciled && (
                                   <div style={{ marginTop: "2px" }}>
-                                    <span style={{ display: "inline-block", fontSize: "10px", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", fontWeight: 600 }}>
+                                    <span style={{ display: "inline-block", fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", fontWeight: 600 }}>
                                       Pending reconciliation
                                     </span>
                                   </div>
@@ -2273,7 +2273,7 @@ export default function CashflowBreakdownView({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      fontSize: "13.5px",
+                      fontSize: "var(--pma-text-base, 13.5px)",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.02)",
                     }}
                   >
@@ -2299,10 +2299,10 @@ export default function CashflowBreakdownView({
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    fontSize: "13.3px",
+                    fontSize: "var(--pma-text-base, 13.3px)",
                   }}
                 >
-                  <span style={{ color: "#475569", fontSize: "12.3px" }}>
+                  <span style={{ color: "#475569", fontSize: "var(--pma-text-sm, 12.3px)" }}>
                     <strong>{adj.title}</strong>
                     {(adj.sourceKind === "recon_override" || adj.sourceKind === "recon_carryover") && (
                       <span
@@ -2312,7 +2312,7 @@ export default function CashflowBreakdownView({
                           borderRadius: "999px",
                           background: adj.sourceKind === "recon_override" ? "#dcfce7" : "#ede9fe",
                           color: adj.sourceKind === "recon_override" ? "#166534" : "#5b21b6",
-                          fontSize: "10px",
+                          fontSize: "var(--pma-text-2xs, 10px)",
                           fontWeight: 600,
                         }}
                       >
@@ -2327,7 +2327,7 @@ export default function CashflowBreakdownView({
                           borderRadius: "999px",
                           background: "#fef3c7",
                           color: "#92400e",
-                          fontSize: "10px",
+                          fontSize: "var(--pma-text-2xs, 10px)",
                           fontWeight: 600,
                         }}
                       >
@@ -2358,10 +2358,10 @@ export default function CashflowBreakdownView({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  fontSize: "13.3px",
+                  fontSize: "var(--pma-text-base, 13.3px)",
                 }}
               >
-                <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "12.3px" }}>
+                <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "var(--pma-text-sm, 12.3px)" }}>
                   {manualAdjustmentLabel}
                 </span>
                 <span style={{ fontWeight: 700, color: "#0047AB" }}>
@@ -2387,7 +2387,7 @@ export default function CashflowBreakdownView({
                   <tr>
                     <td colSpan={2} style={{ padding: "3rem 0", textAlign: "center", color: "#64748b", fontSize: "14px" }}>
                       <Spinner size={28} color="#0047AB" />
-                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "14px" }}>
+                      <p style={{ marginTop: "0.75rem", color: "#64748b", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                         Please wait - loading transactions...
                       </p>
                     </td>
@@ -2404,7 +2404,7 @@ export default function CashflowBreakdownView({
                       <td style={{ padding: "12px 48px 12px 0", fontSize: "15px", fontWeight: 500, color: "#111827", textAlign: "left" }}>
                         <div>{item.name || item.client}</div>
                         {item.subLabel && (
-                          <div style={{ fontSize: "12.5px", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
                             {item.jobTarget && openJobModal ? (
                               <>
                                 <button

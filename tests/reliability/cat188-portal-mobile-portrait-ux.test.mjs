@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.159", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.160", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.159,
-    `Expected SYSTEM_VERSION >= 3.159, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.160,
+    `Expected SYSTEM_VERSION >= 3.160, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -822,4 +822,45 @@ test("Cat188.13: Tier 2 shared Portal/PMA views apply --pma-text-* tokens withou
   assert.ok(fySrc.includes(".fy-period-range-lbl"), "PerformanceFYView must retain mobile quarter CSS calibration");
   const trajSrc = readRel("components/portal/PerformanceTrajectoryChartRow.jsx");
   assert.ok(trajSrc.includes(".traj-x-labels span"), "PerformanceTrajectoryChartRow must retain mobile chart axis calibration");
+});
+
+test("Cat188.14: Wave 2A Pulse Home, Shell, Breakdown views, and slide-over drawers apply --pma-text-* tokens without 16px inputs", () => {
+  const monthSrc = readRel("components/portal/MonthView.jsx");
+  assert.equal(monthSrc.includes("font-size: 10.8px !important;"), false, "MonthView must not shrink .home-exec-title to 10.8px on mobile");
+  assert.equal(monthSrc.includes("font-size: 10px !important;"), false, "MonthView must not shrink .home-chart-legend to 10px on mobile");
+  assert.ok(
+    monthSrc.includes("font-size: 12px !important;") &&
+      monthSrc.includes("font-size: 11px !important;") &&
+      monthSrc.includes('var(--pma-text-md, 14px)') &&
+      monthSrc.includes('var(--pma-text-sm, 12px)') &&
+      monthSrc.includes('var(--pma-text-2xs, 10px)'),
+    "MonthView must lift legend to 12px, axis labels to 11px, and use --pma-text-* across P&L rows, At a glance, and DeltaRow"
+  );
+
+  const shellSrc = readRel("components/portal/PortalShell.jsx");
+  assert.ok(
+    shellSrc.includes("font-size: 13.5px !important;") && shellSrc.includes("var(--pma-text-"),
+    "PortalShell must bump .portal-client-title to 13.5px on mobile portrait and use --pma-text-* tokens"
+  );
+
+  const wave2aFiles = [
+    "components/portal/PerformanceBreakdownView.jsx",
+    "components/portal/CashflowBreakdownView.jsx",
+    "components/portal/DeepDivePopover.jsx",
+    "components/portal/PulseNotesDrawer.jsx",
+    "components/portal/PulseCompareDrawer.jsx",
+    "components/cash/CashAdjustmentsDrawer.jsx",
+    "components/cash/CashForecastAccuracyDrawer.jsx",
+    "components/SalariesBreakdownDrawer.jsx",
+    "components/TaxTransferBreakdownDrawer.jsx",
+    "components/help/HelpDrawer.jsx",
+  ];
+  const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
+  const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
+  for (const rel of wave2aFiles) {
+    const src = readRel(rel);
+    assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
+    assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
+    assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
+  }
 });

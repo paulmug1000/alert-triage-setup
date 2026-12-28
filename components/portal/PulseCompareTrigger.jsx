@@ -44,7 +44,7 @@ export function CompareSelectionBadge({ order = 0, isMajor = false }) {
         height: "14px",
         padding: "0 3px",
         borderRadius: "999px",
-        fontSize: "9px",
+        fontSize: "var(--pma-text-2xs, 9px)",
         fontWeight: 800,
         lineHeight: "14px",
         textAlign: "center",
@@ -180,7 +180,7 @@ export default function PulseCompareTrigger({
               height: "16px",
               padding: "0 3px",
               borderRadius: "999px",
-              fontSize: "9.5px",
+              fontSize: "var(--pma-text-2xs, 9.5px)",
               fontWeight: 700,
               lineHeight: 1,
               display: "flex",
@@ -251,7 +251,7 @@ export default function PulseCompareTrigger({
             <div
               style={{
                 padding: "5px 9px 4px",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 700,
                 color: "#64748b",
                 borderBottom: "1px solid #f1f5f9",
@@ -277,7 +277,7 @@ export default function PulseCompareTrigger({
                   borderRadius: "6px",
                   background: "transparent",
                   color: "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 500,
                   cursor: "pointer",
                   display: "flex",
@@ -297,7 +297,7 @@ export default function PulseCompareTrigger({
               >
                 <span>{preset.label}</span>
                 {preset.targetSnapshot?.displayValue && (
-                  <span style={{ fontSize: "11px", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
                     {preset.targetSnapshot.displayValue}
                   </span>
                 )}
@@ -323,7 +323,7 @@ export default function PulseCompareTrigger({
                 borderRadius: "6px",
                 background: "transparent",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -362,7 +362,7 @@ export default function PulseCompareTrigger({
           border: isPinned || menuOpen ? "1px solid #93c5fd" : "1px solid #e2e8f0",
           background: isPinned || menuOpen ? "#eff6ff" : "#ffffff",
           color: isPinned || menuOpen ? "#0047AB" : "#475569",
-          fontSize: "11.5px",
+          fontSize: "var(--pma-text-xs, 11.5px)",
           fontWeight: 600,
           cursor: "pointer",
           lineHeight: 1.1,

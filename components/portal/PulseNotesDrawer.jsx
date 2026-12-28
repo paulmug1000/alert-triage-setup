@@ -64,7 +64,7 @@ export function ScenarioSnapshotCard({ snapshot }) {
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
-          fontSize: "11.5px",
+          fontSize: "var(--pma-text-xs, 11.5px)",
           fontWeight: 600,
           color: "#0047AB",
           fontFamily: "inherit",
@@ -81,7 +81,7 @@ export function ScenarioSnapshotCard({ snapshot }) {
             .filter(Boolean)
             .join(", ")}
         </span>
-        <span style={{ fontSize: "10px" }}>{expanded ? "▲" : "▼"}</span>
+        <span style={{ fontSize: "var(--pma-text-2xs, 10px)" }}>{expanded ? "▲" : "▼"}</span>
       </button>
 
       {expanded && (
@@ -89,7 +89,7 @@ export function ScenarioSnapshotCard({ snapshot }) {
           style={{
             padding: "8px 10px 10px",
             borderTop: "1px solid #e2e8f0",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             color: "#334155",
             display: "flex",
             flexDirection: "column",
@@ -718,7 +718,7 @@ export default function PulseNotesDrawer({
               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
                 <span
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 700,
                     padding: "1px 6px",
                     borderRadius: "4px",
@@ -728,14 +728,14 @@ export default function PulseNotesDrawer({
                 >
                   {getEntityTypeDisplayLabel(note.entityType)}
                 </span>
-                <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0f172a" }}>
                   {note.entityLabel}
                 </span>
               </div>
             )}
-            <div style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 600 }}>
               {note.authorName || note.authorEmail || "User"}
-              <span style={{ fontWeight: 400, color: "#94a3b8", marginLeft: "6px", fontSize: "11px" }}>
+              <span style={{ fontWeight: 400, color: "#94a3b8", marginLeft: "6px", fontSize: "var(--pma-text-xs, 11px)" }}>
                 {formatShortUkDate(note.createdAt)}
               </span>
             </div>
@@ -743,7 +743,7 @@ export default function PulseNotesDrawer({
 
           <span
             style={{
-              fontSize: "10.5px",
+              fontSize: "var(--pma-text-2xs, 10.5px)",
               fontWeight: 700,
               padding: "2px 8px",
               borderRadius: "999px",
@@ -769,7 +769,7 @@ export default function PulseNotesDrawer({
                 width: "100%",
                 boxSizing: "border-box",
                 padding: "8px 10px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 fontFamily: "inherit",
@@ -800,7 +800,7 @@ export default function PulseNotesDrawer({
         ) : (
           <div
             style={{
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               lineHeight: 1.5,
               color: "#1e293b",
               whiteSpace: "pre-wrap",
@@ -835,10 +835,10 @@ export default function PulseNotesDrawer({
                   padding: "7px 10px",
                 }}
               >
-                <div style={{ fontSize: "11px", fontWeight: 700, color: rep.isStaffReply ? "#0047AB" : "#334155", marginBottom: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: rep.isStaffReply ? "#0047AB" : "#334155", marginBottom: "2px" }}>
                   {rep.authorName || rep.authorEmail}
                   {rep.isStaffReply && (
-                    <span style={{ marginLeft: "6px", fontWeight: 600, fontSize: "10px", color: "#1d4ed8" }}>
+                    <span style={{ marginLeft: "6px", fontWeight: 600, fontSize: "var(--pma-text-2xs, 10px)", color: "#1d4ed8" }}>
                       Client manager
                     </span>
                   )}
@@ -846,7 +846,7 @@ export default function PulseNotesDrawer({
                     {formatShortUkDate(rep.createdAt)}
                   </span>
                 </div>
-                <div style={{ fontSize: "12.5px", color: "#1e293b", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
                   {rep.body}
                 </div>
               </div>
@@ -865,7 +865,7 @@ export default function PulseNotesDrawer({
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "8px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -968,7 +968,7 @@ export default function PulseNotesDrawer({
               style={{
                 flex: 1,
                 padding: "7px 9px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 fontFamily: "inherit",
@@ -1051,13 +1051,13 @@ export default function PulseNotesDrawer({
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "15.5px", fontWeight: 700, color: "#0f172a" }}>
+              <span style={{ fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700, color: "#0f172a" }}>
                 {mode === "all" ? "Notes" : target?.drawerTitle || "Notes"}
               </span>
               {mode === "target" && target?.entityType && (
                 <span
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 700,
                     padding: "2px 7px",
                     borderRadius: "999px",
@@ -1069,7 +1069,7 @@ export default function PulseNotesDrawer({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "3px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", marginTop: "3px", wordBreak: "break-word" }}>
               {mode === "all"
                 ? `All notes and replies for ${clientName}`
                 : target?.entityLabel || clientName}
@@ -1083,7 +1083,7 @@ export default function PulseNotesDrawer({
                 onClick={() => setShowNewNoteComposer((v) => !v)}
                 style={{
                   padding: "4px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   borderRadius: "6px",
                   border: "1px solid #0047AB",
@@ -1105,7 +1105,7 @@ export default function PulseNotesDrawer({
               style={{
                 background: "none",
                 border: "none",
-                fontSize: "18px",
+                fontSize: "var(--pma-text-xl, 18px)",
                 color: "#94a3b8",
                 cursor: "pointer",
                 padding: "2px 6px",
@@ -1145,7 +1145,7 @@ export default function PulseNotesDrawer({
                     onClick={() => setUserFilter({ sessionKey: openSessionKey, value: tab.key })}
                     style={{
                       padding: "4px 10px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: active ? 700 : 500,
                       borderRadius: "999px",
                       border: `1px solid ${active ? "#0047AB" : "#cbd5e1"}`,
@@ -1163,7 +1163,7 @@ export default function PulseNotesDrawer({
                     {hasDisplayData && tab.count > 0 && (
                       <span
                         style={{
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 700,
                           padding: "0 5px",
                           borderRadius: "999px",
@@ -1187,7 +1187,7 @@ export default function PulseNotesDrawer({
               style={{
                 width: "100%",
                 padding: "6px 10px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 boxSizing: "border-box",
@@ -1218,7 +1218,7 @@ export default function PulseNotesDrawer({
                 border: "1px solid #fecaca",
                 borderRadius: "7px",
                 color: "#991b1b",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {error}
@@ -1235,7 +1235,7 @@ export default function PulseNotesDrawer({
                 justifyContent: "center",
                 gap: "8px",
                 color: "#64748b",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
               }}
             >
               <Spinner size={22} color="#0047AB" />
@@ -1243,14 +1243,14 @@ export default function PulseNotesDrawer({
             </div>
           ) : fetchError && notes.length === 0 ? null : mode === "all" ? (
             filteredAllNotes.length === 0 ? (
-              <div style={{ padding: "2.5rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+              <div style={{ padding: "2.5rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                 No notes match this filter yet.
               </div>
             ) : (
               filteredAllNotes.map(renderNoteCard)
             )
           ) : primaryNotes.length === 0 && childNotes.length === 0 ? (
-            <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               No notes yet. Add a note below for future reference, or save and notify your client manager.
             </div>
           ) : (
@@ -1260,7 +1260,7 @@ export default function PulseNotesDrawer({
                 <div style={{ marginTop: primaryNotes.length > 0 ? "10px" : 0 }}>
                   <div
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       color: "#64748b",
                       textTransform: "uppercase",
@@ -1273,7 +1273,7 @@ export default function PulseNotesDrawer({
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {childNotes.map((cn) => (
                       <div key={cn.id}>
-                        <div style={{ fontSize: "11px", fontWeight: 600, color: "#0047AB", marginBottom: "3px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#0047AB", marginBottom: "3px" }}>
                           {cn.entityLabel}
                         </div>
                         {renderNoteCard(cn)}
@@ -1309,7 +1309,7 @@ export default function PulseNotesDrawer({
               style={{
                 width: "100%",
                 padding: "9px 11px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 lineHeight: 1.45,
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
@@ -1326,7 +1326,7 @@ export default function PulseNotesDrawer({
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#475569",
                   cursor: "pointer",
                 }}
@@ -1348,7 +1348,7 @@ export default function PulseNotesDrawer({
                 onClick={() => handleCreateNote(false)}
                 style={{
                   padding: "7px 14px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: "#1e293b",
                   background: "#f1f5f9",
@@ -1369,7 +1369,7 @@ export default function PulseNotesDrawer({
                   onClick={() => handleCreateNote(true)}
                   style={{
                     padding: "7px 14px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     color: "#ffffff",
                     background: "#0047AB",
@@ -1458,7 +1458,7 @@ export default function PulseNotesDrawer({
 
 const primaryBtnStyle = {
   padding: "6px 12px",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   fontWeight: 700,
   color: "#ffffff",
   background: "#0047AB",
@@ -1470,7 +1470,7 @@ const primaryBtnStyle = {
 
 const secondaryBtnStyle = {
   padding: "6px 12px",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   fontWeight: 600,
   color: "#475569",
   background: "#ffffff",
@@ -1486,7 +1486,7 @@ const linkActionStyle = (color) => ({
   padding: 0,
   color,
   fontWeight: 600,
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   cursor: "pointer",
   fontFamily: "inherit",
 });

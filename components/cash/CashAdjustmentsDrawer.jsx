@@ -239,10 +239,10 @@ export default function CashAdjustmentsDrawer({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Cashflow adjustments
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               {filteredItems.length} item{filteredItems.length === 1 ? "" : "s"} · {clientName || "Client"}
             </div>
           </div>
@@ -258,7 +258,7 @@ export default function CashAdjustmentsDrawer({
                   border: "none",
                   background: schemaReady ? "#0047AB" : "#94a3b8",
                   color: "#fff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: schemaReady ? "pointer" : "default",
                 }}
@@ -293,7 +293,7 @@ export default function CashAdjustmentsDrawer({
               background: "#fffbeb",
               border: "1px solid #fde68a",
               color: "#92400e",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
             }}
           >
             {isSysAdmin
@@ -317,7 +317,7 @@ export default function CashAdjustmentsDrawer({
             onChange={(e) => setPeriodFilter(e.target.value)}
             style={{
               padding: "6px 8px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               color: "#0f172a",
@@ -332,7 +332,7 @@ export default function CashAdjustmentsDrawer({
             onChange={(e) => setStatusFilter(e.target.value)}
             style={{
               padding: "6px 8px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               color: "#0f172a",
@@ -347,7 +347,7 @@ export default function CashAdjustmentsDrawer({
             onChange={(e) => setTypeFilter(e.target.value)}
             style={{
               padding: "6px 8px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               color: "#0f172a",
@@ -367,7 +367,7 @@ export default function CashAdjustmentsDrawer({
             onChange={(e) => setCategoryFilter(e.target.value)}
             style={{
               padding: "6px 8px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               color: "#0f172a",
@@ -391,7 +391,7 @@ export default function CashAdjustmentsDrawer({
               background: "#fef2f2",
               border: "1px solid #fecaca",
               color: "#b91c1c",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
             }}
           >
             {error}
@@ -400,7 +400,7 @@ export default function CashAdjustmentsDrawer({
 
         <div style={{ flex: 1, overflowY: "auto", padding: "12px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
           {filteredItems.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "36px 12px", color: "#64748b", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+            <div style={{ textAlign: "center", padding: "36px 12px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
               <div>
                 {periodFilter === "forecast" && closedItemCount > 0
                   ? "No active adjustments in open forecast months."
@@ -416,7 +416,7 @@ export default function CashAdjustmentsDrawer({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0047AB",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -455,8 +455,8 @@ export default function CashAdjustmentsDrawer({
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{displayTitle}</div>
-                      <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>{displayTitle}</div>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
                         <span>{it.categoryLabel}</span>
                         <span>·</span>
                         <span>{it.expectedDateYmd ? formatPulseDateDmy(it.expectedDateYmd) : formatPulseMonthYm(it.periodYm)}</span>
@@ -478,7 +478,7 @@ export default function CashAdjustmentsDrawer({
                                 : it.sourceKind === "recon_carryover"
                                   ? "#5b21b6"
                                   : "#475569",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 600,
                           }}
                         >
@@ -491,7 +491,7 @@ export default function CashAdjustmentsDrawer({
                               borderRadius: "999px",
                               background: "#fef3c7",
                               color: "#92400e",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                             }}
                           >
@@ -499,22 +499,22 @@ export default function CashAdjustmentsDrawer({
                           </span>
                         )}
                         {it.pipelineScope === "excl_only" && (
-                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Excluding pipeline only</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Excluding pipeline only</span>
                         )}
                         {it.pipelineScope === "incl_only" && (
-                          <span style={{ fontSize: "10.5px", color: "#64748b" }}>Including pipeline &amp; new business</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Including pipeline &amp; new business</span>
                         )}
                         {it.pipelineScope === "nb_only" && (
-                          <span style={{ fontSize: "10.5px", color: "#0f766e", fontWeight: 600 }}>Including new business only</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#0f766e", fontWeight: 600 }}>Including new business only</span>
                         )}
                         {it.isActive === false && (
-                          <span style={{ fontSize: "10.5px", color: "#b45309", fontWeight: 600 }}>Paused</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#b45309", fontWeight: 600 }}>Paused</span>
                         )}
                       </div>
                     </div>
                     <div
                       style={{
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 700,
                         color: it.supersededByRecon
                           ? "#94a3b8"
@@ -530,14 +530,14 @@ export default function CashAdjustmentsDrawer({
                   </div>
 
                   {it.clientNote && (
-                    <div style={{ fontSize: "12px", color: "#475569" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       {isSysAdmin ? it.clientNote : sanitizeSpreadsheetTerms(it.clientNote)}
                     </div>
                   )}
                   {it.internalNote && (
                     <div
                       style={{
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         color: "#92400e",
                         background: "#fffbeb",
                         border: "1px solid #fde68a",
@@ -556,7 +556,7 @@ export default function CashAdjustmentsDrawer({
                         onClick={() => onManageTaxBill?.(it)}
                         style={{
                           padding: "4px 9px",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           borderRadius: "5px",
                           border: "1px solid #bfdbfe",
@@ -581,7 +581,7 @@ export default function CashAdjustmentsDrawer({
                               }
                               style={{
                                 padding: "4px 9px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 borderRadius: "5px",
                                 border: "1px solid #cbd5e1",
@@ -599,7 +599,7 @@ export default function CashAdjustmentsDrawer({
                                 onClick={() => onEditSchedule?.(sched)}
                                 style={{
                                   padding: "4px 9px",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   borderRadius: "5px",
                                   border: "1px solid #cbd5e1",
@@ -617,7 +617,7 @@ export default function CashAdjustmentsDrawer({
                               onClick={() => handleToggle(it)}
                               style={{
                                 padding: "4px 9px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 borderRadius: "5px",
                                 border: "1px solid #cbd5e1",
@@ -639,7 +639,7 @@ export default function CashAdjustmentsDrawer({
                             }
                             style={{
                               padding: "4px 9px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               borderRadius: "5px",
                               border: "1px solid #fecaca",

@@ -38,10 +38,10 @@ export default function TaxTransferBreakdownDrawer({
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: compact ? "11.5px" : "12px", fontWeight: "700", color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0f172a" }}>
             Tax transactions breakdown
           </span>
-          <span style={{ fontSize: compact ? "10.5px" : "11px", color: "#64748b" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
             (Transfer, Corporation tax, VAT)
           </span>
         </div>
@@ -52,7 +52,7 @@ export default function TaxTransferBreakdownDrawer({
             style={{
               border: "none",
               background: "none",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               color: "#64748b",
               cursor: "pointer",
               fontWeight: "600",
@@ -71,7 +71,7 @@ export default function TaxTransferBreakdownDrawer({
           overflow: "hidden",
         }}
       >
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}>
           <thead>
             <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
               <th style={{ textAlign: "left", padding: "5px 10px", fontWeight: "600", color: "#475569" }}>Category</th>
@@ -95,7 +95,7 @@ export default function TaxTransferBreakdownDrawer({
                   <td style={{ padding: "6px 10px", color: "#0f172a" }}>
                     <div style={{ fontWeight: "600" }}>{row.label}</div>
                     {row.subLabel && (
-                      <div style={{ fontSize: "9.5px", color: "#94a3b8" }}>{row.subLabel}</div>
+                      <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#94a3b8" }}>{row.subLabel}</div>
                     )}
                   </td>
                   <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
@@ -142,7 +142,7 @@ export default function TaxTransferBreakdownDrawer({
         </table>
       </div>
 
-      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "6px", lineHeight: 1.4 }}>
+      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "6px", lineHeight: 1.4 }}>
         Tax total sums signed net movements (In - Out) across Transfer, Corporation tax, and VAT, so transfers back from a tax account automatically offset direct tax payments.
       </div>
 
@@ -155,7 +155,7 @@ export default function TaxTransferBreakdownDrawer({
               border: "none",
               background: "none",
               color: "#0369a1",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               cursor: "pointer",
               display: "inline-flex",
@@ -182,7 +182,7 @@ export default function TaxTransferBreakdownDrawer({
                 overflowY: "auto",
               }}
             >
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10.5px" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0", position: "sticky", top: 0 }}>
                     <th style={{ textAlign: "left", padding: "5px 8px", fontWeight: "600", color: "#475569", whiteSpace: "nowrap" }}>Date</th>
@@ -209,7 +209,7 @@ export default function TaxTransferBreakdownDrawer({
                             {!tx.isReconciled && (
                               <span
                                 style={{
-                                  fontSize: "9px",
+                                  fontSize: "var(--pma-text-2xs, 9px)",
                                   fontWeight: "600",
                                   padding: "1px 4px",
                                   borderRadius: "3px",
@@ -223,7 +223,7 @@ export default function TaxTransferBreakdownDrawer({
                             )}
                           </div>
                           {showSubText && (
-                            <div style={{ fontSize: "9.5px", color: "#64748b" }}>{tx.particulars}</div>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b" }}>{tx.particulars}</div>
                           )}
                         </td>
                         <td style={{ padding: "5px 8px", whiteSpace: "nowrap" }}>
@@ -232,7 +232,7 @@ export default function TaxTransferBreakdownDrawer({
                               display: "inline-block",
                               padding: "1px 6px",
                               borderRadius: "10px",
-                              fontSize: "9.5px",
+                              fontSize: "var(--pma-text-2xs, 9.5px)",
                               fontWeight: "600",
                               background: badge.bg,
                               color: badge.color,

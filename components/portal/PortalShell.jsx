@@ -294,7 +294,7 @@ export default function PortalShell({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             zIndex: 1001,
             flexWrap: "wrap",
             gap: "8px"
@@ -318,7 +318,7 @@ export default function PortalShell({
                   color: "#92400E",
                   padding: "4px 10px",
                   borderRadius: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer"
                 }}
@@ -335,7 +335,7 @@ export default function PortalShell({
                 color: "#FFFFFF",
                 padding: "4px 12px",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 textDecoration: "none",
                 display: "inline-block"
@@ -481,7 +481,7 @@ export default function PortalShell({
                     </span>
                     <span
                       style={{
-                        fontSize: "9px",
+                        fontSize: "var(--pma-text-2xs, 9px)",
                         opacity: showClientSelectorBox ? 0.75 : 0,
                         maxWidth: showClientSelectorBox ? "12px" : "0px",
                         overflow: "hidden",
@@ -511,7 +511,7 @@ export default function PortalShell({
                       <div
                         style={{
                           padding: "0.5rem 0.85rem",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 700,
                           color: "#64748b",
                           letterSpacing: "0.3px",
@@ -567,7 +567,7 @@ export default function PortalShell({
                 borderRadius: "6px",
                 border: "none",
                 cursor: "pointer",
-                fontSize: "15px",
+                fontSize: "var(--pma-text-lg, 15px)",
                 fontWeight: activeView === "month" ? 700 : 500,
                 background: activeView === "month" ? "#ffffff" : "transparent",
                 color: activeView === "month" ? "#0047AB" : "#ffffff",
@@ -590,7 +590,7 @@ export default function PortalShell({
                   borderRadius: "6px",
                   border: "none",
                   cursor: "pointer",
-                  fontSize: "15px",
+                  fontSize: "var(--pma-text-lg, 15px)",
                   fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? 700 : 500,
                   background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? "#ffffff" : "transparent",
                   color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.perf) ? "#0047AB" : "#ffffff",
@@ -601,7 +601,7 @@ export default function PortalShell({
                 }}
               >
                 <span>Performance</span>
-                <span style={{ fontSize: "11px", opacity: 0.8 }}>▾</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>▾</span>
               </button>
 
               {openDropdown === "perf" && (
@@ -660,7 +660,7 @@ export default function PortalShell({
                   borderRadius: "6px",
                   border: "none",
                   cursor: "pointer",
-                  fontSize: "15px",
+                  fontSize: "var(--pma-text-lg, 15px)",
                   fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? 700 : 500,
                   background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? "#ffffff" : "transparent",
                   color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.cash) ? "#0047AB" : "#ffffff",
@@ -672,7 +672,7 @@ export default function PortalShell({
                 }}
               >
                 <span>Cash</span>
-                <span style={{ fontSize: "11px", opacity: 0.8 }}>▾</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>▾</span>
               </button>
 
               {openDropdown === "cash" && hasCash && (
@@ -707,7 +707,7 @@ export default function PortalShell({
                   borderRadius: "6px",
                   border: "none",
                   cursor: "pointer",
-                  fontSize: "15px",
+                  fontSize: "var(--pma-text-lg, 15px)",
                   fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? 700 : 500,
                   background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? "#ffffff" : "transparent",
                   color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.keyData) ? "#0047AB" : "#ffffff",
@@ -718,7 +718,7 @@ export default function PortalShell({
                 }}
               >
                 <span>Key data</span>
-                <span style={{ fontSize: "11px", opacity: 0.8 }}>▾</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>▾</span>
               </button>
 
               {openDropdown === "keyData" && (
@@ -821,7 +821,7 @@ export default function PortalShell({
                   borderRadius: "6px",
                   border: "none",
                   cursor: "pointer",
-                  fontSize: "15px",
+                  fontSize: "var(--pma-text-lg, 15px)",
                   fontWeight: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? 700 : 500,
                   background: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? "#ffffff" : "transparent",
                   color: isViewInGroup(PORTAL_NAV_SECTION_VIEWS.analysis) ? "#0047AB" : "#ffffff",
@@ -832,7 +832,7 @@ export default function PortalShell({
                 }}
               >
                 <span>Analysis</span>
-                <span style={{ fontSize: "11px", opacity: 0.8 }}>▾</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>▾</span>
               </button>
 
               {openDropdown === "analysis" && (
@@ -903,7 +903,7 @@ export default function PortalShell({
                   gap: "5px",
                   padding: "4px 10px",
                   borderRadius: "20px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   background: "rgba(255, 255, 255, 0.16)",
                   color: "#ffffff",
@@ -983,7 +983,7 @@ export default function PortalShell({
                       borderRadius: "999px",
                       background: "#ef4444",
                       color: "#ffffff",
-                      fontSize: "10px",
+                      fontSize: "var(--pma-text-2xs, 10px)",
                       fontWeight: 800,
                       display: "flex",
                       alignItems: "center",
@@ -1071,7 +1071,7 @@ export default function PortalShell({
                   alignItems: "center",
                   justifyContent: "center",
                   fontWeight: 700,
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   transition: "background 0.15s, border-color 0.15s, box-shadow 0.15s"
                 }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = isViewingAsClientUser ? "#d97706" : "rgba(255, 255, 255, 0.25)"; }}
@@ -1094,7 +1094,7 @@ export default function PortalShell({
                     borderRadius: "50%",
                     background: "#ef4444",
                     color: "#ffffff",
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 800,
                     display: "flex",
                     alignItems: "center",
@@ -1121,16 +1121,16 @@ export default function PortalShell({
                   }}
                 >
                   <div style={{ padding: "0.5rem 1rem", borderBottom: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1e293b" }}>
                       {user?.name || "User"}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {user?.email}
                     </div>
                     {user?.isReadOnly && (
                       <div
                         style={{
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           color: "#b45309",
                           background: "#fef3c7",
                           padding: "2px 8px",
@@ -1146,7 +1146,7 @@ export default function PortalShell({
                     {isViewingAsClientUser && (
                       <div
                         style={{
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           color: "#92400e",
                           background: "#fef3c7",
                           border: "1px solid #fde68a",
@@ -1165,7 +1165,7 @@ export default function PortalShell({
                   {/* Connected Tools Status Section */}
                   {setupStatus?.configuredTools && setupStatus.configuredTools.length > 0 && (
                     <div style={{ padding: "0.6rem 1rem", borderBottom: "1px solid #e2e8f0", background: "#f8fafc" }}>
-                      <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>
                         Tool connections
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1183,11 +1183,11 @@ export default function PortalShell({
                                   flexShrink: 0
                                 }}
                               />
-                              <span style={{ fontSize: "13px", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                                 {t.name}
                               </span>
                               {t.connected && !t.needsReconnect && (
-                                <span style={{ fontSize: "11px", color: "#10b981", fontWeight: 500 }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#10b981", fontWeight: 500 }}>
                                   (Connected)
                                 </span>
                               )}
@@ -1223,7 +1223,7 @@ export default function PortalShell({
                                   border: t.needsReconnect ? "1px solid #fca5a5" : "1px solid #bfdbfe",
                                   borderRadius: "4px",
                                   padding: "2px 8px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   cursor: "pointer",
                                   whiteSpace: "nowrap",
@@ -1261,7 +1261,7 @@ export default function PortalShell({
                         color: "#0047AB",
                         background: navigatingToPma ? "rgba(0, 71, 171, 0.08)" : "transparent",
                         textDecoration: "none",
-                        fontSize: "14px",
+                        fontSize: "var(--pma-text-md, 14px)",
                         fontWeight: 600,
                         borderBottom: "1px solid #e2e8f0",
                         pointerEvents: navigatingToPma ? "none" : "auto",
@@ -1390,7 +1390,7 @@ export default function PortalShell({
                   <div
                     style={{
                       padding: "0.5rem 1rem",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       color: "#94a3b8",
                       lineHeight: "1.4"
                     }}
@@ -1887,7 +1887,7 @@ export default function PortalShell({
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
-            font-size: 0.8rem !important;
+            font-size: 13.5px !important;
           }
           .portal-main-content-wrapper {
             padding: 0.75rem 1rem 4.5rem !important;
@@ -1940,7 +1940,7 @@ const dropdownItemStyle = (isActive) => ({
   border: "none",
   background: isActive ? "#0047AB" : "transparent",
   color: isActive ? "#ffffff" : "#0047AB",
-  fontSize: "14px",
+  fontSize: "var(--pma-text-md, 14px)",
   fontWeight: isActive ? 700 : 500,
   cursor: "pointer",
   transition: "background 0.15s ease",
@@ -2054,7 +2054,7 @@ const nativeTabBtnStyle = (isActive) => ({
   background: "none",
   border: "none",
   color: isActive ? "#0047AB" : "#64748b",
-  fontSize: "10.5px",
+  fontSize: "var(--pma-text-2xs, 10.5px)",
   fontWeight: isActive ? 700 : 500,
   fontFamily: "inherit",
   cursor: "pointer",

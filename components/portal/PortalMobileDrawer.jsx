@@ -93,7 +93,7 @@ export function PortalMobileDrawer({
           <h3
             style={{
               margin: 0,
-              fontSize: "15.5px",
+              fontSize: "var(--pma-text-lg, 15.5px)",
               fontWeight: 700,
               color: "#0f172a",
             }}
@@ -319,7 +319,7 @@ export function PortalHeaderMobileOverflow({
               {compareCount > 0 && (
                 <span
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 700,
                     padding: "1px 6px",
                     borderRadius: "999px",
@@ -373,7 +373,7 @@ export function PortalHeaderMobileOverflow({
               {item.badge !== undefined && item.badge !== null && item.badge !== 0 && (
                 <span
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 700,
                     padding: "1px 6px",
                     borderRadius: "999px",
@@ -418,7 +418,7 @@ const menuItemStyle = (active = false, disabled = false) => ({
   border: "none",
   background: active ? "#eff6ff" : "transparent",
   color: disabled ? "#94a3b8" : active ? "#0047AB" : "#0f172a",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   fontWeight: active ? 700 : 600,
   textAlign: "left",
   cursor: disabled ? "default" : "pointer",

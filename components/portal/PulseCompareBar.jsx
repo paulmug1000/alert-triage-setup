@@ -40,21 +40,21 @@ export default function PulseCompareBar({
   const renderQuickStat = () => {
     if (loadingBudgetPreset) {
       return (
-        <span style={{ fontSize: "12px", color: "#0047AB", fontWeight: 600 }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#0047AB", fontWeight: 600 }}>
           Loading budget comparison...
         </span>
       );
     }
     if (selectedFigures.length === 0) {
       return (
-        <span style={{ fontSize: "12px", color: "#475569" }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
           Click or drag across figures to compare (switch views or years anytime · Esc to cancel).
         </span>
       );
     }
     if (selectedFigures.length === 1) {
       return (
-        <span style={{ fontSize: "12px", color: "#475569" }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
           Click or drag across additional figures to explain the difference (Esc to cancel).
         </span>
       );
@@ -83,7 +83,7 @@ export default function PulseCompareBar({
             alignItems: "center",
             padding: "2px 8px",
             borderRadius: "999px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 700,
             background: analysis.delta === 0 ? "#f1f5f9" : badgeBg,
             color: analysis.delta === 0 ? "#475569" : badgeColor,
@@ -112,20 +112,20 @@ export default function PulseCompareBar({
         thousandsSeparator
       );
       return (
-        <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
           {selectedFigures.length} figures · Avg {avgStr} · Net {netSign}{netStr}
         </span>
       );
     }
     if (analysis.mode === "mixed_metrics" && analysis.pairSharePct !== null) {
       return (
-        <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>
           {analysis.pairSharePct.toFixed(1)}% ratio
         </span>
       );
     }
     return (
-      <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>
+      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>
         {selectedFigures.length} figures selected
       </span>
     );
@@ -179,7 +179,7 @@ export default function PulseCompareBar({
                 borderRadius: "999px",
                 background: "#f8fafc",
                 border: "1px solid #cbd5e1",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 color: "#0f172a",
                 maxWidth: "100%",
               }}
@@ -191,7 +191,7 @@ export default function PulseCompareBar({
                   borderRadius: "999px",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "10px",
+                  fontSize: "var(--pma-text-2xs, 10px)",
                   fontWeight: 700,
                   display: "inline-flex",
                   alignItems: "center",
@@ -210,7 +210,7 @@ export default function PulseCompareBar({
               {fig.sourceBadge && (
                 <span
                   style={{
-                    fontSize: "10px",
+                    fontSize: "var(--pma-text-2xs, 10px)",
                     padding: "1px 5px",
                     borderRadius: "4px",
                     background: "#eff6ff",
@@ -235,7 +235,7 @@ export default function PulseCompareBar({
                   color: "#64748b",
                   cursor: "pointer",
                   padding: "0 2px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   lineHeight: 1,
                 }}
               >
@@ -286,7 +286,7 @@ export default function PulseCompareBar({
                 border: "1px solid #cbd5e1",
                 background: isCompareMode ? "#eff6ff" : "#ffffff",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -306,7 +306,7 @@ export default function PulseCompareBar({
               border: "none",
               background: selectedFigures.length >= 2 ? "#0047AB" : "#cbd5e1",
               color: "#ffffff",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: selectedFigures.length >= 2 ? "pointer" : "not-allowed",
               fontFamily: "inherit",
@@ -324,7 +324,7 @@ export default function PulseCompareBar({
               border: "1px solid #e2e8f0",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
               fontFamily: "inherit",

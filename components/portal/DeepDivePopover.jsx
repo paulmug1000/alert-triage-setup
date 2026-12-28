@@ -341,13 +341,13 @@ export default function DeepDivePopover({
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0, flexWrap: "wrap" }}>
-                <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0047AB", letterSpacing: "-0.2px", minWidth: 0 }}>
+                <div style={{ fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700, color: "#0047AB", letterSpacing: "-0.2px", minWidth: 0 }}>
                   {title}
                 </div>
                 {period && (
                   <span
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 600,
                       padding: "2px 8px",
                       borderRadius: "999px",
@@ -380,7 +380,7 @@ export default function DeepDivePopover({
                 />
               )}
               {total !== undefined && (
-                <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap", flexShrink: 0, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                <div style={{ fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap", flexShrink: 0, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                   {formatGBP(total)}
                 </div>
               )}
@@ -394,7 +394,7 @@ export default function DeepDivePopover({
                   border: "none",
                   color: "#64748b",
                   cursor: "pointer",
-                  fontSize: "16px",
+                  fontSize: "var(--pma-text-lg, 16px)",
                   lineHeight: 1,
                   padding: "4px",
                   borderRadius: "4px",
@@ -414,7 +414,7 @@ export default function DeepDivePopover({
                   width: "100%",
                   boxSizing: "border-box",
                   padding: "6px 10px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   outline: "none",
@@ -436,7 +436,7 @@ export default function DeepDivePopover({
                       key={secKey}
                       style={{
                         padding: "10px 4px 4px 4px",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 600,
                         color: "#64748b",
                         borderTop: sIdx > 0 ? "1px solid #e2e8f0" : "none",
@@ -466,7 +466,7 @@ export default function DeepDivePopover({
                         padding: "8px 15px 8px 14px",
                         color: "#64748b",
                         fontStyle: "italic",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         borderTop: "1px dashed #e5e7eb",
                         marginTop: "6px",
                       }}
@@ -501,14 +501,14 @@ export default function DeepDivePopover({
                           cursor: "pointer",
                           fontWeight: 600,
                           color: "#0047AB",
-                          fontSize: "14px",
+                          fontSize: "var(--pma-text-md, 14px)",
                           userSelect: "none",
                         }}
                       >
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0 }}>
                           <span
                             style={{
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               transition: "transform 0.15s",
                               transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
                               display: "inline-block",
@@ -527,7 +527,7 @@ export default function DeepDivePopover({
                             isLoading ? (
                               <DeepDiveSkeleton rows={2} />
                             ) : (
-                              <div style={{ padding: "10px 14px", color: "#94a3b8", fontSize: "12px" }}>
+                              <div style={{ padding: "10px 14px", color: "#94a3b8", fontSize: "var(--pma-text-sm, 12px)" }}>
                                 None in this period
                               </div>
                             )
@@ -542,7 +542,7 @@ export default function DeepDivePopover({
                                   justifyContent: "space-between",
                                   alignItems: "flex-start",
                                   gap: "20px",
-                                  fontSize: "13px",
+                                  fontSize: "var(--pma-text-base, 13px)",
                                 }}
                               >
                                 <div style={{ color: "#111827", fontWeight: 500, flex: 1, minWidth: 0, lineHeight: 1.4 }}>
@@ -563,7 +563,7 @@ export default function DeepDivePopover({
                                     )}
                                   </div>
                                   {item.jobLabel && (
-                                    <div style={{ fontSize: "11.5px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
                                       {canLinkJob(item) ? (
                                         <button
                                           type="button"
@@ -579,7 +579,7 @@ export default function DeepDivePopover({
                                     </div>
                                   )}
                                   {item.detail && (
-                                    <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
                                       {item.detail}
                                     </div>
                                   )}
@@ -610,20 +610,20 @@ export default function DeepDivePopover({
                         justifyContent: "space-between",
                         alignItems: "flex-start",
                         gap: "20px",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                       }}
                     >
                       <div style={{ flex: 1, minWidth: 0, lineHeight: 1.4 }}>
-                        <div style={{ color: "#334155", fontWeight: sec.subtitle ? 600 : 500, fontStyle: sec.subtitle ? "normal" : "italic", fontSize: "12px" }}>
+                        <div style={{ color: "#334155", fontWeight: sec.subtitle ? 600 : 500, fontStyle: sec.subtitle ? "normal" : "italic", fontSize: "var(--pma-text-sm, 12px)" }}>
                           {sec.title}
                         </div>
                         {sec.sourceBadge && (
-                          <div style={{ display: "inline-block", marginTop: "3px", fontSize: "10px", fontWeight: 600, color: "#475569", background: "#e2e8f0", borderRadius: "4px", padding: "1px 6px" }}>
+                          <div style={{ display: "inline-block", marginTop: "3px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, color: "#475569", background: "#e2e8f0", borderRadius: "4px", padding: "1px 6px" }}>
                             {sec.sourceBadge}
                           </div>
                         )}
                         {sec.subtitle && (
-                          <div style={{ color: "#64748b", fontSize: "11.5px", marginTop: "3px", lineHeight: 1.4 }}>
+                          <div style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", marginTop: "3px", lineHeight: 1.4 }}>
                             {sec.subtitle}
                           </div>
                         )}
@@ -649,7 +649,7 @@ export default function DeepDivePopover({
                       gap: "20px",
                       fontWeight: 600,
                       color: "#0047AB",
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-md, 14px)",
                       userSelect: "none",
                     }}
                   >
@@ -667,7 +667,7 @@ export default function DeepDivePopover({
                 isLoading ? (
                   <DeepDiveSkeleton rows={4} />
                 ) : (
-                  <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                  <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                     No individual items recorded for this period
                   </div>
                 )
@@ -692,17 +692,17 @@ export default function DeepDivePopover({
                           alignItems: "flex-start",
                           justifyContent: "space-between",
                           gap: "20px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                         }}
                       >
-                        <div style={{ color: "#64748b", fontStyle: "italic", fontSize: "11.5px", flex: 1, minWidth: 0, lineHeight: 1.4 }}>
+                        <div style={{ color: "#64748b", fontStyle: "italic", fontSize: "var(--pma-text-xs, 11.5px)", flex: 1, minWidth: 0, lineHeight: 1.4 }}>
                           {item.name}
                         </div>
                         <div
                           style={{
                             fontWeight: 700,
                             color: "#0047AB",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-base, 13px)",
                             whiteSpace: "nowrap",
                             flexShrink: 0,
                             minWidth: "95px",
@@ -731,17 +731,17 @@ export default function DeepDivePopover({
                           gap: "20px",
                           padding: "7px 16px",
                           borderBottom: idx === filteredItems.length - 1 ? "none" : "1px dashed #e2e8f0",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                         }}
                       >
                         <div style={{ flex: 1, minWidth: 0, paddingRight: "4px" }}>
                           <div style={{ color: "#0f172a", fontWeight: 500, display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                            <span style={{ color: "#64748b", fontSize: "10.5px" }}>{dateDisplay}</span>
+                            <span style={{ color: "#64748b", fontSize: "var(--pma-text-2xs, 10.5px)" }}>{dateDisplay}</span>
                             <span>{item.supplier}</span>
                             {item.isUnreconciled && (
                               <span
                                 style={{
-                                  fontSize: "9px",
+                                  fontSize: "var(--pma-text-2xs, 9px)",
                                   padding: "1px 4px",
                                   background: "#fef3c7",
                                   color: "#92400e",
@@ -756,7 +756,7 @@ export default function DeepDivePopover({
                             )}
                           </div>
                           {item.ref ? (
-                            <div style={{ color: "#94a3b8", fontSize: "10px", marginTop: "1px" }}>
+                            <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)", marginTop: "1px" }}>
                               Ref: {item.ref}
                               {isCashTxn
                                 ? ((item.net !== undefined ? ` • Net: ${formatGBP(item.net)}` : "") + (item.vat > 0 ? ` • VAT: ${formatGBP(item.vat)}` : ""))
@@ -766,13 +766,13 @@ export default function DeepDivePopover({
                           ) : (
                             isCashTxn ? (
                               (item.net !== undefined || item.vat > 0) && (
-                                <div style={{ color: "#94a3b8", fontSize: "10px", marginTop: "1px" }}>
+                                <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)", marginTop: "1px" }}>
                                   {item.net !== undefined ? `Net: ${formatGBP(item.net)}` : ""}{item.vat > 0 ? ` • VAT: ${formatGBP(item.vat)}` : ""}
                                 </div>
                               )
                             ) : (
                               item.vat > 0 && (
-                                <div style={{ color: "#94a3b8", fontSize: "10px", marginTop: "1px" }}>
+                                <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)", marginTop: "1px" }}>
                                   Gross: {formatGBP(item.gross)}
                                 </div>
                               )
@@ -833,7 +833,7 @@ export default function DeepDivePopover({
                             alignItems: "center",
                             justifyContent: "space-between",
                             gap: "20px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             cursor: "pointer",
                             background: isExpanded ? "#f8fafc" : "transparent",
                             transition: "background 0.15s ease",
@@ -843,7 +843,7 @@ export default function DeepDivePopover({
                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0, flexWrap: "wrap" }}>
                             <span
                               style={{
-                                fontSize: "9px",
+                                fontSize: "var(--pma-text-2xs, 9px)",
                                 color: "#64748b",
                                 transition: "transform 0.15s ease",
                                 transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
@@ -855,7 +855,7 @@ export default function DeepDivePopover({
                             <span style={{ fontWeight: 600, color: "#111827" }}>{item.name}</span>
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 padding: "1px 5px",
                                 borderRadius: "8px",
                                 background: "#f1f5f9",
@@ -869,7 +869,7 @@ export default function DeepDivePopover({
                             style={{
                               fontWeight: 700,
                               color: "#0047AB",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               whiteSpace: "nowrap",
                               flexShrink: 0,
                               minWidth: "95px",
@@ -898,17 +898,17 @@ export default function DeepDivePopover({
                                     gap: "20px",
                                     padding: "5px 0",
                                     borderBottom: tIdx === item.transactions.length - 1 ? "none" : "1px dashed #e2e8f0",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                   }}
                                 >
                                   <div style={{ flex: 1, minWidth: 0, paddingRight: "4px" }}>
                                     <div style={{ color: "#0f172a", fontWeight: 500, display: "flex", alignItems: "center", gap: "4px" }}>
-                                      <span style={{ color: "#64748b", fontSize: "10px" }}>{dateDisplay}</span>
+                                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-2xs, 10px)" }}>{dateDisplay}</span>
                                       <span>{t.supplier}</span>
                                       {t.isUnreconciled && (
                                         <span
                                           style={{
-                                            fontSize: "9px",
+                                            fontSize: "var(--pma-text-2xs, 9px)",
                                             padding: "1px 4px",
                                             background: "#fef3c7",
                                             color: "#92400e",
@@ -923,7 +923,7 @@ export default function DeepDivePopover({
                                       )}
                                     </div>
                                     {t.ref ? (
-                                      <div style={{ color: "#94a3b8", fontSize: "10px" }}>
+                                      <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)" }}>
                                         Ref: {t.ref}
                                         {isCashTxn
                                           ? ((t.net !== undefined ? ` • Net: ${formatGBP(t.net)}` : "") + (t.vat > 0 ? ` • VAT: ${formatGBP(t.vat)}` : ""))
@@ -933,13 +933,13 @@ export default function DeepDivePopover({
                                     ) : (
                                       isCashTxn ? (
                                         (t.net !== undefined || t.vat > 0) && (
-                                          <div style={{ color: "#94a3b8", fontSize: "10px" }}>
+                                          <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)" }}>
                                             {t.net !== undefined ? `Net: ${formatGBP(t.net)}` : ""}{t.vat > 0 ? ` • VAT: ${formatGBP(t.vat)}` : ""}
                                           </div>
                                         )
                                       ) : (
                                         t.vat > 0 && (
-                                          <div style={{ color: "#94a3b8", fontSize: "10px" }}>
+                                          <div style={{ color: "#94a3b8", fontSize: "var(--pma-text-2xs, 10px)" }}>
                                             Gross: {formatGBP(t.gross)}
                                           </div>
                                         )
@@ -980,7 +980,7 @@ export default function DeepDivePopover({
                         alignItems: "flex-start",
                         justifyContent: "space-between",
                         gap: "20px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -1017,7 +1017,7 @@ export default function DeepDivePopover({
                         </div>
 
                         {item.isDirectCost && item.jobLabel && (
-                          <div style={{ color: "#475569", fontSize: "11.5px", marginTop: "2px", lineHeight: 1.35 }}>
+                          <div style={{ color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", marginTop: "2px", lineHeight: 1.35 }}>
                             {canLinkJob(item) ? (
                               <button
                                 type="button"
@@ -1037,7 +1037,7 @@ export default function DeepDivePopover({
                         )}
 
                         {hasCashMeta && (cashMeta?.descPart || cashMeta?.tailText) ? (
-                          <div style={{ color: "#64748b", fontSize: "11px", marginTop: "2px", lineHeight: 1.35 }}>
+                          <div style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)", marginTop: "2px", lineHeight: 1.35 }}>
                             <span>
                               {cashMeta.descPart && (
                                 <em style={{ fontStyle: "normal", color: "#475569" }}>{cashMeta.descPart}</em>
@@ -1047,7 +1047,7 @@ export default function DeepDivePopover({
                             </span>
                           </div>
                         ) : item.detail ? (
-                          <div style={{ color: "#64748b", fontSize: "11px", marginTop: "2px", lineHeight: 1.35 }}>
+                          <div style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)", marginTop: "2px", lineHeight: 1.35 }}>
                             {item.detail}
                           </div>
                         ) : null}
@@ -1061,7 +1061,7 @@ export default function DeepDivePopover({
                           flexShrink: 0,
                           minWidth: "95px",
                           textAlign: "right",
-                          fontSize: "13px",
+                          fontSize: "var(--pma-text-base, 13px)",
                         }}
                       >
                         {formatGBP(item.amount)}

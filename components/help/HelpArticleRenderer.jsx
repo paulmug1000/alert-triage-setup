@@ -19,7 +19,7 @@ export default function HelpArticleRenderer({
           {categoryLabel && (
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 700,
                 color: "#0047AB",
                 background: "#EFF6FF",
@@ -34,7 +34,7 @@ export default function HelpArticleRenderer({
           {article.adminOnly && (
             <span
               style={{
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 700,
                 color: "#6D28D9",
                 background: "#F5F3FF",
@@ -51,7 +51,7 @@ export default function HelpArticleRenderer({
         <h3
           style={{
             margin: "0 0 6px 0",
-            fontSize: compact ? "17px" : "20px",
+            fontSize: compact ? "var(--pma-text-xl, 17px)" : "var(--pma-text-title, 20px)",
             fontWeight: 700,
             color: "#0F172A",
             lineHeight: 1.3,
@@ -64,7 +64,7 @@ export default function HelpArticleRenderer({
           <p
             style={{
               margin: 0,
-              fontSize: compact ? "13px" : "14px",
+              fontSize: compact ? "var(--pma-text-base, 13px)" : "var(--pma-text-md, 14px)",
               color: "#475569",
               lineHeight: 1.55,
             }}
@@ -88,7 +88,7 @@ export default function HelpArticleRenderer({
               border: "1px solid #BFDBFE",
               background: "#EFF6FF",
               color: "#0047AB",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
               fontFamily: "inherit",
@@ -115,7 +115,7 @@ export default function HelpArticleRenderer({
               <h4
                 style={{
                   margin: "0 0 6px 0",
-                  fontSize: compact ? "13.5px" : "14.5px",
+                  fontSize: compact ? "var(--pma-text-base, 13.5px)" : "var(--pma-text-md, 14.5px)",
                   fontWeight: 700,
                   color: "#0F172A",
                 }}
@@ -127,7 +127,7 @@ export default function HelpArticleRenderer({
               <p
                 style={{
                   margin: 0,
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   color: "#334155",
                   lineHeight: 1.6,
                 }}
@@ -143,7 +143,7 @@ export default function HelpArticleRenderer({
                   display: "flex",
                   flexDirection: "column",
                   gap: "6px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   color: "#334155",
                   lineHeight: 1.55,
                 }}
@@ -162,7 +162,7 @@ export default function HelpArticleRenderer({
                   background: "#EFF6FF",
                   border: "1px solid #BFDBFE",
                   color: "#1E3A8A",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   lineHeight: 1.5,
                 }}
               >
@@ -175,7 +175,7 @@ export default function HelpArticleRenderer({
 
       {Array.isArray(relatedSettings) && relatedSettings.length > 0 && (
         <div style={{ paddingTop: "10px", borderTop: "1px solid #E2E8F0" }}>
-          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
             Related settings
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -193,7 +193,7 @@ export default function HelpArticleRenderer({
                   border: "1px solid #CBD5E1",
                   background: "#FFFFFF",
                   color: "#0F172A",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: onJumpToSetting ? "pointer" : "default",
                   fontFamily: "inherit",
@@ -213,7 +213,7 @@ export default function HelpArticleRenderer({
 
       {Array.isArray(relatedArticles) && relatedArticles.length > 0 && (
         <div style={{ paddingTop: "10px", borderTop: "1px solid #E2E8F0" }}>
-          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
             Related guides
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
@@ -237,10 +237,10 @@ export default function HelpArticleRenderer({
                 }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB" }}>{rel.title}</div>
-                  <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "2px" }}>{rel.summary}</div>
+                  <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#0047AB" }}>{rel.title}</div>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "2px" }}>{rel.summary}</div>
                 </div>
-                <span style={{ color: "#0047AB", fontSize: "13px", flexShrink: 0 }} aria-hidden="true">
+                <span style={{ color: "#0047AB", fontSize: "var(--pma-text-base, 13px)", flexShrink: 0 }} aria-hidden="true">
                   →
                 </span>
               </button>

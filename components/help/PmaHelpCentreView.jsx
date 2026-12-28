@@ -159,7 +159,7 @@ export default function PmaHelpCentreView({
             <h1 style={{ margin: "0 0 4px 0", fontSize: "22px", fontWeight: 700, color: "#0F172A" }}>
               PMA help centre
             </h1>
-            <p style={{ margin: 0, fontSize: "13.5px", color: "#64748B" }}>
+            <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", color: "#64748B" }}>
               Guides, workflow playbooks, calculations glossary, and a searchable reference for every PMA setting.
             </p>
           </div>
@@ -199,7 +199,7 @@ export default function PmaHelpCentreView({
                     background: active ? "#FFFFFF" : "transparent",
                     color: active ? "#0047AB" : "#64748B",
                     fontWeight: active ? 700 : 500,
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     cursor: "pointer",
                     fontFamily: "inherit",
                     boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
@@ -263,7 +263,7 @@ export default function PmaHelpCentreView({
               border: "none",
               background: activeCategory === "all" && !activeArticle ? "#EFF6FF" : "transparent",
               color: activeCategory === "all" && !activeArticle ? "#0047AB" : "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: activeCategory === "all" && !activeArticle ? 700 : 500,
               cursor: "pointer",
               textAlign: "left",
@@ -272,7 +272,7 @@ export default function PmaHelpCentreView({
             }}
           >
             <span>All topics</span>
-            <span style={{ fontSize: "11px", color: "#64748B" }}>{articles.length}</span>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B" }}>{articles.length}</span>
           </button>
 
           {categories.map((cat) => {
@@ -293,7 +293,7 @@ export default function PmaHelpCentreView({
                   border: "none",
                   background: active ? "#EFF6FF" : "transparent",
                   color: active ? "#0047AB" : "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: active ? 700 : 500,
                   cursor: "pointer",
                   textAlign: "left",
@@ -305,7 +305,7 @@ export default function PmaHelpCentreView({
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {cat.label}
                 </span>
-                <span style={{ fontSize: "11px", color: "#64748B", flexShrink: 0 }}>{count}</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", flexShrink: 0 }}>{count}</span>
               </button>
             );
           })}
@@ -325,7 +325,7 @@ export default function PmaHelpCentreView({
               border: "none",
               background: activeCategory === "settings-catalog" ? "#EFF6FF" : "transparent",
               color: activeCategory === "settings-catalog" ? "#0047AB" : "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: activeCategory === "settings-catalog" ? 700 : 600,
               cursor: "pointer",
               textAlign: "left",
@@ -333,7 +333,7 @@ export default function PmaHelpCentreView({
             }}
           >
             <span>Settings directory</span>
-            <span style={{ fontSize: "11px", color: "#64748B" }}>{settingsList.length}</span>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B" }}>{settingsList.length}</span>
           </button>
         </div>
 
@@ -352,11 +352,11 @@ export default function PmaHelpCentreView({
             <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
               {filterMode !== "settings" && (
                 <div>
-                  <h2 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 700, color: "#0F172A" }}>
+                  <h2 style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0F172A" }}>
                     Matching guides ({searchResults.articles.length})
                   </h2>
                   {searchResults.articles.length === 0 ? (
-                    <div style={{ fontSize: "13px", color: "#64748B" }}>No matching guides found.</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>No matching guides found.</div>
                   ) : (
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "12px" }}>
                       {searchResults.articles.map((art) => (
@@ -377,8 +377,8 @@ export default function PmaHelpCentreView({
                             fontFamily: "inherit",
                           }}
                         >
-                          <div style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
-                          <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "4px", lineHeight: 1.45 }}>
+                          <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "4px", lineHeight: 1.45 }}>
                             {art.summary}
                           </div>
                         </button>
@@ -390,11 +390,11 @@ export default function PmaHelpCentreView({
 
               {filterMode !== "guides" && (
                 <div>
-                  <h2 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 700, color: "#0F172A" }}>
+                  <h2 style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0F172A" }}>
                     Matching settings ({searchResults.settings.length})
                   </h2>
                   {searchResults.settings.length === 0 ? (
-                    <div style={{ fontSize: "13px", color: "#64748B" }}>No matching settings found.</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>No matching settings found.</div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                       {searchResults.settings.map((st) => (
@@ -414,12 +414,12 @@ export default function PmaHelpCentreView({
                         >
                           <div style={{ flex: 1, minWidth: "220px" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0F172A" }}>{st.title}</span>
-                              <span style={{ fontSize: "11px", color: "#64748B", background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: "999px", padding: "1px 8px" }}>
+                              <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0F172A" }}>{st.title}</span>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", background: "#FFFFFF", border: "1px solid #E2E8F0", borderRadius: "999px", padding: "1px 8px" }}>
                                 {st.sectionLabel}
                               </span>
                             </div>
-                            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "4px", lineHeight: 1.5 }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "4px", lineHeight: 1.5 }}>
                               {st.summary}
                             </div>
                           </div>
@@ -433,7 +433,7 @@ export default function PmaHelpCentreView({
                                 border: "1px solid #BFDBFE",
                                 background: "#EFF6FF",
                                 color: "#0047AB",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                                 fontFamily: "inherit",
@@ -461,7 +461,7 @@ export default function PmaHelpCentreView({
                     border: "none",
                     padding: 0,
                     color: "#0047AB",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     fontFamily: "inherit",
@@ -486,10 +486,10 @@ export default function PmaHelpCentreView({
           ) : activeCategory === "settings-catalog" || filterMode === "settings" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
               <div>
-                <h2 style={{ margin: "0 0 4px 0", fontSize: "18px", fontWeight: 700, color: "#0F172A" }}>
+                <h2 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-xl, 18px)", fontWeight: 700, color: "#0F172A" }}>
                   Settings reference directory
                 </h2>
-                <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                   Every setting available for your role, grouped by Settings section. Click Jump to setting to go directly to any field.
                 </p>
               </div>
@@ -499,7 +499,7 @@ export default function PmaHelpCentreView({
                   <h3
                     style={{
                       margin: "0 0 10px 0",
-                      fontSize: "15px",
+                      fontSize: "var(--pma-text-lg, 15px)",
                       fontWeight: 700,
                       color: "#0F172A",
                       paddingBottom: "6px",
@@ -527,23 +527,23 @@ export default function PmaHelpCentreView({
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
                             <div style={{ flex: 1, minWidth: "220px" }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                <span style={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>
+                                <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0F172A" }}>
                                   {st.title}
                                 </span>
                                 {st.group && (
-                                  <span style={{ fontSize: "11px", color: "#64748B" }}>· {st.group}</span>
+                                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B" }}>· {st.group}</span>
                                 )}
                                 {st.adminOnly && (
-                                  <span style={{ fontSize: "10px", fontWeight: 700, color: "#6D28D9", background: "#F5F3FF", border: "1px solid #DDD6FE", padding: "1px 6px", borderRadius: "4px" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#6D28D9", background: "#F5F3FF", border: "1px solid #DDD6FE", padding: "1px 6px", borderRadius: "4px" }}>
                                     Admin only
                                   </span>
                                 )}
                               </div>
-                              <p style={{ margin: "4px 0 0 0", fontSize: "12.5px", color: "#334155", lineHeight: 1.5 }}>
+                              <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: 1.5 }}>
                                 {st.summary}
                               </p>
                               {st.details && (
-                                <p style={{ margin: "4px 0 0 0", fontSize: "12px", color: "#475569", lineHeight: 1.5 }}>
+                                <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: 1.5 }}>
                                   {st.details}
                                 </p>
                               )}
@@ -560,7 +560,7 @@ export default function PmaHelpCentreView({
                                     border: "1px solid #CBD5E1",
                                     background: "#FFFFFF",
                                     color: "#334155",
-                                    fontSize: "11.5px",
+                                    fontSize: "var(--pma-text-xs, 11.5px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                     fontFamily: "inherit",
@@ -579,7 +579,7 @@ export default function PmaHelpCentreView({
                                     border: "1px solid #BFDBFE",
                                     background: "#EFF6FF",
                                     color: "#0047AB",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                     fontFamily: "inherit",
@@ -600,7 +600,7 @@ export default function PmaHelpCentreView({
                                 color: "#F8FAFC",
                                 borderRadius: "7px",
                                 padding: "10px 12px",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 lineHeight: 1.5,
                               }}
                             >
@@ -613,7 +613,7 @@ export default function PmaHelpCentreView({
                                     style={{
                                       display: "inline-block",
                                       fontFamily: "monospace",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       color: "#93C5FD",
                                       background: "#1E293B",
@@ -642,10 +642,10 @@ export default function PmaHelpCentreView({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
               <div>
-                <h2 style={{ margin: "0 0 4px 0", fontSize: "18px", fontWeight: 700, color: "#0F172A" }}>
+                <h2 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-xl, 18px)", fontWeight: 700, color: "#0F172A" }}>
                   {activeCategory === "all" ? "All PMA guides" : categoryMap.get(activeCategory)?.label}
                 </h2>
-                <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                   {activeCategory === "all"
                     ? "Select any guide below to read step-by-step instructions and concept explanations."
                     : categoryMap.get(activeCategory)?.description}
@@ -680,11 +680,11 @@ export default function PmaHelpCentreView({
                   >
                     <div>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "6px" }}>
-                        <span style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#0047AB" }}>
                           {categoryMap.get(art.category)?.label || ""}
                         </span>
                         {art.adminOnly && (
-                          <span style={{ fontSize: "10px", fontWeight: 700, color: "#6D28D9", background: "#F5F3FF", border: "1px solid #DDD6FE", padding: "1px 6px", borderRadius: "4px" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#6D28D9", background: "#F5F3FF", border: "1px solid #DDD6FE", padding: "1px 6px", borderRadius: "4px" }}>
                             Admin only
                           </span>
                         )}
@@ -692,11 +692,11 @@ export default function PmaHelpCentreView({
                       <div style={{ fontSize: "14.5px", fontWeight: 700, color: "#0F172A", lineHeight: 1.35 }}>
                         {art.title}
                       </div>
-                      <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "5px", lineHeight: 1.5 }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "5px", lineHeight: 1.5 }}>
                         {art.summary}
                       </div>
                     </div>
-                    <div style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB" }}>
                       Read guide →
                     </div>
                   </button>

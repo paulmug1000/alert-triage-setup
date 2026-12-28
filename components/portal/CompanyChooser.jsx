@@ -233,7 +233,7 @@ export default function CompanyChooser({
                           alignItems: "center",
                           justifyContent: "center",
                           fontWeight: 700,
-                          fontSize: "16px",
+                          fontSize: "var(--pma-text-lg, 16px)",
                           flexShrink: 0
                         }}
                       >
@@ -252,7 +252,7 @@ export default function CompanyChooser({
                         >
                           {client.clientName}
                         </div>
-                        <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
                           Pulse dashboard
                         </div>
                       </div>
@@ -262,7 +262,7 @@ export default function CompanyChooser({
                       className="client-arrow"
                       style={{
                         color: "#0047AB",
-                        fontSize: "18px",
+                        fontSize: "var(--pma-text-xl, 18px)",
                         fontWeight: 700,
                         transition: "transform 0.15s ease",
                         flexShrink: 0,
@@ -315,13 +315,13 @@ export default function CompanyChooser({
                 alignItems: "center",
                 justifyContent: "center",
                 fontWeight: 700,
-                fontSize: "13px"
+                fontSize: "var(--pma-text-base, 13px)"
               }}
             >
               {(user?.name || user?.email || "U")[0].toUpperCase()}
             </div>
             <div>
-              <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e293b" }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e293b" }}>
                 {user?.name || user?.email}
               </div>
             </div>
@@ -337,7 +337,7 @@ export default function CompanyChooser({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "0.45rem 0.9rem",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   color: "#475569",
                   cursor: "pointer",
@@ -357,7 +357,7 @@ export default function CompanyChooser({
                 background: "transparent",
                 border: "none",
                 padding: "0.45rem 0.75rem",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 color: "#dc2626",
                 cursor: "pointer",

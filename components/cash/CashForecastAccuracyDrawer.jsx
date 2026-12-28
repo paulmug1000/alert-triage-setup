@@ -180,10 +180,10 @@ export default function CashForecastAccuracyDrawer({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Forecast accuracy
             </h3>
-            <p style={{ margin: "3px 0 0", fontSize: "12.5px", color: "#64748b" }}>
+            <p style={{ margin: "3px 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
               {clientName} · {periodLabel || periodYm}
             </p>
           </div>
@@ -196,7 +196,7 @@ export default function CashForecastAccuracyDrawer({
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
               padding: "4px 10px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               color: "#334155",
               cursor: "pointer",
@@ -208,62 +208,62 @@ export default function CashForecastAccuracyDrawer({
 
         <div style={{ flex: 1, overflowY: "auto", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "16px" }}>
           {error && (
-            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#b91c1c", fontSize: "12.5px" }}>
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {error}
             </div>
           )}
 
           {loading ? (
-            <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               Loading forecast comparison...
             </div>
           ) : report ? (
             <>
               {!report.schemaReady && (
-                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", color: "#92400e", fontSize: "12px" }}>
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "8px", color: "#92400e", fontSize: "var(--pma-text-sm, 12px)" }}>
                   Baseline forecast snapshots are not enabled yet in the database. Showing live category totals and carry-overs only.
                 </div>
               )}
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px", background: "#f8fafc" }}>
-                  <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Start-of-month forecast</div>
-                  <div style={{ fontSize: "16px", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Start-of-month forecast</div>
+                  <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
                     {fmtMoney(summary.monthStartClosingExcl, sym)}
                   </div>
-                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>
                     {hasMonthStart ? fmtDateTime(snaps.monthStart.capturedAt) : "No snapshot yet"}
                   </div>
                 </div>
 
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px", background: "#f8fafc" }}>
-                  <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Pre-recon forecast</div>
-                  <div style={{ fontSize: "16px", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Pre-recon forecast</div>
+                  <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
                     {fmtMoney(summary.preReconClosingExcl, sym)}
                   </div>
-                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>
                     {hasPreRecon ? fmtDateTime(snaps.preRecon.capturedAt) : "No snapshot yet"}
                   </div>
                 </div>
 
                 <div style={{ border: "1px solid #bfdbfe", borderRadius: "8px", padding: "10px 12px", background: "#eff6ff" }}>
-                  <div style={{ fontSize: "11px", color: "#1d4ed8", fontWeight: 600 }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#1d4ed8", fontWeight: 600 }}>
                     {summary.actualBankClosing !== null && summary.actualBankClosing !== undefined ? "Actual closing bank" : "Current closing"}
                   </div>
-                  <div style={{ fontSize: "16px", fontWeight: 700, color: "#1e3a8a", marginTop: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e3a8a", marginTop: "4px" }}>
                     {fmtMoney(closingDisplay, sym)}
                   </div>
-                  <div style={{ fontSize: "10.5px", color: "#3b82f6", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#3b82f6", marginTop: "2px" }}>
                     {report.isActualClosed ? "Reconciled / closed" : "Live forecast"}
                   </div>
                 </div>
 
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px", background: "#f8fafc" }}>
-                  <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Carry-over to {report.nextPeriodYm || "next month"}</div>
-                  <div style={{ fontSize: "16px", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Carry-over to {report.nextPeriodYm || "next month"}</div>
+                  <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a", marginTop: "4px" }}>
                     {fmtMoney(summary.totalCarryoverToNextMonth, sym, true)}
                   </div>
-                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>
                     Timing shifts carried forward
                   </div>
                 </div>
@@ -282,7 +282,7 @@ export default function CashForecastAccuracyDrawer({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#0f172a",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: capturing ? "wait" : "pointer",
                       }}
@@ -301,7 +301,7 @@ export default function CashForecastAccuracyDrawer({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#475569",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: capturing ? "wait" : "pointer",
                       }}
@@ -313,7 +313,7 @@ export default function CashForecastAccuracyDrawer({
               )}
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "10px", overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", textAlign: "right" }}>
                   <thead>
                     <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                       <th style={{ textAlign: "left", padding: "9px 10px", fontWeight: 600 }}>Category</th>
@@ -348,7 +348,7 @@ export default function CashForecastAccuracyDrawer({
                                     borderRadius: "999px",
                                     background: "#dcfce7",
                                     color: "#166534",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                   }}
                                 >
@@ -356,7 +356,7 @@ export default function CashForecastAccuracyDrawer({
                                 </span>
                               )}
                               {hasItems && (
-                                <span style={{ marginLeft: "6px", fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                                <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 500 }}>
                                   ({cat.items.length})
                                 </span>
                               )}
@@ -394,7 +394,7 @@ export default function CashForecastAccuracyDrawer({
                                         justifyContent: "space-between",
                                         alignItems: "center",
                                         gap: "10px",
-                                        fontSize: "11.5px",
+                                        fontSize: "var(--pma-text-xs, 11.5px)",
                                         color: it.supersededByRecon ? "#64748b" : "#334155",
                                       }}
                                     >
@@ -407,7 +407,7 @@ export default function CashForecastAccuracyDrawer({
                                             borderRadius: "999px",
                                             background: it.sourceKind === "recon_override" ? "#dcfce7" : "#e2e8f0",
                                             color: it.sourceKind === "recon_override" ? "#166534" : "#475569",
-                                            fontSize: "10px",
+                                            fontSize: "var(--pma-text-2xs, 10px)",
                                             fontWeight: 600,
                                           }}
                                         >
@@ -421,7 +421,7 @@ export default function CashForecastAccuracyDrawer({
                                               borderRadius: "999px",
                                               background: "#fef3c7",
                                               color: "#92400e",
-                                              fontSize: "10px",
+                                              fontSize: "var(--pma-text-2xs, 10px)",
                                               fontWeight: 600,
                                             }}
                                           >

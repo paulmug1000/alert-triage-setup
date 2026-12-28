@@ -150,11 +150,11 @@ export default function HelpDrawer({
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#FFFFFF" }}>{titleText}</h2>
+              <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#FFFFFF" }}>{titleText}</h2>
               {contextLabel && (
                 <span
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 600,
                     background: "rgba(255, 255, 255, 0.18)",
                     border: "1px solid rgba(255, 255, 255, 0.3)",
@@ -187,7 +187,7 @@ export default function HelpDrawer({
                   color: "#FFFFFF",
                   borderRadius: "6px",
                   padding: "4px 9px",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -208,7 +208,7 @@ export default function HelpDrawer({
                 border: "1px solid rgba(255, 255, 255, 0.3)",
                 background: "rgba(255, 255, 255, 0.14)",
                 color: "#FFFFFF",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-md, 14px)",
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
@@ -240,7 +240,7 @@ export default function HelpDrawer({
               padding: "8px 12px",
               borderRadius: "7px",
               border: "1px solid #CBD5E1",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-input, 13px)",
               background: "#FFFFFF",
               color: "#0F172A",
               outline: "none",
@@ -270,7 +270,7 @@ export default function HelpDrawer({
                   border: "none",
                   padding: 0,
                   color: "#0047AB",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -288,11 +288,11 @@ export default function HelpDrawer({
           {isSearching ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
               <div>
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
                   Guides ({searchResults.articles.length})
                 </div>
                 {searchResults.articles.length === 0 ? (
-                  <div style={{ fontSize: "12.5px", color: "#64748B" }}>No matching guides found.</div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748B" }}>No matching guides found.</div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {searchResults.articles.map((art) => (
@@ -314,8 +314,8 @@ export default function HelpDrawer({
                           fontFamily: "inherit",
                         }}
                       >
-                        <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
-                        <div style={{ fontSize: "12px", color: "#64748B", marginTop: "3px", lineHeight: 1.45 }}>
+                        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginTop: "3px", lineHeight: 1.45 }}>
                           {art.summary}
                         </div>
                       </button>
@@ -326,11 +326,11 @@ export default function HelpDrawer({
 
               {scope === "pma" && (
                 <div>
-                  <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
                     Settings ({searchResults.settings.length})
                   </div>
                   {searchResults.settings.length === 0 ? (
-                    <div style={{ fontSize: "12.5px", color: "#64748B" }}>No matching settings found.</div>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748B" }}>No matching settings found.</div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                       {searchResults.settings.map((st) => (
@@ -354,10 +354,10 @@ export default function HelpDrawer({
                           }}
                         >
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                            <span style={{ fontSize: "13px", fontWeight: 700, color: "#0F172A" }}>{st.title}</span>
-                            <span style={{ fontSize: "11px", color: "#64748B", whiteSpace: "nowrap" }}>{st.sectionLabel}</span>
+                            <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0F172A" }}>{st.title}</span>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", whiteSpace: "nowrap" }}>{st.sectionLabel}</span>
                           </div>
-                          <div style={{ fontSize: "12px", color: "#475569", marginTop: "3px", lineHeight: 1.45 }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "3px", lineHeight: 1.45 }}>
                             {st.summary}
                           </div>
                         </button>
@@ -398,7 +398,7 @@ export default function HelpDrawer({
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", flexWrap: "wrap" }}>
                   <span
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       background: "#EFF6FF",
@@ -412,7 +412,7 @@ export default function HelpDrawer({
                   {activeSetting.adminOnly && (
                     <span
                       style={{
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: 700,
                         color: "#6D28D9",
                         background: "#F5F3FF",
@@ -425,14 +425,14 @@ export default function HelpDrawer({
                     </span>
                   )}
                 </div>
-                <h3 style={{ margin: "0 0 6px 0", fontSize: "18px", fontWeight: 700, color: "#0F172A" }}>
+                <h3 style={{ margin: "0 0 6px 0", fontSize: "var(--pma-text-xl, 18px)", fontWeight: 700, color: "#0F172A" }}>
                   {activeSetting.title}
                 </h3>
-                <p style={{ margin: 0, fontSize: "13px", color: "#334155", lineHeight: 1.55 }}>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.55 }}>
                   {activeSetting.summary}
                 </p>
                 {activeSetting.details && (
-                  <p style={{ margin: "8px 0 0 0", fontSize: "12.5px", color: "#475569", lineHeight: 1.55 }}>
+                  <p style={{ margin: "8px 0 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.55 }}>
                     {activeSetting.details}
                   </p>
                 )}
@@ -440,12 +440,12 @@ export default function HelpDrawer({
 
               {Array.isArray(activeSetting.options) && activeSetting.options.length > 0 && (
                 <div style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "8px", padding: "12px" }}>
-                  <div style={{ fontSize: "12px", fontWeight: 700, color: "#0F172A", marginBottom: "8px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0F172A", marginBottom: "8px" }}>
                     Options
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {activeSetting.options.map((opt) => (
-                      <div key={opt.label} style={{ fontSize: "12.5px", color: "#334155", lineHeight: 1.45 }}>
+                      <div key={opt.label} style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: 1.45 }}>
                         <strong style={{ color: "#0F172A" }}>{opt.label}:</strong> {opt.description}
                       </div>
                     ))}
@@ -471,7 +471,7 @@ export default function HelpDrawer({
                       border: "none",
                       background: "#0047AB",
                       color: "#FFFFFF",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       fontFamily: "inherit",
@@ -493,7 +493,7 @@ export default function HelpDrawer({
                       border: "1px solid #CBD5E1",
                       background: "#FFFFFF",
                       color: "#0047AB",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       fontFamily: "inherit",
@@ -514,7 +514,7 @@ export default function HelpDrawer({
                       border: "1px solid #CBD5E1",
                       borderRadius: "6px",
                       padding: "6px 10px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       color: "#334155",
                       cursor: "pointer",
@@ -531,7 +531,7 @@ export default function HelpDrawer({
                         color: "#F8FAFC",
                         borderRadius: "8px",
                         padding: "10px 12px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         lineHeight: 1.5,
                       }}
                     >
@@ -544,7 +544,7 @@ export default function HelpDrawer({
                             style={{
                               display: "inline-block",
                               fontFamily: "monospace",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               color: "#93C5FD",
                               background: "#1E293B",
@@ -569,10 +569,10 @@ export default function HelpDrawer({
           ) : activeCategory ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <div>
-                <h3 style={{ margin: "0 0 4px 0", fontSize: "17px", fontWeight: 700, color: "#0F172A" }}>
+                <h3 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0F172A" }}>
                   {activeCategory.label}
                 </h3>
-                <p style={{ margin: 0, fontSize: "12.5px", color: "#64748B" }}>{activeCategory.description}</p>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748B" }}>{activeCategory.description}</p>
               </div>
               {articles
                 .filter((a) => a.category === activeCategory.id)
@@ -591,8 +591,8 @@ export default function HelpDrawer({
                       fontFamily: "inherit",
                     }}
                   >
-                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
-                    <div style={{ fontSize: "12px", color: "#64748B", marginTop: "3px", lineHeight: 1.45 }}>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginTop: "3px", lineHeight: 1.45 }}>
                       {art.summary}
                     </div>
                   </button>
@@ -604,7 +604,7 @@ export default function HelpDrawer({
               <div>
                 <div
                   style={{
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     color: "#0047AB",
                     textTransform: "uppercase",
@@ -635,8 +635,8 @@ export default function HelpDrawer({
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0F172A" }}>{art.title}</div>
-                        <div style={{ fontSize: "12px", color: "#475569", marginTop: "3px", lineHeight: 1.45 }}>
+                        <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0F172A" }}>{art.title}</div>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "3px", lineHeight: 1.45 }}>
                           {art.summary}
                         </div>
                       </div>
@@ -652,7 +652,7 @@ export default function HelpDrawer({
               <div style={{ paddingTop: "6px", borderTop: "1px solid #E2E8F0" }}>
                 <div
                   style={{
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     color: "#64748B",
                     textTransform: "uppercase",
@@ -685,14 +685,14 @@ export default function HelpDrawer({
                         }}
                       >
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: "13px", fontWeight: 600, color: "#0F172A" }}>{cat.label}</div>
-                          <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#0F172A" }}>{cat.label}</div>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "2px" }}>
                             {cat.description}
                           </div>
                         </div>
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                             color: "#475569",
                             background: "#F1F5F9",
@@ -721,7 +721,7 @@ export default function HelpDrawer({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: "#64748B",
             flexShrink: 0,
           }}
@@ -740,7 +740,7 @@ export default function HelpDrawer({
                 padding: 0,
                 color: "#0047AB",
                 fontWeight: 600,
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 cursor: "pointer",
                 fontFamily: "inherit",
               }}

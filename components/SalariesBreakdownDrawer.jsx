@@ -107,7 +107,7 @@ export default function SalariesBreakdownDrawer({
         <td style={{ padding: compact ? "6px 10px" : "7px 12px", color: item.isAdjustment ? "#64748b" : "#0f172a" }}>
           <div>{item.isAdjustment ? `↳ ${item.label}` : item.label}</div>
           {item.subLabel && (
-            <div style={{ fontSize: compact ? "9.5px" : "10px", color: "#94a3b8", fontStyle: "normal" }}>
+            <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8", fontStyle: "normal" }}>
               {item.subLabel}
             </div>
           )}
@@ -158,7 +158,7 @@ export default function SalariesBreakdownDrawer({
               style={{
                 padding: compact ? "2px 7px" : "2px 8px",
                 borderRadius: "10px",
-                fontSize: compact ? "9.5px" : "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: "600",
                 background: "#eef2ff",
                 color: "#3730a3",
@@ -173,7 +173,7 @@ export default function SalariesBreakdownDrawer({
               style={{
                 padding: compact ? "2px 7px" : "2px 8px",
                 borderRadius: "10px",
-                fontSize: compact ? "9.5px" : "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: "600",
                 fontStyle: "normal",
                 background: "#f1f5f9",
@@ -189,7 +189,7 @@ export default function SalariesBreakdownDrawer({
               style={{
                 padding: compact ? "2px 7px" : "2px 8px",
                 borderRadius: "10px",
-                fontSize: compact ? "10px" : "10.5px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: "700",
                 background: isMatch ? "#dcfce7" : "#fee2e2",
                 color: isMatch ? "#166534" : "#991b1b",
@@ -202,7 +202,7 @@ export default function SalariesBreakdownDrawer({
               style={{
                 padding: compact ? "2px 7px" : "2px 8px",
                 borderRadius: "10px",
-                fontSize: compact ? "9.5px" : "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: "600",
                 background: isMatch ? "#dcfce7" : item.tx === 0 && item.pulse > 0 ? "#fef3c7" : "#fee2e2",
                 color: isMatch ? "#166534" : item.tx === 0 && item.pulse > 0 ? "#92400e" : "#991b1b",
@@ -228,10 +228,10 @@ export default function SalariesBreakdownDrawer({
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", gap: "8px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: compact ? "11.5px" : "12px", fontWeight: "700", color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0f172a" }}>
             Salaries element breakdown
           </span>
-          <span style={{ fontSize: compact ? "10.5px" : "11px", color: "#64748b" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
             {elementData.hasProfitShare
               ? "(Wages, PAYE/HMRC, Pension, Profit share)"
               : "(Wages, PAYE/HMRC, Pension)"}
@@ -242,7 +242,7 @@ export default function SalariesBreakdownDrawer({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "4px",
-                fontSize: "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: "600",
                 color: "#2563eb",
                 background: "#eff6ff",
@@ -263,7 +263,7 @@ export default function SalariesBreakdownDrawer({
             style={{
               border: "none",
               background: "none",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               color: "#64748b",
               cursor: "pointer",
               fontWeight: "600",
@@ -286,7 +286,7 @@ export default function SalariesBreakdownDrawer({
             alignItems: "center",
             justifyContent: "center",
             gap: "8px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             color: "#475569",
           }}
         >
@@ -305,7 +305,7 @@ export default function SalariesBreakdownDrawer({
         >
           <table
             {...(showSumAttrs ? { "data-sum-currency": "£", "data-sum-thousands": ",", "data-sum-decimals": "2" } : {})}
-            style={{ width: "100%", borderCollapse: "collapse", fontSize: compact ? "11px" : "11.5px" }}
+            style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}
           >
             <thead>
               <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
@@ -336,7 +336,7 @@ export default function SalariesBreakdownDrawer({
               border: "none",
               background: "none",
               color: "#2563eb",
-              fontSize: compact ? "11px" : "11.5px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               cursor: "pointer",
               display: "inline-flex",
@@ -359,7 +359,7 @@ export default function SalariesBreakdownDrawer({
             )}
           </button>
           {staffBreakdownOpen && isLoading && liveStaff.length > 0 && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10px", color: "#2563eb", fontWeight: "600" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", color: "#2563eb", fontWeight: "600" }}>
               <Spinner size={10} color="#2563eb" />
               Refreshing figures...
             </span>
@@ -375,7 +375,7 @@ export default function SalariesBreakdownDrawer({
                   border: "1px solid #bfdbfe",
                   borderRadius: "6px",
                   padding: "7px 10px",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   color: "#1e3a8a",
                   lineHeight: "1.45",
                 }}
@@ -390,7 +390,7 @@ export default function SalariesBreakdownDrawer({
                   border: "1px solid #bbf7d0",
                   borderRadius: "6px",
                   padding: "7px 10px",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   color: "#166534",
                   lineHeight: "1.45",
                 }}
@@ -408,7 +408,7 @@ export default function SalariesBreakdownDrawer({
                     alignItems: "center",
                     justifyContent: "center",
                     gap: "8px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     color: "#475569",
                   }}
                 >
@@ -420,7 +420,7 @@ export default function SalariesBreakdownDrawer({
                   style={{
                     padding: "16px 14px",
                     textAlign: "center",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     color: "#64748b",
                   }}
                 >
@@ -429,7 +429,7 @@ export default function SalariesBreakdownDrawer({
               ) : (
                 <table
                   {...(showSumAttrs ? { "data-sum-currency": "£", "data-sum-thousands": ",", "data-sum-decimals": "2" } : {})}
-                  style={{ width: "100%", borderCollapse: "collapse", fontSize: compact ? "10.5px" : "11px" }}
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}
                 >
                   <thead>
                     <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
@@ -448,7 +448,7 @@ export default function SalariesBreakdownDrawer({
                           <td style={{ padding: compact ? "5px 8px" : "6px 10px", color: "#0f172a" }}>
                             <div style={{ fontWeight: "500" }}>{s.name}</div>
                             {s.bankDesc && s.bankDesc !== "No bank payment detected" && (
-                              <div style={{ fontSize: compact ? "9.5px" : "10px", color: "#64748b" }}>Bank: {s.bankDesc}</div>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>Bank: {s.bankDesc}</div>
                             )}
                           </td>
                           <td
@@ -491,7 +491,7 @@ export default function SalariesBreakdownDrawer({
                               style={{
                                 padding: compact ? "2px 6px" : "2px 7px",
                                 borderRadius: "10px",
-                                fontSize: compact ? "9.5px" : "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: "600",
                                 background: isMatch
                                   ? "#f0fdf4"
@@ -547,7 +547,7 @@ export default function SalariesBreakdownDrawer({
             background: "#f8fafc",
             border: "1px solid #e2e8f0",
             borderRadius: "6px",
-            fontSize: compact ? "10.5px" : "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: compact ? "5px" : "6px", gap: "8px" }}>
@@ -565,7 +565,7 @@ export default function SalariesBreakdownDrawer({
                   background: "#ffffff",
                   border: "1px solid #cbd5e1",
                   borderRadius: "4px",
-                  fontSize: compact ? "10px" : "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10px)",
                   fontWeight: "500",
                   color: "#475569",
                   cursor: "pointer",
@@ -583,7 +583,7 @@ export default function SalariesBreakdownDrawer({
                     background: "#2563eb",
                     border: "1px solid #1d4ed8",
                     borderRadius: "4px",
-                    fontSize: compact ? "10px" : "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10px)",
                     fontWeight: "500",
                     color: "#ffffff",
                     cursor: applyingSalariesNote ? "not-allowed" : "pointer",

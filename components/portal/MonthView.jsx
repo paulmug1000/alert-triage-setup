@@ -568,7 +568,7 @@ export default function MonthView({
               <div
                 className="home-exec-title"
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   letterSpacing: "0.6px",
                   color: "#0047AB",
@@ -683,7 +683,7 @@ export default function MonthView({
                     let textColor = "#0047AB";
                     let isBold = false;
                     let isItalic = false;
-                    let fontSize = isPercentage ? 11 : 11.5;
+                    let fontSize = isPercentage ? "var(--pma-text-xs, 11px)" : "var(--pma-text-sm, 11.5px)";
                     let rowHeight = isMajor ? 32 : isPercentage ? 21 : 24;
 
                     // Detect 18px gap between Operating profit % and Staff ratio
@@ -708,55 +708,55 @@ export default function MonthView({
                       bgColor = "#0047AB";
                       textColor = "#ffffff";
                       isBold = true;
-                      fontSize = 13;
+                      fontSize = "var(--pma-text-base, 13px)";
                       rowHeight = 31;
                     } else if (i === 1) {
                       // Status (Forecast vs Actual)
                       isItalic = true;
-                      fontSize = 10.5;
+                      fontSize = "var(--pma-text-xs, 10.5px)";
                       textColor = "#666666";
                       bgColor = "#ffffff";
                     } else if (isSectionHeader) {
                       bgColor = "#ffffff";
                       textColor = "#0047AB";
                       isBold = true;
-                      fontSize = 11;
+                      fontSize = "var(--pma-text-xs, 11px)";
                       rowHeight = 24;
                     } else if (isTotalRevenue) {
                       bgColor = "#9900ff";
                       textColor = "#ffffff";
                       isBold = true;
-                      fontSize = 14;
+                      fontSize = "var(--pma-text-md, 14px)";
                       rowHeight = 32;
                     } else if (isTotalCosts) {
                       bgColor = "#ffffff";
                       textColor = "#0047AB";
                       isBold = true;
-                      fontSize = 11.5;
+                      fontSize = "var(--pma-text-sm, 11.5px)";
                       rowHeight = 24;
                     } else if (isGrossProfit) {
                       bgColor = "#e69138";
                       textColor = "#ffffff";
                       isBold = true;
-                      fontSize = 14;
+                      fontSize = "var(--pma-text-md, 14px)";
                       rowHeight = 32;
                     } else if (isTotalOverheads) {
                       bgColor = "#45818e";
                       textColor = "#ffffff";
                       isBold = true;
-                      fontSize = 14;
+                      fontSize = "var(--pma-text-md, 14px)";
                       rowHeight = 32;
                     } else if (isOpProfit) {
                       bgColor = "#1155cc";
                       textColor = "#ffffff";
                       isBold = true;
-                      fontSize = 14;
+                      fontSize = "var(--pma-text-md, 14px)";
                       rowHeight = 32;
                     } else if (isPercentage) {
                       bgColor = "#ffffff";
                       textColor = "#0047AB";
                       isItalic = true;
-                      fontSize = 11;
+                      fontSize = "var(--pma-text-xs, 11px)";
                     }
 
                     // Dynamic KPI threshold badge for the value column
@@ -796,7 +796,7 @@ export default function MonthView({
                               background: bgColor,
                               color: "#ffffff",
                               fontWeight: 700,
-                              fontSize: `${fontSize}px`,
+                              fontSize,
                               borderBottom: "none",
                             }}
                           >
@@ -862,7 +862,7 @@ export default function MonthView({
                                 color: isMajor ? "#ffffff" : textColor,
                                 fontWeight: isBold ? 700 : 400,
                                 fontStyle: isItalic ? "italic" : "normal",
-                                fontSize: `${fontSize}px`,
+                                fontSize,
                                 textTransform: isSectionHeader ? "uppercase" : "none",
                                 letterSpacing: isSectionHeader ? "0.5px" : "normal",
                                 borderLeft: isPercentage && marginAccentBar ? `4px solid ${marginAccentBar}` : "none",
@@ -886,7 +886,7 @@ export default function MonthView({
                                 color: isMajor ? "#ffffff" : i === 1 ? "#64748b" : "#0047AB",
                                 fontWeight: isBold ? 700 : 400,
                                 fontStyle: isItalic ? "italic" : "normal",
-                                fontSize: `${fontSize}px`,
+                                fontSize,
                                 cursor: isClickable ? "pointer" : "default",
                                 textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
                                 textUnderlineOffset: isClickable ? "3px" : "initial",
@@ -978,7 +978,7 @@ export default function MonthView({
                                 <span
                                   style={{
                                     fontWeight: 700,
-                                    fontSize: "13.5px",
+                                    fontSize: "var(--pma-text-md, 14px)",
                                     color: "#ffffff",
                                     textAlign: "center",
                                     flex: 1,
@@ -1076,7 +1076,7 @@ export default function MonthView({
                                 color: isMajor ? "#ffffff" : "#0047AB",
                                 fontWeight: isMajor ? 700 : 400,
                                 fontStyle: isPct ? "italic" : "normal",
-                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                fontSize: isMajor ? "var(--pma-text-md, 14px)" : isPct ? "var(--pma-text-xs, 11px)" : "var(--pma-text-sm, 11.5px)",
                                 borderLeft: isPct ? `4px solid ${POST_TAX_PROFIT_ACCENT}` : "none",
                                 background: isMajor ? POST_TAX_PROFIT_BAR_BG : "#ffffff",
                               }}
@@ -1094,7 +1094,7 @@ export default function MonthView({
                                 color: isMajor ? "#ffffff" : "#0047AB",
                                 fontWeight: isMajor ? 700 : 400,
                                 fontStyle: isPct ? "italic" : "normal",
-                                fontSize: isMajor ? "13px" : isPct ? "11px" : "11.5px",
+                                fontSize: isMajor ? "var(--pma-text-md, 14px)" : isPct ? "var(--pma-text-xs, 11px)" : "var(--pma-text-sm, 11.5px)",
                                 cursor: isClickableTax ? "pointer" : "default",
                                 textDecoration: isClickableTax ? "underline dashed #0047AB 1px" : "none",
                                 textUnderlineOffset: isClickableTax ? "3px" : "initial",
@@ -1141,7 +1141,7 @@ export default function MonthView({
           >
             <div
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 700,
                 letterSpacing: "0.8px",
                 textTransform: "uppercase",
@@ -1228,7 +1228,7 @@ export default function MonthView({
                     <span style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2, fontVariantNumeric: "tabular-nums" }}>
                       {glanceMetrics.gpMarginDisplay}
                     </span>
-                    <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b" }}>margin</span>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500, color: "#64748b" }}>margin</span>
                   </div>
 
                   <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
@@ -1287,7 +1287,7 @@ export default function MonthView({
                     <span style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2, fontVariantNumeric: "tabular-nums" }}>
                       {glanceMetrics.opMarginDisplay}
                     </span>
-                    <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b" }}>margin</span>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500, color: "#64748b" }}>margin</span>
                   </div>
 
                   <div style={{ display: "flex", flexDirection: "column", gap: "2px", minHeight: "34px", justifyContent: "flex-start" }}>
@@ -1330,7 +1330,7 @@ export default function MonthView({
             >
               <div
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   letterSpacing: "0.8px",
                   textTransform: "uppercase",
@@ -1561,19 +1561,16 @@ export default function MonthView({
         margin-top: -4px !important;
       }
       .home-chart-legend {
-        font-size: 10px !important;
+        font-size: 12px !important;
       }
       .home-chart-axis-label {
-        font-size: 10.5px !important;
+        font-size: 11px !important;
       }
     }
 
     @media (max-width: 640px) {
       .home-chart-card {
         padding: 16px 12px !important;
-      }
-      .home-exec-title {
-        font-size: 10.8px !important;
       }
       .home-exec-body {
         font-size: 17.3px !important;
@@ -1711,15 +1708,15 @@ function DeltaRow({ isPositive, valueText, periodText }) {
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "6px",
-        fontSize: "12px",
+        gap: "4px",
+        fontSize: "var(--pma-text-sm, 12px)",
         fontFamily: "var(--font-pulse-sans)",
         lineHeight: 1.35,
       }}
     >
-      <span style={{ color, fontWeight: 700, fontSize: "10px" }}>{arrow}</span>
+      <span style={{ color, fontWeight: 700, fontSize: "var(--pma-text-2xs, 10px)" }}>{arrow}</span>
       <span style={{ color, fontWeight: 600 }}>{valueText}</span>
-      <span style={{ color: "#64748b", fontWeight: 400, fontSize: "11px", marginLeft: "4px" }}>
+      <span style={{ color: "#64748b", fontWeight: 400, fontSize: "var(--pma-text-xs, 11px)", marginLeft: "2px" }}>
         {periodText}
       </span>
     </div>
@@ -2217,7 +2214,7 @@ function HomeLineChart({
               color: "#ffffff",
               padding: "8px 12px",
               borderRadius: "6px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               pointerEvents: "none",
               boxShadow: "0 4px 16px rgba(0, 0, 0, 0.25)",
               border: "1px solid rgba(255, 255, 255, 0.12)",
@@ -2311,10 +2308,10 @@ function HomeLineChart({
         }
         @media (max-width: 768px) {
           :global(.home-chart-legend) {
-            font-size: 10px !important;
+            font-size: 12px !important;
           }
           :global(.home-chart-axis-label) {
-            font-size: 10.5px !important;
+            font-size: 11px !important;
           }
         }
       `}</style>

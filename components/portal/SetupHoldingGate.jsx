@@ -284,7 +284,7 @@ export default function SetupHoldingGate({
     textAlign: "left",
     background: "none",
     border: "none",
-    fontSize: "14px",
+    fontSize: "var(--pma-text-md, 14px)",
     cursor: "pointer",
     display: "block",
     color: "#334155",
@@ -319,7 +319,7 @@ export default function SetupHoldingGate({
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               boxShadow: "0 2px 4px rgba(0,0,0,0.15)",
               zIndex: 1001
             }}
@@ -340,7 +340,7 @@ export default function SetupHoldingGate({
                   color: "#FFFFFF",
                   padding: "4px 12px",
                   borderRadius: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer"
                 }}
@@ -440,7 +440,7 @@ export default function SetupHoldingGate({
                       >
                         {clientName}
                       </span>
-                      <span style={{ fontSize: "9px", opacity: 0.75, lineHeight: 1, userSelect: "none" }}>▾</span>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 9px)", opacity: 0.75, lineHeight: 1, userSelect: "none" }}>▾</span>
                     </button>
 
                     {clientDropdownOpen && (
@@ -459,7 +459,7 @@ export default function SetupHoldingGate({
                         <div
                           style={{
                             padding: "0.5rem 0.85rem",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                             color: "#64748b",
                             textTransform: "uppercase",
@@ -486,7 +486,7 @@ export default function SetupHoldingGate({
                                 border: "none",
                                 background: isCurrent ? "#0047AB" : "transparent",
                                 color: isCurrent ? "#ffffff" : "#0047AB",
-                                fontSize: "14px",
+                                fontSize: "var(--pma-text-md, 14px)",
                                 fontWeight: isCurrent ? 700 : 500,
                                 cursor: "pointer",
                                 transition: "background 0.15s ease",
@@ -542,7 +542,7 @@ export default function SetupHoldingGate({
                   alignItems: "center",
                   justifyContent: "center",
                   fontWeight: 700,
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   transition: "background 0.15s, border-color 0.15s, box-shadow 0.15s"
                 }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = isViewingAsClientUser ? "#d97706" : "rgba(255, 255, 255, 0.25)"; }}
@@ -564,16 +564,16 @@ export default function SetupHoldingGate({
                   }}
                 >
                   <div style={{ padding: "0.5rem 1rem", borderBottom: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1e293b" }}>
                       {user?.name || "User"}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {user?.email}
                     </div>
                     {user?.isReadOnly && (
                       <div
                         style={{
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           color: "#b45309",
                           background: "#fef3c7",
                           padding: "2px 8px",
@@ -589,7 +589,7 @@ export default function SetupHoldingGate({
                     {isViewingAsClientUser && (
                       <div
                         style={{
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           color: "#92400e",
                           background: "#fef3c7",
                           border: "1px solid #fde68a",
@@ -618,7 +618,7 @@ export default function SetupHoldingGate({
                         padding: "0.65rem 1rem",
                         color: "#0047AB",
                         textDecoration: "none",
-                        fontSize: "14px",
+                        fontSize: "var(--pma-text-md, 14px)",
                         fontWeight: 600,
                         borderBottom: "1px solid #e2e8f0"
                       }}
@@ -711,7 +711,7 @@ export default function SetupHoldingGate({
                   <div
                     style={{
                       padding: "0.5rem 1rem",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       color: "#94a3b8",
                       lineHeight: "1.4"
                     }}
@@ -769,7 +769,7 @@ export default function SetupHoldingGate({
                   marginBottom: "24px",
                   padding: "12px 16px",
                   borderRadius: "8px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   textAlign: "left",
                   display: "flex",
                   alignItems: "flex-start",
@@ -796,7 +796,7 @@ export default function SetupHoldingGate({
                 }}
               >
                 <div style={{ display: "flex", alignItems: "flex-start", gap: "10px" }}>
-                  <span style={{ fontSize: "15px", lineHeight: "1.2" }}>
+                  <span style={{ fontSize: "var(--pma-text-lg, 15px)", lineHeight: "1.2" }}>
                     {localFeedback.type === "success" ? "✓" : "!"}
                   </span>
                   <span style={{ lineHeight: "1.4" }}>{localFeedback.message}</span>
@@ -808,7 +808,7 @@ export default function SetupHoldingGate({
                     background: "none",
                     border: "none",
                     color: "inherit",
-                    fontSize: "15px",
+                    fontSize: "var(--pma-text-lg, 15px)",
                     cursor: "pointer",
                     padding: "0 4px",
                     lineHeight: "1"
@@ -883,7 +883,7 @@ export default function SetupHoldingGate({
                 </h1>
                 <p
                   style={{
-                    fontSize: "15px",
+                    fontSize: "var(--pma-text-lg, 15px)",
                     lineHeight: "1.6",
                     color: "#475569",
                     margin: "0 0 24px 0"
@@ -908,7 +908,7 @@ export default function SetupHoldingGate({
                     borderRadius: "8px",
                     background: "#F8FAFC",
                     border: "1px solid #E2E8F0",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     color: "#64748B"
                   }}
                 >
@@ -935,7 +935,7 @@ export default function SetupHoldingGate({
                 </h1>
                 <p
                   style={{
-                    fontSize: "15px",
+                    fontSize: "var(--pma-text-lg, 15px)",
                     lineHeight: "1.6",
                     color: "#475569",
                     margin: "0 0 28px 0"
@@ -964,10 +964,10 @@ export default function SetupHoldingGate({
                         }}
                       >
                         <div style={{ textAlign: "left" }}>
-                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: "0.5px" }}>
                             {t.type === "accounting" ? "Accounting platform" : "CRM platform"}
                           </div>
-                          <div style={{ fontSize: "17px", fontWeight: 700, color: "#0F172A", marginTop: "3px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0F172A", marginTop: "3px" }}>
                             {getToolDisplayName(t.tool)}
                           </div>
                         </div>
@@ -983,7 +983,7 @@ export default function SetupHoldingGate({
                                 borderRadius: "20px",
                                 background: "#DCFCE7",
                                 color: "#15803D",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 fontWeight: 700,
                                 border: "1px solid #86EFAC"
                               }}
@@ -999,7 +999,7 @@ export default function SetupHoldingGate({
                                 borderRadius: "6px",
                                 background: "#F1F5F9",
                                 color: "#64748B",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 fontWeight: 600,
                                 border: "1px solid #CBD5E1"
                               }}
@@ -1015,7 +1015,7 @@ export default function SetupHoldingGate({
                                 borderRadius: "6px",
                                 background: colors.bg,
                                 color: "#FFFFFF",
-                                fontSize: "13.5px",
+                                fontSize: "var(--pma-text-base, 13.5px)",
                                 fontWeight: 600,
                                 border: "none",
                                 cursor: "pointer",
@@ -1036,7 +1036,7 @@ export default function SetupHoldingGate({
 
                 <p
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     lineHeight: "1.5",
                     color: "#94A3B8",
                     margin: 0
@@ -1079,7 +1079,7 @@ export default function SetupHoldingGate({
                 </h1>
                 <p
                   style={{
-                    fontSize: "15px",
+                    fontSize: "var(--pma-text-lg, 15px)",
                     lineHeight: "1.6",
                     color: "#475569",
                     margin: "0 0 24px 0"
@@ -1109,12 +1109,12 @@ export default function SetupHoldingGate({
                     textAlign: "left"
                   }}
                 >
-                  <div style={{ fontSize: "11px", fontWeight: 700, color: "#166534", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#166534", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
                     Active connections:
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                     {connectedTools.map((t) => (
-                      <div key={t.tool} style={{ fontSize: "13px", color: "#15803D", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}>
+                      <div key={t.tool} style={{ fontSize: "var(--pma-text-base, 13px)", color: "#15803D", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>✓</span>
                         <span>{getToolDisplayName(t.tool)}</span>
                       </div>
@@ -1122,7 +1122,7 @@ export default function SetupHoldingGate({
                   </div>
                 </div>
 
-                <div style={{ fontSize: "12px", color: "#64748B" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
                   The Pulse team has been notified and will now complete your dashboard setup.
                 </div>
               </div>

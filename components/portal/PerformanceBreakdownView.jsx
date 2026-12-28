@@ -607,7 +607,7 @@ export default function PerformanceBreakdownView({
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
                 padding: "3px 9px",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
                 color: "#475569",
                 cursor: "pointer",
@@ -618,7 +618,7 @@ export default function PerformanceBreakdownView({
             </button>
           )}
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginLeft: "auto" }}>
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               Total
             </span>
             <span style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
@@ -633,12 +633,12 @@ export default function PerformanceBreakdownView({
             isLoading || !keyData ? (
               <div style={{ padding: "4rem 0", textAlign: "center", color: "#64748b" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "1rem", color: "#0047AB", fontWeight: 500, fontSize: "14px" }}>
+                <p style={{ marginTop: "1rem", color: "#0047AB", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                   Loading breakdown...
                 </p>
               </div>
             ) : (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No items in this period.
               </div>
             )
@@ -663,10 +663,10 @@ export default function PerformanceBreakdownView({
                         display: "flex",
                         justifyContent: "space-between",
                         alignItems: "center",
-                        fontSize: "14px",
+                        fontSize: "var(--pma-text-md, 14px)",
                       }}
                     >
-                      <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "13px" }}>{sec.title}</span>
+                      <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "var(--pma-text-base, 13px)" }}>{sec.title}</span>
                       <span style={{ fontWeight: 700, color: "#0047AB" }}>{formatMoney(sec.amount)}</span>
                     </div>
                   );
@@ -696,7 +696,7 @@ export default function PerformanceBreakdownView({
                           cursor: "pointer",
                           fontWeight: 600,
                           color: "#0047AB",
-                          fontSize: "14px",
+                          fontSize: "var(--pma-text-md, 14px)",
                           userSelect: "none",
                           transition: "background 0.15s ease",
                         }}
@@ -704,7 +704,7 @@ export default function PerformanceBreakdownView({
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               transition: "transform 0.15s ease",
                               transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
                               display: "inline-block",
@@ -720,7 +720,7 @@ export default function PerformanceBreakdownView({
                       {isExpanded && (
                         <div style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff" }}>
                           {(!sec.items || sec.items.length === 0) ? (
-                            <div style={{ padding: "12px 18px", color: "#94a3b8", fontSize: "12.3px", fontStyle: "italic" }}>
+                            <div style={{ padding: "12px 18px", color: "#94a3b8", fontSize: "var(--pma-text-sm, 12.3px)", fontStyle: "italic" }}>
                               None in this period
                             </div>
                           ) : (
@@ -733,7 +733,7 @@ export default function PerformanceBreakdownView({
                                   display: "flex",
                                   justifyContent: "space-between",
                                   alignItems: "center",
-                                  fontSize: "13.3px",
+                                  fontSize: "var(--pma-text-base, 13.3px)",
                                 }}
                               >
                                 <div style={{ color: "#1e293b", fontWeight: 500, paddingRight: "10px" }}>
@@ -741,7 +741,7 @@ export default function PerformanceBreakdownView({
                                     {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
                                   </div>
                                   {item.jobLabel && (
-                                    <div style={{ fontSize: "12px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
                                       {item.jobTarget && openJobModal ? (
                                         <button
                                           type="button"
@@ -760,7 +760,7 @@ export default function PerformanceBreakdownView({
                                     </div>
                                   )}
                                   {item.detail && (
-                                    <div style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400, fontStyle: "italic", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 400, fontStyle: "italic", marginTop: "2px" }}>
                                       {item.detail}
                                     </div>
                                   )}
@@ -793,7 +793,7 @@ export default function PerformanceBreakdownView({
                       alignItems: "center",
                       fontWeight: 600,
                       color: isReleaseSec ? "#047857" : "#0047AB",
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-md, 14px)",
                       userSelect: "none",
                       boxShadow: "0 1px 2px rgba(0, 0, 0, 0.03)",
                     }}
@@ -811,12 +811,12 @@ export default function PerformanceBreakdownView({
             isLoading || !keyData ? (
               <div style={{ padding: "4rem 0", textAlign: "center", color: "#64748b" }}>
                 <Spinner size={28} color="#0047AB" />
-                <p style={{ marginTop: "1rem", color: "#0047AB", fontWeight: 500, fontSize: "14px" }}>
+                <p style={{ marginTop: "1rem", color: "#0047AB", fontWeight: 500, fontSize: "var(--pma-text-md, 14px)" }}>
                   Loading breakdown...
                 </p>
               </div>
             ) : (
-              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
+              <div style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)" }}>
                 No items in this period.
               </div>
             )
@@ -842,10 +842,10 @@ export default function PerformanceBreakdownView({
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      fontSize: "13.3px",
+                      fontSize: "var(--pma-text-base, 13.3px)",
                     }}
                   >
-                    <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "12.3px" }}>{item.name}</span>
+                    <span style={{ color: "#64748b", fontStyle: "italic", fontSize: "var(--pma-text-sm, 12.3px)" }}>{item.name}</span>
                     <span style={{ fontWeight: 700, color: "#0047AB" }}>{formatMoney(item.amount)}</span>
                   </div>
                 );
@@ -880,7 +880,7 @@ export default function PerformanceBreakdownView({
                         cursor: "pointer",
                         fontWeight: 600,
                         color: "#0047AB",
-                        fontSize: "14px",
+                        fontSize: "var(--pma-text-md, 14px)",
                         userSelect: "none",
                         transition: "background 0.15s ease",
                       }}
@@ -888,7 +888,7 @@ export default function PerformanceBreakdownView({
                       <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             transition: "transform 0.15s ease",
                             transform: isExpanded ? "rotate(0deg)" : "rotate(-90deg)",
                             display: "inline-block",
@@ -899,7 +899,7 @@ export default function PerformanceBreakdownView({
                         <span style={{ color: "#0f172a", fontWeight: 700 }}>{item.name}</span>
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             padding: "2px 8px",
                             borderRadius: "10px",
                             background: "#e2e8f0",
@@ -918,7 +918,7 @@ export default function PerformanceBreakdownView({
                     {isExpanded && (
                       <>
                         <div className="perf-bd-desktop-txn-table" style={{ borderTop: "1px solid #e2e8f0", background: "#ffffff", overflowX: "auto" }}>
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                             <thead>
                               <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
                                 <th style={{ padding: "9px 16px", fontWeight: 600, width: "105px" }}>Date</th>
@@ -939,7 +939,7 @@ export default function PerformanceBreakdownView({
                                     transition: "background 0.1s ease",
                                   }}
                                 >
-                                  <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "12px" }}>
+                                  <td style={{ padding: "8px 16px", color: "#475569", whiteSpace: "nowrap", fontSize: "var(--pma-text-xs, 12px)" }}>
                                     {txn.date || "—"}
                                   </td>
                                   <td style={{ padding: "8px 16px", color: "#0f172a" }}>
@@ -948,7 +948,7 @@ export default function PerformanceBreakdownView({
                                       {txn.isUnreconciled && (
                                         <span
                                           style={{
-                                            fontSize: "10px",
+                                            fontSize: "var(--pma-text-2xs, 10px)",
                                             padding: "1px 5px",
                                             borderRadius: "3px",
                                             background: "#fef3c7",
@@ -964,13 +964,13 @@ export default function PerformanceBreakdownView({
                                       )}
                                     </div>
                                   </td>
-                                  <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                                  <td style={{ padding: "8px 16px", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                                     {txn.ref || "—"}
                                   </td>
                                   <td style={{ padding: "8px 16px", textAlign: "right", fontWeight: 600, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                                     {formatMoney(txn.net !== undefined ? txn.net : (txn.amount || 0))}
                                   </td>
-                                  <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+                                  <td style={{ padding: "8px 16px", textAlign: "right", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", fontVariantNumeric: "tabular-nums" }}>
                                     {txn.vat ? formatMoney(txn.vat) : "—"}
                                   </td>
                                   <td style={{ padding: "8px 16px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>
@@ -995,20 +995,20 @@ export default function PerformanceBreakdownView({
                               }}
                             >
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
-                                <span style={{ fontWeight: 600, color: "#0f172a", fontSize: "13px", lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
+                                <span style={{ fontWeight: 600, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
                                   {txn.supplier || "—"}
                                 </span>
-                                <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "13px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                                <span style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
                                   {formatMoney(txn.net !== undefined ? txn.net : (txn.amount || 0))}
                                 </span>
                               </div>
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                 <span>
                                   {txn.date || "—"}
                                   {txn.ref && txn.ref !== "—" ? ` · ${txn.ref}` : ""}
                                 </span>
                                 {txn.vat ? (
-                                  <span style={{ fontSize: "11px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                                     {formatMoney(txn.vat)} VAT · {formatMoney(txn.gross || txn.amount)} gross
                                   </span>
                                 ) : null}
@@ -1018,7 +1018,7 @@ export default function PerformanceBreakdownView({
                                   <span
                                     style={{
                                       display: "inline-block",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       padding: "1px 6px",
                                       borderRadius: "999px",
                                       background: "#fef3c7",
@@ -1053,12 +1053,12 @@ export default function PerformanceBreakdownView({
                   }}
                 >
                   <div style={{ paddingRight: "1rem" }}>
-                    <div style={{ fontSize: "14px", color: "#0f172a" }}>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", color: "#0f172a" }}>
                       {item.isDirectCost ? (
                         <>
                           <strong style={{ fontWeight: 700 }}>{item.vendor || item.name}</strong>
                           {item.jobLabel && (
-                            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "2px" }}>
                               {item.jobTarget && openJobModal ? (
                                 <button
                                   type="button"
@@ -1110,14 +1110,14 @@ export default function PerformanceBreakdownView({
                       )}
                     </div>
                     {item.detail && (
-                      <div style={{ fontSize: "12.3px", color: "#64748b", fontStyle: "italic", marginTop: "3px" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.3px)", color: "#64748b", fontStyle: "italic", marginTop: "3px" }}>
                         {item.detail}
                       </div>
                     )}
                   </div>
                   <div
                     style={{
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-md, 14px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       textAlign: "right",

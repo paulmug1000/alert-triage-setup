@@ -114,7 +114,7 @@ export default function PortalHelpCentreView({
             <h1 style={{ margin: "0 0 4px 0", fontSize: "22px", fontWeight: 700, color: "#0F172A" }}>
               Pulse help centre
             </h1>
-            <p style={{ margin: 0, fontSize: "13.5px", color: "#64748B" }}>
+            <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", color: "#64748B" }}>
               Clear guides to every Pulse view, what-if scenarios, budgets, and key financial metrics.
             </p>
           </div>
@@ -128,7 +128,7 @@ export default function PortalHelpCentreView({
                 border: "1px solid #BFDBFE",
                 background: "#EFF6FF",
                 color: "#0047AB",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -193,7 +193,7 @@ export default function PortalHelpCentreView({
               border: "none",
               background: activeCategory === "all" && !activeArticle ? "#EFF6FF" : "transparent",
               color: activeCategory === "all" && !activeArticle ? "#0047AB" : "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: activeCategory === "all" && !activeArticle ? 700 : 500,
               cursor: "pointer",
               textAlign: "left",
@@ -202,7 +202,7 @@ export default function PortalHelpCentreView({
             }}
           >
             <span>All topics</span>
-            <span style={{ fontSize: "11px", color: "#64748B" }}>{articles.length}</span>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B" }}>{articles.length}</span>
           </button>
 
           {categories.map((cat) => {
@@ -226,7 +226,7 @@ export default function PortalHelpCentreView({
                   border: "none",
                   background: active ? "#EFF6FF" : "transparent",
                   color: active ? "#0047AB" : "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: active ? 700 : 500,
                   cursor: "pointer",
                   textAlign: "left",
@@ -238,7 +238,7 @@ export default function PortalHelpCentreView({
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {cat.label}
                 </span>
-                <span style={{ fontSize: "11px", color: "#64748B", flexShrink: 0 }}>{count}</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", flexShrink: 0 }}>{count}</span>
               </button>
             );
           })}
@@ -257,11 +257,11 @@ export default function PortalHelpCentreView({
         >
           {isSearching ? (
             <div>
-              <h2 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 700, color: "#0F172A" }}>
+              <h2 style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0F172A" }}>
                 Search results ({searchResults.articles.length})
               </h2>
               {searchResults.articles.length === 0 ? (
-                <div style={{ fontSize: "13px", color: "#64748B" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                   No matching guides found. Try searching for cashflow, scenarios, jobs, or budget.
                 </div>
               ) : (
@@ -290,8 +290,8 @@ export default function PortalHelpCentreView({
                         fontFamily: "inherit",
                       }}
                     >
-                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
-                      <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "4px", lineHeight: 1.45 }}>
+                      <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0047AB" }}>{art.title}</div>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "4px", lineHeight: 1.45 }}>
                         {art.summary}
                       </div>
                     </button>
@@ -310,7 +310,7 @@ export default function PortalHelpCentreView({
                     border: "none",
                     padding: 0,
                     color: "#0047AB",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     fontFamily: "inherit",
@@ -330,10 +330,10 @@ export default function PortalHelpCentreView({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
               <div>
-                <h2 style={{ margin: "0 0 4px 0", fontSize: "18px", fontWeight: 700, color: "#0F172A" }}>
+                <h2 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-xl, 18px)", fontWeight: 700, color: "#0F172A" }}>
                   {activeCategory === "all" ? "All Pulse guides" : categoryMap.get(activeCategory)?.label}
                 </h2>
-                <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                   {activeCategory === "all"
                     ? "Select any topic below to explore how Pulse works."
                     : categoryMap.get(activeCategory)?.description}
@@ -367,17 +367,17 @@ export default function PortalHelpCentreView({
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB", marginBottom: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#0047AB", marginBottom: "6px" }}>
                         {categoryMap.get(art.category)?.label || ""}
                       </div>
                       <div style={{ fontSize: "14.5px", fontWeight: 700, color: "#0F172A", lineHeight: 1.35 }}>
                         {art.title}
                       </div>
-                      <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "5px", lineHeight: 1.5 }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "5px", lineHeight: 1.5 }}>
                         {art.summary}
                       </div>
                     </div>
-                    <div style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB" }}>
                       Read guide →
                     </div>
                   </button>

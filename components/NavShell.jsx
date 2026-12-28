@@ -15,6 +15,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { usePmaHelp } from "../contexts/PmaHelpContext";
 import MobileProfileControls from "./mobile/MobileProfileControls";
+import { notifyNativeStatusBarMode } from "../utils/capacitorBridge";
 
 // Global styles injected once - handles :hover/:active which React inline styles can't do
 const GLOBAL_STYLES = `
@@ -582,6 +583,7 @@ export default function NavShell({
     if (!client || navigatingPulseClient) return;
     const proceed = () => {
       setPulseDropdownOpen(false);
+      notifyNativeStatusBarMode("pulse");
       setNavigatingPulseClient(client.clientName || "Pulse");
       if (typeof window !== "undefined") {
         const now = Date.now();
@@ -611,6 +613,7 @@ export default function NavShell({
         };
       }
       router.push(`/pulse?client=${encodeURIComponent(client.clientName)}`).catch(() => {
+        notifyNativeStatusBarMode(null);
         setNavigatingPulseClient(null);
       });
     };

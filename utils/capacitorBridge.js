@@ -459,6 +459,19 @@ export async function requestAndRegisterNativePush({ onToken = undefined, onErro
   return { supported: true, granted: true };
 }
 
+export function notifyNativeStatusBarMode(mode = null) {
+  if (typeof window === "undefined") return;
+  const cleanMode =
+    mode === "pma" || mode === "pulse" || mode === "auth" ? mode : null;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("pulse:native-status-bar-mode", {
+        detail: { mode: cleanMode },
+      })
+    );
+  } catch { }
+}
+
 export async function syncNativeStatusBar({ isPma = false, mode = undefined } = {}) {
   const effectiveMode =
     mode === "pma" || mode === "pulse" || mode === "auth"

@@ -13,7 +13,7 @@ import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
 import { toast } from "../../utils/toastManager";
 import MobileProfileControls from "../mobile/MobileProfileControls";
-import { isNativeCapacitorApp, triggerLightHaptic } from "../../utils/capacitorBridge";
+import { isNativeCapacitorApp, triggerLightHaptic, notifyNativeStatusBarMode } from "../../utils/capacitorBridge";
 
 export default function PortalShell({
   clientName,
@@ -181,11 +181,14 @@ export default function PortalShell({
       e.preventDefault();
       setOpenDropdown(null);
       closeMobileMenu();
+      notifyNativeStatusBarMode("pma");
       setNavigatingToPma(targetNav);
       router.push(href).catch(() => {
+        notifyNativeStatusBarMode(null);
         setNavigatingToPma(false);
       });
     } else {
+      notifyNativeStatusBarMode("pma");
       setNavigatingToPma(targetNav);
     }
   };

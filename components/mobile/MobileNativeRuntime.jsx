@@ -61,6 +61,8 @@ export default function MobileNativeRuntime() {
   const [unlockFailed, setUnlockFailed] = useState(false);
   const [unlockStage, setUnlockStage] = useState("idle"); // "idle" | "prompting" | "verifying"
   const [sessionState, setSessionState] = useState({ authenticated: false, checking: true });
+  const [pendingRoutePath, setPendingRoutePath] = useState("");
+  const [overrideBarMode, setOverrideBarMode] = useState(null);
   const [activeBarBg, setActiveBarBg] = useState("#0047AB");
   const [signingIn, setSigningIn] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
@@ -109,15 +111,21 @@ export default function MobileNativeRuntime() {
 
   const syncBarForCurrentView = useCallback(() => {
     if (!isNative) return;
-    const path = String(router.pathname || "").toLowerCase();
+    const activePath = String(pendingRoutePath || router.pathname || "").toLowerCase();
     const isPmaRoute =
-      path.startsWith("/pma") || path === "/triage" || path === "/alerts";
+      activePath.startsWith("/pma") || activePath === "/triage" || activePath === "/alerts";
     const hasSessionUser =
       sessionState.authenticated ||
       (typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__));
     let mode = "pulse";
     if (isLocked || signingIn) {
       mode = "pulse";
+    } else if (
+      overrideBarMode === "pma" ||
+      overrideBarMode === "pulse" ||
+      overrideBarMode === "auth"
+    ) {
+      mode = overrideBarMode;
     } else if (isPmaRoute && hasSessionUser) {
       mode = "pma";
     } else if (!sessionState.checking && !hasSessionUser) {
@@ -127,7 +135,16 @@ export default function MobileNativeRuntime() {
       mode === "pma" ? "#A2C4C9" : mode === "auth" ? "#FFFFFF" : "#0047AB"
     );
     syncNativeStatusBar({ mode }).catch(() => { });
-  }, [isNative, router.pathname, isLocked, signingIn, sessionState.authenticated, sessionState.checking]);
+  }, [
+    isNative,
+    router.pathname,
+    pendingRoutePath,
+    overrideBarMode,
+    isLocked,
+    signingIn,
+    sessionState.authenticated,
+    sessionState.checking,
+  ]);
 
   // Sync native status bar color with active area (PMA sage #A2C4C9, auth white #FFFFFF, Pulse blue #0047AB)
   useEffect(() => {
@@ -388,14 +405,43 @@ export default function MobileNativeRuntime() {
         checking: Boolean(detail.checking),
       });
     };
+    const onNativeStatusBarMode = (event) => {
+      const raw = event?.detail?.mode;
+      setOverrideBarMode(
+        raw === "pma" || raw === "pulse" || raw === "auth" ? raw : null
+      );
+    };
     window.addEventListener("pulse:native-auth-start", onNativeAuthStart);
     window.addEventListener("pulse:native-auth-reset", onNativeAuthReset);
     window.addEventListener("pulse:native-auth-callback", onNativeAuthEvent);
     window.addEventListener("pulse:session-state-changed", onSessionStateChanged);
+    window.addEventListener("pulse:native-status-bar-mode", onNativeStatusBarMode);
     cleanups.push(() => window.removeEventListener("pulse:native-auth-start", onNativeAuthStart));
     cleanups.push(() => window.removeEventListener("pulse:native-auth-reset", onNativeAuthReset));
     cleanups.push(() => window.removeEventListener("pulse:native-auth-callback", onNativeAuthEvent));
     cleanups.push(() => window.removeEventListener("pulse:session-state-changed", onSessionStateChanged));
+    cleanups.push(() => window.removeEventListener("pulse:native-status-bar-mode", onNativeStatusBarMode));
+
+    if (router?.events && typeof router.events.on === "function") {
+      const onRouteChangeStart = (url) => {
+        const nextPath = String(url || "").split(/[?#]/)[0];
+        setPendingRoutePath(nextPath);
+      };
+      const onRouteChangeDone = () => {
+        setPendingRoutePath("");
+        setOverrideBarMode(null);
+      };
+      router.events.on("routeChangeStart", onRouteChangeStart);
+      router.events.on("routeChangeComplete", onRouteChangeDone);
+      router.events.on("routeChangeError", onRouteChangeDone);
+      cleanups.push(() => {
+        if (typeof router.events.off === "function") {
+          router.events.off("routeChangeStart", onRouteChangeStart);
+          router.events.off("routeChangeComplete", onRouteChangeDone);
+          router.events.off("routeChangeError", onRouteChangeDone);
+        }
+      });
+    }
 
     if (App) {
       cleanups.push(

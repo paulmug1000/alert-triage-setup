@@ -24,6 +24,7 @@ import {
   requestAndRegisterNativePush,
   startNativeSystemOAuth,
   syncNativeStatusBar,
+  notifyNativeStatusBarMode,
 } from "../../utils/capacitorBridge.js";
 import appleAasaHandler from "../../pages/api/well-known/apple-app-site-association.js";
 import assetLinksHandler from "../../pages/api/well-known/assetlinks.js";
@@ -742,6 +743,36 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
   assert.ok(useAuthSrc.includes("pulse:session-state-changed"), "useAuth.js must dispatch pulse:session-state-changed");
 
   assert.ok(runtimeSrc.includes("pulse-native-top-seam-guard"), "MobileNativeRuntime must render top seam guard");
+  assert.ok(
+    runtimeSrc.includes("routeChangeStart") &&
+      runtimeSrc.includes("routeChangeComplete") &&
+      runtimeSrc.includes("routeChangeError") &&
+      runtimeSrc.includes("pulse:native-status-bar-mode"),
+    "MobileNativeRuntime must sync status bar on routeChangeStart and pulse:native-status-bar-mode"
+  );
   const portalShellSrc = readAppFile("components/portal/PortalShell.jsx");
   assert.ok(portalShellSrc.includes("0 -8px 0 0 #0047AB"), "PortalShell header must seal top native hairline");
+  assert.ok(portalShellSrc.includes('notifyNativeStatusBarMode("pma")'), "PortalShell must hint pma mode immediately");
+  const navShellSrc = readAppFile("components/NavShell.jsx");
+  assert.ok(navShellSrc.includes('notifyNativeStatusBarMode("pulse")'), "NavShell must hint pulse mode immediately");
+
+  // 4. Runtime check for notifyNativeStatusBarMode sanitization
+  const savedWindow2 = globalThis.window;
+  const emittedModes = [];
+  try {
+    globalThis.window = {
+      dispatchEvent(ev) {
+        if (ev?.type === "pulse:native-status-bar-mode") emittedModes.push(ev.detail?.mode);
+      },
+    };
+    notifyNativeStatusBarMode("pma");
+    notifyNativeStatusBarMode("pulse");
+    notifyNativeStatusBarMode("auth");
+    notifyNativeStatusBarMode("invalid");
+    notifyNativeStatusBarMode(null);
+    assert.deepEqual(emittedModes, ["pma", "pulse", "auth", null, null]);
+  } finally {
+    if (savedWindow2 === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow2;
+  }
 });

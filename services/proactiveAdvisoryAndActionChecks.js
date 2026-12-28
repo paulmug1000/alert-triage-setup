@@ -843,6 +843,17 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     for (const fk of Object.keys(nextCustomFormulas)) {
       if (fk === "0" || fk.endsWith(":0")) delete nextCustomFormulas[fk];
     }
+    const origSemanticFormulas = targetInv.semantic_formulas || null;
+    const nextSemanticFormulas =
+      origSemanticFormulas && typeof origSemanticFormulas === "object" && !Array.isArray(origSemanticFormulas)
+        ? { ...origSemanticFormulas }
+        : {};
+    if (nextSemanticFormulas._exact && typeof nextSemanticFormulas._exact === "object" && !Array.isArray(nextSemanticFormulas._exact)) {
+      const nextExact = { ...nextSemanticFormulas._exact };
+      delete nextExact.amount;
+      if (Object.keys(nextExact).length > 0) nextSemanticFormulas._exact = nextExact;
+      else delete nextSemanticFormulas._exact;
+    }
     const { error: updInvErr } = await supabase
       .from("pulse_job_invoices")
       .update({
@@ -850,6 +861,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
         ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
         field_formulas: nextFieldFormulas,
         custom_formulas: nextCustomFormulas,
+        semantic_formulas: nextSemanticFormulas,
       })
       .eq("client_id", sbCtx.clientId)
       .eq("id", targetInv.id);
@@ -888,13 +900,53 @@ export async function handleQuickAdjustProactiveJob(sheets, {
       },
       skipCommit: true,
     });
-    if (!createRes?.success || !createRes?.jobUuid) {
-      // Best-effort rollback of retainer invoice amount
+    const rollbackSplitRetainer_ = async (orphanJobUuid = null) => {
+      if (orphanJobUuid) {
+        try {
+          const { error: delInvErr } = await supabase
+            .from("pulse_job_invoices")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .eq("job_id", orphanJobUuid);
+          if (delInvErr) console.warn("[proactiveAdvisoryAndActionChecks] rollback invoices delete:", delInvErr.message);
+        } catch {}
+        try {
+          const { error: delMapErr } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .eq("entity_id", orphanJobUuid);
+          if (delMapErr) console.warn("[proactiveAdvisoryAndActionChecks] rollback layout map delete:", delMapErr.message);
+        } catch {}
+        try {
+          const { error: delJobErr } = await supabase
+            .from("pulse_jobs")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", orphanJobUuid);
+          if (delJobErr) console.warn("[proactiveAdvisoryAndActionChecks] rollback job delete:", delJobErr.message);
+        } catch {}
+      }
       const { error: rbInvErr } = await supabase
         .from("pulse_job_invoices")
-        .update({ amount: liveInvTotal, raw_cells: targetInv.raw_cells, field_formulas: targetInv.field_formulas, custom_formulas: targetInv.custom_formulas })
+        .update({
+          amount: liveInvTotal,
+          raw_cells: targetInv.raw_cells,
+          field_formulas: targetInv.field_formulas,
+          custom_formulas: targetInv.custom_formulas,
+          semantic_formulas: origSemanticFormulas,
+        })
         .eq("client_id", sbCtx.clientId)
         .eq("id", targetInv.id);
+      if (!rbInvErr) {
+        await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false }).catch(() => {});
+      }
+      return rbInvErr;
+    };
+
+    if (!createRes?.success || !createRes?.jobUuid) {
+      // Best-effort rollback of retainer invoice amount
+      const rbInvErr = await rollbackSplitRetainer_(null);
       if (rbInvErr) {
         console.error("[proactiveAdvisoryAndActionChecks] Rollback failed for split retainer invoice:", rbInvErr.message);
         return { success: false, statusCode: 500, error: `Could not create split ad-hoc project (rollback failed: ${rbInvErr.message}).` };
@@ -904,63 +956,70 @@ export async function handleQuickAdjustProactiveJob(sheets, {
 
     const newJobId = createRes.jobUuid;
     const cleanProductLine = sanitizeFormulaInput(String(extraProductLine || job.product_line || "").trim().slice(0, 120));
-    const { data: newJobRow } = await supabase
-      .from("pulse_jobs")
-      .select("raw_scalars")
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", newJobId)
-      .maybeSingle();
-    const mergedRawScalars = {
-      ...(newJobRow?.raw_scalars && typeof newJobRow.raw_scalars === "object" && !Array.isArray(newJobRow.raw_scalars)
-        ? newJobRow.raw_scalars
-        : {}),
-      3: dateConfSheet,
-      ...(cleanProductLine ? { 36: cleanProductLine } : {}),
-    };
-    const { error: newJobUpdErr } = await supabase
-      .from("pulse_jobs")
-      .update({
-        date_confirmed: dateConfSheet,
-        ...(cleanProductLine ? { product_line: cleanProductLine } : {}),
-        raw_scalars: mergedRawScalars,
-      })
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", newJobId);
-    if (newJobUpdErr) {
-      return { success: false, statusCode: 500, error: `Could not update split ad-hoc project metadata: ${newJobUpdErr.message}` };
-    }
-    if (targetInv.accounting_invoice_id) {
-      const { error: newInvLinkErr } = await supabase
-        .from("pulse_job_invoices")
-        .update({ accounting_invoice_id: targetInv.accounting_invoice_id })
+    try {
+      const { data: newJobRow } = await supabase
+        .from("pulse_jobs")
+        .select("raw_scalars")
         .eq("client_id", sbCtx.clientId)
-        .eq("job_id", newJobId);
-      if (newInvLinkErr) {
-        return { success: false, statusCode: 500, error: `Could not link accounting invoice on split ad-hoc project: ${newInvLinkErr.message}` };
+        .eq("id", newJobId)
+        .maybeSingle();
+      const mergedRawScalars = {
+        ...(newJobRow?.raw_scalars && typeof newJobRow.raw_scalars === "object" && !Array.isArray(newJobRow.raw_scalars)
+          ? newJobRow.raw_scalars
+          : {}),
+        3: dateConfSheet,
+        ...(cleanProductLine ? { 36: cleanProductLine } : {}),
+      };
+      const { error: newJobUpdErr } = await supabase
+        .from("pulse_jobs")
+        .update({
+          date_confirmed: dateConfSheet,
+          ...(cleanProductLine ? { product_line: cleanProductLine } : {}),
+          raw_scalars: mergedRawScalars,
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", newJobId);
+      if (newJobUpdErr) {
+        await rollbackSplitRetainer_(newJobId);
+        return { success: false, statusCode: 500, error: `Could not update split ad-hoc project metadata: ${newJobUpdErr.message}` };
       }
-    }
+      if (targetInv.accounting_invoice_id) {
+        const { error: newInvLinkErr } = await supabase
+          .from("pulse_job_invoices")
+          .update({ accounting_invoice_id: targetInv.accounting_invoice_id })
+          .eq("client_id", sbCtx.clientId)
+          .eq("job_id", newJobId);
+        if (newInvLinkErr) {
+          await rollbackSplitRetainer_(newJobId);
+          return { success: false, statusCode: 500, error: `Could not link accounting invoice on split ad-hoc project: ${newInvLinkErr.message}` };
+        }
+      }
 
-    const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
-    const splitBaseToken = String(targetInv.accounting_invoice_id || targetInv.invoice_ref || targetInv.id).trim();
-    if (splitBaseToken) {
-      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, job.id, [
-        {
-          rowOffset: Number(targetInv.row_offset || 0),
-          slotIndex: Number(targetInv.slot_index || 0),
-          invoiceRef: targetInv.invoice_ref || "",
-          accountingInvoiceId: targetInv.accounting_invoice_id || null,
-          accountingLineIds: [`${splitBaseToken}:retainer`],
-        },
-      ]);
-      await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, newJobId, [
-        {
-          rowOffset: 0,
-          slotIndex: 0,
-          invoiceRef: targetInv.invoice_ref || "",
-          accountingInvoiceId: targetInv.accounting_invoice_id || null,
-          accountingLineIds: [`${splitBaseToken}:extra_project`],
-        },
-      ]);
+      const { applyMovedInvoiceSlotMetadataDirect } = await import("./invoiceLineAllocationsSchemaStatus.js");
+      const splitBaseToken = String(targetInv.accounting_invoice_id || targetInv.invoice_ref || targetInv.id).trim();
+      if (splitBaseToken) {
+        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, job.id, [
+          {
+            rowOffset: Number(targetInv.row_offset || 0),
+            slotIndex: Number(targetInv.slot_index || 0),
+            invoiceRef: targetInv.invoice_ref || "",
+            accountingInvoiceId: targetInv.accounting_invoice_id || null,
+            accountingLineIds: [`${splitBaseToken}:retainer`],
+          },
+        ]);
+        await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, newJobId, [
+          {
+            rowOffset: 0,
+            slotIndex: 0,
+            invoiceRef: targetInv.invoice_ref || "",
+            accountingInvoiceId: targetInv.accounting_invoice_id || null,
+            accountingLineIds: [`${splitBaseToken}:extra_project`],
+          },
+        ]);
+      }
+    } catch (splitPostErr) {
+      await rollbackSplitRetainer_(newJobId);
+      return { success: false, statusCode: 500, error: `Could not finalize split ad-hoc project: ${splitPostErr?.message || splitPostErr}` };
     }
 
     // 3. Optionally clone percentage-based commissions from the retainer onto the new project
@@ -3990,8 +4049,25 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
       effectiveYm = `${yr}-${mMap[hm[1].toLowerCase().slice(0, 3)]}`;
     }
   }
+  let resolvedColIdx = -1;
+  if (cleanColLetter) {
+    const { colLetterToNum } = await import("./sheetUtils.js");
+    resolvedColIdx = colLetterToNum(cleanColLetter) - 1;
+  }
+  const { updateOutgoingNoteDirect, loadClientYmLookups_ } = await import("./relationalWorkspaceInputsService.js");
+  if (!effectiveYm && resolvedColIdx >= 0) {
+    const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
+    const mapped = ymLookups?.Outgoings?.colToYm?.get(resolvedColIdx) || "";
+    if (/^\d{4}-\d{2}$/.test(mapped)) effectiveYm = mapped;
+  }
+  if (!/^\d{4}-\d{2}$/.test(effectiveYm)) {
+    return { success: false, statusCode: 400, error: "Could not resolve target month for contractor entry." };
+  }
 
-  const rawNote = (effectiveYm && item.field_notes?.[`ym:${effectiveYm}`]) || "";
+  const rawNote =
+    (effectiveYm && item.field_notes?.[`ym:${effectiveYm}`]) ||
+    (resolvedColIdx >= 0 && item.cell_notes?.[String(resolvedColIdx)]) ||
+    "";
   const parseBlocks = (noteStr) => {
     const blocks = [];
     if (!noteStr) return blocks;
@@ -4076,7 +4152,6 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
     }
   }
 
-  const { updateOutgoingNoteDirect } = await import("./relationalWorkspaceInputsService.js");
   const effectiveClientSheetId = sbCtx.clientSheetId || clientSheetId || "";
   const effectiveMasterSheetId = sbCtx.masterSheetId || masterSheetId || "";
   const updRes = await updateOutgoingNoteDirect({
@@ -4092,8 +4167,12 @@ export async function handleQuickAdjustOutgoingsGap(sheets, {
     canViewSalaries: true,
   });
 
-  if (!updRes?.handled) {
-    return { success: false, statusCode: 500, error: "Could not update contractor entry." };
+  if (!updRes?.handled || updRes?.success === false) {
+    return {
+      success: false,
+      statusCode: 500,
+      error: "Could not update contractor entry.",
+    };
   }
 
   const summaryMsg = resolved

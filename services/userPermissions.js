@@ -1014,8 +1014,8 @@ export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   if (typeof val !== "string") return val;
   const trimmed = val.trim();
   if (!trimmed) return val;
-  // If it's a valid finite number, it is safe (e.g. "-500", "+25.5")
-  if (!isNaN(Number(trimmed))) return val;
+  // If it's a valid finite number (and doesn't start with \t or \r), it is safe (e.g. "-500", "+25.5")
+  if (!/^[\t\r]/.test(val) && Number.isFinite(Number(trimmed))) return val;
   // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500", "-€1.250,50"),
   // normalize to a clean finite numeric string instead of escaping as forced text.
   if (/^[+-]/.test(trimmed)) {
@@ -1025,6 +1025,10 @@ export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   // If it starts with formula trigger characters or a leading single quote that Google Sheets strips on USER_ENTERED, neutralize it
   if (/^[\s'’]*[=+\-@]/.test(val)) {
     return `'${val.replace(/^[\s'’]+/, "")}`;
+  }
+  // Neutralize leading tab/CR control characters (CWE-1236)
+  if (/^[\t\r]/.test(val)) {
+    return `'${val}`;
   }
   return val;
 }

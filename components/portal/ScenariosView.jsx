@@ -99,6 +99,10 @@ export default function ScenariosView({
   const activeYearIdx = Math.min(Math.max(0, resolvedYearIdx), Math.max(0, years.length - 1));
   const activeYear = years[activeYearIdx];
 
+  const prevClientKeyRef = useRef(`${clientId || ""}::${clientName || ""}`);
+  const scenariosSeqRef = useRef(0);
+  const scenariosAbortRef = useRef(null);
+
   useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
@@ -224,11 +228,18 @@ export default function ScenariosView({
 
   const loadSavedScenarios = useCallback(async (opts = {}) => {
     if (!clientId) return;
+    const seq = ++scenariosSeqRef.current;
+    if (scenariosAbortRef.current) {
+      scenariosAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    scenariosAbortRef.current = controller;
+    const targetClientId = clientId;
     const bypassCache = Boolean(opts?.bypassCache);
     const silent = Boolean(opts?.silent);
     const cachedEntry =
       !bypassCache && typeof getCachedClientData === "function"
-        ? getCachedClientData(clientId, scenariosCacheType)
+        ? getCachedClientData(targetClientId, scenariosCacheType)
         : null;
     if (Array.isArray(cachedEntry?.data)) {
       setSavedScenarios(cachedEntry.data);
@@ -241,11 +252,12 @@ export default function ScenariosView({
     if (!effectiveSilent) setLoadingScenarios(true);
     try {
       if (!bypassCache && typeof getInFlightPrefetch === "function") {
-        const inFlight = getInFlightPrefetch(`${scenariosCacheType}_${clientId}`);
+        const inFlight = getInFlightPrefetch(`${scenariosCacheType}_${targetClientId}`);
         if (inFlight) {
           try {
             await inFlight;
-            const fresh = getCachedClientData?.(clientId, scenariosCacheType)?.data;
+            if (seq !== scenariosSeqRef.current) return;
+            const fresh = getCachedClientData?.(targetClientId, scenariosCacheType)?.data;
             if (Array.isArray(fresh)) {
               setSavedScenarios(fresh);
               setScenariosFetched(true);
@@ -254,30 +266,39 @@ export default function ScenariosView({
           } catch {}
         }
       }
-      const qs = new URLSearchParams({ clientId, clientName: clientName || "" });
+      const qs = new URLSearchParams({ clientId: targetClientId, clientName: clientName || "" });
       if (bypassCache) qs.set("bypassCache", "true");
-      const res = await fetch(`/api/portal/scenarios?${qs.toString()}`);
+      const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { signal: controller.signal });
       const json = await res.json();
+      if (seq !== scenariosSeqRef.current) return;
       if (res.ok && json?.success && Array.isArray(json.scenarios)) {
         if (typeof setCachedClientData === "function") {
-          setCachedClientData(clientId, scenariosCacheType, json.scenarios);
+          setCachedClientData(targetClientId, scenariosCacheType, json.scenarios);
         }
         setSavedScenarios(json.scenarios);
       } else if (!Array.isArray(cachedEntry?.data)) {
         setScenarioError(json?.error || "Unable to load saved scenarios.");
       }
     } catch (err) {
+      if (err?.name === "AbortError" || seq !== scenariosSeqRef.current) return;
       if (!Array.isArray(cachedEntry?.data)) {
         setScenarioError(err?.message || "Unable to load saved scenarios.");
       }
     } finally {
-      if (!effectiveSilent) setLoadingScenarios(false);
-      setScenariosFetched(true);
+      if (seq === scenariosSeqRef.current) {
+        if (!effectiveSilent) setLoadingScenarios(false);
+        setScenariosFetched(true);
+      }
     }
   }, [clientId, clientName, scenariosCacheType, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     loadSavedScenarios();
+    return () => {
+      if (scenariosAbortRef.current) {
+        scenariosAbortRef.current.abort();
+      }
+    };
   }, [loadSavedScenarios]);
 
   // Pipeline job toggles:
@@ -285,6 +306,38 @@ export default function ScenariosView({
   // confirmedJobs: Set of job IDs treated as confirmed
   const [disabledJobIds, setDisabledJobIds] = useState(new Set());
   const [confirmedJobIds, setConfirmedJobIds] = useState(new Set());
+
+  useEffect(() => {
+    const nextKey = `${clientId || ""}::${clientName || ""}`;
+    if (prevClientKeyRef.current !== nextKey) {
+      prevClientKeyRef.current = nextKey;
+      scenariosSeqRef.current += 1;
+      if (scenariosAbortRef.current) {
+        scenariosAbortRef.current.abort();
+        scenariosAbortRef.current = null;
+      }
+      setAdjsByYear({});
+      setRawAdjInputsByYear({});
+      setRoleHires([]);
+      setRecurringAdjustments([]);
+      setPrecompiledStaffDeltaByYm(null);
+      setActiveScenarioId("");
+      setScenarioName("");
+      setScenarioDesc("");
+      setIsPrivateScenario(false);
+      setIsPinnedScenario(false);
+      setScenarioError("");
+      setSelectedYearIdx(null);
+      setDisabledJobIds(new Set());
+      setConfirmedJobIds(new Set());
+      const cached =
+        clientId && typeof getCachedClientData === "function"
+          ? getCachedClientData(clientId, scenariosCacheType)?.data
+          : null;
+      setSavedScenarios(Array.isArray(cached) ? cached : []);
+      setScenariosFetched(Array.isArray(cached));
+    }
+  }, [clientId, clientName, getCachedClientData, scenariosCacheType]);
 
   // Master checkboxes status (matching WebApp.html updateMasterStates lines 15171-15187)
   const isScenarioDataReady = Boolean(keyData);

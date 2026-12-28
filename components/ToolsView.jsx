@@ -484,7 +484,18 @@ export default function ToolsView({
 
   // Template loading effects moved below useCallback definitions
 
+  const bankAccountsSeqRef = useRef(0);
+  const bankAccountsAbortRef = useRef(null);
+
+  useEffect(() => () => {
+    if (bankAccountsAbortRef.current) bankAccountsAbortRef.current.abort();
+  }, []);
+
   const fetchLiveBankAccounts = useCallback(async ({ showLoading = false } = {}) => {
+    const seq = ++bankAccountsSeqRef.current;
+    if (bankAccountsAbortRef.current) bankAccountsAbortRef.current.abort();
+    const controller = new AbortController();
+    bankAccountsAbortRef.current = controller;
     if (showLoading) {
       setEomBankAccountsLoading(true);
       setEomBankAccountsLoadResult(null);
@@ -493,9 +504,11 @@ export default function ToolsView({
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({ action: "eom_get_bank_accounts" }),
       });
       const d = await resp.json().catch(() => ({}));
+      if (bankAccountsSeqRef.current !== seq) return;
       if (d.success) {
         const map = d.accountsByClient || {};
         setEomBankAccountsByClient(map);
@@ -520,12 +533,13 @@ export default function ToolsView({
         setEomBankAccountsLoadResult({ error: d.error || "Failed to refresh bank accounts" });
       }
     } catch (e) {
+      if (e?.name === "AbortError" || bankAccountsSeqRef.current !== seq) return;
       console.error("eom_get_bank_accounts error:", e);
       if (showLoading) {
         setEomBankAccountsLoadResult({ error: e?.message || "Failed to refresh bank accounts" });
       }
     } finally {
-      if (showLoading) setEomBankAccountsLoading(false);
+      if (showLoading && bankAccountsSeqRef.current === seq) setEomBankAccountsLoading(false);
     }
   }, [
     setEomBankAccountDetailsByClient,
@@ -553,25 +567,39 @@ export default function ToolsView({
 
   useEffect(() => {
     if (!(eomSubView === "cash" || eomCashPendingClient)) return;
+    const targetMonthKey = eomCashMonthKey;
+    let cancelled = false;
+    const controller = new AbortController();
     setEomCashProgressLoading(true);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_get_cash_balance_progress", monthKey: eomCashMonthKey })
+      signal: controller.signal,
+      body: JSON.stringify({ action: "eom_get_cash_balance_progress", monthKey: targetMonthKey })
     })
       .then(r => r.json())
       .then(d => {
+        if (cancelled) return;
         if (d.success) {
           setEomCashCompletedClients(d.completedClients || []);
           if (d.savedBreakdownsByClient && typeof d.savedBreakdownsByClient === "object") {
             setEomSavedBreakdownsByMonth((prev) => ({
               ...prev,
-              [eomCashMonthKey]: d.savedBreakdownsByClient,
+              [targetMonthKey]: d.savedBreakdownsByClient,
             }));
           }
         }
       })
-      .catch(e => console.error("eom_get_cash_balance_progress error:", e))
-      .finally(() => setEomCashProgressLoading(false));
+      .catch(e => {
+        if (e?.name === "AbortError") return;
+        console.error("eom_get_cash_balance_progress error:", e);
+      })
+      .finally(() => {
+        if (!cancelled) setEomCashProgressLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [eomCashMonthKey, eomCashPendingClient, eomSubView, setEomCashCompletedClients, setEomCashProgressLoading]);
 
   // Cash client effect moved below useCallback definitions
@@ -580,7 +608,13 @@ export default function ToolsView({
     if (sessionId) { setEomAlertDataReady(true); return; }
     const hasAlertCheckTask = (eomAllTasks || []).some(t => t.linkedFunction === "alert_check");
     if (!hasAlertCheckTask || isLoading) return;
-    startTriage().finally(() => setEomAlertDataReady(true));
+    let cancelled = false;
+    startTriage().finally(() => {
+      if (!cancelled) setEomAlertDataReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [eomAllTasks, isLoading, sessionId, setEomAlertDataReady, startTriage]);
 
   const eomCashEligibleClients = useMemo(() => {

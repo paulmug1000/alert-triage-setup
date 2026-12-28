@@ -375,7 +375,8 @@ export default function PlaceInvoiceModal({
       false,
       initNewJobName
     );
-  }, [isOpen, invoiceInitKey, job?.jobName, job?.client, hasClientMismatch, invoiceList]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, invoiceInitKey, job?.jobName, job?.client, hasClientMismatch]);
 
   useModalEscape(Boolean(isOpen && job && invoiceList.length > 0), () => onClose?.(), {
     isSaving: Boolean(isSaving),

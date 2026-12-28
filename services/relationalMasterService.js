@@ -3016,10 +3016,18 @@ export async function reconstructRelationalMasterTabFromBundle(bundle, tabName, 
     bundle.loadedTables instanceof Set &&
     requiredTables.some((t) => !bundle.loadedTables.has(t))
   ) {
-    await preloadClientRelationalMasterBundle(ctxOverride || bundle.clientName, {
+    const upgraded = await preloadClientRelationalMasterBundle(ctxOverride || bundle.clientName, {
       source: "db",
       tables: requiredTables,
     });
+    if (upgraded) {
+      if (upgraded !== bundle) {
+        for (const k of ["config", "accountingInvoices", "accountingDirectCosts", "accountingPlLines", "crmDeals", "timeEntries", "loadedTables"]) {
+          if (upgraded[k] !== undefined) bundle[k] = upgraded[k];
+        }
+      }
+      bundle = upgraded;
+    }
   }
 
   const isRawMasterTab = Object.prototype.hasOwnProperty.call(

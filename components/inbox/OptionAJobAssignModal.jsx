@@ -1432,11 +1432,9 @@ export function JobAssignmentWorkspace({
     const periodRows = isRet ? getFixedRetainerPeriodRows(job, itemType, thousandsSeparator) : [];
     const openRetainerRows = periodRows.filter((p) => !p.hasReal);
     const invoicedPeriodCount = periodRows.filter((p) => p.hasReal).length;
-    const metrics = computeJobMetrics(itemType, job, thousandsSeparator);
     const dcTotal = resolveJobCommittedDirectCosts(job, thousandsSeparator);
     const invTotal = resolveJobInvoicedExclDrafts(job, thousandsSeparator);
     const rechExp = parseMoney(job.rechargedExpenses, thousandsSeparator) || 0;
-    const marginVal = ROUND2(metrics.revenueAmount - dcTotal);
 
     return (
       <div
@@ -1462,7 +1460,6 @@ export function JobAssignmentWorkspace({
                 {rechExp > 0.005 && (
                   <span><strong>Recharged:</strong> {formatDeepMoney(rechExp, 0, currencySymbol, thousandsSeparator)}</span>
                 )}
-                <span><strong>Margin:</strong> {formatDeepMoney(marginVal, 0, currencySymbol, thousandsSeparator)}</span>
                 {isInvoice ? (
                   <span><strong>Direct costs:</strong> {formatDeepMoney(dcTotal, 0, currencySymbol, thousandsSeparator)}</span>
                 ) : (

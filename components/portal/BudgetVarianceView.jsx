@@ -79,6 +79,8 @@ export default function BudgetVarianceView({
   useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
+    setUserYearIdx(null);
+    setUserMonthIdx(null);
   }, [clientName]);
 
   const years = useMemo(() => allFYData?.years || [], [allFYData?.years]);
@@ -94,7 +96,7 @@ export default function BudgetVarianceView({
     return 1; // Default to Year 2
   }, [allFYData?.currentYearIdx, data?.currentYearIdx, maxBudgetYearIdx]);
 
-  const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;
+  const selectedYearIdx = Math.min(maxBudgetYearIdx, Math.max(0, userYearIdx !== null ? userYearIdx : defaultYearIdx));
 
   const rawVals = data?.rawVals || [];
   const mathVals = data?.mathVals || rawVals;

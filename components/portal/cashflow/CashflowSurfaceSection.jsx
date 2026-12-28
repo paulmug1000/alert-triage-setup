@@ -13,6 +13,7 @@ import { createFigureSnapshot, normalizeComparisonMetric } from "../../../servic
 import { formatMoney as universalFormatMoney } from "../../../services/deepDiveHelper";
 
 export default function CashflowSurfaceSection({
+  CASH_DDTYPE_TO_ADJ_CATS,
   KEY_DATA_CASH_TYPES,
   activeAdjCount,
   activeData,
@@ -189,10 +190,12 @@ export default function CashflowSurfaceSection({
             (() => {
               const p = activePopover._clickParams;
               const mk = rollingMonthKeys[p.mIdx] || data?.allMonthKeys?.[p.mIdx] || "";
+              const mappedCats = CASH_DDTYPE_TO_ADJ_CATS?.[p.ddType] || [p.ddType];
               const mgrItems = (managerMeta?.items || []).filter(
-                (it) => it.periodYm === mk && it.categoryKey === p.ddType && it.internalNote
+                (it) => it.periodYm === mk && (it.categoryKey === p.ddType || mappedCats.includes(it.categoryKey)) && it.internalNote
               );
               const isTaxCat = p.ddType === "vatCash" || p.ddType === "taxCash";
+              const isCombinedTaxCat = p.ddType === "cashTaxes";
               return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   {mgrItems.length > 0 && (
@@ -220,7 +223,7 @@ export default function CashflowSurfaceSection({
                       onClick={() => {
                         setActivePopover(null);
                         roleExtRef.current?.openAddAdjustment({
-                          categoryKey: p.ddType,
+                          categoryKey: mappedCats[0] || p.ddType,
                           monthKey: mk,
                           mode: "one_off",
                         });
@@ -258,6 +261,48 @@ export default function CashflowSurfaceSection({
                       >
                         Manage tax bill
                       </button>
+                    )}
+                    {isCombinedTaxCat && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            roleExtRef.current?.openTaxBillForMonth("vatCash", mk);
+                          }}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #bfdbfe",
+                            background: "#eff6ff",
+                            color: "#1d4ed8",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Manage VAT bill
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            roleExtRef.current?.openTaxBillForMonth("taxCash", mk);
+                          }}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #bfdbfe",
+                            background: "#eff6ff",
+                            color: "#1d4ed8",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Manage corp tax bill
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"

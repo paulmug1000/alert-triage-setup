@@ -2,6 +2,7 @@
 
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
 import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./masterEngineService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
@@ -299,7 +300,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     for (const ex of existing || []) {
       const nk = ex.employee_name ? normalizeTextKey_(ex.employee_name) : "";
       if (nk && !existingByName.has(nk)) existingByName.set(nk, ex);
-      if (Number.isInteger(Number(ex.sheet_row_num))) existingByRow.set(Number(ex.sheet_row_num), ex);
+      const exRn = toPositiveRowNum(ex.sheet_row_num);
+      if (exRn !== null) existingByRow.set(exRn, ex);
     }
     const SAL_FORECAST_SUBCOLS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
     const settledBonusEmpIdsByYm = new Map();
@@ -317,9 +319,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       emp.field_formulas = split.fieldFormulas;
       emp.field_notes = split.fieldNotes;
 
+      const empRn = toPositiveRowNum(emp.sheet_row_num);
       const matchedEx =
         (emp.employee_name ? existingByName.get(normalizeTextKey_(emp.employee_name)) : null) ||
-        existingByRow.get(Number(emp.sheet_row_num)) ||
+        (empRn !== null ? existingByRow.get(empRn) : null) ||
         null;
       const INTERNAL_EMP_SCALAR_KEYS = [
         "_isSystemCommissionRow",
@@ -617,7 +620,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         item.field_notes = split.fieldNotes;
       }
       const outMatchKey = (x) => {
-        if (!x?.name) return `${x.section}::row:${x.sheet_row_num}`;
+        if (!x?.name) {
+          const rn = toPositiveRowNum(x?.sheet_row_num);
+          return rn !== null ? `${x.section}::row:${rn}` : `${x?.section}::id:${x?.id || "anon"}`;
+        }
         if (x.section === "contractor") {
           const rt = x.row_type || "item";
           const cn = normalizeTextKey_(x.category_name || "");
@@ -629,15 +635,17 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       const existingOutByRow = new Map();
       for (const ex of existingOuts || []) {
         existingOutByKey.set(outMatchKey(ex), ex);
-        if (Number.isInteger(Number(ex?.sheet_row_num))) {
-          existingOutByRow.set(`${ex.section}::${Number(ex.sheet_row_num)}`, ex);
+        const exOutRn = toPositiveRowNum(ex?.sheet_row_num);
+        if (exOutRn !== null) {
+          existingOutByRow.set(`${ex.section}::${exOutRn}`, ex);
         }
       }
       for (const item of desiredOuts) {
+        const itemOutRn = toPositiveRowNum(item?.sheet_row_num);
         const matchedOut =
           existingOutByKey.get(outMatchKey(item)) ||
-          (Number.isInteger(Number(item?.sheet_row_num))
-            ? existingOutByRow.get(`${item.section}::${Number(item.sheet_row_num)}`)
+          (itemOutRn !== null
+            ? existingOutByRow.get(`${item.section}::${itemOutRn}`)
             : null) ||
           null;
         if (matchedOut?.raw_scalars) {
@@ -909,10 +917,11 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     const existingBudgetByRow = new Map();
     const existingSalaryByRow = new Map();
     for (const eb of existingBudget) {
-      if (Number.isInteger(Number(eb?.sheet_row_num))) {
-        existingBudgetByRow.set(Number(eb.sheet_row_num), eb);
+      const ebRn = toPositiveRowNum(eb?.sheet_row_num);
+      if (ebRn !== null) {
+        existingBudgetByRow.set(ebRn, eb);
         if (eb?.section === "salary") {
-          existingSalaryByRow.set(Number(eb.sheet_row_num), eb);
+          existingSalaryByRow.set(ebRn, eb);
         }
       }
     }

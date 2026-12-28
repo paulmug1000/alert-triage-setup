@@ -69,17 +69,13 @@ export function isCashCellEditable(rowNum, colIdx) {
   return false;
 }
 
-// Helper to parse numbers from sheet currency strings
-function parseNum(val) {
+// Helper to parse numbers from sheet currency strings (handles GBP/USD/EUR `.` thousands separators)
+function parseNum(val, thousandsSep = ",") {
   if (val === null || val === undefined || val === "") return 0;
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   const s = String(val).trim();
-  if (!s || s === "-" || s === "£-" || s === "$-") return 0;
-  const isNeg = (s.startsWith("(") && s.endsWith(")")) || s.startsWith("-");
-  const cleaned = s.replace(/[£$€,\s()]/g, "");
-  const num = parseFloat(cleaned);
-  if (isNaN(num)) return 0;
-  return isNeg ? -Math.abs(num) : num;
+  if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-") return 0;
+  return parseMoney(s, thousandsSep);
 }
 
 export default function CashEditView({
@@ -186,8 +182,9 @@ export default function CashEditView({
 
   // Currency
   const currencySymbol = cashData?.currencySymbol || "£";
-  const formatMoney = useCallback((val) => universalFormatMoney(val, 0, currencySymbol, ","), [currencySymbol]);
-  const formatMoney2 = useCallback((val) => universalFormatMoney(val, 2, currencySymbol, ","), [currencySymbol]);
+  const thousandsSeparator = cashData?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+  const formatMoney = useCallback((val) => universalFormatMoney(val, 0, currencySymbol, thousandsSeparator), [currencySymbol, thousandsSeparator]);
+  const formatMoney2 = useCallback((val) => universalFormatMoney(val, 2, currencySymbol, thousandsSeparator), [currencySymbol, thousandsSeparator]);
 
   // Horizontal Scroll Reference for Timeline
   const scrollContainerRef = useRef(null);
@@ -704,7 +701,7 @@ export default function CashEditView({
 
       // Apply numeric value if cell is editable
       if (value !== undefined && isEditable) {
-        const rawNum = parseNum(value);
+        const rawNum = parseNum(value, thousandsSeparator);
         updatedVal = formatMoney(rawNum);
         const resolvedMonthKey =
           existing.monthKey ||
@@ -772,7 +769,7 @@ export default function CashEditView({
     }
 
     queueSave(queuedValues, queuedNotes);
-  }, [isAdmin, isSysAdmin, cashData, formatMoney, queueSave, simulateCashFlow]);
+  }, [isAdmin, isSysAdmin, cashData, formatMoney, queueSave, simulateCashFlow, thousandsSeparator]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // UNDO & REDO DISPATCHERS
@@ -2381,6 +2378,7 @@ export default function CashEditView({
         currencySymbol={currencySymbol}
         thousandsSeparator={cashData?.thousandsSeparator || ","}
         horizonMonths={taxBillsScheduleMeta.horizonMonths || []}
+        isSysAdmin={isSysAdmin}
         onSaved={async () => {
           const cid = getClientId(selectedClient);
           if (cid && typeof invalidateCachedClientData === "function") {

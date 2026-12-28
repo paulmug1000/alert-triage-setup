@@ -16,6 +16,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
@@ -1930,8 +1931,9 @@ export async function updateCellNoteDirect({
         .maybeSingle();
       if (jByUuid?.id) {
         job = jByUuid;
-        if (Number.isInteger(Number(jByUuid.sheet_row_num)) && Number.isInteger(rowNum)) {
-          rowOffset = Math.max(0, rowNum - Number(jByUuid.sheet_row_num));
+        const jobSheetRow = toPositiveRowNum(jByUuid.sheet_row_num);
+        if (jobSheetRow !== null && Number.isInteger(rowNum)) {
+          rowOffset = Math.max(0, rowNum - jobSheetRow);
         }
       }
     }

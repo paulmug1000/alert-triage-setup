@@ -9,6 +9,9 @@ export function TaskProvider({ children, managedClient }) {
   const inFlightLoadRef = useRef(null);
   const inFlightCountRef = useRef(null);
   const lastFetchedAtRef = useRef(0);
+  const notesSeqRef = useRef(0);
+  const notesAbortRef = useRef(null);
+  const lastManagedClientRef = useRef(String(managedClient?.clientName || "").trim());
 
   const [navTaskCount, setNavTaskCount] = useState(0);
   const [snoozedTaskCount, setSnoozedTaskCount] = useState(0);
@@ -70,16 +73,44 @@ export function TaskProvider({ children, managedClient }) {
     });
   }, []);
 
+  useEffect(() => {
+    const nextClient = String(managedClient?.clientName || "").trim();
+    if (lastManagedClientRef.current !== nextClient) {
+      lastManagedClientRef.current = nextClient;
+      notesSeqRef.current += 1;
+      if (notesAbortRef.current) {
+        notesAbortRef.current.abort();
+        notesAbortRef.current = null;
+      }
+      setAlertNotesByKey({});
+    }
+  }, [managedClient?.clientName]);
+
+  useEffect(() => () => {
+    if (notesAbortRef.current) {
+      notesAbortRef.current.abort();
+      notesAbortRef.current = null;
+    }
+  }, []);
+
   const loadClientAlertNotes = useCallback(async (clientName) => {
     const cleanClient = String(clientName || "").trim();
     if (!cleanClient) return;
+    const seq = ++notesSeqRef.current;
+    if (notesAbortRef.current) {
+      notesAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    notesAbortRef.current = controller;
     try {
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({ action: "get_alert_notes", clientName: cleanClient }),
       });
       const data = await res.json().catch(() => ({}));
+      if (notesSeqRef.current !== seq) return;
       if (res.ok && data?.success) {
         setAlertNotesByKey((prev) => ({
           ...prev,
@@ -87,7 +118,9 @@ export function TaskProvider({ children, managedClient }) {
           ...(data.notesByAlertKey || {}),
         }));
       }
-    } catch (_) { }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
   }, []);
 
   const getAlertNotesForItem = useCallback((alert) => {

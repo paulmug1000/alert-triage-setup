@@ -1730,6 +1730,7 @@ export default function VATViewSurfaceSection({
             currencySymbol={currencySymbol}
             thousandsSeparator={thousandsSeparator}
             horizonMonths={vatData?.taxBills?.horizonMonths || []}
+            isSysAdmin={isSysAdmin}
             onSaved={(resJson) => handleTaxBillSaved(resJson, "Actual tax bill saved")}
           />
 

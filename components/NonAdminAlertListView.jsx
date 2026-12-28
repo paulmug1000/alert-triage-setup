@@ -1,4 +1,5 @@
 import React from "react";
+import { getLondonTodayYmd } from "../utils/londonDate";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import TruncatedCode from "./TruncatedCode";
@@ -161,13 +162,13 @@ export default function NonAdminAlertListView({
       } else {
         setClosedMonthDateFeedback((prev) => ({
           ...prev,
-          [alertKey]: { type: "info", text: data.message || "Updated." },
+          [alertKey]: { type: "info", text: sanitizeSpreadsheetTerms(data.message || "Updated.") },
         }));
       }
     } catch (err) {
       setClosedMonthDateFeedback((prev) => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: sanitizeSpreadsheetTerms(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: null }));
@@ -218,13 +219,13 @@ export default function NonAdminAlertListView({
       } else {
         setCrmOverrideFeedback(prev => ({
           ...prev,
-          [alertKey]: { type: "info", text: data.message || "Updated." },
+          [alertKey]: { type: "info", text: sanitizeSpreadsheetTerms(data.message || "Updated.") },
         }));
       }
     } catch (err) {
       setCrmOverrideFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: sanitizeSpreadsheetTerms(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmOverride(prev => ({ ...prev, [alertKey]: null }));
@@ -279,7 +280,7 @@ export default function NonAdminAlertListView({
           ...prev,
           [alertKey]: {
             type: "info",
-            text: data.message || "Selected dates fall in a closed month.",
+            text: sanitizeSpreadsheetTerms(data.message || "Selected dates fall in a closed month."),
             requiresClosedMonthConfirm: true,
             closedMonthLabel: data.closedMonthLabel || "",
           },
@@ -287,13 +288,13 @@ export default function NonAdminAlertListView({
       } else {
         setCrmCorrectionFeedback(prev => ({
           ...prev,
-          [alertKey]: { type: "info", text: data.message || "Updated." },
+          [alertKey]: { type: "info", text: sanitizeSpreadsheetTerms(data.message || "Updated.") },
         }));
       }
     } catch (err) {
       setCrmCorrectionFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: sanitizeSpreadsheetTerms(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: null }));
@@ -341,18 +342,18 @@ export default function NonAdminAlertListView({
       } else if (data.stillBlocked) {
         setCrmBlockFeedback(prev => ({
           ...prev,
-          [alertKey]: { type: "info", text: data.message || "CRM sync is still outside the ±25% limit." },
+          [alertKey]: { type: "info", text: sanitizeSpreadsheetTerms(data.message || "CRM sync is still outside the ±25% limit.") },
         }));
       } else {
         setCrmBlockFeedback(prev => ({
           ...prev,
-          [alertKey]: { type: "info", text: data.message || "CRM sync retry triggered." },
+          [alertKey]: { type: "info", text: sanitizeSpreadsheetTerms(data.message || "CRM sync retry triggered.") },
         }));
       }
     } catch (err) {
       setCrmBlockFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: sanitizeSpreadsheetTerms(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmBlock(prev => ({ ...prev, [alertKey]: null }));
@@ -449,7 +450,7 @@ export default function NonAdminAlertListView({
         }
       }, 250);
     } catch (err) {
-      setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${sanitizeSpreadsheetTerms(err.message || "Failed to classify category")}` }));
     } finally {
       setApplyingClassification(prev => ({ ...prev, [alertKey]: false }));
     }
@@ -505,7 +506,7 @@ export default function NonAdminAlertListView({
         duration: 3000,
       });
     } catch (err) {
-      setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${sanitizeSpreadsheetTerms(err.message || "Failed to update date")}` }));
     } finally {
       setUpdatingPartPaid(prev => ({ ...prev, [alertKey]: false }));
     }
@@ -603,7 +604,7 @@ export default function NonAdminAlertListView({
         }
       }, 250);
     } catch (err) {
-      setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${sanitizeSpreadsheetTerms(err.message || "Failed to update salary forecast item")}` }));
     } finally {
       setResolvingSalaryForecast(prev => ({ ...prev, [alertKey]: false }));
     }
@@ -928,7 +929,7 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
                         {analysis && !analysis.success && (
-                          <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px" }}>Error: {analysis.error}</div>
+                          <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px" }}>Error: {sanitizeSpreadsheetTerms(analysis.error || "Analysis failed")}</div>
                         )}
 
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
@@ -2042,8 +2043,9 @@ export default function NonAdminAlertListView({
                           const rawEDate = m.endDate || alert.endDate || parsed.endDate;
                           const eDate = rawEDate ? (isNoEndDateSentinel(rawEDate) ? formatJobEndDateDisplay(rawEDate) : toSheetDateFormat(rawEDate)) : "";
                           const parsedEnd = eDate && !isNoEndDateSentinel(rawEDate) ? parseSheetDate(eDate) : null;
-                          const todayMid = new Date();
-                          todayMid.setHours(0, 0, 0, 0);
+                          const londonTodayYmd = getLondonTodayYmd();
+                          const [ltY, ltM, ltD] = londonTodayYmd.split("-").map(Number);
+                          const todayMid = new Date(ltY, ltM - 1, ltD);
                           const endLabel = isNoEndDateSentinel(rawEDate) || (parsedEnd && parsedEnd > todayMid) ? "Job ends:" : "Job ended:";
                           const rev = m.billableBudget || m.revenue || alert.revenue || parsed.revenue;
                           const feeRevNum = parseFloat(m.feeRevenue ?? alert.feeRevenue ?? parsed.feeRevenue ?? 0);
@@ -2181,8 +2183,9 @@ export default function NonAdminAlertListView({
                           const rawEDate = m.endDate || alert.endDate || parsed.endDate;
                           const eDate = rawEDate ? (isNoEndDateSentinel(rawEDate) ? formatJobEndDateDisplay(rawEDate) : toSheetDateFormat(rawEDate)) : "";
                           const parsedEnd = eDate && !isNoEndDateSentinel(rawEDate) ? parseSheetDate(eDate) : null;
-                          const todayMid = new Date();
-                          todayMid.setHours(0, 0, 0, 0);
+                          const londonTodayYmd = getLondonTodayYmd();
+                          const [ltY, ltM, ltD] = londonTodayYmd.split("-").map(Number);
+                          const todayMid = new Date(ltY, ltM - 1, ltD);
                           const endLabel = isNoEndDateSentinel(rawEDate) || (parsedEnd && parsedEnd > todayMid) ? "Job ends:" : "Job ended:";
                           const dCosts = m.directCosts || alert.directCosts || parsed.directCosts;
                           const expenses = m.totalExpenses || alert.totalExpenses || parsed.totalExpenses || m.childExp || alert.childExp;
@@ -2192,7 +2195,7 @@ export default function NonAdminAlertListView({
                             <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {tabName && tabName !== "Confirmed" && (
                                 <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
-                                  {tabName}
+                                  {sanitizeSpreadsheetTerms(tabName)}
                                 </span>
                               )}
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}

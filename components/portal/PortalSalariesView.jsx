@@ -337,8 +337,19 @@ export default function PortalSalariesView({
 
   const effectiveMatrixLoading = propMatrixData ? Boolean(propMatrixLoading) : fetchingMatrix;
 
+  const matrixReqSeqRef = useRef(0);
+  const matrixAbortRef = useRef(null);
+
+  useEffect(() => () => {
+    if (matrixAbortRef.current) matrixAbortRef.current.abort();
+  }, []);
+
   const fetchMonthlyMatrix = useCallback(async () => {
     if (!clientId || isSeniorRestricted) return;
+    const seq = ++matrixReqSeqRef.current;
+    if (matrixAbortRef.current) matrixAbortRef.current.abort();
+    const controller = new AbortController();
+    matrixAbortRef.current = controller;
     setFetchingMatrix(true);
     setMatrixFetchError("");
     try {
@@ -346,15 +357,17 @@ export default function PortalSalariesView({
         clientId: String(clientId),
         ...(clientName ? { clientName: String(clientName) } : {}),
       });
-      const res = await fetch(`/api/portal/salaries?${qs.toString()}`);
+      const res = await fetch(`/api/portal/salaries?${qs.toString()}`, { signal: controller.signal });
       const json = await res.json().catch(() => ({}));
+      if (matrixReqSeqRef.current !== seq) return;
       if (!res.ok || json?.success === false) throw new Error(json?.error || "Failed to load monthly payroll data.");
       setFetchedMatrixData(json?.data || json);
     } catch (err) {
+      if (err?.name === "AbortError" || matrixReqSeqRef.current !== seq) return;
       const msg = err?.message || "Failed to load monthly payroll data.";
       setMatrixFetchError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
-      setFetchingMatrix(false);
+      if (matrixReqSeqRef.current === seq) setFetchingMatrix(false);
     }
   }, [clientId, clientName, isSeniorRestricted, isSysAdmin]);
 
@@ -389,6 +402,12 @@ export default function PortalSalariesView({
   );
 
   useEffect(() => {
+    matrixReqSeqRef.current += 1;
+    if (matrixAbortRef.current) {
+      matrixAbortRef.current.abort();
+      matrixAbortRef.current = null;
+    }
+    setFetchingMatrix(false);
     setFetchedMatrixData(null);
     setMatrixFetchError("");
     setCellBreakdown(null);

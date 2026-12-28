@@ -1204,10 +1204,22 @@ export default function PortalOutgoingsView({
     return pmaExpensesData || adaptPortalOutgoingsToExpensesData(outgoingsData, { currencySymbol });
   }, [category, pmaExpensesData, outgoingsData, currencySymbol]);
 
+  const pmaExpReqSeqRef = useRef(0);
+  const pmaExpAbortRef = useRef(null);
+  const budgetExpReqSeqRef = useRef(0);
+  const budgetExpAbortRef = useRef(null);
+
+  useEffect(() => () => {
+    if (pmaExpAbortRef.current) pmaExpAbortRef.current.abort();
+    if (budgetExpAbortRef.current) budgetExpAbortRef.current.abort();
+  }, []);
+
   const loadPmaExpenses = useCallback(
     async (bypass = false) => {
       if (!canManageExpenses || category !== "expenses" || (!clientId && !clientName)) return null;
-      const cidKey = String(clientId || clientName || "").trim();
+      const targetClientId = clientId;
+      const targetClientName = clientName;
+      const cidKey = String(targetClientId || targetClientName || "").trim();
       if (!bypass && pmaExpFetchedForClientRef.current === cidKey && pmaExpensesData) {
         return pmaExpensesData;
       }
@@ -1220,14 +1232,19 @@ export default function PortalOutgoingsView({
           if (!cached.isStale) return normalized;
         }
       }
+      const seq = ++pmaExpReqSeqRef.current;
+      if (pmaExpAbortRef.current) pmaExpAbortRef.current.abort();
+      const controller = new AbortController();
+      pmaExpAbortRef.current = controller;
       pmaExpFetchedForClientRef.current = cidKey;
       try {
-        if (!bypass && clientId && typeof getInFlightPrefetch === "function") {
-          const inFlight = getInFlightPrefetch(`expenses_${clientId}`);
+        if (!bypass && targetClientId && typeof getInFlightPrefetch === "function") {
+          const inFlight = getInFlightPrefetch(`expenses_${targetClientId}`);
           if (inFlight) {
             try {
               await inFlight;
-              const fresh = getCachedClientData?.(clientId, "expenses")?.data;
+              if (pmaExpReqSeqRef.current !== seq) return null;
+              const fresh = getCachedClientData?.(targetClientId, "expenses")?.data;
               if (fresh) {
                 const normalized = normalizeExpensesPayload(fresh);
                 setPmaExpensesData(normalized);
@@ -1237,19 +1254,21 @@ export default function PortalOutgoingsView({
           }
         }
         const params = new URLSearchParams();
-        if (clientId) params.set("clientId", clientId);
-        if (clientName) params.set("clientName", clientName);
+        if (targetClientId) params.set("clientId", targetClientId);
+        if (targetClientName) params.set("clientName", targetClientName);
         if (bypass) params.set("bypassCache", "true");
-        const res = await fetch(`/api/pma/expenses?${params.toString()}`);
+        const res = await fetch(`/api/pma/expenses?${params.toString()}`, { signal: controller.signal });
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json?.success) return null;
-        if (clientId && typeof setCachedClientData === "function") {
+        if (pmaExpReqSeqRef.current !== seq) return null;
+        if (clientId && targetClientId === clientId && typeof setCachedClientData === "function") {
           setCachedClientData(clientId, "expenses", json);
         }
         const normalized = normalizeExpensesPayload(json);
         setPmaExpensesData(normalized);
         return normalized;
       } catch (err) {
+        if (err?.name === "AbortError") return null;
         console.warn("Lazy load PMA expenses error:", err);
         return null;
       }
@@ -1260,37 +1279,56 @@ export default function PortalOutgoingsView({
   const loadBudgetExpensesForCopy = useCallback(
     async (bypass = false) => {
       if (!canManageExpenses || category !== "expenses" || (!clientId && !clientName)) return null;
-      const cidKey = String(clientId || clientName || "").trim();
+      const targetClientId = clientId;
+      const targetClientName = clientName;
+      const cidKey = String(targetClientId || targetClientName || "").trim();
       if (!bypass && budgetExpFetchedForClientRef.current === cidKey && budgetExpensesData) {
         return budgetExpensesData;
       }
+      const seq = ++budgetExpReqSeqRef.current;
+      if (budgetExpAbortRef.current) budgetExpAbortRef.current.abort();
+      const controller = new AbortController();
+      budgetExpAbortRef.current = controller;
       budgetExpFetchedForClientRef.current = cidKey;
       setBudgetLoading(true);
       setBudgetError(null);
       try {
         const params = new URLSearchParams({ mode: "budget" });
-        if (clientId) params.set("clientId", clientId);
-        if (clientName) params.set("clientName", clientName);
+        if (targetClientId) params.set("clientId", targetClientId);
+        if (targetClientName) params.set("clientName", targetClientName);
         if (bypass) params.set("bypassCache", "true");
-        const res = await fetch(`/api/pma/expenses?${params.toString()}`);
+        const res = await fetch(`/api/pma/expenses?${params.toString()}`, { signal: controller.signal });
         const json = await res.json().catch(() => ({}));
+        if (budgetExpReqSeqRef.current !== seq) return null;
         if (!res.ok || !json?.success) {
           throw new Error(json?.error || "Failed to load budget expenses.");
         }
         setBudgetExpensesData(json);
         return json;
       } catch (err) {
+        if (err?.name === "AbortError" || budgetExpReqSeqRef.current !== seq) return null;
         const msg = err?.message || "Failed to load budget expenses.";
         setBudgetError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         return null;
       } finally {
-        setBudgetLoading(false);
+        if (budgetExpReqSeqRef.current === seq) setBudgetLoading(false);
       }
     },
     [canManageExpenses, category, clientId, clientName, budgetExpensesData, isSysAdmin]
   );
 
   useEffect(() => {
+    pmaExpReqSeqRef.current += 1;
+    budgetExpReqSeqRef.current += 1;
+    if (pmaExpAbortRef.current) {
+      pmaExpAbortRef.current.abort();
+      pmaExpAbortRef.current = null;
+    }
+    if (budgetExpAbortRef.current) {
+      budgetExpAbortRef.current.abort();
+      budgetExpAbortRef.current = null;
+    }
+    setBudgetLoading(false);
     setPmaExpensesData(null);
     setBudgetExpensesData(null);
     setBudgetError(null);

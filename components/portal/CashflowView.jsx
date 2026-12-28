@@ -365,7 +365,12 @@ export default function CashflowView({
       });
       if (!cachedEntry.isStale) return undefined;
     } else {
-      setPaymentStatsState((prev) => ({ ...prev, loading: true }));
+      setPaymentStatsState({
+        statsByCustomer: {},
+        defaultDaysToPay: 30,
+        expectedPaymentDateMode: "predicted",
+        loading: true,
+      });
     }
 
     const loadStats = async () => {
@@ -441,6 +446,7 @@ export default function CashflowView({
       setWeeklyLoading(false);
       if (!cachedEntry.isStale) return undefined;
     } else {
+      if (!isManualRefresh) setWeeklyData(null);
       setWeeklyLoading(true);
       setWeeklyError("");
     }
@@ -2150,6 +2156,7 @@ export default function CashflowView({
 
   return (
     <CashflowSurfaceSection
+      CASH_DDTYPE_TO_ADJ_CATS={CASH_DDTYPE_TO_ADJ_CATS}
       KEY_DATA_CASH_TYPES={KEY_DATA_CASH_TYPES}
       activeAdjCount={activeAdjCount}
       activeData={activeData}

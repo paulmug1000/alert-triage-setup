@@ -1320,7 +1320,7 @@ export async function fetchQuickBooksTaxReserveInflows({
       if (!isTaxReserveMatch_(toId, toName)) continue;
       if (isTaxReserveMatch_(fromId, fromName)) continue;
 
-      const amt = round2_(Math.abs(parseFloat(tr?.Amount) || 0));
+      const amt = resolveQbHomeAmount_(tr, "Amount");
       if (amt < 0.01) continue;
       const transferDate = String(tr?.TxnDate || "").trim();
       if (!isoRe.test(transferDate) || transferDate < fromDate || transferDate > toDate) continue;
@@ -1347,7 +1347,7 @@ export async function fetchQuickBooksTaxReserveInflows({
       const toName = String(dep?.DepositToAccountRef?.name || "").trim();
       if (!isTaxReserveMatch_(toId, toName)) continue;
 
-      const amt = round2_(Math.abs(parseFloat(dep?.TotalAmt) || 0));
+      const amt = resolveQbHomeAmount_(dep, "TotalAmt");
       if (amt < 0.01) continue;
       const transferDate = String(dep?.TxnDate || "").trim();
       if (!isoRe.test(transferDate) || transferDate < fromDate || transferDate > toDate) continue;

@@ -15,6 +15,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { applyNormalizedCellWrite_, colIdxToLetter_, formatExcelSerialOrDateText_, hydrateEntityFormulasAndNotes_, loadClientYmLookups_, mergePreservedOutOfWindowYmMap_, parseDeliveryFraction_, parseNumericOrDefault_, resolveSemanticMonthlyColMap_, syncLiveSalaryIncreaseRulesToEmployees_ } from "./relationalWorkspaceService.js";
@@ -79,8 +80,8 @@ export async function saveBudgetBatch({
   const byId = new Map();
   for (const r of existingRows) {
     if (r?.id) byId.set(String(r.id).trim(), r);
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn)) {
+    const rn = toPositiveRowNum(r.sheet_row_num);
+    if (rn !== null) {
       const rFy = String(r.fy_start_ym || "").trim();
       if (rFy) byFyAndRow.set(`${rFy}:${rn}`, r);
       if (!byRow.has(rn) || !rFy || rFy === fyCtx.fyStartYm) {
@@ -724,9 +725,9 @@ export async function addBudgetExpenseCategory({
   const byRow = new Map();
   const normTarget = normalizeBudgetCategoryName(rawName);
   for (const r of scopedRows) {
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn)) byRow.set(rn, r);
-    if ((r.section === "expense" || (rn >= 149 && rn <= 251)) && normalizeBudgetCategoryName(r.name) === normTarget) {
+    const rn = toPositiveRowNum(r.sheet_row_num);
+    if (rn !== null) byRow.set(rn, r);
+    if ((r.section === "expense" || (rn !== null && rn >= 149 && rn <= 251)) && normalizeBudgetCategoryName(r.name) === normTarget) {
       throw new Error(`Expense category "${rawName}" already exists in the budget.`);
     }
   }
@@ -1819,7 +1820,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     const sourceById = new Map(scopedSourceBudEmps.filter((r) => r?.id).map((r) => [String(r.id), r]));
     const sourceByRow = new Map(
       scopedSourceBudEmps
-        .filter((r) => Number.isInteger(Number(r?.sheet_row_num)))
+        .filter((r) => toPositiveRowNum(r?.sheet_row_num) !== null)
         .map((r) => [Number(r.sheet_row_num), r])
     );
     const aliases =
@@ -1953,8 +1954,8 @@ export async function previewPullLiveSalaryIncreaseRules({
   for (const e of empRes.data || []) {
     if (e?.raw_scalars?._isSystemCommissionRow) continue;
     if (e?.id) liveById.set(String(e.id), e);
-    const rn = Number(e?.sheet_row_num);
-    if (Number.isInteger(rn)) liveByRow.set(rn, e);
+    const rn = toPositiveRowNum(e?.sheet_row_num);
+    if (rn !== null) liveByRow.set(rn, e);
   }
 
   const budgetByNormName = new Map();
@@ -2000,7 +2001,7 @@ export async function previewPullLiveSalaryIncreaseRules({
     if (scope === "employee") {
       const liveEmp =
         (r?.employeeId && liveById.get(String(r.employeeId))) ||
-        (Number.isInteger(Number(r?.sheetRow)) && liveByRow.get(Number(r.sheetRow))) ||
+        (toPositiveRowNum(r?.sheetRow) !== null && liveByRow.get(Number(r.sheetRow))) ||
         null;
       const srcName = String(liveEmp?.employee_name || r?.employeeName || "").trim();
       const budMatch = srcName ? budgetByNormName.get(normalizeBudgetCategoryName(srcName)) || null : null;
@@ -2066,7 +2067,8 @@ export async function previewPullLiveSalaryIncreaseRules({
       tryMapExclusion(liveById.get(String(eid)));
     }
     for (const sr of Array.isArray(r?.excludedSheetRows) ? r.excludedSheetRows : []) {
-      tryMapExclusion(liveByRow.get(Number(sr)));
+      const srNum = toPositiveRowNum(sr);
+      if (srNum !== null) tryMapExclusion(liveByRow.get(srNum));
     }
     for (const nm of Array.isArray(r?.excludedEmployeeNames) ? r.excludedEmployeeNames : []) {
       tryMapExclusion(null, nm);
@@ -2323,8 +2325,8 @@ export async function applyPullLatestEmployees({
   const byRow = new Map();
   for (const r of scopedSalaryRows) {
     if (r?.id) byId.set(r.id, r);
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+    const rn = toPositiveRowNum(r.sheet_row_num);
+    if (rn !== null && !byRow.has(rn)) byRow.set(rn, r);
   }
 
   const removeSet = new Set(
@@ -2345,8 +2347,8 @@ export async function applyPullLatestEmployees({
     if (ex?.id && ex.section === "salary" && !toDeleteSet.has(ex.id)) {
       toDeleteSet.add(ex.id);
       toDeleteIds.push(ex.id);
-      const rn = Number(ex.sheet_row_num);
-      if (Number.isInteger(rn)) byRow.delete(rn);
+      const rn = toPositiveRowNum(ex.sheet_row_num);
+      if (rn !== null) byRow.delete(rn);
     }
   }
   for (const rn of removeSet) {
@@ -2680,7 +2682,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       (upd?.budgetItemUuid ? byId.get(String(upd.budgetItemUuid).trim()) : null) ||
       (Number.isInteger(rn) && rn >= 58 && rn <= 112 ? byRow.get(rn) : null);
     if (!ex || toDeleteSet.has(ex.id)) continue;
-    const effRn = Number.isInteger(Number(ex.sheet_row_num)) ? Number(ex.sheet_row_num) : null;
+    const effRn = toPositiveRowNum(ex.sheet_row_num);
     if (effRn !== null && removeSet.has(effRn)) continue;
     const patch = applySalaryFields(ex, effRn, upd);
     toUpdate.push({ id: ex.id, patch });
@@ -3532,8 +3534,8 @@ export async function applyPullExpensesToBudget({
   const byRow = new Map();
   const byNorm = new Map();
   for (const r of scopedExpenseRows) {
-    const rn = Number(r.sheet_row_num);
-    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+    const rn = toPositiveRowNum(r.sheet_row_num);
+    if (rn !== null && !byRow.has(rn)) byRow.set(rn, r);
     const norm = normalizeBudgetCategoryName(r.name);
     if (norm && !byNorm.has(norm)) byNorm.set(norm, r);
   }

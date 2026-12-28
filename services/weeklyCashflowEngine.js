@@ -15,6 +15,7 @@
  */
 
 import { fetchAllPagedRows } from "./supabaseClient.js";
+import { toOptionalInt } from "../utils/rowNumHelpers.js";
 import { loadTenantKeyInfo, computeFyCalendar, computeRollingHorizonFyCount } from "./tenantKeyInfoService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { NB_CASH_METRIC_KEYS } from "./calcEngine/nbCashSeriesCalc.js";
@@ -2647,12 +2648,12 @@ export function compileWeeklyCashflowModel({
   const payProfile = paymentDayProfile;
   /** @type {Required<import("../types/pulse-domain.js").PaymentDayProfile>} */
   const profile = {
-    netPayDay: Number.isInteger(Number(payProfile?.netPayDay)) ? Number(payProfile.netPayDay) : DEFAULT_PAYMENT_DAY_PROFILE.netPayDay,
-    payeNicDay: Number.isInteger(Number(payProfile?.payeNicDay)) ? Number(payProfile.payeNicDay) : DEFAULT_PAYMENT_DAY_PROFILE.payeNicDay,
-    pensionDay: Number.isInteger(Number(payProfile?.pensionDay)) ? Number(payProfile.pensionDay) : DEFAULT_PAYMENT_DAY_PROFILE.pensionDay,
-    vatDdDay: Number.isInteger(Number(payProfile?.vatDdDay)) ? Number(payProfile.vatDdDay) : DEFAULT_PAYMENT_DAY_PROFILE.vatDdDay,
-    corpTaxDay: Number.isInteger(Number(payProfile?.corpTaxDay)) ? Number(payProfile.corpTaxDay) : DEFAULT_PAYMENT_DAY_PROFILE.corpTaxDay,
-    dividendsDay: Number.isInteger(Number(payProfile?.dividendsDay)) ? Number(payProfile.dividendsDay) : DEFAULT_PAYMENT_DAY_PROFILE.dividendsDay,
+    netPayDay: toOptionalInt(payProfile?.netPayDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.netPayDay,
+    payeNicDay: toOptionalInt(payProfile?.payeNicDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.payeNicDay,
+    pensionDay: toOptionalInt(payProfile?.pensionDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.pensionDay,
+    vatDdDay: toOptionalInt(payProfile?.vatDdDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.vatDdDay,
+    corpTaxDay: toOptionalInt(payProfile?.corpTaxDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.corpTaxDay,
+    dividendsDay: toOptionalInt(payProfile?.dividendsDay, { min: 1, max: 31 }) ?? DEFAULT_PAYMENT_DAY_PROFILE.dividendsDay,
   };
 
   // Distinct YYYY-MM months overlapping the 91-day window

@@ -157,19 +157,36 @@ export function isBudgetPerFyEnabled(budgetItems = [], budgetRollups = null) {
 export function getBudgetFyMetaCols(fyIdx = 0, perFyEnabled = false) {
   const rawIdx = Number(fyIdx);
   const idx = Number.isInteger(rawIdx) && rawIdx >= 0 ? rawIdx : 0;
-  const band = idx < BUDGET_FY_META_COLS.length
-    ? BUDGET_FY_META_COLS[idx]
-    : {
-        fyIdx: idx,
-        monthStartCol: 6 + idx * 15,
-        totalCol: 19 + idx * 15,
-        nameCol: 5 + idx * 15,
-        equivCol: 6 + idx * 15,
-        startCol: 6 + idx * 15,
-        endCol: 6 + idx * 15,
-        delCol: 6 + idx * 15,
-        costCol: 6 + idx * 15,
-      };
+  let band;
+  if (idx < BUDGET_FY_META_COLS.length) {
+    band = BUDGET_FY_META_COLS[idx];
+  } else if (idx === 3) {
+    band = {
+      fyIdx: 3,
+      nameCol: 50,
+      monthStartCol: 51,
+      totalCol: 64,
+      equivCol: 2000,
+      startCol: 2001,
+      endCol: 2002,
+      delCol: 2003,
+      costCol: 2004,
+    };
+  } else {
+    const base = 80 + (idx - 4) * 15;
+    const metaBase = 2000 + (idx - 3) * 5;
+    band = {
+      fyIdx: idx,
+      nameCol: base,
+      monthStartCol: base + 1,
+      totalCol: base + 14,
+      equivCol: metaBase,
+      startCol: metaBase + 1,
+      endCol: metaBase + 2,
+      delCol: metaBase + 3,
+      costCol: metaBase + 4,
+    };
+  }
   if (perFyEnabled) return band;
   return {
     ...band,
@@ -190,6 +207,9 @@ export function mapBudgetColToCanonicalScalar(colIdx) {
   if (c >= 67 && c <= 71) return { scalarIdx: c - 66, fyIdx: 1 };
   if (c === 35) return { scalarIdx: 0, fyIdx: 2 };
   if (c >= 72 && c <= 76) return { scalarIdx: c - 71, fyIdx: 2 };
+  if (c === 50) return { scalarIdx: 0, fyIdx: 3 };
+  if (c >= 80 && c < 2000 && (c - 80) % 15 === 0) return { scalarIdx: 0, fyIdx: 4 + (c - 80) / 15 };
+  if (c >= 2000) return { scalarIdx: 1 + ((c - 2000) % 5), fyIdx: 3 + Math.floor((c - 2000) / 5) };
   return null;
 }
 
@@ -199,6 +219,13 @@ export function getBudgetColFyIdx(colIdx) {
   if ((c >= 0 && c <= 5) || (c >= 6 && c <= 17) || c === 19) return 0;
   if (c === 20 || (c >= 21 && c <= 32) || c === 34 || (c >= 67 && c <= 71)) return 1;
   if (c === 35 || (c >= 36 && c <= 47) || c === 49 || (c >= 72 && c <= 76)) return 2;
+  if (c === 50 || (c >= 51 && c <= 62) || c === 64) return 3;
+  if (c >= 80 && c < 2000) {
+    const off = (c - 80) % 15;
+    if (off === 0 || (off >= 1 && off <= 12) || off === 14) return 4 + Math.floor((c - 80) / 15);
+    return null;
+  }
+  if (c >= 2000) return 3 + Math.floor((c - 2000) / 5);
   return null;
 }
 

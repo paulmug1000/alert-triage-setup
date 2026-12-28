@@ -4,6 +4,7 @@ import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import SalariesBreakdownDrawer from "./SalariesBreakdownDrawer";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { parseMoney } from "../utils/formatMoney";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { performTransactionsUpdate } from "../services/reconTransactionsMerge";
 import { toast, dismissToast } from "../utils/toastManager";
@@ -74,12 +75,10 @@ export function formatAmountGBP(val, isNegative = false) {
   return isNeg ? `-£${abs}` : `£${abs}`;
 }
 
-export function parseAmount(val) {
+export function parseAmount(val, thousandsSeparator = null) {
   if (val == null || val === "") return 0;
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
-  const clean = String(val).replace(/[£,\s]/g, "");
-  const num = parseFloat(clean);
-  return isNaN(num) ? 0 : num;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  return parseMoney(val, thousandsSeparator);
 }
 
 export function formatAmount2DP(val) {
@@ -911,6 +910,10 @@ export default function CashflowWorkbenchView({
   // Silently ensure month workspace is created in background
   const autoProvisionAttemptedKeyRef = useRef("");
   const provisionKey = `${selectedClient || ""}::${tabName || effectiveMonthKey || ""}`;
+  const activeProvisionKeyRef = useRef(provisionKey);
+  activeProvisionKeyRef.current = provisionKey;
+  const activeReconCtxRef = useRef({ clientId: clientInfo?.clientId || "", clientName: selectedClient || "", tabName: tabName || "" });
+  activeReconCtxRef.current = { clientId: clientInfo?.clientId || "", clientName: selectedClient || "", tabName: tabName || "" };
 
   const handleCreateTab = useCallback(async () => {
     if (isReadOnly) return;
@@ -918,7 +921,8 @@ export default function CashflowWorkbenchView({
       setTabError("No reconciliation configuration found for this client.");
       return;
     }
-    autoProvisionAttemptedKeyRef.current = provisionKey;
+    const targetProvisionKey = provisionKey;
+    autoProvisionAttemptedKeyRef.current = targetProvisionKey;
     setCreatingTab(true);
     setTabError("");
     try {
@@ -935,16 +939,18 @@ export default function CashflowWorkbenchView({
         })
       });
       const data = await resp.json().catch(() => ({}));
+      if (activeProvisionKeyRef.current !== targetProvisionKey) return;
       if (!resp.ok || !data?.success) throw new Error(data?.error || "Failed to initialize month workspace");
 
       setLocalHasTargetTab(true);
       if (onTabCreated) onTabCreated(data.tabName);
       else if (onRefresh) onRefresh();
     } catch (err) {
+      if (activeProvisionKeyRef.current !== targetProvisionKey) return;
       console.warn("Month preparation error:", err.message);
       setTabError(err.message || "Failed to initialize month workspace");
     } finally {
-      setCreatingTab(false);
+      if (activeProvisionKeyRef.current === targetProvisionKey) setCreatingTab(false);
     }
   }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh, isReadOnly]);
 
@@ -1148,7 +1154,16 @@ export default function CashflowWorkbenchView({
     if (isGuidedSetupOpen && !options.force) return Promise.resolve();
     if (!clientInfo?.clientId || !tabName) return Promise.resolve();
     return enqueueReconWrite(async () => {
+      const tCtx = options?.targetCtxOverride || {
+        clientId: clientInfo?.clientId || "",
+        clientName: selectedClient || "",
+        tabName: tabName || "",
+      };
+      const isSameActiveCtx = () =>
+        activeReconCtxRef.current.clientId === tCtx.clientId &&
+        activeReconCtxRef.current.tabName === tCtx.tabName;
       try {
+        if (!tCtx.clientId) return;
         // 1. Sync bank transactions (Filter to only reconciled bank transactions)
         if (!options.unreconOnly) {
           const reconciledOnly = (txnsToSave || []).filter(t => t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted");
@@ -1157,17 +1172,17 @@ export default function CashflowWorkbenchView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "sync_recon_bank_transactions",
-              clientId: clientInfo.clientId,
-              tabName,
+              clientId: tCtx.clientId,
+              tabName: tCtx.tabName,
               transactions: reconciledOnly,
-              clientName: selectedClient
+              clientName: tCtx.clientName
             })
           });
           const txData = await txResp.json();
           if (!txData.success) throw new Error(txData.error || "Failed to auto-sync transactions");
 
           // Assign rowNum (idx + 3) in memory ONLY for reconciled bank transactions
-          if (Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
+          if (isSameActiveCtx() && Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
             setBankTxns(prev => assignReconciledRowNums(prev));
           }
         }
@@ -1179,21 +1194,21 @@ export default function CashflowWorkbenchView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "sync_recon_unreconciled_items",
-              clientId: clientInfo.clientId,
-              tabName,
+              clientId: tCtx.clientId,
+              tabName: tCtx.tabName,
               unreconciledItems: unreconToSave,
-              clientName: selectedClient
+              clientName: tCtx.clientName
             })
           });
           const unrecData = await unrecResp.json();
           if (!unrecData.success) throw new Error(unrecData.error || "Failed to auto-sync unreconciled items");
         }
-        if (pendingSaveCountRef.current <= 1) {
+        if (isSameActiveCtx() && pendingSaveCountRef.current <= 1) {
           setAutoSaveStatus("saved");
         }
       } catch (err) {
         console.warn("Background auto-sync error:", err);
-        setAutoSaveStatus("error");
+        if (isSameActiveCtx()) setAutoSaveStatus("error");
       }
     });
   }, [clientInfo, tabName, selectedClient, isGuidedSetupOpen, enqueueReconWrite, assignReconciledRowNums]);
@@ -1243,17 +1258,25 @@ export default function CashflowWorkbenchView({
   const triggerDebouncedAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
     if (isGuidedSetupOpen && !options.force) return;
     setAutoSaveStatus("saving");
-    pendingDebounceArgsRef.current = { txnsToSave, unreconToSave, options };
+    const targetCtx = {
+      clientId: clientInfo?.clientId || "",
+      clientName: selectedClient || "",
+      tabName: tabName || "",
+    };
+    pendingDebounceArgsRef.current = { txnsToSave, unreconToSave, options, targetCtx };
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
       autoSaveTimerRef.current = null;
       const args = pendingDebounceArgsRef.current;
       pendingDebounceArgsRef.current = null;
       if (args) {
-        triggerAutoSync(args.txnsToSave, args.unreconToSave, args.options);
+        triggerAutoSync(args.txnsToSave, args.unreconToSave, {
+          ...args.options,
+          ...(args.targetCtx ? { targetCtxOverride: args.targetCtx } : {}),
+        });
       }
     }, 1200);
-  }, [triggerAutoSync, isGuidedSetupOpen]);
+  }, [triggerAutoSync, isGuidedSetupOpen, clientInfo?.clientId, selectedClient, tabName]);
 
   const flushPendingWrites = useCallback(async () => {
     if (autoSaveTimerRef.current) {
@@ -1262,7 +1285,10 @@ export default function CashflowWorkbenchView({
       const args = pendingDebounceArgsRef.current;
       pendingDebounceArgsRef.current = null;
       if (args) {
-        await triggerAutoSync(args.txnsToSave, args.unreconToSave, args.options).catch(() => {});
+        await triggerAutoSync(args.txnsToSave, args.unreconToSave, {
+          ...args.options,
+          ...(args.targetCtx ? { targetCtxOverride: args.targetCtx } : {}),
+        }).catch(() => {});
       }
     }
     await saveQueueRef.current;
@@ -1283,7 +1309,10 @@ export default function CashflowWorkbenchView({
     const staleArgs = pendingDebounceArgsRef.current;
     pendingDebounceArgsRef.current = null;
     if (staleArgs) {
-      triggerAutoSync(staleArgs.txnsToSave, staleArgs.unreconToSave, staleArgs.options).catch(() => {});
+      triggerAutoSync(staleArgs.txnsToSave, staleArgs.unreconToSave, {
+        ...staleArgs.options,
+        ...(staleArgs.targetCtx ? { targetCtxOverride: staleArgs.targetCtx } : {}),
+      }).catch(() => {});
     }
     needsRefreshAfterQueueRef.current = false;
     return () => {
@@ -1294,7 +1323,10 @@ export default function CashflowWorkbenchView({
       const pendingOnUnmount = pendingDebounceArgsRef.current;
       pendingDebounceArgsRef.current = null;
       if (pendingOnUnmount) {
-        triggerAutoSync(pendingOnUnmount.txnsToSave, pendingOnUnmount.unreconToSave, pendingOnUnmount.options).catch(() => {});
+        triggerAutoSync(pendingOnUnmount.txnsToSave, pendingOnUnmount.unreconToSave, {
+          ...pendingOnUnmount.options,
+          ...(pendingOnUnmount.targetCtx ? { targetCtxOverride: pendingOnUnmount.targetCtx } : {}),
+        }).catch(() => {});
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps

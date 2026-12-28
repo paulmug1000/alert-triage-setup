@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
@@ -4246,7 +4247,8 @@ export async function saveTableDataDirect({
           const nextYm = { ...(emp.monthly_ym_overrides || {}) };
           const nextCols = resolveSemanticSalariesColMap_(emp, "monthly_ym_overrides", "monthly_overrides", ymLookups?.Salaries);
           const nextFf = emp.field_formulas && typeof emp.field_formulas === "object" ? { ...emp.field_formulas } : {};
-          const effRow0 = Number.isInteger(Number(emp.sheet_row_num)) ? Number(emp.sheet_row_num) - 1 : 3;
+          const empRowNum = toPositiveRowNum(emp.sheet_row_num);
+          const effRow0 = empRowNum !== null ? empRowNum - 1 : 3;
           for (const [k, rawVal] of Object.entries(ew.monthlyYmValues)) {
             if (PROTOTYPE_KEYS.has(k)) continue;
             const sanVal = sanitizeFormulaInput(rawVal ?? "");
@@ -4304,7 +4306,8 @@ export async function saveTableDataDirect({
           const nextYm = { ...(og.monthly_ym_amounts || {}) };
           const nextCols = resolveSemanticMonthlyColMap_(og, "monthly_ym_amounts", "monthly_amounts", ymLookups?.Outgoings?.ymToCol);
           const nextFf = og.field_formulas && typeof og.field_formulas === "object" ? { ...og.field_formulas } : {};
-          const effRow0 = Number.isInteger(Number(og.sheet_row_num)) ? Number(og.sheet_row_num) - 1 : 125;
+          const ogRowNum = toPositiveRowNum(og.sheet_row_num);
+          const effRow0 = ogRowNum !== null ? ogRowNum - 1 : 125;
           for (const [ym, rawVal] of Object.entries(ew.monthlyYmValues)) {
             if (PROTOTYPE_KEYS.has(ym)) continue;
             const sanVal = sanitizeFormulaInput(rawVal ?? "");
@@ -4456,7 +4459,11 @@ export async function saveTableDataDirect({
       .from("pulse_employees")
       .select("*")
       .eq("client_id", sbCtx.clientId);
-    const empByRow = new Map((existingEmps || []).map((e) => [Number(e.sheet_row_num), e]));
+    const empByRow = new Map(
+      (existingEmps || [])
+        .filter((e) => toPositiveRowNum(e?.sheet_row_num) !== null)
+        .map((e) => [Number(e.sheet_row_num), e])
+    );
     const modifiedRows = new Set();
 
     const salEdits = [];
@@ -4597,7 +4604,11 @@ export async function saveTableDataDirect({
   if (outWrites.length > 0) {
     const { data: existingOut, error: outErr } = await fetchAllPagedRows((f, t) => supabase.from("pulse_outgoing_items").select("*").eq("client_id", sbCtx.clientId).order("id", { ascending: true }).range(f, t));
     if (outErr) throw new Error(`Failed loading Outgoings items: ${outErr.message}`);
-    const outByRow = new Map((existingOut || []).map((o) => [Number(o.sheet_row_num), o]));
+    const outByRow = new Map(
+      (existingOut || [])
+        .filter((o) => toPositiveRowNum(o?.sheet_row_num) !== null)
+        .map((o) => [Number(o.sheet_row_num), o])
+    );
     const modifiedRows = new Set();
     const newRowsSet = new Set();
     const wroteDelColSet = new Set();

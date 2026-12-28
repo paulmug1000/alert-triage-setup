@@ -22,6 +22,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
+import { toPositiveRowNum, toNonNegativeColIdx } from "../utils/rowNumHelpers.js";
 import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from "./commissionsSchemaStatus.js";
 import { computeDualFyCalendars, computeFyCalendar, loadTenantKeyInfo, monthYmToCashColIdx } from "./tenantKeyInfoService.js";
 import { computePayrollTaxesForMonthlySalary, computeSalariesRollups } from "./calcEngine/salariesCalc.js";
@@ -1309,8 +1310,9 @@ async function projectExternalCommissionsToExpenses_({
       continue;
     }
     let ym = String(e.period_ym || "").trim();
-    if (!ISO_YM_RE.test(ym) && Number.isInteger(Number(e.sheet_col_idx)) && outLookup?.colToYm instanceof Map) {
-      ym = outLookup.colToYm.get(Number(e.sheet_col_idx)) || "";
+    const ceColIdx = toNonNegativeColIdx(e.sheet_col_idx);
+    if (!ISO_YM_RE.test(ym) && ceColIdx !== null && outLookup?.colToYm instanceof Map) {
+      ym = outLookup.colToYm.get(ceColIdx) || "";
     }
     if (!ISO_YM_RE.test(ym)) continue;
     const key = `${e.outgoing_item_id}\0${ym}`;
@@ -2149,7 +2151,8 @@ async function syncExternalCommissionPhasingRows_({
         : {};
 
     let rowChanged = false;
-    const r0Ph = Number.isInteger(Number(phasingRow.sheet_row_num)) ? Number(phasingRow.sheet_row_num) - 1 : 125;
+    const phRowNum = toPositiveRowNum(phasingRow.sheet_row_num);
+    const r0Ph = phRowNum !== null ? phRowNum - 1 : 125;
     const rawDelScalar = rawScalars["4"];
     const delScalarNeedsWrite =
       typeof rawDelScalar !== "number" ||
@@ -2573,7 +2576,8 @@ async function syncEmployeeCommissionExpenseRows_({
         : {};
 
     let rowChanged = false;
-    const r0Exp = Number.isInteger(Number(expRow.sheet_row_num)) ? Number(expRow.sheet_row_num) - 1 : 125;
+    const expRowNum = toPositiveRowNum(expRow.sheet_row_num);
+    const r0Exp = expRowNum !== null ? expRowNum - 1 : 125;
     const rawDelScalar = rawScalars["4"];
     const delScalarNeedsWrite =
       typeof rawDelScalar !== "number" ||

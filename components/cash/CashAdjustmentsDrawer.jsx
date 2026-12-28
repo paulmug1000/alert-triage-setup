@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
 
 function fmtAmount(amount, currencySymbol = "£", effectMode = "delta") {
   const n = Math.round((Number(amount) || 0) * 100) / 100;
@@ -52,6 +53,7 @@ export default function CashAdjustmentsDrawer({
   currencySymbol = "£",
   schemaReady = true,
   isReadOnly = false,
+  isSysAdmin = false,
   latestClosedYm = "",
   initialPeriodFilter = "forecast",
   initialCategoryFilter = "all",
@@ -154,7 +156,8 @@ export default function CashAdjustmentsDrawer({
       });
       onChanged?.(json);
     } catch (err) {
-      setError(err.message || "Failed to update adjustment.");
+      const msg = err.message || "Failed to update adjustment.";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setBusyId("");
     }
@@ -189,7 +192,8 @@ export default function CashAdjustmentsDrawer({
       });
       onChanged?.(json);
     } catch (err) {
-      setError(err.message || "Failed to delete adjustment.");
+      const msg = err.message || "Failed to delete adjustment.";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setBusyId("");
     }
@@ -292,7 +296,9 @@ export default function CashAdjustmentsDrawer({
               fontSize: "12px",
             }}
           >
-            Composable adjustments database migration (0056) is pending. Existing forecast adjustments and tax bills are shown read-only until applied.
+            {isSysAdmin
+              ? "Composable adjustments database migration (0056) is pending. Existing forecast adjustments and tax bills are shown read-only until applied."
+              : "Cashflow adjustments are temporarily read-only while a system update completes."}
           </div>
         )}
 
@@ -524,7 +530,9 @@ export default function CashAdjustmentsDrawer({
                   </div>
 
                   {it.clientNote && (
-                    <div style={{ fontSize: "12px", color: "#475569" }}>{it.clientNote}</div>
+                    <div style={{ fontSize: "12px", color: "#475569" }}>
+                      {isSysAdmin ? it.clientNote : sanitizeSpreadsheetTerms(it.clientNote)}
+                    </div>
                   )}
                   {it.internalNote && (
                     <div
@@ -537,7 +545,7 @@ export default function CashAdjustmentsDrawer({
                         padding: "4px 8px",
                       }}
                     >
-                      Internal: {it.internalNote}
+                      Internal: {isSysAdmin ? it.internalNote : sanitizeSpreadsheetTerms(it.internalNote)}
                     </div>
                   )}
 
@@ -622,25 +630,27 @@ export default function CashAdjustmentsDrawer({
                             </button>
                           </>
                         )}
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            handleDelete(it, it.sourceKind === "timing_shift" ? "schedule" : "item")
-                          }
-                          style={{
-                            padding: "4px 9px",
-                            fontSize: "11.5px",
-                            fontWeight: 600,
-                            borderRadius: "5px",
-                            border: "1px solid #fecaca",
-                            background: "#fef2f2",
-                            color: "#b91c1c",
-                            cursor: "pointer",
-                          }}
-                        >
-                          Delete
-                        </button>
+                        {!isReadOnly && schemaReady && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              handleDelete(it, it.sourceKind === "timing_shift" ? "schedule" : "item")
+                            }
+                            style={{
+                              padding: "4px 9px",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              borderRadius: "5px",
+                              border: "1px solid #fecaca",
+                              background: "#fef2f2",
+                              color: "#b91c1c",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Delete
+                          </button>
+                        )}
                       </>
                     )}
                   </div>

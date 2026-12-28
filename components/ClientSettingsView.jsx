@@ -833,12 +833,26 @@ export default function ClientSettingsView({
   const loadedClientRef = useRef(null);
   const crmPreviewLoadedClientRef = useRef(null);
 
+  const settingsReqSeqRef = useRef(0);
+  const settingsAbortRef = useRef(null);
+  const crmPreviewReqSeqRef = useRef(0);
+  const crmPreviewAbortRef = useRef(null);
+
+  useEffect(() => () => {
+    if (settingsAbortRef.current) settingsAbortRef.current.abort();
+    if (crmPreviewAbortRef.current) crmPreviewAbortRef.current.abort();
+  }, []);
+
   // Lazily fetch heavy CRM raw rows & preview job tables when opening CRM or Jobs sections
   const fetchCrmPreview = useCallback(async (bypassCache = false) => {
     const client = activeClientObjRef.current;
     if (!client?.clientName || !client?.clientId) return;
 
     const targetClientName = client.clientName;
+    const seq = ++crmPreviewReqSeqRef.current;
+    if (crmPreviewAbortRef.current) crmPreviewAbortRef.current.abort();
+    const controller = new AbortController();
+    crmPreviewAbortRef.current = controller;
     setCrmPreviewLoading(true);
     setCrmPreviewError("");
 
@@ -850,10 +864,10 @@ export default function ClientSettingsView({
         bypassCache: bypassCache ? "true" : "false"
       });
 
-      const res = await fetch(`/api/client-settings?${q.toString()}`);
+      const res = await fetch(`/api/client-settings?${q.toString()}`, { signal: controller.signal });
       const data = await res.json();
 
-      if (activeClientObjRef.current?.clientName !== targetClientName) return;
+      if (crmPreviewReqSeqRef.current !== seq || activeClientObjRef.current?.clientName !== targetClientName) return;
 
       if (data.success && data.crmPreview) {
         const p = data.crmPreview;
@@ -882,12 +896,13 @@ export default function ClientSettingsView({
         setCrmPreviewError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } catch (err) {
-      if (activeClientObjRef.current?.clientName === targetClientName) {
+      if (err?.name === "AbortError") return;
+      if (crmPreviewReqSeqRef.current === seq && activeClientObjRef.current?.clientName === targetClientName) {
         const msg = "Error loading CRM preview: " + err.message;
         setCrmPreviewError(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } finally {
-      if (activeClientObjRef.current?.clientName === targetClientName) {
+      if (crmPreviewReqSeqRef.current === seq && activeClientObjRef.current?.clientName === targetClientName) {
         setCrmPreviewLoading(false);
       }
     }
@@ -902,6 +917,10 @@ export default function ClientSettingsView({
     }
 
     const targetClientName = client.clientName;
+    const seq = ++settingsReqSeqRef.current;
+    if (settingsAbortRef.current) settingsAbortRef.current.abort();
+    const controller = new AbortController();
+    settingsAbortRef.current = controller;
 
     if (bypassCache) {
       crmPreviewLoadedClientRef.current = null;
@@ -928,10 +947,10 @@ export default function ClientSettingsView({
         bypassCache: bypassCache ? "true" : "false"
       });
 
-      const res = await fetch(`/api/client-settings?${q.toString()}`);
+      const res = await fetch(`/api/client-settings?${q.toString()}`, { signal: controller.signal });
       const data = await res.json();
 
-      if (activeClientObjRef.current?.clientName !== targetClientName) return;
+      if (settingsReqSeqRef.current !== seq || activeClientObjRef.current?.clientName !== targetClientName) return;
 
       if (data.success && data.settings) {
         if (isSysAdmin && data.masterSheetSettingNotes && typeof data.masterSheetSettingNotes === "object") {
@@ -953,16 +972,25 @@ export default function ClientSettingsView({
         setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     } catch (err) {
-      const msg = "Error: " + err.message;
-      setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      if (err?.name === "AbortError") return;
+      if (settingsReqSeqRef.current === seq && activeClientObjRef.current?.clientName === targetClientName) {
+        const msg = "Error: " + err.message;
+        setErrorMsg(effectiveIsAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+      }
     } finally {
-      setLoading(false);
+      if (settingsReqSeqRef.current === seq && activeClientObjRef.current?.clientName === targetClientName) {
+        setLoading(false);
+      }
     }
   }, [fetchCrmPreview, effectiveIsAdmin, isSysAdmin]);
 
   // Initial load on client change - only load when client is actively selected and not yet loaded
   useEffect(() => {
     if (!selectedClientName) {
+      settingsReqSeqRef.current += 1;
+      crmPreviewReqSeqRef.current += 1;
+      if (settingsAbortRef.current) settingsAbortRef.current.abort();
+      if (crmPreviewAbortRef.current) crmPreviewAbortRef.current.abort();
       loadedClientRef.current = null;
       crmPreviewLoadedClientRef.current = null;
       setCrmPreviewError("");

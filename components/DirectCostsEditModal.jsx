@@ -281,28 +281,46 @@ export default function DirectCostsEditModal({
     },
   });
 
+  const loadedJobsClientKeyRef = React.useRef("");
   // If availableJobs wasn't passed, load all confirmed jobs for this client on demand
   useEffect(() => {
-    if (movingExpense && (!jobsList || jobsList.length === 0) && client?.clientId) {
-      setLoadingJobs(true);
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "get_direct_costs_jobs",
-          clientId: client.clientId,
-          showAll: true,
-        }),
+    const cid = client?.clientId || "";
+    if (!movingExpense || !cid || (Array.isArray(jobsList) && jobsList.length > 0)) return;
+    if (loadedJobsClientKeyRef.current === cid) return;
+    loadedJobsClientKeyRef.current = cid;
+    let cancelled = false;
+    const controller = new AbortController();
+    setLoadingJobs(true);
+    fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        action: "get_direct_costs_jobs",
+        clientId: cid,
+        showAll: true,
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && data.success && Array.isArray(data.jobs)) {
+          setJobsList(data.jobs);
+        }
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && Array.isArray(data.jobs)) {
-            setJobsList(data.jobs);
-          }
-        })
-        .catch((err) => console.error("Error loading jobs for expense move:", err))
-        .finally(() => setLoadingJobs(false));
-    }
+      .catch((err) => {
+        if (err?.name === "AbortError") {
+          if (loadedJobsClientKeyRef.current === cid) loadedJobsClientKeyRef.current = "";
+          return;
+        }
+        console.error("Error loading jobs for expense move:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingJobs(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [movingExpense, jobsList, client]);
 
   const toggleVarSeriesExpand = (seriesKey) => {

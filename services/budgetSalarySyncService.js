@@ -23,6 +23,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { checkBudgetSalaryParitySchemaStatus } from "./budgetSalaryParitySchemaStatus.js";
 import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchemaStatus.js";
@@ -297,7 +298,7 @@ export function mapSalaryIncreaseRulesToEmployees({
     const norm = normalizeBudgetCategoryName(nm);
     const meta = {
       id: t.id ? String(t.id) : null,
-      sheetRow: Number.isInteger(Number(t.sheet_row_num)) ? Number(t.sheet_row_num) : null,
+      sheetRow: toPositiveRowNum(t.sheet_row_num),
       name: nm,
       fte: t.fte !== null && t.fte !== undefined && t.fte !== "" ? Number(t.fte) || 1 : 1,
     };
@@ -346,7 +347,7 @@ export function mapSalaryIncreaseRulesToEmployees({
     if (scope === "employee") {
       const srcEmp =
         (r.employeeId && sourceEmployeesById.get(String(r.employeeId))) ||
-        (Number.isInteger(Number(r.sheetRow)) && sourceEmployeesByRow.get(Number(r.sheetRow))) ||
+        (toPositiveRowNum(r.sheetRow) !== null && sourceEmployeesByRow.get(Number(r.sheetRow))) ||
         null;
       const srcName = String(srcEmp?.employee_name || srcEmp?.name || r.employeeName || "").trim();
       const target = resolveTargetEmp(srcEmp, r.employeeName);
@@ -405,7 +406,8 @@ export function mapSalaryIncreaseRulesToEmployees({
       tryAddExcl(sourceEmployeesById.get(String(eid)));
     }
     for (const sr of Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : []) {
-      tryAddExcl(sourceEmployeesByRow.get(Number(sr)));
+      const srNum = toPositiveRowNum(sr);
+      if (srNum !== null) tryAddExcl(sourceEmployeesByRow.get(srNum));
     }
     for (const nm of Array.isArray(r.excludedEmployeeNames) ? r.excludedEmployeeNames : []) {
       tryAddExcl(null, nm);
@@ -904,7 +906,7 @@ export async function syncBudgetFySalariesFromLive({
   const liveById = new Map(liveEmployeesRaw.filter((e) => e?.id).map((e) => [String(e.id), e]));
   const liveByRow = new Map(
     liveEmployeesRaw
-      .filter((e) => Number.isInteger(Number(e?.sheet_row_num)))
+      .filter((e) => toPositiveRowNum(e?.sheet_row_num) !== null)
       .map((e) => [Number(e.sheet_row_num), e])
   );
   const rawLiveRules = Array.isArray(nbRow?.salaries_rollups?.salaryIncreaseRules)

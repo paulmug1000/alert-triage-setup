@@ -761,9 +761,10 @@ export default function VATView({
       });
       const resData = await res.json();
       if (resData?.requiresFormulaOverride) {
+        const rawMsg = resData.error || "";
         setFormulaOverridePrompt({
           conflicts: resData.formulaConflicts || [],
-          message: resData.error || "",
+          message: isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg),
           onConfirmAction: () => handleSaveCorpTaxRate(section, true),
         });
         return;
@@ -792,7 +793,7 @@ export default function VATView({
       console.error("Failed to save corporation tax rate:", err);
       setSaveFeedback((prev) => ({
         ...prev,
-        [section.key]: { type: "error", message: err.message || "Failed to save rate" },
+        [section.key]: { type: "error", message: isSysAdmin ? (err.message || "Failed to save rate") : sanitizeSpreadsheetTerms(err.message || "Failed to save rate") },
       }));
     } finally {
       setSavingSection(null);
@@ -857,7 +858,7 @@ export default function VATView({
         setCtConfigFeedback((prev) => (prev?.type === "success" ? null : prev));
       }, 2500);
     } catch (err) {
-      setCtConfigFeedback({ type: "error", message: err.message || "Failed to save settings" });
+      setCtConfigFeedback({ type: "error", message: isSysAdmin ? (err.message || "Failed to save settings") : sanitizeSpreadsheetTerms(err.message || "Failed to save settings") });
     } finally {
       setSavingCtConfig(false);
     }

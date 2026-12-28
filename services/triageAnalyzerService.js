@@ -1,5 +1,6 @@
 // Split module from triageEngine.js (triageAnalyzerService.js)
 import { withRetry, getSheetsClient } from "./sheetsClient.js";
+import { toNonNegativeColIdx } from "../utils/rowNumHelpers.js";
 import {
   buildAlertFingerprint,
   ensureAlertMemoryTab,
@@ -781,8 +782,8 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
         const amt = round2(parseAmt(ce.amount));
         const status = String(ce.status || "").trim();
         const recDate = String(ce.received_date || "").trim();
-        const ymStr = String(ce.period_ym || "").trim() || (Number.isInteger(Number(ce.sheet_col_idx)) ? colToYm.get(Number(ce.sheet_col_idx)) || "" : "");
-        const colIdx = Number.isInteger(Number(ce.sheet_col_idx)) ? Number(ce.sheet_col_idx) : -1;
+        const colIdx = toNonNegativeColIdx(ce.sheet_col_idx) ?? -1;
+        const ymStr = String(ce.period_ym || "").trim() || (colIdx >= 0 ? colToYm.get(colIdx) || "" : "");
         const dk = `${ymStr || colIdx}:${ceLower}:${amt}:${status}`;
         if (seenKey.has(dk)) continue;
         seenKey.add(dk);

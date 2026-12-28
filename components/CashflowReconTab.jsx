@@ -11,6 +11,8 @@ import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
 import { computeSplitTaxTransferAllocation } from "../utils/cashflowHorizonAndBasisHelper";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { parseMoney } from "../utils/formatMoney";
+import { getLondonCurrentYm } from "../utils/londonDate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
 import BankReconDetailModal, {
@@ -68,15 +70,10 @@ const CashflowWorkbenchView = dynamic(() => import("./CashflowWorkbenchView"), {
 const DARK_GREEN = "#14532d";
 const RESOLVED_GREEN = "#d9ead3";
 
-function parseAmount(val) {
+function parseAmount(val, thousandsSeparator = null) {
   if (val == null || val === "") return 0;
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
-  const str = String(val).trim();
-  const isParen = /^\(.*\)$/.test(str);
-  const clean = str.replace(/[£,\s()]/g, "");
-  const num = parseFloat(clean);
-  if (isNaN(num)) return 0;
-  return isParen ? -num : num;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  return parseMoney(val, thousandsSeparator);
 }
 
 function formatGBP(num) {
@@ -485,8 +482,7 @@ export default function CashflowReconTab({
   // Compute effective eomMonthKey considering monthDelta
   const effectiveMonthKey = useMemo(() => {
     if (!eomMonthKey || !/^\d{4}-\d{2}$/.test(eomMonthKey)) {
-      const now = new Date();
-      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      return getLondonCurrentYm();
     }
     if (monthDelta === 0) return eomMonthKey;
     const [y, m] = eomMonthKey.split("-").map(Number);

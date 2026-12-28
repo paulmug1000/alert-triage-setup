@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
@@ -217,7 +218,8 @@ export default function DeleteExpenseFromPulseModal({
       onClose();
     } catch (err) {
       console.error("Error deleting expense from Pulse:", err);
-      setError(err.message || "Failed to delete expense from Pulse.");
+      const rawErr = err.message || "Failed to delete expense from Pulse.";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setDeleting(false);
     }
   };
@@ -432,7 +434,7 @@ export default function DeleteExpenseFromPulseModal({
               marginBottom: "16px",
             }}
           >
-            {error}
+            {isAdmin ? error : sanitizeSpreadsheetTerms(error)}
           </div>
         )}
 

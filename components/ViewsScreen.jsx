@@ -123,6 +123,16 @@ export default function ViewsScreen({
   }, [getClientId]);
 
   // Loading States
+  const reqSeqRef = useRef({
+    payload: 0,
+    perf: 0,
+    cash: 0,
+    keyData: 0,
+    budget: 0,
+    leadSource: 0,
+    refresh: 0,
+  });
+  const lastViewsCidRef = useRef("");
   const [loadingPayload, setLoadingPayload] = useState(false);
   const [loadingPerf, setLoadingPerf] = useState(false);
   const [loadingCash, setLoadingCash] = useState(false);
@@ -138,6 +148,33 @@ export default function ViewsScreen({
   const [keyDataError, setKeyDataError] = useState(null);
   const [budgetError, setBudgetError] = useState(null);
   const [leadSourceError, setLeadSourceError] = useState(null);
+
+  useEffect(() => {
+    const nextCid = getClientId(selectedClient) || "";
+    if (lastViewsCidRef.current !== nextCid) {
+      lastViewsCidRef.current = nextCid;
+      reqSeqRef.current.payload += 1;
+      reqSeqRef.current.perf += 1;
+      reqSeqRef.current.cash += 1;
+      reqSeqRef.current.keyData += 1;
+      reqSeqRef.current.budget += 1;
+      reqSeqRef.current.leadSource += 1;
+      reqSeqRef.current.refresh += 1;
+      setPayloadError(null);
+      setPerfError(null);
+      setCashError(null);
+      setKeyDataError(null);
+      setBudgetError(null);
+      setLeadSourceError(null);
+      setLoadingPayload(false);
+      setLoadingPerf(false);
+      setLoadingCash(false);
+      setLoadingKeyData(false);
+      setLoadingBudget(false);
+      setLoadingLeadSource(false);
+      setIsRefreshing(false);
+    }
+  }, [selectedClient, getClientId]);
 
   // Auto-select managedClient or initialClient when active
   useEffect(() => {
@@ -221,6 +258,8 @@ export default function ViewsScreen({
       }
     }
 
+    const seq = ++reqSeqRef.current.payload;
+    const isCurrentPayload = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.payload === seq;
     try {
       const url = `/api/portal/payload?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
@@ -239,16 +278,16 @@ export default function ViewsScreen({
       }
       if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
         cacheMetaRef.current.payload[cid] = 0;
-        scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
+        if (isCurrentPayload()) scheduleViewsSwrFollowUp("payload", cid, client, fetchPayload);
       } else {
         cacheMetaRef.current.payload[cid] = Date.now();
       }
       return data.payload;
     } catch (err) {
       console.error("Payload fetch error:", err);
-      if (!effectiveSilent) setPayloadError(err.message || "Failed to load client payload");
+      if (!effectiveSilent && isCurrentPayload()) setPayloadError(err.message || "Failed to load client payload");
     } finally {
-      if (!effectiveSilent) setLoadingPayload(false);
+      if (!effectiveSilent && isCurrentPayload()) setLoadingPayload(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -304,6 +343,8 @@ export default function ViewsScreen({
       }
     }
 
+    const seq = ++reqSeqRef.current.perf;
+    const isCurrentPerf = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.perf === seq;
     try {
       const url = `/api/portal/performance?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
@@ -314,7 +355,7 @@ export default function ViewsScreen({
         setPerfCache((prev) => ({ ...prev, [cid]: data.data }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.perf[cid] = 0;
-          scheduleViewsSwrFollowUp("perf", cid, client, fetchPerformance);
+          if (isCurrentPerf()) scheduleViewsSwrFollowUp("perf", cid, client, fetchPerformance);
         } else {
           cacheMetaRef.current.perf[cid] = Date.now();
         }
@@ -324,9 +365,9 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Performance fetch error:", err);
-      if (!effectiveSilent) setPerfError(err.message || "Failed to load performance data");
+      if (!effectiveSilent && isCurrentPerf()) setPerfError(err.message || "Failed to load performance data");
     } finally {
-      if (!effectiveSilent) setLoadingPerf(false);
+      if (!effectiveSilent && isCurrentPerf()) setLoadingPerf(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -382,6 +423,8 @@ export default function ViewsScreen({
       }
     }
 
+    const seq = ++reqSeqRef.current.cash;
+    const isCurrentCash = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.cash === seq;
     try {
       const url = `/api/portal/cash?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
@@ -392,7 +435,7 @@ export default function ViewsScreen({
         setCashCache((prev) => ({ ...prev, [cid]: data.data }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.cash[cid] = 0;
-          scheduleViewsSwrFollowUp("cash", cid, client, fetchCashflow);
+          if (isCurrentCash()) scheduleViewsSwrFollowUp("cash", cid, client, fetchCashflow);
         } else {
           cacheMetaRef.current.cash[cid] = Date.now();
         }
@@ -402,9 +445,9 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Cashflow fetch error:", err);
-      if (!effectiveSilent) setCashError(err.message || "Failed to load cashflow data");
+      if (!effectiveSilent && isCurrentCash()) setCashError(err.message || "Failed to load cashflow data");
     } finally {
-      if (!effectiveSilent) setLoadingCash(false);
+      if (!effectiveSilent && isCurrentCash()) setLoadingCash(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -460,6 +503,8 @@ export default function ViewsScreen({
       }
     }
 
+    const seq = ++reqSeqRef.current.keyData;
+    const isCurrentKd = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.keyData === seq;
     try {
       const url = `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
@@ -471,7 +516,7 @@ export default function ViewsScreen({
         setKeyDataCache((prev) => ({ ...prev, [cid]: hydratedKd }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.keyData[cid] = 0;
-          scheduleViewsSwrFollowUp("keyData", cid, client, fetchKeyData);
+          if (isCurrentKd()) scheduleViewsSwrFollowUp("keyData", cid, client, fetchKeyData);
         } else {
           cacheMetaRef.current.keyData[cid] = Date.now();
         }
@@ -481,9 +526,9 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Key data fetch error:", err);
-      if (!effectiveSilent) setKeyDataError(err.message || "Failed to load key data");
+      if (!effectiveSilent && isCurrentKd()) setKeyDataError(err.message || "Failed to load key data");
     } finally {
-      if (!effectiveSilent) setLoadingKeyData(false);
+      if (!effectiveSilent && isCurrentKd()) setLoadingKeyData(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -538,6 +583,8 @@ export default function ViewsScreen({
         } catch { }
       }
     }
+    const seq = ++reqSeqRef.current.budget;
+    const isCurrentBud = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.budget === seq;
     try {
       const url = `/api/portal/budget?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
@@ -548,7 +595,7 @@ export default function ViewsScreen({
         setBudgetCache((prev) => ({ ...prev, [cid]: data.data }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.budget[cid] = 0;
-          scheduleViewsSwrFollowUp("budget", cid, client, fetchBudget);
+          if (isCurrentBud()) scheduleViewsSwrFollowUp("budget", cid, client, fetchBudget);
         } else {
           cacheMetaRef.current.budget[cid] = Date.now();
         }
@@ -558,9 +605,9 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Budget fetch error:", err);
-      if (!effectiveSilent) setBudgetError(err.message || "Failed to load budget data");
+      if (!effectiveSilent && isCurrentBud()) setBudgetError(err.message || "Failed to load budget data");
     } finally {
-      if (!effectiveSilent) setLoadingBudget(false);
+      if (!effectiveSilent && isCurrentBud()) setLoadingBudget(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -599,6 +646,8 @@ export default function ViewsScreen({
       setLeadSourceError(null);
     }
 
+    const seq = ++reqSeqRef.current.leadSource;
+    const isCurrentLs = () => getClientId(selectedClientRef.current) === cid && reqSeqRef.current.leadSource === seq;
     try {
       if (!bypassCache && !forceNetwork && typeof getInFlightPrefetch === "function") {
         const inFlight = getInFlightPrefetch(`portal_lead_source_${cid}`);
@@ -610,7 +659,7 @@ export default function ViewsScreen({
               cacheRef.current.leadSource[cid] = fresh.data;
               cacheMetaRef.current.leadSource[cid] = fresh.timestamp || Date.now();
               setLeadSourceCache((prev) => (prev[cid] === fresh.data ? prev : { ...prev, [cid]: fresh.data }));
-              if (!effectiveSilent) setLoadingLeadSource(false);
+              if (!effectiveSilent && isCurrentLs()) setLoadingLeadSource(false);
               return fresh.data;
             }
           } catch {}
@@ -625,7 +674,7 @@ export default function ViewsScreen({
         setLeadSourceCache((prev) => ({ ...prev, [cid]: data.data }));
         if (data.staleRevalidating && !bypassCache && !options?.isSwrFollowUp) {
           cacheMetaRef.current.leadSource[cid] = 0;
-          scheduleViewsSwrFollowUp("leadSource", cid, client, fetchLeadSourceAnalysis);
+          if (isCurrentLs()) scheduleViewsSwrFollowUp("leadSource", cid, client, fetchLeadSourceAnalysis);
         } else {
           cacheMetaRef.current.leadSource[cid] = Date.now();
         }
@@ -635,9 +684,9 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Lead source analysis fetch error:", err);
-      if (!effectiveSilent) setLeadSourceError(err.message || "Failed to load bookings & pipeline analysis");
+      if (!effectiveSilent && isCurrentLs()) setLeadSourceError(err.message || "Failed to load bookings & pipeline analysis");
     } finally {
-      if (!effectiveSilent) setLoadingLeadSource(false);
+      if (!effectiveSilent && isCurrentLs()) setLoadingLeadSource(false);
     }
   }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
 
@@ -693,6 +742,7 @@ export default function ViewsScreen({
     if (!client) return;
     const cid = getClientId(client);
     const tab = typeof tabOverride === "string" ? tabOverride : activeTabRef.current;
+    const refreshSeq = ++reqSeqRef.current.refresh;
     if (!silent) setIsRefreshing(true);
     if (!silent && serverBypass && cid) {
       invalidateLocalClientMeta(cid);
@@ -737,7 +787,9 @@ export default function ViewsScreen({
       }
       await Promise.all(tasks);
     } finally {
-      if (!silent) setIsRefreshing(false);
+      if (!silent && reqSeqRef.current.refresh === refreshSeq && getClientId(selectedClientRef.current) === cid) {
+        setIsRefreshing(false);
+      }
     }
   }, [getClientId, invalidateLocalClientMeta, invalidateCachedClientData, getCachedClientData, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
 

@@ -2766,7 +2766,7 @@ export function computeMonthlyClientBreakdown({
         rev = r.revenue * r.likelihoodPct;
         inc = r.income * r.likelihoodPct;
         cost = r.directCosts * r.likelihoodPct;
-      } else if ((unevenSplitEnabled && r.hasSplit) || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
+      } else if ((unevenSplitEnabled && r.hasSplit) || r.hasCompiledCustomSchedule || r.hasClosedPinSchedule || r.hasCustomDirectCostSplit) {
         const sv = r.splitMap.has(mTag) ? r.splitMap.get(mTag) : 0;
         const dc = r.hasCustomDirectCostSplit
           ? (r.directCostSplitMap instanceof Map && r.directCostSplitMap.has(mTag) ? r.directCostSplitMap.get(mTag) : 0)

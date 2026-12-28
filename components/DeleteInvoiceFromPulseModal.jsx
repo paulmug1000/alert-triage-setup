@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
@@ -176,7 +177,8 @@ export default function DeleteInvoiceFromPulseModal({
       onClose();
     } catch (err) {
       console.error(`Error deleting ${docLabel} from Pulse:`, err);
-      setError(err.message || `Failed to delete ${docLabel} from Pulse.`);
+      const rawErr = err.message || `Failed to delete ${docLabel} from Pulse.`;
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setDeleting(false);
     }
   };
@@ -367,7 +369,7 @@ export default function DeleteInvoiceFromPulseModal({
               marginBottom: "16px"
             }}
           >
-            {error}
+            {isAdmin ? error : sanitizeSpreadsheetTerms(error)}
           </div>
         )}
 

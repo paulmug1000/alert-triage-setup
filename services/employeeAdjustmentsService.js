@@ -16,6 +16,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import {
   checkEmployeeAdjustmentsSchemaStatus,
   isMissingEmployeeAdjustmentsSchemaError,
@@ -630,18 +631,19 @@ export async function listClientEmployeeAdjustments({
       const bName = String(b?.name || "").trim();
       if (!bName) continue;
       if (b?.id) nameById.set(String(b.id), bName);
-      const rNum = Number(b?.sheet_row_num);
-      if (Number.isInteger(rNum)) {
+      const rNum = toPositiveRowNum(b?.sheet_row_num);
+      if (rNum !== null) {
         nameByFyRow.set(`${String(b?.fy_start_ym || "").trim()}::${rNum}`, bName);
         if (!nameByFyRow.has(`::${rNum}`)) nameByFyRow.set(`::${rNum}`, bName);
       }
     }
     enrichedRows = rows.map((adj) => {
+      const adjRn = toPositiveRowNum(adj.sheet_row_num);
       const resolvedName =
         (adj.budget_item_id && nameById.get(String(adj.budget_item_id))) ||
-        (Number.isInteger(Number(adj.sheet_row_num))
-          ? nameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`) ||
-            nameByFyRow.get(`::${Number(adj.sheet_row_num)}`)
+        (adjRn !== null
+          ? nameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${adjRn}`) ||
+            nameByFyRow.get(`::${adjRn}`)
           : "") ||
         "";
       return resolvedName ? { ...adj, employee_name: resolvedName } : adj;
@@ -731,7 +733,7 @@ export async function saveEmployeeAdjustment({
       err.statusCode = 404;
       throw err;
     }
-    resolvedSheetRow = Number.isInteger(Number(empRow.sheet_row_num)) ? Number(empRow.sheet_row_num) : null;
+    resolvedSheetRow = toPositiveRowNum(empRow.sheet_row_num);
     targetName = String(empRow.employee_name || "").trim();
   } else {
     const { data: budRow, error: budErr } = await supabase
@@ -746,7 +748,7 @@ export async function saveEmployeeAdjustment({
       err.statusCode = 404;
       throw err;
     }
-    resolvedSheetRow = Number.isInteger(Number(budRow.sheet_row_num)) ? Number(budRow.sheet_row_num) : null;
+    resolvedSheetRow = toPositiveRowNum(budRow.sheet_row_num);
     if (!resolvedFyStartYm && YM_RE.test(String(budRow.fy_start_ym || "").trim())) {
       resolvedFyStartYm = String(budRow.fy_start_ym).trim();
     }
@@ -1415,7 +1417,7 @@ export async function previewPullLiveTemporaryAdjustments({
       sourceAdjustmentId: adj.id,
       employeeName: empName || "Unnamed employee",
       budgetItemId: budMatch?.id || null,
-      budgetSheetRow: Number.isInteger(Number(budMatch?.sheet_row_num)) ? Number(budMatch.sheet_row_num) : null,
+      budgetSheetRow: toPositiveRowNum(budMatch?.sheet_row_num),
       adjustmentType: adj.adjustment_type,
       label: adj.label,
       startDate: adj.start_date,

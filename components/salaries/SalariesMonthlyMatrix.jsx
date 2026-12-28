@@ -266,7 +266,7 @@ export default function SalariesMonthlyMatrix({
           if (!ea) continue;
           const tot = getEaNum(ea, "totalCost") || (
             getEaNum(ea, "salary") +
-            getEaNum(ea, "erNi") +
+            getEaNum(ea, "erNic") +
             getEaNum(ea, "erPension")
           );
           const frac = parseDelPct(row.deliveryPct) / 100;

@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.150", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.151", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.150,
-    `Expected SYSTEM_VERSION >= 3.150, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.151,
+    `Expected SYSTEM_VERSION >= 3.151, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -647,6 +647,7 @@ test("Cat188.11: Assign modals deduplicate descriptions & expanded job drawers, 
   const drawerSlice = optionASrc.slice(drawerStart, drawerEnd);
   assert.equal(drawerSlice.includes("<strong>Dates:</strong>"), false, "Expanded job drawer must not duplicate Dates");
   assert.equal(drawerSlice.includes("<strong>Fee:</strong>"), false, "Expanded job drawer must not duplicate monthly Fee");
+  assert.equal(drawerSlice.includes("<strong>Margin:</strong>"), false, "Expanded job drawer must not render Margin");
   assert.ok(
     drawerSlice.includes("{isInvoice ? (") &&
       drawerSlice.includes("<span><strong>Direct costs:</strong>") &&

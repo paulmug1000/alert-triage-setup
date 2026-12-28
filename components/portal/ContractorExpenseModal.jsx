@@ -130,9 +130,11 @@ export default function ContractorExpenseModal({
     if (Array.isArray(propJobsList) && propJobsList.length > 0) return;
     if (!isOpen || isNew || !canManageBills || (!clientId && !clientName)) return;
     let cancelled = false;
+    const controller = new AbortController();
     fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         action: "get_direct_costs_jobs",
         clientId: clientId || "",
@@ -149,6 +151,7 @@ export default function ContractorExpenseModal({
       .catch(() => {});
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [isOpen, isNew, canManageBills, clientId, clientName, propJobsList]);
 
@@ -911,7 +914,7 @@ export default function ContractorExpenseModal({
               clientName={clientName || ""}
               contractorEntryId={item?.contractorEntryUuid || item?.entryId || item?.id || null}
               externalAppId={String(currentAppId || "").trim()}
-              totalNetAmount={Number(amount || item?.amount || 0)}
+              totalNetAmount={parseMoney(amount || item?.amount || 0, thousandsSeparator)}
               vatApplicable={Boolean(item?.vatApplicable !== false)}
               defaultFirstDateYmd={payDate || item?.payDate || ""}
               initialTranches={item?.paymentTranches || null}
@@ -928,7 +931,8 @@ export default function ContractorExpenseModal({
               clientId={clientId || ""}
               clientName={clientName || ""}
               externalAppId={String(currentAppId).trim()}
-              billNetAmount={Number(amount || item?.amount || 0)}
+              billNetAmount={parseMoney(amount || item?.amount || 0, thousandsSeparator)}
+              currencySymbol={currencySymbol}
               billVatApplicable={item?.vatApplicable === false ? "No" : "Yes"}
               billLines={Array.isArray(item?.billLines) ? item.billLines : []}
               jobsList={effectiveJobsList}

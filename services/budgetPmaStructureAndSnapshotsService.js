@@ -2,6 +2,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
 import { applyNormalizedCellWrite_, hydrateEntityFormulasAndNotes_, loadClientYmLookups_, mergePreservedOutOfWindowYmMap_, parseDeliveryFraction_, parseNumericOrDefault_, resolveSemanticMonthlyColMap_ } from "./relationalWorkspaceService.js";
@@ -1982,8 +1983,8 @@ export async function copyBudgetSectionFromPrevFy({
 
       const metaObj = { id: newId, sheetRow: targetRowNum, name: rawName };
       if (src?.id) oldIdToNew.set(String(src.id), metaObj);
-      const srcRn = Number(src?.sheet_row_num);
-      if (Number.isInteger(srcRn)) oldRowToNew.set(srcRn, metaObj);
+      const srcRn = toPositiveRowNum(src?.sheet_row_num);
+      if (srcRn !== null) oldRowToNew.set(srcRn, metaObj);
       const normName = normalizeBudgetCategoryName(rawName);
       if (normName && !normNameToNew.has(normName)) normNameToNew.set(normName, metaObj);
     } else {
@@ -2044,7 +2045,7 @@ export async function copyBudgetSectionFromPrevFy({
       if (sr.scope !== "all") {
         const mappedEmp =
           (sr.employeeId && oldIdToNew.get(String(sr.employeeId))) ||
-          (Number.isInteger(Number(sr.sheetRow)) && oldRowToNew.get(Number(sr.sheetRow))) ||
+          (toPositiveRowNum(sr.sheetRow) !== null && oldRowToNew.get(Number(sr.sheetRow))) ||
           (sr.employeeName && normNameToNew.get(normalizeBudgetCategoryName(sr.employeeName))) ||
           null;
         if (!mappedEmp) continue;
@@ -2065,14 +2066,16 @@ export async function copyBudgetSectionFromPrevFy({
         const addExcl = (emp) => {
           if (!emp) return;
           if (!nextExclIds.includes(emp.id)) nextExclIds.push(emp.id);
-          if (!nextExclRows.includes(emp.sheetRow)) nextExclRows.push(emp.sheetRow);
+          const empSr = toPositiveRowNum(emp.sheetRow);
+          if (empSr !== null && !nextExclRows.includes(empSr)) nextExclRows.push(empSr);
           if (!nextExclNames.includes(emp.name)) nextExclNames.push(emp.name);
         };
         for (const eid of Array.isArray(sr.excludedEmployeeIds) ? sr.excludedEmployeeIds : []) {
           addExcl(oldIdToNew.get(String(eid)));
         }
         for (const er of Array.isArray(sr.excludedSheetRows) ? sr.excludedSheetRows : []) {
-          addExcl(oldRowToNew.get(Number(er)));
+          const erNum = toPositiveRowNum(er);
+          if (erNum !== null) addExcl(oldRowToNew.get(erNum));
         }
         for (const en of Array.isArray(sr.excludedEmployeeNames) ? sr.excludedEmployeeNames : []) {
           addExcl(normNameToNew.get(normalizeBudgetCategoryName(en)));
@@ -2117,7 +2120,7 @@ export async function copyBudgetSectionFromPrevFy({
     for (const sb of sourceBonuses) {
       const mappedEmp =
         (sb.budgetItemId && oldIdToNew.get(String(sb.budgetItemId))) ||
-        (Number.isInteger(Number(sb.sheetRow)) && oldRowToNew.get(Number(sb.sheetRow))) ||
+        (toPositiveRowNum(sb.sheetRow) !== null && oldRowToNew.get(Number(sb.sheetRow))) ||
         (sb.employeeName && normNameToNew.get(normalizeBudgetCategoryName(sb.employeeName))) ||
         null;
       const shiftedPeriodYm = shiftYmByMonths_(sb.periodYm, deltaMonths);
@@ -2212,7 +2215,7 @@ export async function copyBudgetSectionFromPrevFy({
       for (const sa of srcAdjs || []) {
         const mappedEmp =
           (sa.budget_item_id && oldIdToNew.get(String(sa.budget_item_id))) ||
-          (Number.isInteger(Number(sa.sheet_row_num)) && oldRowToNew.get(Number(sa.sheet_row_num))) ||
+          (toPositiveRowNum(sa.sheet_row_num) !== null && oldRowToNew.get(Number(sa.sheet_row_num))) ||
           null;
         if (!mappedEmp?.id) continue;
         const shiftedStart = shiftBudgetDateByYears(sa.start_date || "", yearDelta);
@@ -3563,8 +3566,8 @@ export async function revertBudgetFyToApprovedSnapshot({
   for (const r of existingRows) {
     if (String(r?.fy_start_ym || "").trim()) continue;
     if (r?.id) sharedById.set(String(r.id), r);
-    const rn = Number(r?.sheet_row_num);
-    if (Number.isInteger(rn) && !sharedByRowNum.has(rn)) sharedByRowNum.set(rn, r);
+    const rn = toPositiveRowNum(r?.sheet_row_num);
+    if (rn !== null && !sharedByRowNum.has(rn)) sharedByRowNum.set(rn, r);
   }
   const monthCols = Array.isArray(fyCtx.monthCols) ? fyCtx.monthCols : [];
   const monthColSet = new Set(monthCols);
@@ -3576,7 +3579,7 @@ export async function revertBudgetFyToApprovedSnapshot({
   for (const sSnap of Array.isArray(snap.sharedRowsSlice) ? snap.sharedRowsSlice : []) {
     const cur =
       (sSnap?.id && sharedById.get(String(sSnap.id))) ||
-      (Number.isInteger(Number(sSnap?.sheet_row_num)) && sharedByRowNum.get(Number(sSnap.sheet_row_num))) ||
+      (toPositiveRowNum(sSnap?.sheet_row_num) !== null && sharedByRowNum.get(Number(sSnap.sheet_row_num))) ||
       null;
     if (!cur?.id) continue;
 

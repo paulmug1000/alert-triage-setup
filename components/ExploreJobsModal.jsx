@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
@@ -73,7 +74,7 @@ export default function ExploreJobsModal({
           });
         }
       } catch (err) {
-        if (isMounted) setError(err.message);
+        if (isMounted) setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -84,7 +85,7 @@ export default function ExploreJobsModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientId, activeTab]);
+  }, [isOpen, clientId, activeTab, isAdmin]);
 
   useModalEscape(Boolean(isOpen), onClose);
 

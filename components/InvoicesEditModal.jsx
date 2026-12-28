@@ -334,28 +334,46 @@ export default function InvoicesEditModal({
     },
   });
 
+  const loadedJobsClientKeyRef = React.useRef("");
   // If availableJobs wasn't passed, load confirmed jobs for this client on demand
   useEffect(() => {
-    if (movingInvoice && (!jobsList || jobsList.length === 0) && invoicesClient?.clientId) {
-      setLoadingJobs(true);
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "get_invoice_jobs",
-          clientId: invoicesClient.clientId,
-          showAll: true
-        })
+    const cid = invoicesClient?.clientId || "";
+    if (!movingInvoice || !cid || (Array.isArray(jobsList) && jobsList.length > 0)) return;
+    if (loadedJobsClientKeyRef.current === cid) return;
+    loadedJobsClientKeyRef.current = cid;
+    let cancelled = false;
+    const controller = new AbortController();
+    setLoadingJobs(true);
+    fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        action: "get_invoice_jobs",
+        clientId: cid,
+        showAll: true
       })
-        .then(res => res.json())
-        .then(data => {
-          if (data.success && Array.isArray(data.jobs)) {
-            setJobsList(data.jobs);
-          }
-        })
-        .catch(err => console.error("Error loading jobs for move:", err))
-        .finally(() => setLoadingJobs(false));
-    }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (!cancelled && data.success && Array.isArray(data.jobs)) {
+          setJobsList(data.jobs);
+        }
+      })
+      .catch(err => {
+        if (err?.name === "AbortError") {
+          if (loadedJobsClientKeyRef.current === cid) loadedJobsClientKeyRef.current = "";
+          return;
+        }
+        console.error("Error loading jobs for move:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingJobs(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [movingInvoice, jobsList, invoicesClient]);
 
   // Compute current real invoiced total on this job

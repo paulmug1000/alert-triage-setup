@@ -5,6 +5,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hook
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { getLondonTodayYmd, getLondonCurrentYm } from "../../utils/londonDate";
 
 const CASH_CATEGORIES = [
   { targetRowKey: "cash_incoming_adjustment", categoryKey: "cashConfInflow", label: "Cash incoming", defaultDirection: "inflow" },
@@ -64,7 +65,7 @@ function getTodayLondonYmd() {
     const d = parts.find((p) => p.type === "day")?.value;
     if (y && m && d) return `${y}-${m}-${d}`;
   } catch {}
-  return new Date().toISOString().slice(0, 10);
+  return getLondonTodayYmd();
 }
 
 function defaultDateForYm(ym) {
@@ -199,7 +200,7 @@ export default function CashAdjustmentModal({
     const fallbackYm =
       initialMonthKey ||
       horizonMonths?.[0]?.ym ||
-      new Date().toISOString().slice(0, 7);
+      getLondonCurrentYm();
 
     if (initialSchedule) {
       const sType = initialSchedule.scheduleType === "timing_shift" ? "timing_shift" : "recurring";

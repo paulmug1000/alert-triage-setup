@@ -593,7 +593,11 @@ export async function captureCrmPreflightBaseline({
     };
   }
 
-  if (probe.reason === "no_crm_tool" || probe.reason === "crm_drives_na") {
+  if (
+    probe.reason === "no_crm_tool" ||
+    probe.reason === "crm_drives_na" ||
+    probe.reason === "gsheet_service_account_skip"
+  ) {
     return { state: null, autoLogError: null };
   }
 

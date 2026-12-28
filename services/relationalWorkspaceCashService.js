@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
@@ -1500,7 +1501,8 @@ export async function updatePerformanceInputCellDirect({
       if (lk) return lbl === lk || lbl.replace(/[^a-z0-9]+/g, "_") === lk;
       return secLow && s === secLow;
     });
-    if (Number.isInteger(Number(match?.row_index))) targetRow = Number(match.row_index);
+    const matchedRowIdx = toPositiveRowNum(match?.row_index);
+    if (matchedRowIdx !== null) targetRow = matchedRowIdx;
   }
   if (!Number.isInteger(targetRow)) {
     targetRow = parseInt(rowNum, 10);

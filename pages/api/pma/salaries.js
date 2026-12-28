@@ -1,4 +1,5 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { toOptionalInt } from "../../../utils/rowNumHelpers.js";
 import {
   getSalariesData,
   saveEmployeeData,
@@ -216,7 +217,7 @@ export default async function handler(req, res) {
           clientSheetId,
           clientName: clientName || "Client",
           fyStartYm: /^\d{4}-\d{2}$/.test(rawFyStartYm) ? rawFyStartYm : "",
-          fyIdx: Number.isInteger(Number(rawFyIdx)) ? Number(rawFyIdx) : null,
+          fyIdx: toOptionalInt(rawFyIdx, { min: 0 }),
         });
         return res.status(200).json(result);
       }

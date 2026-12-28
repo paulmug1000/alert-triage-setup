@@ -17,6 +17,7 @@
  */
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { toPositiveRowNum } from "../../utils/rowNumHelpers.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
 import { getSupabaseAdmin } from "../supabaseClient.js";
@@ -332,12 +333,16 @@ function buildNotesObjFromRepo_(repo, { slotByItemId = null } = {}) {
     }
   }
   for (const it of repo.outgoingItems || []) {
-    const slotRow =
+    const rawSlot =
       slotByItemId && it?.id && slotByItemId.has(it.id)
         ? slotByItemId.get(it.id)
-        : Number(it?.sheet_row_num);
-    const r0 = Number(slotRow) - 1;
-    if (!Number.isInteger(r0) || r0 < 0 || r0 >= 111) continue;
+        : toPositiveRowNum(it?.sheet_row_num);
+    const r0 = rawSlot !== null ? Number(rawSlot) - 1 : -1;
+    const sec = String(it?.section || "").trim().toLowerCase();
+    const isContractorOrCosRow =
+      (r0 >= 0 && r0 < 111) ||
+      (r0 >= 319 && (sec === "contractor" || sec === "making_up_cos"));
+    if (!Number.isInteger(r0) || !isContractorOrCosRow) continue;
     const fNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
     for (const [fk, nv] of Object.entries(fNotes)) {
       if (!fk.startsWith("ym:") || !nv) continue;

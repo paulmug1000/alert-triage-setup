@@ -130,8 +130,8 @@ export function sanitizeCashAdjustmentInput(val) {
     str = str.replace(/^['’]=/, "=").trim();
   }
 
-  // 1. Valid finite numbers are always safe
-  if (!isNaN(Number(str))) return str;
+  // 1. Valid finite numbers are always safe (never pass Infinity/+Infinity/-Infinity)
+  if (Number.isFinite(Number(str))) return str;
 
   // 1b. Strictly normalize currency/comma/accounting-formatted numbers (e.g. "-£974", "£1,200", "(£500)")
   const formattedNum = parseFormattedNumericInput(str, { allowPlain: true, allowParens: true });

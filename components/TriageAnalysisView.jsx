@@ -69,6 +69,34 @@ export default function TriageAnalysisView({
   }, [selectedClient?.clientName, loadClientAlertNotes]);
 
   const { allClientsMap, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
+  const clientAlertsRef = React.useRef(clientAlerts);
+  clientAlertsRef.current = clientAlerts;
+  const activeClientNameRef = React.useRef(selectedClient?.clientName || "");
+  activeClientNameRef.current = selectedClient?.clientName || "";
+  const rerunSeqRef = React.useRef(0);
+  const rerunAbortRef = React.useRef(null);
+  const regenAbortRef = React.useRef(null);
+
+  React.useEffect(() => {
+    rerunSeqRef.current += 1;
+    if (rerunAbortRef.current) {
+      rerunAbortRef.current.abort();
+      rerunAbortRef.current = null;
+    }
+    return () => {
+      if (rerunAbortRef.current) {
+        rerunAbortRef.current.abort();
+        rerunAbortRef.current = null;
+      }
+    };
+  }, [currentClientAlertIndex, selectedClient?.clientName]);
+
+  React.useEffect(() => () => {
+    if (regenAbortRef.current) {
+      regenAbortRef.current.abort();
+      regenAbortRef.current = null;
+    }
+  }, [selectedClient?.clientName]);
 
   // Modals & Placement State
   const [exploreJobsOpen, setExploreJobsOpen] = useState(false);
@@ -303,9 +331,11 @@ export default function TriageAnalysisView({
     };
     const resolvedCategory = getAlertCategory(targetAlert);
 
+    if (activeClientNameRef.current !== targetClientName && targetClientName) return;
+
     const targetTxn = targetAlert.summary?.transactionId || targetAlert.summary?.appId;
     const siblingAlertsToRegenerate = [];
-    const updatedAlerts = clientAlerts
+    const updatedAlerts = (clientAlertsRef.current || clientAlerts)
       .filter(a => {
         if (alertsShareIdentity(a, targetAlert)) return false;
         const aTxn = a.summary?.transactionId || a.summary?.appId;
@@ -324,17 +354,23 @@ export default function TriageAnalysisView({
 
     // Trigger immediate background regeneration of precomputed options for invalidated sibling alerts (max concurrency 2)
     if (siblingAlertsToRegenerate.length > 0) {
+      if (regenAbortRef.current) regenAbortRef.current.abort();
+      const regenController = new AbortController();
+      regenAbortRef.current = regenController;
+      const regenClientName = selectedClient?.clientName || "";
       const queue = [...siblingAlertsToRegenerate];
       const workerCount = Math.min(2, queue.length);
       Promise.all(
         Array.from({ length: workerCount }, async () => {
           while (queue.length > 0) {
+            if (regenController.signal.aborted || activeClientNameRef.current !== regenClientName) break;
             const sibAlert = queue.shift();
             if (!sibAlert) break;
             try {
               const r = await fetch("/api/triage", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
+                signal: regenController.signal,
                 body: JSON.stringify({
                   action: "analyze_alert",
                   alert: sibAlert,
@@ -342,6 +378,7 @@ export default function TriageAnalysisView({
                 }),
               });
               const resData = await r.json();
+              if (regenController.signal.aborted || activeClientNameRef.current !== regenClientName) break;
               if (resData?.success && Array.isArray(resData.options)) {
                 setClientAlerts((prev) =>
                   prev.map((item) =>
@@ -1510,7 +1547,7 @@ export default function TriageAnalysisView({
               </span>
             </div>
             <div style={{ fontSize: "13px", marginTop: "6px", lineHeight: "1.5" }}>
-              {rechargedDiagnosis.summary}
+              {isSysAdmin ? rechargedDiagnosis.summary : sanitizeSpreadsheetTerms(rechargedDiagnosis.summary)}
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px", fontSize: "12px" }}>
               <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "4px 10px", color: "#0369a1" }}>
@@ -1811,10 +1848,10 @@ export default function TriageAnalysisView({
           <div>
             {previousIgnoreReason && (
               <div style={{ marginBottom: "12px", padding: "10px 14px", backgroundColor: "#fff8e1", borderLeft: "4px solid #f59e0b", borderRadius: "4px", fontSize: "13px", color: "#78350f" }}>
-                <div><strong>Previously ignored:</strong> {previousIgnoreReason.ignoreReason}</div>
+                <div><strong>Previously ignored:</strong> {isSysAdmin ? previousIgnoreReason.ignoreReason : sanitizeSpreadsheetTerms(previousIgnoreReason.ignoreReason)}</div>
                 {previousIgnoreReason.changeReason && (
                   <div style={{ marginTop: "6px", color: "#92400e", fontStyle: "italic" }}>
-                    <strong>Resurfaced because:</strong> {previousIgnoreReason.changeReason}
+                    <strong>Resurfaced because:</strong> {isSysAdmin ? previousIgnoreReason.changeReason : sanitizeSpreadsheetTerms(previousIgnoreReason.changeReason)}
                   </div>
                 )}
               </div>
@@ -2527,12 +2564,12 @@ export default function TriageAnalysisView({
                                       invalidateCachedClientData(targetCName);
                                     }
                                     const commitCrmMapping = () => {
-                                      const alertId = `${alert.sheetName}-${alert.rowNumber}`;
-                                      setProcessedAlerts(new Set([...processedAlerts, alertId]));
+                                      const alertId = getDiscrepancyAlertIdentityKey(alert);
+                                      setProcessedAlerts((prev) => new Set([...prev, alertId]));
                                       const resolvedFp = alert.fingerprintHash;
-                                      const updatedAlerts = clientAlerts
-                                        .filter((a, i) => {
-                                          if (i === currentClientAlertIndex) return false;
+                                      const updatedAlerts = (clientAlertsRef.current || clientAlerts)
+                                        .filter((a) => {
+                                          if (alertsShareIdentity(a, alert)) return false;
                                           if (resolvedFp && a.fingerprintHash === resolvedFp) return false;
                                           return true;
                                         })
@@ -2843,9 +2880,9 @@ export default function TriageAnalysisView({
                                   onClick={() => {
                                     if (option.matchType === "info") {
                                       const alert2 = clientAlerts[currentClientAlertIndex];
-                                      const alertId = `${alert2.sheetName}-${alert2.rowNumber}`;
+                                      const alertId = getDiscrepancyAlertIdentityKey(alert2);
                                       const scopedInfoId = alert2.fingerprintHash || `${alert2.clientName || ""}:::${alertId}`;
-                                      setProcessedAlerts(new Set([...processedAlerts, alertId]));
+                                      setProcessedAlerts((prev) => new Set([...prev, alertId]));
                                       if (sessionId) {
                                         fetch("/api/triage", {
                                           method: "POST",
@@ -2872,7 +2909,7 @@ export default function TriageAnalysisView({
                                         }),
                                       }).catch(() => { });
                                       const finishReviewed = () => {
-                                        const updatedAlerts = clientAlerts.filter((_, i) => i !== currentClientAlertIndex);
+                                        const updatedAlerts = (clientAlertsRef.current || clientAlerts).filter((a) => !alertsShareIdentity(a, alert2));
                                         setClientAlerts(updatedAlerts);
                                         if (updatedAlerts.length === 0) {
                                           if (allNoActionResolved()) { handlePostClear([], resolvedNoActionFlags); }
@@ -3250,15 +3287,21 @@ export default function TriageAnalysisView({
           {/* Re-run analysis button */}
           <button className="triage-btn" disabled={isAnalyzing}
             onClick={async () => {
+              const seq = ++rerunSeqRef.current;
+              if (rerunAbortRef.current) rerunAbortRef.current.abort();
+              const controller = new AbortController();
+              rerunAbortRef.current = controller;
               setAnalyzingSource("rerun");
               setIsAnalyzing(true);
               setClaudeAnalysis("");
               try {
                 const res = await fetch("/api/triage", {
                   method: "POST", headers: { "Content-Type": "application/json" },
+                  signal: controller.signal,
                   body: JSON.stringify({ action: "analyze_alert", alert, forceFresh: true }),
                 });
                 const d = await res.json();
+                if (rerunSeqRef.current !== seq) return;
                 if (d.success) {
                   const pir = d.previousIgnoreReason;
                   setPreviousIgnoreReason(pir && typeof pir === "object" ? pir : pir ? { ignoreReason: pir, changeReason: null } : null);
@@ -3290,13 +3333,18 @@ export default function TriageAnalysisView({
                     return newAlerts;
                   });
                 } else {
-                  setClaudeAnalysis("Error: " + (d.error || "Unknown error"));
+                  const rawErr = d.error || "Unknown error";
+                  setClaudeAnalysis("Error: " + (isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr)));
                 }
               } catch (e) {
-                setClaudeAnalysis("Error: " + e.message);
+                if (e?.name === "AbortError" || rerunSeqRef.current !== seq) return;
+                const rawErr = e.message || "Unknown error";
+                setClaudeAnalysis("Error: " + (isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr)));
               } finally {
-                setIsAnalyzing(false);
-                setAnalyzingSource(null);
+                if (rerunSeqRef.current === seq) {
+                  setIsAnalyzing(false);
+                  setAnalyzingSource(null);
+                }
               }
             }}
             style={{
@@ -3317,15 +3365,21 @@ export default function TriageAnalysisView({
             return (
               <button className="triage-btn" disabled={isAnalyzing}
                 onClick={async () => {
+                  const seq = ++rerunSeqRef.current;
+                  if (rerunAbortRef.current) rerunAbortRef.current.abort();
+                  const controller = new AbortController();
+                  rerunAbortRef.current = controller;
                   setAnalyzingSource("ai");
                   setIsAnalyzing(true);
                   setClaudeAnalysis("");
                   try {
                     const res = await fetch("/api/triage", {
                       method: "POST", headers: { "Content-Type": "application/json" },
+                      signal: controller.signal,
                       body: JSON.stringify({ action: "analyze_alert_ai", alert }),
                     });
                     const d = await res.json();
+                    if (rerunSeqRef.current !== seq) return;
                     if (d.success) {
                       const pir = d.previousIgnoreReason;
                       setPreviousIgnoreReason(pir && typeof pir === "object" ? pir : pir ? { ignoreReason: pir, changeReason: null } : null);
@@ -3333,8 +3387,15 @@ export default function TriageAnalysisView({
                     } else {
                       setClaudeAnalysis("Error: " + (d.error || "Unknown error"));
                     }
-                  } catch (e) { setClaudeAnalysis("Error: " + e.message); }
-                  finally { setIsAnalyzing(false); setAnalyzingSource(null); }
+                  } catch (e) {
+                    if (e?.name === "AbortError" || rerunSeqRef.current !== seq) return;
+                    setClaudeAnalysis("Error: " + e.message);
+                  } finally {
+                    if (rerunSeqRef.current === seq) {
+                      setIsAnalyzing(false);
+                      setAnalyzingSource(null);
+                    }
+                  }
                 }}
                 style={{
                   ...styles.buttonSecondary, color: "#059669", borderColor: "#6ee7b7",

@@ -1,7 +1,8 @@
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
-import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { formatPulseMonthYm } from "../utils/cashflowHorizonAndBasisHelper";
 
@@ -9,10 +10,9 @@ function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function parseAmt(val) {
+function parseAmt(val, thousandsSeparator = ",") {
   if (val === null || val === undefined || val === "") return 0;
-  const n = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-  return Number.isFinite(n) ? round2(n) : 0;
+  return round2(parseMoney(val, thousandsSeparator));
 }
 
 function createInstId() {
@@ -29,6 +29,7 @@ export default function ActualTaxBillModal({
   currencySymbol = "£",
   thousandsSeparator = ",",
   horizonMonths = [],
+  isSysAdmin = false,
   onSaved,
 }) {
   const mobileViewport = useMobileVisualViewport(true);
@@ -357,7 +358,8 @@ export default function ActualTaxBillModal({
       onSaved?.(json);
       onClose?.();
     } catch (err) {
-      setError(err.message || "Failed to save actual tax bill");
+      const msg = err.message || "Failed to save actual tax bill";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -386,7 +388,8 @@ export default function ActualTaxBillModal({
       onSaved?.(json);
       onClose?.();
     } catch (err) {
-      setError(err.message || "Failed to revert tax bill");
+      const msg = err.message || "Failed to revert tax bill";
+      setError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setReverting(false);
     }

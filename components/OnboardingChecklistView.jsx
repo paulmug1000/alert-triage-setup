@@ -579,22 +579,36 @@ export default function OnboardingChecklistView({
   useEffect(() => {
     if (!clientName) return;
     if (loadedContactsClientRef.current === clientName) return;
-    loadedContactsClientRef.current = clientName;
+    const targetClient = clientName;
+    loadedContactsClientRef.current = targetClient;
     setInviteBodyDirty(false);
     setInviteContacts([]);
     setInviteEmailTo("");
     setInviteContactName("");
 
-    fetch(`/api/setup/client-invite?clientName=${encodeURIComponent(clientName)}`)
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(`/api/setup/client-invite?clientName=${encodeURIComponent(targetClient)}`, {
+      signal: controller.signal,
+    })
       .then((r) => r.json())
       .then((d) => {
+        if (cancelled || loadedContactsClientRef.current !== targetClient) return;
         if (d?.success && Array.isArray(d.contacts) && d.contacts.length > 0) {
           setInviteContacts(d.contacts);
           setInviteEmailTo(d.contacts[0].email || "");
           setInviteContactName(d.contacts[0].name || "");
         }
       })
-      .catch(() => { });
+      .catch((err) => {
+        if (err?.name === "AbortError" && loadedContactsClientRef.current === targetClient) {
+          loadedContactsClientRef.current = "";
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [clientName]);
 
   // Keep default email subject/body synced with confirmed tools & contact until manually edited

@@ -5,12 +5,12 @@ import ActualTaxBillModal from "../ActualTaxBillModal";
 import CashBankBreakdownModal from "../CashBankBreakdownModal";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
+import { getLondonCurrentYm } from "../../utils/londonDate";
 
 function getCurrentAndPrevYm() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
-  const currentYm = `${y}-${String(m).padStart(2, "0")}`;
+  const currentYm = getLondonCurrentYm();
+  const [y, m] = currentYm.split("-").map(Number);
   const py = m === 1 ? y - 1 : y;
   const pm = m === 1 ? 12 : m - 1;
   const prevYm = `${py}-${String(pm).padStart(2, "0")}`;
@@ -316,7 +316,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       await loadMeta();
       onRefresh?.();
     } catch (err) {
-      setBankError(err.message || "Failed to save bank balances.");
+      const msg = err.message || "Failed to save bank balances.";
+      setBankError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setBankSaving(false);
     }
@@ -352,7 +353,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       await loadMeta();
       onRefresh?.();
     } catch (err) {
-      setBankError(err.message || "Failed to clear bank balances.");
+      const msg = err.message || "Failed to clear bank balances.";
+      setBankError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setBankSaving(false);
     }
@@ -401,7 +403,8 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       await loadMeta();
       onRefresh?.();
     } catch (err) {
-      setReserveError(err?.message || "Failed to save reserve target.");
+      const msg = err?.message || "Failed to save reserve target.";
+      setReserveError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setReserveSaving(false);
     }
@@ -440,6 +443,14 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       ),
     }));
 
+  const isSysAdmin = Boolean(
+    user &&
+      !user.isReadOnly &&
+      user.authProvider !== "EmailOTP" &&
+      (user.isAdmin || user.role === "Admin") &&
+      user.role !== "ClientManager"
+  );
+
   return (
     <>
       <CashAdjustmentsDrawer
@@ -450,6 +461,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         currencySymbol={currencySymbol}
         schemaReady={meta.schemaReady}
         isReadOnly={Boolean(user?.isReadOnly)}
+        isSysAdmin={isSysAdmin}
         latestClosedYm={meta.latestClosedYm || ""}
         initialPeriodFilter={drawerFilterOpts.periodFilter}
         initialCategoryFilter={drawerFilterOpts.categoryFilter}
@@ -507,6 +519,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         currencySymbol={currencySymbol}
         thousandsSeparator={thousandsSeparator}
         horizonMonths={meta.horizonMonths}
+        isSysAdmin={isSysAdmin}
         onSaved={handleAnySaved}
       />
 
@@ -516,7 +529,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         monthKey={bankModalState.monthKey}
         availableMonths={availableBankMonths}
         onSelectMonth={(mk) => openBankBreakdown(mk)}
-        isSysAdmin={Boolean(user?.isAdmin || user?.role === "Admin")}
+        isSysAdmin={isSysAdmin}
         isTransfersMode={Boolean(meta.isTransfersMode)}
         taxPotAdequacy={meta.taxPotAdequacy || null}
         currencySymbol={currencySymbol}

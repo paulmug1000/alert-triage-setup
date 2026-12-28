@@ -17,6 +17,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
+import { toPositiveRowNum } from "../../utils/rowNumHelpers.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseDateToExcelSerial } from "./jobVectors.js";
 import { resolveEffectiveSalaryForMonth } from "../../utils/budgetCalcHelper.js";
@@ -409,14 +410,14 @@ export function computeSalariesRollups({
   for (const adj of employeeAdjustments || []) {
     if (!adj || adj.enabled === false) continue;
     if (String(adj.scope || "live").toLowerCase() === "budget") continue;
+    const adjRn = toPositiveRowNum(adj.sheet_row_num);
     if (adj.employee_id) {
       const k = String(adj.employee_id);
       if (!adjustmentsByEmpId.has(k)) adjustmentsByEmpId.set(k, []);
       adjustmentsByEmpId.get(k).push(adj);
-    } else if (Number.isInteger(Number(adj.sheet_row_num))) {
-      const rn = Number(adj.sheet_row_num);
-      if (!adjustmentsByRow.has(rn)) adjustmentsByRow.set(rn, []);
-      adjustmentsByRow.get(rn).push(adj);
+    } else if (adjRn !== null) {
+      if (!adjustmentsByRow.has(adjRn)) adjustmentsByRow.set(adjRn, []);
+      adjustmentsByRow.get(adjRn).push(adj);
     }
   }
 

@@ -831,6 +831,17 @@ export function computePullOutgoingsNotesGrid_({ outgoingsNotesGrid = {} } = {})
       }
       safeNotes.push(outRow);
     }
+    // Count overflow contractor notes (virtual rows >= 319) without expanding physical A1:AV111 bridge grid
+    for (const [k, raw] of Object.entries(notesObj)) {
+      if (typeof raw !== "string" || !raw) continue;
+      const m = String(k).match(/^(\d+)[:,](\d+)$/);
+      if (!m) continue;
+      const r = Number(m[1]);
+      const c = Number(m[2]);
+      if (r >= 319 && c >= 0 && c < COLS) {
+        if (sanitizeSheetCell_(raw)) nonEmptyCount++;
+      }
+    }
   }
 
   return { safeNotes, nonEmptyCount };

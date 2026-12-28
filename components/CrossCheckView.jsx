@@ -209,21 +209,39 @@ export default function CrossCheckView({
     );
   }, [allClients, selectedClientName]);
 
+  const crossCheckReqSeqRef = useRef(0);
+  const crossCheckAbortRef = useRef(null);
+  const activeCrossCheckClientRef = useRef(selectedClientName);
+  activeCrossCheckClientRef.current = selectedClientName;
+
+  useEffect(() => () => {
+    if (crossCheckAbortRef.current) {
+      crossCheckAbortRef.current.abort();
+      crossCheckAbortRef.current = null;
+    }
+  }, []);
+
   const loadFleet = useCallback(async () => {
     if (!isAdmin) return;
+    const seq = ++crossCheckReqSeqRef.current;
+    if (crossCheckAbortRef.current) crossCheckAbortRef.current.abort();
+    const controller = new AbortController();
+    crossCheckAbortRef.current = controller;
     setFleetLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/cross-check?mode=fleet");
+      const res = await fetch("/api/pma/cross-check?mode=fleet", { signal: controller.signal });
       const json = await res.json();
+      if (crossCheckReqSeqRef.current !== seq) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load fleet cross-check summary.");
       }
       setFleetData(json);
     } catch (err) {
+      if (err?.name === "AbortError" || crossCheckReqSeqRef.current !== seq) return;
       setErrorMsg(err?.message || "Failed to load fleet cross-check summary.");
     } finally {
-      setFleetLoading(false);
+      if (crossCheckReqSeqRef.current === seq) setFleetLoading(false);
     }
   }, [isAdmin]);
 
@@ -259,6 +277,10 @@ export default function CrossCheckView({
       const cname = cObj?.clientName || cName || "";
       if (!cid && !cname) return;
 
+      const seq = ++crossCheckReqSeqRef.current;
+      if (crossCheckAbortRef.current) crossCheckAbortRef.current.abort();
+      const controller = new AbortController();
+      crossCheckAbortRef.current = controller;
       setClientLoading(true);
       setErrorMsg("");
       try {
@@ -267,16 +289,18 @@ export default function CrossCheckView({
         else params.set("clientName", cname);
         if (y0Flag) params.set("includeYear0", "1");
 
-        const res = await fetch(`/api/pma/cross-check?${params.toString()}`);
+        const res = await fetch(`/api/pma/cross-check?${params.toString()}`, { signal: controller.signal });
         const json = await res.json();
+        if (crossCheckReqSeqRef.current !== seq) return;
         if (!res.ok || !json.success) {
           throw new Error(json.error || "Failed to evaluate cross-check.");
         }
         setClientData(json);
       } catch (err) {
+        if (err?.name === "AbortError" || crossCheckReqSeqRef.current !== seq) return;
         setErrorMsg(err?.message || "Failed to evaluate cross-check.");
       } finally {
-        setClientLoading(false);
+        if (crossCheckReqSeqRef.current === seq) setClientLoading(false);
       }
     },
     [isAdmin]
@@ -292,6 +316,11 @@ export default function CrossCheckView({
   }, [isAdmin, selectedClientName, selectedClientObj, includeYear0, loadClientCrossCheck, loadFleet]);
 
   const handleChooseClient = (name, monthYm = "") => {
+    crossCheckReqSeqRef.current += 1;
+    if (crossCheckAbortRef.current) {
+      crossCheckAbortRef.current.abort();
+      crossCheckAbortRef.current = null;
+    }
     setSelectedClientName(name || "");
     setHighlightedMonth(monthYm || "");
     setClientData(null);
@@ -307,6 +336,8 @@ export default function CrossCheckView({
 
   const handleRefreshAccounting = async () => {
     if (!clientData?.clientId || refreshing) return;
+    const targetClientId = clientData.clientId;
+    const targetClientName = selectedClientName;
     setRefreshing(true);
     setStatusBanner(null);
     setErrorMsg("");
@@ -317,11 +348,12 @@ export default function CrossCheckView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "refresh_accounting",
-          clientId: clientData.clientId,
+          clientId: targetClientId,
           includeYear0,
         }),
       });
       const json = await res.json();
+      if (activeCrossCheckClientRef.current !== targetClientName) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to refresh accounting data.");
       }

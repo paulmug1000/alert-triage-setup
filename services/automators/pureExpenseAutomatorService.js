@@ -766,6 +766,7 @@ export function auditAllOutgoingsGapsOnRepo(
               }
               const effectiveFilled = Math.max(0, realFilled);
               const periodInvsAll = invs.filter(isInPeriod_);
+              let periodPosInv = 0;
               let earliestPosSend = null;
               let earliestAnySend = null;
               for (const invItem of periodInvsAll) {
@@ -773,6 +774,7 @@ export function auditAllOutgoingsGapsOnRepo(
                 const clsInv = classifyInvoiceEntityTier(invItem, isConfTab);
                 if (clsInv.isEmpty) continue;
                 const netAmt = parseMoneyLocal_(invItem.amount) - parseMoneyLocal_(invItem.of_which_recharged);
+                if (netAmt > 0) periodPosInv += netAmt;
                 const sd = parseDateAnyLocal_(invItem.send_date);
                 if (sd && !Number.isNaN(sd.getTime())) {
                   if (netAmt > 0 && (!earliestPosSend || sd.getTime() < earliestPosSend.getTime())) earliestPosSend = sd;
@@ -785,7 +787,7 @@ export function auditAllOutgoingsGapsOnRepo(
               const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
                 baseMonthlyDirectCosts: rawBudget,
                 rowInterval: 1,
-                hasActivePeriodInvoice: isUnifiedPeriod ? !isPausedPeriod : periodInvsAll.length > 0,
+                hasActivePeriodInvoice: isUnifiedPeriod ? !isPausedPeriod : periodPosInv > 0.005,
                 period: periodRec,
                 jobExtraFields: job?.extra_fields,
                 periodIndex: Number(periodRec.period_index ?? pIdx),
@@ -970,25 +972,25 @@ export function auditAllOutgoingsGapsOnRepo(
             const periodInv = periodInvsAll.find((i) => (Number(i.slot_index) || 0) === 0) || periodInvsAll[0] || null;
             const parsedInvSend = earliestPosSend || earliestAnySend;
             let rowInterval = 1;
-            const nextOff = targetOffsets[tIdx + 1];
-            if (nextOff !== undefined && parsedInvSend && !Number.isNaN(parsedInvSend.getTime())) {
-              const nextInvsAll = invs.filter((i) => (Number(i.row_offset) || 0) === nextOff);
+            if (parsedInvSend && !Number.isNaN(parsedInvSend.getTime())) {
               let nextPosSend = null;
-              let nextAnySend = null;
-              for (const nInv of nextInvsAll) {
-                if (!nInv) continue;
-                const clsN = classifyInvoiceEntityTier(nInv, isConfTab);
-                if (clsN.isEmpty) continue;
-                const nNet = parseMoneyLocal_(nInv.amount) - parseMoneyLocal_(nInv.of_which_recharged);
-                const sd2 = parseDateAnyLocal_(nInv.send_date);
-                if (sd2 && !Number.isNaN(sd2.getTime())) {
-                  if (nNet > 0 && (!nextPosSend || sd2.getTime() < nextPosSend.getTime())) nextPosSend = sd2;
-                  if (!nextAnySend || sd2.getTime() < nextAnySend.getTime()) nextAnySend = sd2;
+              for (let nIdx = tIdx + 1; nIdx < targetOffsets.length; nIdx++) {
+                const nextOff = targetOffsets[nIdx];
+                const nextInvsAll = invs.filter((i) => (Number(i.row_offset) || 0) === nextOff);
+                for (const nInv of nextInvsAll) {
+                  if (!nInv) continue;
+                  const clsN = classifyInvoiceEntityTier(nInv, isConfTab);
+                  if (clsN.isEmpty) continue;
+                  const nNet = parseMoneyLocal_(nInv.amount) - parseMoneyLocal_(nInv.of_which_recharged);
+                  const sd2 = parseDateAnyLocal_(nInv.send_date);
+                  if (nNet > 0 && sd2 && !Number.isNaN(sd2.getTime())) {
+                    if (!nextPosSend || sd2.getTime() < nextPosSend.getTime()) nextPosSend = sd2;
+                  }
                 }
+                if (nextPosSend) break;
               }
-              const d2 = nextPosSend || nextAnySend;
-              if (d2 && !Number.isNaN(d2.getTime())) {
-                const diffM = (d2.getFullYear() - parsedInvSend.getFullYear()) * 12 + (d2.getMonth() - parsedInvSend.getMonth());
+              if (nextPosSend && !Number.isNaN(nextPosSend.getTime())) {
+                const diffM = (nextPosSend.getFullYear() - parsedInvSend.getFullYear()) * 12 + (nextPosSend.getMonth() - parsedInvSend.getMonth());
                 if (diffM > 0) rowInterval = diffM;
               }
             }
@@ -996,7 +998,7 @@ export function auditAllOutgoingsGapsOnRepo(
             const hasActivePeriodInv =
               off === 0
                 ? true
-                : (periodPosInv > 0.005 || Math.abs(periodNetInv) > 0.005);
+                : periodPosInv > 0.005;
             const periodTarget = resolveFixedRetainerPeriodTargetDirectCosts({
               baseMonthlyDirectCosts: rawBudget,
               rowInterval,

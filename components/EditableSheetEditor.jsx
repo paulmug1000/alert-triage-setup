@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useModalEscape } from "../hooks/useModalEscape";
 import {
@@ -125,15 +126,17 @@ export default function EditableSheetEditor({
           setBudgetFyIdx(data.defaultFyIndex);
         }
       } else {
-        setError(data.error || `Failed to load ${tab} data`);
+        const rawErr = data.error || `Failed to load ${tab} data`;
+        setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       }
     } catch (err) {
       console.error(`fetchData [${tab}] error:`, err);
-      setError(err.message || `Failed to load ${tab} data`);
+      const rawErr = err.message || `Failed to load ${tab} data`;
+      setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
       setLoading(false);
     }
-  }, [clientKey, masterKey, clientId]);
+  }, [clientKey, masterKey, clientId, isSysAdmin]);
 
   useEffect(() => {
     fetchData("budget");
@@ -223,7 +226,8 @@ export default function EditableSheetEditor({
         return;
       }
       if (!res.ok || !data.success) {
-        throw new Error(data?.error || `Failed to update cell (status ${res.status})`);
+        const fallback = isSysAdmin ? `Failed to update cell (status ${res.status})` : `Failed to update value (status ${res.status})`;
+        throw new Error(data?.error || fallback);
       }
 
       if (data.formattedValue !== undefined && data.formattedValue !== displayVal) {
@@ -257,7 +261,7 @@ export default function EditableSheetEditor({
       }
     } catch (err) {
       console.error("handleUpdateCell error:", err);
-      alert(`Failed to save: ${err.message}`);
+      alert(`Failed to save: ${isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message)}`);
       fetchData("budget", true);
     }
   };

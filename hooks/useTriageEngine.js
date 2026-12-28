@@ -58,6 +58,7 @@ export function useTriageEngine({
   const [clearingApi500Errors, setClearingApi500Errors] = useState(false);
   const [clearingUiClientCrashes, setClearingUiClientCrashes] = useState(false);
   const latestSystemHealthReqIdRef = useRef(0);
+  const startTriageSeqRef = useRef(0);
   const rerunningHealthChecksRef = useRef(false);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
   const {
@@ -205,6 +206,8 @@ export function useTriageEngine({
   }, [user?.email]);
   const [selectedClient, setSelectedClient] = useState(null);
   const [clientAlerts, setClientAlerts] = useState([]);
+  const clientAlertsRef = useRef(clientAlerts);
+  clientAlertsRef.current = clientAlerts;
   const [currentClientAlertIndex, setCurrentClientAlertIndex] = useState(0);
   const [isAccepting, setIsAccepting] = useState(false);
   const [acceptError, setAcceptError] = useState("");
@@ -477,6 +480,7 @@ export function useTriageEngine({
   };
 
   const startTriage = async () => {
+    const reqSeq = ++startTriageSeqRef.current;
     clearAllAlertExits();
     resetTriageCardExit();
     try {
@@ -496,6 +500,8 @@ export function useTriageEngine({
           body: JSON.stringify({ action: "get_precomputed" }),
         }).then(r => r.json()).catch(() => null),
       ]);
+
+      if (startTriageSeqRef.current !== reqSeq || !isMountedRef.current) return;
 
       if (preResult?.systemHealth && isMountedRef.current) {
         setSystemHealth(preResult.systemHealth);
@@ -546,11 +552,11 @@ export function useTriageEngine({
         setError("No precomputed alert data available. Alerts will be updated on the next scheduled sync.");
       }
     } catch (err) {
-      if (isMountedRef.current) {
+      if (startTriageSeqRef.current === reqSeq && isMountedRef.current) {
         setError(formatTriageErr(err?.message, "Failed to load alerts. Please try again."));
       }
     } finally {
-      if (isMountedRef.current) {
+      if (startTriageSeqRef.current === reqSeq && isMountedRef.current) {
         setIsLoading(false);
       }
     }
@@ -927,7 +933,7 @@ export function useTriageEngine({
 
       setClientAlerts(prev => {
         const newAlerts = [...prev];
-        const idx = newAlerts.findIndex(a => a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber);
+        const idx = newAlerts.findIndex(a => alertsShareIdentity(a, alert));
         if (idx !== -1) {
           const patch = data.updatedAlertPatch || null;
           newAlerts[idx] = {
@@ -1020,7 +1026,7 @@ export function useTriageEngine({
         if (isStale) {
           setClientAlerts((prev) =>
             prev.map((a) =>
-              a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber
+              alertsShareIdentity(a, alert)
                 ? { ...a, options: null, _staleForceFresh: true }
                 : a
             )
@@ -1052,7 +1058,7 @@ export function useTriageEngine({
             if (refreshData?.success && Array.isArray(refreshData.options)) {
               setClientAlerts((prev) =>
                 prev.map((a) =>
-                  a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber
+                  alertsShareIdentity(a, alert)
                     ? { ...a, options: refreshData.options }
                     : a
                 )
@@ -1070,11 +1076,15 @@ export function useTriageEngine({
         addAssignedAppId(alert.summary.invoiceNo, selectedClient?.clientName);
       }
 
-      const alertId = `${alert.sheetName}-${alert.rowNumber}`;
-      const uniqueId = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
-      setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
+      const seqAtAcceptStart = selectClientSeqRef.current;
+      const hasSheetRow = Boolean(alert?.sheetName && alert?.rowNumber != null);
+      const alertId = hasSheetRow
+        ? `${alert.sheetName}-${alert.rowNumber}`
+        : getDiscrepancyAlertIdentityKey(alert);
+      const uniqueId = alert.fingerprintHash || getDiscrepancyAlertIdentityKey(alert);
+      setProcessedAlerts((prev) => new Set([...prev, uniqueId]));
 
-      if (sessionId) {
+      if (sessionId && alertId) {
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1088,6 +1098,8 @@ export function useTriageEngine({
         toastMessage: option.matchType === "ignore" ? "Alert ignored" : "Alert actioned",
       });
 
+      if (selectClientSeqRef.current !== seqAtAcceptStart || !isMountedRef.current) return;
+
       const getAlertCategory = (a) => {
         if (!a) return "";
         if (a.type === "invoice" || a.sheetName === "InvComp" || a.flagType === "invoiceDashboardDiscr" || a.alertType === "invoiceDashboardDiscr") return "invoice";
@@ -1097,7 +1109,7 @@ export function useTriageEngine({
       const resolvedCategory = option.matchType !== "ignore" ? getAlertCategory(alert) : "";
 
       const targetFingerprint = alert.fingerprintHash;
-      const targetSheetRow = `${alert.sheetName}-${alert.rowNumber}`;
+      const targetSheetRow = hasSheetRow ? `${alert.sheetName}-${alert.rowNumber}` : "";
       const targetTxn = alert.summary?.transactionId || alert.summary?.appId || option.outgoingsData?.transactionId || option.outgoingsData?.appId;
       if (addAssignedAppId && targetTxn) {
         addAssignedAppId(targetTxn, selectedClient?.clientName);
@@ -1113,10 +1125,11 @@ export function useTriageEngine({
       const resolvedSlot = option.slotNum ?? null;
 
       // Lazy sibling invalidation: mark affected siblings so they refresh on demand without an O(N^2) HTTP storm.
-      const updatedAlerts = clientAlerts
+      const updatedAlerts = (clientAlertsRef.current || clientAlerts)
         .filter(a => {
+          if (alertsShareIdentity(a, alert)) return false;
           if (targetFingerprint && a.fingerprintHash === targetFingerprint) return false;
-          if (targetSheetRow && `${a.sheetName}-${a.rowNumber}` === targetSheetRow) return false;
+          if (targetSheetRow && a?.sheetName && a?.rowNumber != null && `${a.sheetName}-${a.rowNumber}` === targetSheetRow) return false;
           const aTxn = a.summary?.transactionId || a.summary?.appId;
           if (targetTxn && aTxn && String(aTxn) === String(targetTxn)) return false;
           return true;
@@ -1421,11 +1434,14 @@ export function useTriageEngine({
       if (selectClientSeqRef.current !== seqAtStart || !isMountedRef.current) return;
       setNoActionAnalysis(prev => ({ ...prev, [key]: { success: false, error: e.message } }));
     } finally {
-      if (isMountedRef.current) setNoActionAnalysisLoading(prev => ({ ...prev, [key]: false }));
+      if (selectClientSeqRef.current === seqAtStart && isMountedRef.current) {
+        setNoActionAnalysisLoading(prev => ({ ...prev, [key]: false }));
+      }
     }
   };
 
   const ignoreAlert = async ({ alsoIgnoreInInbox = false } = {}) => {
+    const seqAtIgnoreStart = selectClientSeqRef.current;
     const alert = clientAlerts[currentClientAlertIndex];
     try {
       setIsIgnoring(true);
@@ -1456,9 +1472,12 @@ export function useTriageEngine({
       setIgnoreReason("");
       setIgnoreReviewAfterDate("");
 
-      const alertId = `${alert.sheetName}-${alert.rowNumber}`;
-      const uniqueId = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
-      setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
+      const hasSheetRow = Boolean(alert?.sheetName && alert?.rowNumber != null);
+      const alertId = hasSheetRow
+        ? `${alert.sheetName}-${alert.rowNumber}`
+        : getDiscrepancyAlertIdentityKey(alert);
+      const uniqueId = alert.fingerprintHash || getDiscrepancyAlertIdentityKey(alert);
+      setProcessedAlerts((prev) => new Set([...prev, uniqueId]));
 
       if (sessionId) {
         fetch("/api/triage", {
@@ -1478,7 +1497,9 @@ export function useTriageEngine({
         toastMessage: "Alert ignored",
       });
 
-      const updatedAlerts = clientAlerts.filter((_, idx) => idx !== currentClientAlertIndex);
+      if (selectClientSeqRef.current !== seqAtIgnoreStart || !isMountedRef.current) return;
+
+      const updatedAlerts = (clientAlertsRef.current || clientAlerts).filter((a) => !alertsShareIdentity(a, alert));
       setClientAlerts(updatedAlerts);
       setCurrentClientAlertIndex(0);
 

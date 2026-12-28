@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../../Spinner";
 import { toast } from "../../../utils/toastManager";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
@@ -44,10 +44,13 @@ export default function BillLineSplitterPanel({
   const [errorMsg, setErrorMsg] = useState("");
 
   const netTotal = useMemo(() => ROUND2(Number(billNetAmount) || 0), [billNetAmount]);
+  const initDefaultsRef = useRef({ billLines, netTotal, billVatApplicable });
+  initDefaultsRef.current = { billLines, netTotal, billVatApplicable };
 
   useEffect(() => {
     if (!open || (!accountingDirectCostId && !externalAppId)) return;
     let cancelled = false;
+    const controller = new AbortController();
     setLoadingCtx(true);
     setErrorMsg("");
     const qs = new URLSearchParams({
@@ -56,11 +59,12 @@ export default function BillLineSplitterPanel({
       accountingDirectCostId: accountingDirectCostId || "",
       externalAppId: externalAppId || "",
     });
-    fetch(`/api/portal/split-direct-cost?${qs.toString()}`)
+    fetch(`/api/portal/split-direct-cost?${qs.toString()}`, { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         if (cancelled) return;
         if (!json?.success) throw new Error(json?.error || "Failed loading split targets.");
+        const { billLines: initLines, netTotal: initNetTotal, billVatApplicable: initVat } = initDefaultsRef.current;
         setContractors(Array.isArray(json.contractors) ? json.contractors : []);
         setOverheadCategories(Array.isArray(json.overheadCategories) ? json.overheadCategories : []);
         const existingAllocs = Array.isArray(json.existingAllocations) ? json.existingAllocations : [];
@@ -82,9 +86,9 @@ export default function BillLineSplitterPanel({
               };
             })
           );
-        } else if (Array.isArray(billLines) && billLines.length >= 2) {
+        } else if (Array.isArray(initLines) && initLines.length >= 2) {
           setLegs(
-            billLines.slice(0, 10).map((li, idx) => ({
+            initLines.slice(0, 10).map((li, idx) => ({
               localId: `line_${li.lineId || idx}`,
               targetDomain: "job_expense",
               jobUuid: "",
@@ -99,12 +103,13 @@ export default function BillLineSplitterPanel({
           );
         } else {
           setLegs([
-            createEmptyLeg(ROUND2(netTotal / 2), billVatApplicable),
-            createEmptyLeg(ROUND2(netTotal - ROUND2(netTotal / 2)), billVatApplicable),
+            createEmptyLeg(ROUND2(initNetTotal / 2), initVat),
+            createEmptyLeg(ROUND2(initNetTotal - ROUND2(initNetTotal / 2)), initVat),
           ]);
         }
       })
       .catch((err) => {
+        if (err?.name === "AbortError") return;
         if (!cancelled) setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Failed loading split targets."));
       })
       .finally(() => {
@@ -112,8 +117,9 @@ export default function BillLineSplitterPanel({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [open, clientId, clientName, accountingDirectCostId, externalAppId, billLines, netTotal, billVatApplicable]);
+  }, [open, clientId, clientName, accountingDirectCostId, externalAppId]);
 
   const confirmedJobs = useMemo(
     () => (jobsList || []).filter((j) => j && String(j.type || j.tabType || "Confirmed").toLowerCase() === "confirmed" && (j.jobUuid || j.id)),

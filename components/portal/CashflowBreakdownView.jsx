@@ -218,6 +218,17 @@ export default function CashflowBreakdownView({
   const dataReady = availableMonths.length > 0;
 
   useEffect(() => {
+    setHasUserSelectedMonth(false);
+    setSelectedMonthIdx(defaultMonthIdx);
+  }, [clientName, defaultMonthIdx]);
+
+  useEffect(() => {
+    if (availableMonths.length > 0 && selectedMonthIdx >= availableMonths.length) {
+      setSelectedMonthIdx(availableMonths.length - 1);
+    }
+  }, [availableMonths.length, selectedMonthIdx]);
+
+  useEffect(() => {
     if (urlHydratedKey === hydrateKey && !hasUserSelectedMonth && availableMonths.length > 0) {
       setSelectedMonthIdx(defaultMonthIdx);
     }
@@ -498,7 +509,10 @@ export default function CashflowBreakdownView({
             }
           }
 
-          const effVatMult = 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
+          const rawVat = keyData?.taxMeta?.vatRate ?? keyData?.vatRate;
+          const parsedVat = rawVat !== null && rawVat !== undefined && rawVat !== "" ? Number(rawVat) : NaN;
+          const normVat = Number.isFinite(parsedVat) ? (parsedVat > 1 ? parsedVat / 100 : parsedVat) : 0.2;
+          const effVatMult = 1 + normVat;
           if (yearToRead >= 1 && (item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead])) {
             const allocs = item.allocations?.[yearToRead] || [];
             const rawVal = allocs[colToRead];
@@ -540,7 +554,10 @@ export default function CashflowBreakdownView({
               let cosAmount = parseMoney(cosRow[colToRead], thousandsSeparator);
               if (Math.abs(cosAmount) > 0.01) {
                 if (vatStatus === "Yes") {
-                  cosAmount *= 1 + (Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate) || 0.2);
+                  const rawVat = keyData?.taxMeta?.vatRate ?? keyData?.vatRate;
+                  const parsedVat = rawVat !== null && rawVat !== undefined && rawVat !== "" ? Number(rawVat) : NaN;
+                  const normVat = Number.isFinite(parsedVat) ? (parsedVat > 1 ? parsedVat / 100 : parsedVat) : 0.2;
+                  cosAmount *= 1 + normVat;
                 }
                 cosAmount = -Math.abs(cosAmount);
                 makingUpCosItem = {

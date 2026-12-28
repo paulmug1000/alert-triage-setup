@@ -17,6 +17,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
+import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { checkTaxBillsSchemaStatus } from "./taxBillsSchemaStatus.js";
 import { checkCashAdjustmentsSchemaStatus } from "./cashAdjustmentsSchemaStatus.js";
@@ -504,9 +505,9 @@ export function buildClientTaxObligationPeriods({
   const adjByRowYm = new Map();
   for (const a of cashAdjustments || []) {
     if (!a) continue;
-    const rn = Number(a.sheet_row_num);
+    const rn = toPositiveRowNum(a.sheet_row_num);
     const ym = String(a.period_ym || "").trim();
-    if (Number.isInteger(rn) && YM_RE.test(ym)) {
+    if (rn !== null && YM_RE.test(ym)) {
       adjByRowYm.set(`${rn}:${ym}`, a);
     }
   }

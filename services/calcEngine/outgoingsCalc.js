@@ -21,6 +21,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
+import { toPositiveRowNum } from "../../utils/rowNumHelpers.js";
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseAccountingFloat } from "../../utils/helpers.js";
@@ -589,8 +590,8 @@ export function computeBudgetModel({
     const bName = normBudgetEmpName_(b?.name);
     if (!bName) continue;
     if (b?.id) budgetNameByItemId.set(String(b.id), bName);
-    const bRn = Number(b?.sheet_row_num);
-    if (Number.isInteger(bRn)) {
+    const bRn = toPositiveRowNum(b?.sheet_row_num);
+    if (bRn !== null) {
       const bFy = String(b?.fy_start_ym || "").trim();
       if (bFy) budgetNameByFyRow.set(`${bFy}::${bRn}`, bName);
       if (!budgetNameByFyRow.has(`::${bRn}`)) budgetNameByFyRow.set(`::${bRn}`, bName);
@@ -603,21 +604,22 @@ export function computeBudgetModel({
   for (const adj of employeeAdjustments || []) {
     if (!adj || adj.enabled === false) continue;
     if (String(adj.scope || "").toLowerCase() !== "budget") continue;
+    const adjRn = toPositiveRowNum(adj.sheet_row_num);
     if (adj.budget_item_id) {
       const k = String(adj.budget_item_id);
       if (!budAdjByItemId.has(k)) budAdjByItemId.set(k, []);
       budAdjByItemId.get(k).push(adj);
-    } else if (Number.isInteger(Number(adj.sheet_row_num))) {
-      const fk = `${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`;
+    } else if (adjRn !== null) {
+      const fk = `${String(adj.fy_start_ym || "").trim()}::${adjRn}`;
       if (!budAdjByFyRow.has(fk)) budAdjByFyRow.set(fk, []);
       budAdjByFyRow.get(fk).push(adj);
     }
     const adjNormName =
       (adj.employee_name && normBudgetEmpName_(adj.employee_name)) ||
       (adj.budget_item_id && budgetNameByItemId.get(String(adj.budget_item_id))) ||
-      (Number.isInteger(Number(adj.sheet_row_num))
-        ? budgetNameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${Number(adj.sheet_row_num)}`) ||
-          budgetNameByFyRow.get(`::${Number(adj.sheet_row_num)}`)
+      (adjRn !== null
+        ? budgetNameByFyRow.get(`${String(adj.fy_start_ym || "").trim()}::${adjRn}`) ||
+          budgetNameByFyRow.get(`::${adjRn}`)
         : "") ||
       "";
     if (adjNormName) {
@@ -854,10 +856,10 @@ export function computeBudgetModel({
       let hasSalVal = false;
       const sStart = parseDateToExcelSerial(sItem.start_date);
       const sEnd = parseDateToExcelSerial(sItem.end_date);
-      const sRowNumAdj = Number(sItem?.sheet_row_num);
+      const sRowNumAdj = toPositiveRowNum(sItem?.sheet_row_num);
       const directAdj = [
         ...((sItem?.id && budAdjByItemId.get(String(sItem.id))) || []),
-        ...(Number.isInteger(sRowNumAdj)
+        ...(sRowNumAdj !== null
           ? [
               ...(budAdjByFyRow.get(`${curFyStartYm}::${sRowNumAdj}`) || []),
               ...(budAdjByFyRow.get(`::${sRowNumAdj}`) || []),
@@ -894,7 +896,7 @@ export function computeBudgetModel({
         fyStartYm: curFyStartYm,
         monthYm: ym,
         budgetItemId: sItem?.id || null,
-        sheetRow: Number.isInteger(sRowNumAdj) ? sRowNumAdj : null,
+        sheetRow: sRowNumAdj,
         employeeName: sItem?.name || "",
       });
 
@@ -999,12 +1001,12 @@ export function computeBudgetModel({
             monthNonDelStatRecov += itemStatRecov * (1 - delPct);
           }
           if (
-            Number.isInteger(Number(sItem?.sheet_row_num)) &&
+            sRowNumAdj !== null &&
             colIdx >= 0 &&
             (eff.hasIncrease || empBonusGross > 0 || Boolean(adjRes?.hasAdjustment) || Math.abs(salVal - legacyExpected) >= 0.005)
           ) {
             salaryRuleAppliedCells.push({
-              rowNum: Number(sItem.sheet_row_num),
+              rowNum: sRowNumAdj,
               colIdx,
               ym,
               value: Math.round(salVal * 100) / 100,
@@ -1012,12 +1014,12 @@ export function computeBudgetModel({
             });
           }
         } else if (
-          Number.isInteger(Number(sItem?.sheet_row_num)) &&
+          sRowNumAdj !== null &&
           colIdx >= 0 &&
           Math.abs(legacyExpected) >= 0.005
         ) {
           salaryRuleAppliedCells.push({
-            rowNum: Number(sItem.sheet_row_num),
+            rowNum: sRowNumAdj,
             colIdx,
             ym,
             value: 0,
@@ -1091,9 +1093,9 @@ export function computeBudgetModel({
               }
               hasSalVal = true;
             }
-            if ((eff.hasIncrease || empBonusGross > 0 || Boolean(adjRes?.hasAdjustment)) && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+            if ((eff.hasIncrease || empBonusGross > 0 || Boolean(adjRes?.hasAdjustment)) && sRowNumAdj !== null && colIdx >= 0) {
               salaryRuleAppliedCells.push({
-                rowNum: Number(sItem.sheet_row_num),
+                rowNum: sRowNumAdj,
                 colIdx,
                 ym,
                 value: Math.round(salVal * 100) / 100,
@@ -1103,8 +1105,8 @@ export function computeBudgetModel({
         }
       }
 
-      const sRowNum = Number(sItem?.sheet_row_num);
-      if (hasSalVal && Number.isInteger(sRowNum) && salaryItemMonthlyByRow.has(sRowNum)) {
+      const sRowNum = toPositiveRowNum(sItem?.sheet_row_num);
+      if (hasSalVal && sRowNum !== null && salaryItemMonthlyByRow.has(sRowNum)) {
         salaryItemMonthlyByRow.get(sRowNum)[m] = salVal;
       }
       if (hasSalVal && sItem?.id && salaryItemMonthlyById.has(sItem.id)) {

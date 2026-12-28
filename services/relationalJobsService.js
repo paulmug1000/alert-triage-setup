@@ -650,13 +650,26 @@ export function buildLiveJobCalcsLookupFromBundle(bundle, tabName = "Confirmed",
     if (jPeriods?.length) retainerPeriods.push(...jPeriods);
   }
 
+  const seriesMap =
+    bundle.seriesById instanceof Map
+      ? bundle.seriesById
+      : bundle.relLookup?.seriesById instanceof Map
+        ? bundle.relLookup.seriesById
+        : null;
+  const tiersList =
+    Array.isArray(bundle.retainerRateTiers)
+      ? bundle.retainerRateTiers
+      : bundle.retainerRateTiersBySeriesId instanceof Map
+        ? [...bundle.retainerRateTiersBySeriesId.values()].flat()
+        : [];
+
   const vectors = computeJobVectors({
     jobs,
     invoices,
     expenses,
     retainerPeriods,
-    retainerSeries: bundle.retainerSeries || (bundle.seriesById ? [...bundle.seriesById.values()] : []),
-    retainerRateTiers: bundle.retainerRateTiers || [],
+    retainerSeries: bundle.retainerSeries || (seriesMap ? [...seriesMap.values()] : []),
+    retainerRateTiers: tiersList,
     paymentTranches: bundle.paymentTranches || [],
     jobRecognitionSchedules: bundle.jobRecognitionSchedules || [],
     tenantKeyInfo: bundle.tenantKeyInfo || {},

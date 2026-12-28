@@ -2612,14 +2612,23 @@ export default function StarterPlModal({
                             };
                             const nextMonthly = { ...(base.monthlyByKey || {}) };
                             const nextForecast = { ...(base.forecastMonthlyByKey || {}) };
+                            let fixedForecastAmt = null;
                             for (const m of months) {
                               const eff = resolveMonthlyDepreciationForYm(nextCfg, m.monthKey, fyStartM1);
                               if (eff.mode === "fixed_per_month") {
                                 nextMonthly[m.monthKey] = eff.monthlyAmount;
                                 nextForecast[m.monthKey] = eff.monthlyAmount;
+                                fixedForecastAmt = eff.monthlyAmount;
                               }
                             }
-                            return { ...base, monthlyByKey: nextMonthly, forecastMonthlyByKey: nextForecast };
+                            return {
+                              ...base,
+                              monthlyByKey: nextMonthly,
+                              forecastMonthlyByKey: nextForecast,
+                              ...(fixedForecastAmt !== null
+                                ? { forecastAmount: fixedForecastAmt, manualForecastOverride: true }
+                                : {}),
+                            };
                           });
                         }
                       }}

@@ -58,8 +58,10 @@ export default function MobileNativeRuntime() {
   const [isNative, setIsNative] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const backgroundedAtRef = useRef(0);
+  const handlingTicketRef = useRef("");
 
   // Register lightweight offline service worker (strictly caches static assets & /offline.html)
   useEffect(() => {
@@ -176,6 +178,109 @@ export default function MobileNativeRuntime() {
       );
     }
 
+    const handleIncomingUrl = async (url) => {
+      if (!url) return;
+      const parsed = extractCallbackParams(url);
+      if (!parsed) return;
+
+      if (parsed.type === "deep-link" && parsed.path) {
+        Promise.resolve(router.push(parsed.path)).catch(() => { });
+        return;
+      }
+
+      if (parsed.type === "auth-callback") {
+        await closeNativeBrowser();
+        if (parsed.authError) {
+          setSigningIn(false);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+          }
+          const q = new URLSearchParams({ auth_error: parsed.authError });
+          if (parsed.email) q.set("email", parsed.email);
+          if (parsed.provider) q.set("provider", parsed.provider);
+          Promise.resolve(router.replace(`/pma?${q.toString()}`)).catch(() => {
+            window.location.href = `/pma?${q.toString()}`;
+          });
+          return;
+        }
+        if (!parsed.ticket) return;
+        if (handlingTicketRef.current === parsed.ticket) return;
+        handlingTicketRef.current = parsed.ticket;
+        setSigningIn(true);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pulse:native-auth-callback", { detail: { url: String(url) } }));
+        }
+        const mobileVerifier = consumePendingOAuthVerifier();
+        if (!mobileVerifier) {
+          handlingTicketRef.current = "";
+          setSigningIn(false);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+          }
+          toast.error("Sign-in session could not be verified. Please try again.");
+          return;
+        }
+        try {
+          const res = await fetch("/api/auth/mobile-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "exchange_oauth_ticket",
+              ticket: parsed.ticket,
+              mobileVerifier,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
+            const target = data.returnTo || "/pma";
+            const isTargetPma =
+              String(target).toLowerCase().startsWith("/pma") ||
+              String(target).startsWith("/triage") ||
+              String(target).startsWith("/alerts");
+            if (typeof window !== "undefined" && data.user) {
+              window.__PULSE_SESSION_USER__ = data.user;
+              window.dispatchEvent(new CustomEvent("pulse:mobile-auth-complete", { detail: { user: data.user } }));
+            }
+            syncNativeStatusBar({ isPma: isTargetPma }).catch(() => { });
+            const targetUrl = new URL(target, window.location.origin);
+            const currentPath = String(window.location.pathname || "/").toLowerCase();
+            const targetPath = String(targetUrl.pathname || "/").toLowerCase();
+            const samePathAndNoNewQuery = currentPath === targetPath && !targetUrl.search;
+            if (samePathAndNoNewQuery) {
+              setTimeout(() => setSigningIn(false), 280);
+            } else {
+              await Promise.resolve(router.replace(target)).catch(() => {
+                window.location.href = target;
+              });
+              setTimeout(() => setSigningIn(false), 180);
+            }
+          } else {
+            handlingTicketRef.current = "";
+            setSigningIn(false);
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+            }
+            toast.error(data?.error || "Unable to complete sign-in.");
+          }
+        } catch {
+          handlingTicketRef.current = "";
+          setSigningIn(false);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+          }
+          toast.error("Network error completing sign-in.");
+        }
+      }
+    };
+
+    const onNativeAuthEvent = (event) => {
+      const url = event?.detail?.url;
+      if (!url) return;
+      handleIncomingUrl(url).catch(() => { });
+    };
+    window.addEventListener("pulse:native-auth-callback", onNativeAuthEvent);
+    cleanups.push(() => window.removeEventListener("pulse:native-auth-callback", onNativeAuthEvent));
+
     if (App) {
       cleanups.push(
         addCapacitorListener(App, "appStateChange", (state) => {
@@ -194,54 +299,7 @@ export default function MobileNativeRuntime() {
 
       cleanups.push(
         addCapacitorListener(App, "appUrlOpen", async (event) => {
-          const url = event?.url;
-          if (!url) return;
-          const parsed = extractCallbackParams(url);
-          if (!parsed) return;
-
-          if (parsed.type === "deep-link" && parsed.path) {
-            Promise.resolve(router.push(parsed.path)).catch(() => { });
-            return;
-          }
-
-          if (parsed.type === "auth-callback") {
-            await closeNativeBrowser();
-            if (parsed.authError) {
-              const q = new URLSearchParams({ auth_error: parsed.authError });
-              if (parsed.email) q.set("email", parsed.email);
-              if (parsed.provider) q.set("provider", parsed.provider);
-              window.location.href = `/pma?${q.toString()}`;
-              return;
-            }
-            if (!parsed.ticket) return;
-            const mobileVerifier = consumePendingOAuthVerifier();
-            if (!mobileVerifier) {
-              toast.error("Sign-in session could not be verified. Please try again.");
-              return;
-            }
-            try {
-              const res = await fetch("/api/auth/mobile-session", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  action: "exchange_oauth_ticket",
-                  ticket: parsed.ticket,
-                  mobileVerifier,
-                }),
-              });
-              const data = await res.json().catch(() => null);
-              if (res.ok && data?.success) {
-                if (typeof window !== "undefined" && data.user) {
-                  window.__PULSE_SESSION_USER__ = data.user;
-                }
-                window.location.href = data.returnTo || "/pma";
-              } else {
-                toast.error(data?.error || "Unable to complete sign-in.");
-              }
-            } catch {
-              toast.error("Network error completing sign-in.");
-            }
-          }
+          await handleIncomingUrl(event?.url);
         })
       );
     }
@@ -341,6 +399,59 @@ export default function MobileNativeRuntime() {
         </div>
       )}
 
+      {signingIn && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 99999,
+            background: "#0047AB",
+            color: "#ffffff",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "2rem 1.5rem",
+            textAlign: "center",
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/pulselogo-transparent.png"
+            alt="Pulse"
+            width={1024}
+            height={410}
+            loading="eager"
+            decoding="sync"
+            style={{
+              display: "block",
+              margin: "0 auto 1.5rem auto",
+              maxHeight: "60px",
+              maxWidth: "200px",
+              width: "auto",
+              height: "auto",
+            }}
+          />
+          <div
+            aria-hidden="true"
+            style={{
+              width: "26px",
+              height: "26px",
+              borderRadius: "999px",
+              border: "3px solid rgba(255, 255, 255, 0.28)",
+              borderTopColor: "#ffffff",
+              animation: "pulse-spin 0.8s linear infinite",
+              marginBottom: "1rem",
+            }}
+          />
+          <div style={{ fontSize: "1rem", fontWeight: 500, opacity: 0.95 }}>
+            Signing you in...
+          </div>
+        </div>
+      )}
+
       {isLocked && (
         <div
           style={{
@@ -357,16 +468,23 @@ export default function MobileNativeRuntime() {
             textAlign: "center",
           }}
         >
-          <div
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/pulselogo-transparent.png"
+            alt="Pulse"
+            width={1024}
+            height={410}
+            loading="eager"
+            decoding="sync"
             style={{
-              fontSize: "1.4rem",
-              fontWeight: 700,
-              letterSpacing: "1px",
-              marginBottom: "1.25rem",
+              display: "block",
+              margin: "0 auto 1.25rem auto",
+              maxHeight: "56px",
+              maxWidth: "185px",
+              width: "auto",
+              height: "auto",
             }}
-          >
-            PULSE
-          </div>
+          />
           <h1 style={{ fontSize: "1.35rem", fontWeight: 600, margin: "0 0 0.5rem 0" }}>
             Pulse is locked
           </h1>

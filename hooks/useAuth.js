@@ -98,6 +98,26 @@ export function useAuth(initialUser = null) {
     }
   }, [checkSession, hydratedUser, hasUrlAuthError]);
 
+  // Accept in-place session completion from native mobile OAuth without hard page reload
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onMobileAuthComplete = (event) => {
+      const nextUser = event?.detail?.user;
+      if (!nextUser || typeof nextUser !== "object") return;
+      window.__PULSE_SESSION_USER__ = nextUser;
+      try {
+        localStorage.removeItem("pma_token");
+        localStorage.setItem("pma_user", JSON.stringify(nextUser));
+      } catch {}
+      setUser(nextUser);
+      setIsAuthenticated(true);
+      setAuthChecking(false);
+      setAuthError("");
+    };
+    window.addEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
+    return () => window.removeEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
+  }, []);
+
   /**
    * Send 6-digit OTP to user email
    */

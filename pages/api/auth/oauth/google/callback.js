@@ -51,7 +51,10 @@ export default async function handler(req, res) {
 
   const statePayload = verifySignedOAuthState(String(state || ""));
   const isMobileFlow = Boolean(statePayload?.mobile === true && statePayload?.mc);
-  const authBasePath = isMobileFlow ? "/mobile-auth-callback" : "/pma";
+  const isDirectNative = Boolean(isMobileFlow && statePayload?.direct === true);
+  const authBasePath = isMobileFlow
+    ? (isDirectNative ? "pulsedashboard://auth-callback" : "/mobile-auth-callback")
+    : "/pma";
   if (
     !statePayload ||
     !statePayload.nonce ||
@@ -202,7 +205,11 @@ export default async function handler(req, res) {
         mobileChallenge: statePayload.mc,
         returnTo: destination,
       });
-      res.redirect(`/mobile-auth-callback?ticket=${encodeURIComponent(ticket)}`);
+      res.redirect(
+        isDirectNative
+          ? `pulsedashboard://auth-callback?ticket=${encodeURIComponent(ticket)}`
+          : `/mobile-auth-callback?ticket=${encodeURIComponent(ticket)}`
+      );
       return;
     }
     res.redirect(destination);

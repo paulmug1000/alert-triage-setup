@@ -22,6 +22,7 @@ import {
   addCapacitorListener,
   callCapacitorMethod,
   requestAndRegisterNativePush,
+  startNativeSystemOAuth,
 } from "../../utils/capacitorBridge.js";
 import appleAasaHandler from "../../pages/api/well-known/apple-app-site-association.js";
 import assetLinksHandler from "../../pages/api/well-known/assetlinks.js";
@@ -437,4 +438,163 @@ test("Cat173.10: Capacitor bridge handles sync native-bridge handles and async P
   assert.equal(badChainRe.test(bridgeSrc), false, "capacitorBridge.js must not chain .then/.catch onto addListener()");
   assert.ok(runtimeSrc.includes("addCapacitorListener("), "MobileNativeRuntime.jsx must use addCapacitorListener()");
   assert.ok(appSrc.includes("<ErrorBoundary silent"), "pages/_app.jsx must isolate MobileNativeRuntime in silent ErrorBoundary");
+});
+
+test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthenticationSession) and zero-flash web handoff", async () => {
+  const savedWindow = globalThis.window;
+  try {
+    const dispatched = [];
+    const openedBrowserArgs = [];
+    const authCalls = [];
+    let closedCount = 0;
+
+    // Mock window + CustomEvent + storage + crypto
+    const makeStorage = () => {
+      const m = new Map();
+      return {
+        getItem: (k) => (m.has(k) ? m.get(k) : null),
+        setItem: (k, v) => m.set(k, String(v)),
+        removeItem: (k) => m.delete(k),
+      };
+    };
+    const listeners = new Map();
+    globalThis.window = {
+      location: { origin: "https://app.pulsedashboard.co.uk", pathname: "/pma", search: "", href: "https://app.pulsedashboard.co.uk/pma" },
+      sessionStorage: makeStorage(),
+      localStorage: makeStorage(),
+      crypto: crypto.webcrypto,
+      addEventListener(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(fn);
+      },
+      removeEventListener(name, fn) {
+        if (!listeners.has(name)) return;
+        listeners.set(name, listeners.get(name).filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        dispatched.push(ev);
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => "android",
+        Plugins: {
+          PulseAuth: {
+            isNativeAuthAvailable: async () => ({ supported: true, mode: "android_auth_tab" }),
+            authenticate: async (opts) => {
+              authCalls.push(opts);
+              return { url: "pulsedashboard://auth-callback?ticket=tkt_abc" };
+            },
+          },
+          Browser: {
+            addListener: () => ({ remove: async () => {} }),
+            open: async (opts) => openedBrowserArgs.push(opts),
+          },
+        },
+      },
+    };
+
+    // 1. Direct native auth succeeds with direct=1 and #0047AB toolbar
+    const ok = await startNativeSystemOAuth("/api/auth/oauth/google");
+    assert.equal(ok, true);
+    assert.equal(authCalls.length, 1);
+    const sentUrl = new URL(authCalls[0].url);
+    assert.equal(sentUrl.searchParams.get("mobile"), "1");
+    assert.equal(sentUrl.searchParams.get("direct"), "1");
+    assert.ok(sentUrl.searchParams.get("mc"));
+    assert.equal(authCalls[0].callbackScheme, "pulsedashboard");
+    assert.equal(authCalls[0].toolbarColor, "#0047AB");
+    assert.equal(openedBrowserArgs.length, 0);
+    assert.equal(dispatched[0]?.type, "pulse:native-auth-callback");
+    assert.equal(dispatched[0]?.detail?.url, "pulsedashboard://auth-callback?ticket=tkt_abc");
+
+    // 2. Cancelled native auth calls onBrowserClosed and does not open Browser fallback
+    globalThis.window.Capacitor.Plugins.PulseAuth.authenticate = async () => ({ cancelled: true });
+    const cancelledOk = await startNativeSystemOAuth("/api/auth/oauth/microsoft", {
+      onBrowserClosed: () => {
+        closedCount += 1;
+      },
+    });
+    assert.equal(cancelledOk, false);
+    assert.equal(closedCount, 1);
+    assert.equal(openedBrowserArgs.length, 0);
+
+    // 3. Fallback from PulseAuth routes to tinted Browser.open without direct=1
+    globalThis.window.Capacitor.Plugins.PulseAuth.authenticate = async () => ({ fallback: true });
+    const fbOk = await startNativeSystemOAuth("/api/auth/oauth/google");
+    assert.equal(fbOk, true);
+    assert.equal(openedBrowserArgs.length, 1);
+    assert.equal(openedBrowserArgs[0].toolbarColor, "#0047AB");
+    const fbUrl = new URL(openedBrowserArgs[0].url);
+    assert.equal(fbUrl.searchParams.get("mobile"), "1");
+    assert.equal(fbUrl.searchParams.get("direct"), null);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
+
+  // 4. Backend OAuth routes support direct=1 -> pulsedashboard://auth-callback
+  for (const rel of [
+    "pages/api/auth/oauth/google.js",
+    "pages/api/auth/oauth/microsoft.js",
+  ]) {
+    const src = readAppFile(rel);
+    assert.ok(src.includes('req.query?.direct === "1"'), `${rel} must parse direct=1`);
+    assert.ok(src.includes("direct: true"), `${rel} must sign direct: true into OAuth state`);
+  }
+  for (const rel of [
+    "pages/api/auth/oauth/google/callback.js",
+    "pages/api/auth/oauth/microsoft/callback.js",
+  ]) {
+    const src = readAppFile(rel);
+    assert.ok(src.includes("isDirectNative"), `${rel} must branch on isDirectNative`);
+    assert.ok(src.includes("pulsedashboard://auth-callback?ticket="), `${rel} must support direct scheme redirect`);
+  }
+
+  // 5. Web UI polish: real logo (no ALL CAPS >PULSE< text) and in-place auth event
+  const callbackPage = readAppFile("pages/mobile-auth-callback.jsx");
+  assert.ok(callbackPage.includes("/pulselogo-transparent.png"), "mobile-auth-callback.jsx must render Pulse logo image");
+  assert.equal(/>\s*PULSE\s*</.test(callbackPage), false, "mobile-auth-callback.jsx must not render ALL CAPS PULSE text");
+  assert.ok(callbackPage.includes("window.location.replace(target)"), "mobile-auth-callback.jsx must redirect immediately");
+
+  const runtimeSrc = readAppFile("components/mobile/MobileNativeRuntime.jsx");
+  assert.ok(runtimeSrc.includes("/pulselogo-transparent.png"), "MobileNativeRuntime.jsx must render Pulse logo image");
+  assert.equal(/>\s*PULSE\s*</.test(runtimeSrc), false, "MobileNativeRuntime.jsx must not render ALL CAPS PULSE text");
+  assert.ok(runtimeSrc.includes("Signing you in..."), "MobileNativeRuntime.jsx must show calm signing-in overlay");
+
+  const useAuthSrc = readAppFile("hooks/useAuth.js");
+  assert.ok(useAuthSrc.includes("pulse:mobile-auth-complete"), "useAuth.js must handle in-place mobile auth completion");
+
+  // 6. Native shell files present and wired
+  const androidPlugin = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/android/app/src/main/java/uk/co/pulsedashboard/app/PulseAuthPlugin.java"),
+    "utf8"
+  );
+  assert.ok(androidPlugin.includes("AuthTabIntent"));
+  const mainActivity = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/android/app/src/main/java/uk/co/pulsedashboard/app/MainActivity.java"),
+    "utf8"
+  );
+  assert.ok(mainActivity.includes("registerPlugin(PulseAuthPlugin.class)"));
+  assert.ok(mainActivity.includes("isAuthTabSupported"));
+  const iosPlugin = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App/PulseAuthPlugin.swift"),
+    "utf8"
+  );
+  assert.ok(iosPlugin.includes("ASWebAuthenticationSession"));
+  const capView = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App/CapacitorView.swift"),
+    "utf8"
+  );
+  assert.ok(capView.includes("registerPluginInstance(PulseAuthPlugin())"));
+  const pbxproj = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/ios/App/App.xcodeproj/project.pbxproj"),
+    "utf8"
+  );
+  assert.ok(pbxproj.includes("PulseAuthPlugin.swift"));
+  const proguard = fs.readFileSync(
+    path.join(REPO_ROOT, "pulse-mobile/android/app/proguard-rules.pro"),
+    "utf8"
+  );
+  assert.ok(proguard.includes("PulseAuthPlugin"));
 });

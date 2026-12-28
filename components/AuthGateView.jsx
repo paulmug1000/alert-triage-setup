@@ -74,6 +74,13 @@ export default function AuthGateView({
     setIsNativeApp(isNativeCapacitorApp());
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onNativeAuthReset = () => setRedirectingProvider(null);
+    window.addEventListener("pulse:native-auth-reset", onNativeAuthReset);
+    return () => window.removeEventListener("pulse:native-auth-reset", onNativeAuthReset);
+  }, []);
+
   const launchOauthProvider = (providerLabel, basePath) => {
     setRedirectingProvider(providerLabel);
     const startUrl = buildOauthStartUrl(basePath);

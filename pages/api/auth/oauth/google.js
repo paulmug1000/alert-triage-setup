@@ -38,6 +38,7 @@ export default async function handler(req, res) {
 
   const returnTo = sanitizeAuthReturnTo(typeof req.query?.next === "string" ? req.query.next : "", { allowPma: true });
   const isMobile = req.query?.mobile === "1";
+  const isDirect = req.query?.direct === "1";
   const mc =
     typeof req.query?.mc === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(req.query.mc)
       ? req.query.mc
@@ -45,7 +46,7 @@ export default async function handler(req, res) {
   const signedState = createSignedOAuthState({
     nonce,
     ...(returnTo ? { returnTo } : {}),
-    ...(isMobile && mc ? { mobile: true, mc } : {}),
+    ...(isMobile && mc ? { mobile: true, mc, ...(isDirect ? { direct: true } : {}) } : {}),
   });
 
   const useSecureCookie = proto === "https";

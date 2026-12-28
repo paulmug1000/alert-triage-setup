@@ -242,3 +242,20 @@ test("Cat109.6: Server-only masterSheetSettingNotes never referenced in help con
     );
   }
 });
+
+test("Cat109.7: HelpDrawer mobile portrait bottom-sheet, safe-area insets, and unmistakable close controls", () => {
+  const src = fs.readFileSync(path.join(ROOT, "components/help/HelpDrawer.jsx"), "utf8");
+
+  assert.ok(src.includes("env(safe-area-inset-top, 0px)"), "HelpDrawer must guard top safe-area inset");
+  assert.ok(src.includes("env(safe-area-inset-bottom, 0px)"), "HelpDrawer must guard bottom safe-area inset");
+  assert.ok(src.includes("const isMobilePortrait = Boolean(mobileVp && !mobileVp.isLandscape);"), "HelpDrawer must detect mobile portrait");
+  assert.ok(src.includes('"16px 16px 0 0"'), "HelpDrawer must use rounded bottom-sheet framing on mobile portrait");
+  assert.ok(src.includes('alignItems: isMobilePortrait ? "flex-end" : "stretch"'), "HelpDrawer must anchor sheet to bottom on mobile portrait");
+  assert.equal(src.includes("100vw"), false, "HelpDrawer must avoid 100vw width overflow");
+  assert.ok(src.includes('maxWidth: "min(210px, 100%)"'), "HelpDrawer must bound context pill width");
+  assert.ok(src.includes('aria-label="Close help drawer"'), "HelpDrawer must render accessible header close button");
+  assert.ok(src.includes("padding: 0,") && src.includes("flexShrink: 0,"), "HelpDrawer close button must set padding: 0 and flexShrink: 0");
+  assert.ok(src.includes(">\n                Close\n              </button>"), "HelpDrawer must render mobile portrait footer Close button");
+  assert.ok(src.includes('WebkitOverflowScrolling: "touch"'), "HelpDrawer body must enable touch momentum scrolling");
+  assert.ok(src.includes('overscrollBehavior: "contain"'), "HelpDrawer body must contain overscroll");
+});

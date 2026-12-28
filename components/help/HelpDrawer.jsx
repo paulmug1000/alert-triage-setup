@@ -31,6 +31,8 @@ export default function HelpDrawer({
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [techExpanded, setTechExpanded] = useState(false);
   const mobileVp = useMobileVisualViewport(isOpen);
+  const isMobilePortrait = Boolean(mobileVp && !mobileVp.isLandscape);
+  const isMobileLandscape = Boolean(mobileVp && mobileVp.isLandscape);
 
   useEffect(() => {
     setMounted(true);
@@ -107,7 +109,12 @@ export default function HelpDrawer({
         height: mobileVp ? `${mobileVp.height}px` : undefined,
         zIndex: 10040,
         display: "flex",
-        justifyContent: "flex-end",
+        justifyContent: isMobilePortrait ? "center" : "flex-end",
+        alignItems: isMobilePortrait ? "flex-end" : "stretch",
+        paddingTop: isMobilePortrait
+          ? "max(28px, calc(env(safe-area-inset-top, 0px) + 16px))"
+          : 0,
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -126,10 +133,17 @@ export default function HelpDrawer({
         style={{
           position: "relative",
           zIndex: 1,
-          width: "min(460px, 100vw)",
+          width: isMobilePortrait ? "100%" : "min(460px, 100%)",
+          maxWidth: "100%",
           height: "100%",
+          maxHeight: "100%",
           background: "#FFFFFF",
-          boxShadow: "-8px 0 30px rgba(15, 23, 42, 0.22)",
+          borderRadius: isMobilePortrait ? "16px 16px 0 0" : 0,
+          overflow: "hidden",
+          boxSizing: "border-box",
+          boxShadow: isMobilePortrait
+            ? "0 -10px 30px rgba(15, 23, 42, 0.24)"
+            : "-8px 0 30px rgba(15, 23, 42, 0.22)",
           display: "flex",
           flexDirection: "column",
           fontFamily: "var(--font-pulse-sans)",
@@ -138,7 +152,11 @@ export default function HelpDrawer({
         {/* Header */}
         <div
           style={{
-            padding: "14px 18px",
+            padding: isMobilePortrait
+              ? "12px 16px"
+              : isMobileLandscape
+                ? "calc(10px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 10px 16px"
+                : "calc(14px + env(safe-area-inset-top, 0px)) 18px 14px 18px",
             background: "#0047AB",
             color: "#FFFFFF",
             display: "flex",
@@ -148,9 +166,9 @@ export default function HelpDrawer({
             flexShrink: 0,
           }}
         >
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#FFFFFF" }}>{titleText}</h2>
+          <div style={{ flex: "1 1 auto", minWidth: 0, overflow: "hidden" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#FFFFFF", whiteSpace: "nowrap" }}>{titleText}</h2>
               {contextLabel && (
                 <span
                   style={{
@@ -162,9 +180,10 @@ export default function HelpDrawer({
                     padding: "2px 8px",
                     borderRadius: "999px",
                     whiteSpace: "nowrap",
-                    maxWidth: "210px",
+                    maxWidth: "min(210px, 100%)",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
+                    boxSizing: "border-box",
                   }}
                 >
                   {contextLabel}
@@ -174,7 +193,7 @@ export default function HelpDrawer({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-            {onOpenFullCentre && (
+            {onOpenFullCentre && !isMobilePortrait && (
               <button
                 type="button"
                 onClick={() => {
@@ -201,21 +220,37 @@ export default function HelpDrawer({
               type="button"
               onClick={() => onClose?.()}
               aria-label="Close help drawer"
+              title="Close"
               style={{
-                width: "28px",
-                height: "28px",
-                borderRadius: "6px",
-                border: "1px solid rgba(255, 255, 255, 0.3)",
-                background: "rgba(255, 255, 255, 0.14)",
+                width: isMobilePortrait ? "34px" : "28px",
+                height: isMobilePortrait ? "34px" : "28px",
+                padding: 0,
+                flexShrink: 0,
+                borderRadius: isMobilePortrait ? "8px" : "6px",
+                border: "1px solid rgba(255, 255, 255, 0.4)",
+                background: "rgba(255, 255, 255, 0.18)",
                 color: "#FFFFFF",
-                fontSize: "var(--pma-text-md, 14px)",
+                lineHeight: 1,
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              ✕
+              <svg
+                width={isMobilePortrait ? "16" : "14"}
+                height={isMobilePortrait ? "16" : "14"}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
           </div>
         </div>
@@ -223,7 +258,7 @@ export default function HelpDrawer({
         {/* Search */}
         <div
           style={{
-            padding: "12px 18px",
+            padding: isMobilePortrait ? "10px 16px" : "12px 18px",
             borderBottom: "1px solid #E2E8F0",
             background: "#F8FAFC",
             flexShrink: 0,
@@ -254,7 +289,10 @@ export default function HelpDrawer({
             flex: 1,
             minHeight: 0,
             overflowY: "auto",
-            padding: "16px 18px",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
+            padding: isMobilePortrait ? "14px 16px" : "16px 18px",
             display: "flex",
             flexDirection: "column",
             gap: "16px",
@@ -715,38 +753,90 @@ export default function HelpDrawer({
         {/* Footer */}
         <div
           style={{
-            padding: "11px 18px",
+            padding: isMobilePortrait
+              ? "10px 16px calc(10px + env(safe-area-inset-bottom, 0px))"
+              : isMobileLandscape
+                ? "9px max(14px, env(safe-area-inset-right, 0px)) calc(9px + env(safe-area-inset-bottom, 0px)) 16px"
+                : "11px 18px calc(11px + env(safe-area-inset-bottom, 0px))",
             borderTop: "1px solid #E2E8F0",
             background: "#F8FAFC",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: "12px",
             fontSize: "var(--pma-text-sm, 12px)",
             color: "#64748B",
             flexShrink: 0,
           }}
         >
-          <span>Pulse v{SYSTEM_VERSION}</span>
-          {onOpenFullCentre && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose?.();
-                onOpenFullCentre(selectedArticleId || "", selectedCategoryId || "");
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                padding: 0,
-                color: "#0047AB",
-                fontWeight: 600,
-                fontSize: "var(--pma-text-sm, 12.5px)",
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              Open full help centre →
-            </button>
+          {isMobilePortrait ? (
+            <>
+              {onOpenFullCentre ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    onOpenFullCentre(selectedArticleId || "", selectedCategoryId || "");
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    color: "#0047AB",
+                    fontWeight: 600,
+                    fontSize: "var(--pma-text-sm, 12.5px)",
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Open full help centre →
+                </button>
+              ) : (
+                <span>Pulse v{SYSTEM_VERSION}</span>
+              )}
+              <button
+                type="button"
+                onClick={() => onClose?.()}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #CBD5E1",
+                  background: "#FFFFFF",
+                  color: "#0F172A",
+                  fontWeight: 600,
+                  fontSize: "var(--pma-text-sm, 12.5px)",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Close
+              </button>
+            </>
+          ) : (
+            <>
+              <span>Pulse v{SYSTEM_VERSION}</span>
+              {onOpenFullCentre && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    onOpenFullCentre(selectedArticleId || "", selectedCategoryId || "");
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    color: "#0047AB",
+                    fontWeight: 600,
+                    fontSize: "var(--pma-text-sm, 12.5px)",
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Open full help centre →
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

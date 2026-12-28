@@ -247,12 +247,18 @@ export default function MobileNativeRuntime() {
             const targetPath = String(targetUrl.pathname || "/").toLowerCase();
             const samePathAndNoNewQuery = currentPath === targetPath && !targetUrl.search;
             if (samePathAndNoNewQuery) {
-              setTimeout(() => setSigningIn(false), 280);
+              setTimeout(() => {
+                handlingTicketRef.current = "";
+                setSigningIn(false);
+              }, 280);
             } else {
               await Promise.resolve(router.replace(target)).catch(() => {
                 window.location.href = target;
               });
-              setTimeout(() => setSigningIn(false), 180);
+              setTimeout(() => {
+                handlingTicketRef.current = "";
+                setSigningIn(false);
+              }, 180);
             }
           } else {
             handlingTicketRef.current = "";
@@ -273,12 +279,23 @@ export default function MobileNativeRuntime() {
       }
     };
 
+    const onNativeAuthStart = () => {
+      setSigningIn(true);
+    };
+    const onNativeAuthReset = () => {
+      handlingTicketRef.current = "";
+      setSigningIn(false);
+    };
     const onNativeAuthEvent = (event) => {
       const url = event?.detail?.url;
       if (!url) return;
       handleIncomingUrl(url).catch(() => { });
     };
+    window.addEventListener("pulse:native-auth-start", onNativeAuthStart);
+    window.addEventListener("pulse:native-auth-reset", onNativeAuthReset);
     window.addEventListener("pulse:native-auth-callback", onNativeAuthEvent);
+    cleanups.push(() => window.removeEventListener("pulse:native-auth-start", onNativeAuthStart));
+    cleanups.push(() => window.removeEventListener("pulse:native-auth-reset", onNativeAuthReset));
     cleanups.push(() => window.removeEventListener("pulse:native-auth-callback", onNativeAuthEvent));
 
     if (App) {

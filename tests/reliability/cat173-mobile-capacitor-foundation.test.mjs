@@ -483,6 +483,7 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
             isNativeAuthAvailable: async () => ({ supported: true, mode: "android_auth_tab" }),
             authenticate: async (opts) => {
               authCalls.push(opts);
+              assert.equal(dispatched[0]?.type, "pulse:native-auth-start", "overlay must start BEFORE PulseAuth.authenticate launches");
               return { url: "pulsedashboard://auth-callback?ticket=tkt_abc" };
             },
           },
@@ -505,10 +506,12 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
     assert.equal(authCalls[0].callbackScheme, "pulsedashboard");
     assert.equal(authCalls[0].toolbarColor, "#0047AB");
     assert.equal(openedBrowserArgs.length, 0);
-    assert.equal(dispatched[0]?.type, "pulse:native-auth-callback");
-    assert.equal(dispatched[0]?.detail?.url, "pulsedashboard://auth-callback?ticket=tkt_abc");
+    assert.equal(dispatched[0]?.type, "pulse:native-auth-start");
+    assert.equal(dispatched[1]?.type, "pulse:native-auth-callback");
+    assert.equal(dispatched[1]?.detail?.url, "pulsedashboard://auth-callback?ticket=tkt_abc");
 
-    // 2. Cancelled native auth calls onBrowserClosed and does not open Browser fallback
+    // 2. Cancelled native auth dispatches reset, calls onBrowserClosed, and does not open Browser fallback
+    dispatched.length = 0;
     globalThis.window.Capacitor.Plugins.PulseAuth.authenticate = async () => ({ cancelled: true });
     const cancelledOk = await startNativeSystemOAuth("/api/auth/oauth/microsoft", {
       onBrowserClosed: () => {
@@ -518,6 +521,8 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
     assert.equal(cancelledOk, false);
     assert.equal(closedCount, 1);
     assert.equal(openedBrowserArgs.length, 0);
+    assert.equal(dispatched[0]?.type, "pulse:native-auth-start");
+    assert.equal(dispatched[1]?.type, "pulse:native-auth-reset");
 
     // 3. Fallback from PulseAuth routes to tinted Browser.open without direct=1
     globalThis.window.Capacitor.Plugins.PulseAuth.authenticate = async () => ({ fallback: true });
@@ -561,6 +566,8 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
   assert.ok(runtimeSrc.includes("/pulselogo-transparent.png"), "MobileNativeRuntime.jsx must render Pulse logo image");
   assert.equal(/>\s*PULSE\s*</.test(runtimeSrc), false, "MobileNativeRuntime.jsx must not render ALL CAPS PULSE text");
   assert.ok(runtimeSrc.includes("Signing you in..."), "MobileNativeRuntime.jsx must show calm signing-in overlay");
+  assert.ok(runtimeSrc.includes("pulse:native-auth-start"), "MobileNativeRuntime.jsx must listen for pulse:native-auth-start");
+  assert.ok(runtimeSrc.includes("pulse:native-auth-reset"), "MobileNativeRuntime.jsx must listen for pulse:native-auth-reset");
 
   const useAuthSrc = readAppFile("hooks/useAuth.js");
   assert.ok(useAuthSrc.includes("pulse:mobile-auth-complete"), "useAuth.js must handle in-place mobile auth completion");

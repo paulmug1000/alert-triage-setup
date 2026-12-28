@@ -140,6 +140,24 @@ export function consumePendingOAuthVerifier() {
   }
 }
 
+function waitForNextPaint() {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (typeof window.requestAnimationFrame === "function") {
+    return new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+  }
+  return Promise.resolve();
+}
+
+export function dispatchNativeAuthStart() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("pulse:native-auth-start"));
+}
+
+export function dispatchNativeAuthReset() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+}
+
 export function dispatchNativeAuthCallback(url) {
   if (typeof window === "undefined" || !url) return;
   window.dispatchEvent(new CustomEvent("pulse:native-auth-callback", { detail: { url: String(url) } }));
@@ -156,30 +174,48 @@ export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed = u
   const { verifier, challenge } = await generatePkcePair();
   storePendingOAuthVerifier(verifier);
 
+  let overlayShown = false;
+  const ensureOverlayShown = async () => {
+    if (overlayShown) return;
+    overlayShown = true;
+    dispatchNativeAuthStart();
+    await waitForNextPaint();
+  };
+
   // Prefer first-party native OS auth plugin (direct custom-scheme return, zero HTML bridge)
   const PulseAuth = getCapacitorPlugin("PulseAuth");
   if (PulseAuth && typeof PulseAuth.authenticate === "function") {
     const avail = await callCapacitorMethod(PulseAuth, "isNativeAuthAvailable").catch(() => null);
     if (avail?.supported === true) {
+      await ensureOverlayShown();
       const directUrl = new URL(baseStartUrl, window.location.origin);
       directUrl.searchParams.set("mobile", "1");
       directUrl.searchParams.set("direct", "1");
       directUrl.searchParams.set("mc", challenge);
 
-      const authRes = await callCapacitorMethod(PulseAuth, "authenticate", {
-        url: directUrl.toString(),
-        callbackScheme: "pulsedashboard",
-        toolbarColor: "#0047AB",
-      });
+      let authRes = null;
+      try {
+        authRes = await callCapacitorMethod(PulseAuth, "authenticate", {
+          url: directUrl.toString(),
+          callbackScheme: "pulsedashboard",
+          toolbarColor: "#0047AB",
+        });
+      } catch {
+        dispatchNativeAuthReset();
+        if (typeof onBrowserClosed === "function") onBrowserClosed();
+        return false;
+      }
       if (authRes?.url) {
         dispatchNativeAuthCallback(authRes.url);
         return true;
       }
       if (authRes?.cancelled) {
+        dispatchNativeAuthReset();
         if (typeof onBrowserClosed === "function") onBrowserClosed();
         return false;
       }
       if (!authRes?.fallback) {
+        dispatchNativeAuthReset();
         if (typeof onBrowserClosed === "function") onBrowserClosed();
         return false;
       }
@@ -188,9 +224,12 @@ export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed = u
 
   const Browser = getCapacitorPlugin("Browser");
   if (!Browser || typeof Browser.open !== "function") {
+    dispatchNativeAuthReset();
     window.location.href = baseStartUrl;
     return false;
   }
+
+  await ensureOverlayShown();
 
   const absUrl = new URL(baseStartUrl, window.location.origin);
   absUrl.searchParams.set("mobile", "1");
@@ -215,17 +254,30 @@ export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed = u
     closeDebounceTimer = setTimeout(() => {
       closeDebounceTimer = null;
       window.removeEventListener("pulse:native-auth-callback", onCallbackSeen);
-      if (!callbackSeen && typeof onBrowserClosed === "function") {
-        onBrowserClosed();
+      if (!callbackSeen) {
+        dispatchNativeAuthReset();
+        if (typeof onBrowserClosed === "function") onBrowserClosed();
       }
     }, 450);
   });
 
-  await callCapacitorMethod(Browser, "open", {
-    url: absUrl.toString(),
-    presentationStyle: "popover",
-    toolbarColor: "#0047AB",
-  });
+  try {
+    await callCapacitorMethod(Browser, "open", {
+      url: absUrl.toString(),
+      presentationStyle: "popover",
+      toolbarColor: "#0047AB",
+    });
+  } catch {
+    removeFinishedListener();
+    if (closeDebounceTimer) {
+      clearTimeout(closeDebounceTimer);
+      closeDebounceTimer = null;
+    }
+    window.removeEventListener("pulse:native-auth-callback", onCallbackSeen);
+    dispatchNativeAuthReset();
+    if (typeof onBrowserClosed === "function") onBrowserClosed();
+    return false;
+  }
   return true;
 }
 

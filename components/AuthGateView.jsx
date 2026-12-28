@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import Spinner from "./Spinner";
 import { sanitizeAuthReturnTo } from "../utils/portalUrlState";
-import { isNativeCapacitorApp, startNativeSystemOAuth } from "../utils/capacitorBridge";
+import { isNativeCapacitorApp, startNativeSystemOAuth, dispatchNativeAuthReset } from "../utils/capacitorBridge";
 
 function buildOauthStartUrl(basePath) {
   const rawNext = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "";
@@ -88,6 +88,7 @@ export default function AuthGateView({
       startNativeSystemOAuth(startUrl, {
         onBrowserClosed: () => setRedirectingProvider(null),
       }).catch(() => {
+        dispatchNativeAuthReset();
         setRedirectingProvider(null);
       });
       return;

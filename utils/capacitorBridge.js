@@ -479,6 +479,9 @@ export async function syncNativeStatusBar({ isPma = false, mode = undefined } = 
       if (document.documentElement && document.documentElement.style) {
         document.documentElement.style.backgroundColor = bg;
       }
+      if (document.body && document.body.style) {
+        document.body.style.backgroundColor = bg;
+      }
       const themeMeta =
         typeof document.querySelector === "function"
           ? document.querySelector('meta[name="theme-color"]')

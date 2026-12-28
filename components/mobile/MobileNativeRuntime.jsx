@@ -61,6 +61,7 @@ export default function MobileNativeRuntime() {
   const [unlockFailed, setUnlockFailed] = useState(false);
   const [unlockStage, setUnlockStage] = useState("idle"); // "idle" | "prompting" | "verifying"
   const [sessionState, setSessionState] = useState({ authenticated: false, checking: true });
+  const [activeBarBg, setActiveBarBg] = useState("#0047AB");
   const [signingIn, setSigningIn] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const backgroundedAtRef = useRef(0);
@@ -122,6 +123,9 @@ export default function MobileNativeRuntime() {
     } else if (!sessionState.checking && !hasSessionUser) {
       mode = "auth";
     }
+    setActiveBarBg(
+      mode === "pma" ? "#A2C4C9" : mode === "auth" ? "#FFFFFF" : "#0047AB"
+    );
     syncNativeStatusBar({ mode }).catch(() => { });
   }, [isNative, router.pathname, isLocked, signingIn, sessionState.authenticated, sessionState.checking]);
 
@@ -475,6 +479,23 @@ export default function MobileNativeRuntime() {
 
   return (
     <>
+      {isNative && !isLocked && !signingIn && activeBarBg !== "#FFFFFF" && (
+        <div
+          aria-hidden="true"
+          className="pulse-native-top-seam-guard"
+          style={{
+            position: "fixed",
+            top: "-2px",
+            left: 0,
+            right: 0,
+            height: "calc(env(safe-area-inset-top, 0px) + 4px)",
+            background: activeBarBg,
+            zIndex: 1002,
+            pointerEvents: "none",
+          }}
+        />
+      )}
+
       {isOffline && (
         <div
           role="status"

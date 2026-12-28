@@ -167,6 +167,7 @@ const GLOBAL_STYLES = `
   .pma-topbar {
     background: #A2C4C9;
     border-bottom: 1px solid #8ab0b6;
+    box-shadow: 0 -8px 0 0 #A2C4C9;
     color: #0047AB;
     padding: calc(10px + env(safe-area-inset-top, 0px)) max(32px, calc((100% - 1440px) / 2 + 32px)) 10px;
     display: flex;

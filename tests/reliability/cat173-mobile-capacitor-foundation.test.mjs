@@ -633,6 +633,7 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
     const statusCalls = [];
     const makeMockDoc = () => ({
       documentElement: { style: { backgroundColor: "" } },
+      body: { style: { backgroundColor: "" } },
       querySelector(sel) {
         if (sel === 'meta[name="theme-color"]') {
           return {
@@ -667,6 +668,7 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
       ["setOverlaysWebView", { overlay: false }],
     ]);
     assert.equal(globalThis.document.documentElement.style.backgroundColor, "#0047AB");
+    assert.equal(globalThis.document.body.style.backgroundColor, "#0047AB");
     assert.equal(metaContent, "#0047AB");
 
     statusCalls.length = 0;
@@ -677,6 +679,7 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
       ["setOverlaysWebView", { overlay: false }],
     ]);
     assert.equal(globalThis.document.documentElement.style.backgroundColor, "#A2C4C9");
+    assert.equal(globalThis.document.body.style.backgroundColor, "#A2C4C9");
     assert.equal(metaContent, "#A2C4C9");
 
     statusCalls.length = 0;
@@ -687,6 +690,7 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
       ["setOverlaysWebView", { overlay: false }],
     ]);
     assert.equal(globalThis.document.documentElement.style.backgroundColor, "#FFFFFF");
+    assert.equal(globalThis.document.body.style.backgroundColor, "#FFFFFF");
     assert.equal(metaContent, "#FFFFFF");
 
     // 2. Android must NOT call setOverlaysWebView
@@ -698,6 +702,7 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
       ["setStyle", { style: "DARK" }],
     ]);
     assert.equal(globalThis.document.documentElement.style.backgroundColor, "#0047AB");
+    assert.equal(globalThis.document.body.style.backgroundColor, "#0047AB");
     assert.equal(metaContent, "#0047AB");
   } finally {
     if (savedWindow === undefined) delete globalThis.window;
@@ -735,4 +740,8 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
 
   const useAuthSrc = readAppFile("hooks/useAuth.js");
   assert.ok(useAuthSrc.includes("pulse:session-state-changed"), "useAuth.js must dispatch pulse:session-state-changed");
+
+  assert.ok(runtimeSrc.includes("pulse-native-top-seam-guard"), "MobileNativeRuntime must render top seam guard");
+  const portalShellSrc = readAppFile("components/portal/PortalShell.jsx");
+  assert.ok(portalShellSrc.includes("0 -8px 0 0 #0047AB"), "PortalShell header must seal top native hairline");
 });

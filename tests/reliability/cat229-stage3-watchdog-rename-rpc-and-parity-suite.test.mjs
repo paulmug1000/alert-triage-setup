@@ -121,11 +121,13 @@ test("cat229: cron.js evaluates watchdog before updating supabase_cron_clock hea
 });
 
 test("cat229: last_seq_status persists daily sync failures beyond 2h log window and clears on ok", async () => {
+  const failRunIso = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+  const okRunIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
   const errFlags = applySequenceErrorTrackingToScheduleFlags({
     prevFlags: {},
     isAutomated: true,
     outcomesBySeq: { invoice: { hadError: true, errorSummary: "Xero token expired" } },
-    nowIso: "2026-12-27T04:00:00.000Z",
+    nowIso: failRunIso,
   });
   assert.equal(errFlags.last_seq_status.invoice.status, "error");
   assert.equal(errFlags.last_seq_status.invoice.lastError, "Xero token expired");
@@ -151,7 +153,7 @@ test("cat229: last_seq_status persists daily sync failures beyond 2h log window 
           client_name: "Daily Sync Co",
           automation_enabled: true,
           inv_freq: "24 hr",
-          last_inv_run: "2026-12-27T04:00:00.000Z",
+          last_inv_run: failRunIso,
           flags: errFlags,
         },
       ],
@@ -171,13 +173,13 @@ test("cat229: last_seq_status persists daily sync failures beyond 2h log window 
     prevFlags: errFlags,
     isAutomated: true,
     outcomesBySeq: { invoice: { hadError: false } },
-    nowIso: "2026-12-27T08:00:00.000Z",
+    nowIso: okRunIso,
   });
   assert.equal(okFlags.last_seq_status.invoice.status, "ok");
 
   await globalThis.__pulseOfflineSupabase
     .from("sync_schedules")
-    .update({ last_inv_run: "2026-12-27T08:00:00.000Z", flags: okFlags })
+    .update({ last_inv_run: okRunIso, flags: okFlags })
     .eq("id", SCHED_ID);
   invalidateSystemHealthCache();
   const s2 = await getSystemHealthSummary({ bypassCache: true });

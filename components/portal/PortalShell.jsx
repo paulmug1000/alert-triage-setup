@@ -355,7 +355,9 @@ export default function PortalShell({
           top: 0,
           zIndex: 1000,
           paddingTop: "env(safe-area-inset-top, 0px)",
-          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.2)"
+          boxShadow: isNativeApp
+            ? "0 -8px 0 0 #0047AB, 0 2px 8px rgba(0, 0, 0, 0.2)"
+            : "0 2px 8px rgba(0, 0, 0, 0.2)"
         }}
       >
         <div

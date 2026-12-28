@@ -1024,7 +1024,12 @@ export async function updateRefreshedTokens({ clientKey, masterSheetId = "", too
  * Returns non-sensitive connection status (for UI display or status checks).
  * Does not decrypt tokens. Seamlessly resolves Shared Xero Grant status.
  */
-export async function getIntegrationStatus({ clientKey, masterSheetId = undefined, tool }) {
+export async function getIntegrationStatus({
+  clientKey,
+  masterSheetId = undefined,
+  tool,
+  preloadedSharedXeroGrant = undefined,
+}) {
   const cleanTool = normalizeKey(tool);
   const cleanMasterId = normalizeVaultMasterSheetId_(masterSheetId);
   let redisKey = null;
@@ -1100,7 +1105,10 @@ export async function getIntegrationStatus({ clientKey, masterSheetId = undefine
       };
     }
 
-    const sharedGrant = await getSharedXeroGrant();
+    const sharedGrant =
+      preloadedSharedXeroGrant !== undefined
+        ? preloadedSharedXeroGrant
+        : await getSharedXeroGrant();
     const isSharedClient = Boolean(record?.isSharedGrant);
 
     if (isSharedClient || (!record && sharedGrant)) {

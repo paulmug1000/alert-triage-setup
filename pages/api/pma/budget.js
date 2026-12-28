@@ -824,6 +824,8 @@ export default async function handler(req, res) {
       : sanitizeSpreadsheetTerms(err.message || "Budget operation failed.");
     return res.status(status).json({ success: false, error: msg });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});
+    if (clientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName).catch(() => {});
+    }
   }
 }

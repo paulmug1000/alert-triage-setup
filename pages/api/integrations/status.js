@@ -16,7 +16,7 @@ import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheets
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
 import { getClientSetupConfig, revalidateClientsSetupInBackground } from "../../../services/setupService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser } from "../../../utils/helpers.js";
+import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser, mapWithConcurrency } from "../../../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { redisClient } from "../../../services/redisClient.js";
 
@@ -294,10 +294,14 @@ export default async function handler(req, res) {
       }
 
       const ALL_TOOLS = ["xero", "quickbooks", "monday", "pipedrive", "clickup", "capsule", "close", "hubspot", "googlesheet", "excel"];
+      // Preload central shared Xero grant once across the entire fleet instead of N redundant reads
+      const sharedXeroGrant = await getSharedXeroGrant().catch(() => null);
 
-      // Fetch configs and integration statuses for each client
-      const clientConfigs = await Promise.all(
-        clients.map(async (c) => {
+      // Fetch configs and integration statuses for each client with bounded concurrency
+      const clientConfigs = await mapWithConcurrency(
+        clients,
+        8,
+        async (c) => {
           try {
             const [cfg, ...toolStatuses] = await Promise.all([
               getClientSetupConfig({
@@ -309,7 +313,8 @@ export default async function handler(req, res) {
               ...ALL_TOOLS.map(tool => getIntegrationStatus({
                 clientKey: c.clientName,
                 masterSheetId: c.masterSheetId,
-                tool
+                tool,
+                ...(tool === "xero" ? { preloadedSharedXeroGrant: sharedXeroGrant } : {}),
               }))
             ]);
 
@@ -387,7 +392,7 @@ export default async function handler(req, res) {
               error: sessionUser.isAdmin ? cfgErr.message : "Failed to load configuration."
             };
           }
-        })
+        }
       );
 
       const sharedXeroRaw = await getSharedXeroGrant();

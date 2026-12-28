@@ -1548,9 +1548,11 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
  */
 export async function warmAllClientsPortalHomeCache({
   sheets = null,
-  maxClientsPerRun = 25,
+  maxClientsPerRun = 150,
   minStaleAgeMs = 20 * 60 * 1000, // Refresh if missing or older than 20 minutes
   onlyClientNames = null,
+  concurrency = 4,
+  maxDurationMs = 90_000,
 } = {}) {
   const lockKey = "pulse:cron:portal_warm_inflight";
   let lockToken = "";
@@ -1564,7 +1566,7 @@ export async function warmAllClientsPortalHomeCache({
           .filter(Boolean)
       );
       if (allowedSet.size === 0) {
-        return { warmed: 0, skipped: 0, totalCandidates: 0 };
+        return { warmed: 0, skipped: 0, partial: false, totalCandidates: 0 };
       }
     }
 
@@ -1573,9 +1575,9 @@ export async function warmAllClientsPortalHomeCache({
     }
     if (redisClient?.isOpen) {
       lockToken = `${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
-      const acquired = await redisClient.set(lockKey, lockToken, { NX: true, EX: 120 }).catch(() => null);
+      const acquired = await redisClient.set(lockKey, lockToken, { NX: true, EX: 150 }).catch(() => null);
       if (acquired !== "OK") {
-        return { warmed: 0, skipped: 0, skippedInflight: true };
+        return { warmed: 0, skipped: 0, partial: false, skippedInflight: true };
       }
       heldLock = true;
     }
@@ -1583,7 +1585,7 @@ export async function warmAllClientsPortalHomeCache({
     const activeSheets = sheets || null;
     const { clientsArray } = await getAllClients(activeSheets, { isAdmin: true }, false);
     if (!Array.isArray(clientsArray) || clientsArray.length === 0) {
-      return { warmed: 0, skipped: 0 };
+      return { warmed: 0, skipped: 0, partial: false };
     }
 
     const candidates = [];
@@ -1598,7 +1600,7 @@ export async function warmAllClientsPortalHomeCache({
       candidates.push({ clientName: c.clientName, cleanId });
     }
     if (candidates.length === 0) {
-      return { warmed: 0, skipped: 0, totalCandidates: 0 };
+      return { warmed: 0, skipped: 0, partial: false, totalCandidates: 0 };
     }
 
     let existingPayloads = [];
@@ -1630,15 +1632,21 @@ export async function warmAllClientsPortalHomeCache({
       })
     );
 
-    // Prioritize missing/oldest caches first
+    // Prioritize missing/oldest caches first so deferred clients lead the next tick
     toWarm.sort((a, b) => b.ageMs - a.ageMs);
     const batch = toWarm.slice(0, maxClientsPerRun);
+    const warmDeadlineMs = Date.now() + Math.max(5_000, Number(maxDurationMs) || 90_000);
 
     let warmed = 0;
-    const CONCURRENCY = 1;
+    let partial = toWarm.length > batch.length;
+    const CONCURRENCY = Math.max(1, Math.min(8, Number(concurrency) || 4));
     for (let i = 0; i < batch.length; i += CONCURRENCY) {
+      if (Date.now() >= warmDeadlineMs) {
+        partial = true;
+        break;
+      }
       if (i > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
       await yieldIfInteractiveTrafficActive_();
       const slice = batch.slice(i, i + CONCURRENCY);
@@ -1656,10 +1664,10 @@ export async function warmAllClientsPortalHomeCache({
       );
     }
 
-    return { warmed, skipped: candidates.length - warmed, totalCandidates: candidates.length };
+    return { warmed, skipped: candidates.length - warmed, partial, totalCandidates: candidates.length };
   } catch (err) {
     console.warn("[warmAllClientsPortalHomeCache] Error:", err?.message);
-    return { warmed: 0, skipped: 0, error: err?.message };
+    return { warmed: 0, skipped: 0, partial: false, error: err?.message };
   } finally {
     if (heldLock && lockToken && redisClient?.isOpen) {
       const cur = await redisClient.get(lockKey).catch(() => null);

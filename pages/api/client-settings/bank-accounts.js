@@ -18,7 +18,6 @@ import {
 } from "../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import {
   getIntegrationTokens,
   refreshStoredIntegrationToken
@@ -232,7 +231,5 @@ export default async function handler(req, res) {
       success: false,
       error: sessionUser.isAdmin ? err.message : "Failed to load bank accounts."
     });
-  } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});
   }
 }

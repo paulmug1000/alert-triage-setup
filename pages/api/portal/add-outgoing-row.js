@@ -64,6 +64,7 @@ export default async function handler(req, res) {
     });
   }
 
+  let flushClientName = "";
   try {
     const sheets = await getSheetsClient();
 
@@ -82,6 +83,7 @@ export default async function handler(req, res) {
     }
     const clientSheetId = auth.clientSheetId;
     const verifiedClientName = auth.clientName;
+    flushClientName = verifiedClientName || "";
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
@@ -288,6 +290,8 @@ export default async function handler(req, res) {
     console.error("❌ /api/portal/add-outgoing-row error:", err);
     return res.status(err?.statusCode || 500).json({ success: false, error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.") });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+    if (flushClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, flushClientName).catch(() => { });
+    }
   }
 }

@@ -429,7 +429,9 @@ export default async function handler(req, res) {
         error: sessionUser.isAdmin ? (err.message || "Failed to save salaries data") : sanitizeSpreadsheetTerms(err.message || "Failed to save salaries data")
       });
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || "").catch(() => { });
+      if (clientName) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName).catch(() => { });
+      }
     }
   }
 

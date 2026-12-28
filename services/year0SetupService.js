@@ -21,7 +21,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl, colIndexToLetter } f
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
-import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
@@ -189,9 +189,13 @@ async function fetchXeroYear0PL(auth, monthColumns) {
     await Promise.all(
       slice.map(async (mc, offset) => {
         const url = `https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss?fromDate=${mc.fromDateStr}&toDate=${mc.toDateStr}&standardLayout=false`;
-        const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+        const res = await fetchXeroWithRetry_(
+          url,
+          { headers, redirect: "manual" },
+          { label: "Xero Year0 P&L", maxRetries: 2, maxTotalSleepMs: 15_000 }
+        ).catch(() => null);
         if (!res || !res.ok) return;
-        const json = await res.json().catch(() => null);
+        const json = typeof res.json === "function" ? await res.json().catch(() => null) : (res.json ?? null);
         if (json?.Reports?.[0]) {
           monthlyResults[start + offset] = json.Reports[0];
         }
@@ -1129,9 +1133,21 @@ export async function extractXeroDividendCandidates(auth, monthColumns) {
   const endDateStr = monthColumns[11].toDateStr;
 
   const [accRes, openBsRes, yrBsRes] = await Promise.all([
-    fetch("https://api.xero.com/api.xro/2.0/Accounts", { headers, redirect: "manual" }).catch(() => null),
-    fetch(`https://api.xero.com/api.xro/2.0/Reports/BalanceSheet?date=${openDateStr}`, { headers, redirect: "manual" }).catch(() => null),
-    fetch(`https://api.xero.com/api.xro/2.0/Reports/BalanceSheet?date=${endDateStr}&periods=11&timeframe=MONTH`, { headers, redirect: "manual" }).catch(() => null),
+    fetchXeroWithRetry_(
+      "https://api.xero.com/api.xro/2.0/Accounts",
+      { headers, redirect: "manual" },
+      { label: "Xero Year0 Accounts", maxRetries: 2, maxTotalSleepMs: 15_000 }
+    ).catch(() => null),
+    fetchXeroWithRetry_(
+      `https://api.xero.com/api.xro/2.0/Reports/BalanceSheet?date=${openDateStr}`,
+      { headers, redirect: "manual" },
+      { label: "Xero Year0 OpenBS", maxRetries: 2, maxTotalSleepMs: 15_000 }
+    ).catch(() => null),
+    fetchXeroWithRetry_(
+      `https://api.xero.com/api.xro/2.0/Reports/BalanceSheet?date=${endDateStr}&periods=11&timeframe=MONTH`,
+      { headers, redirect: "manual" },
+      { label: "Xero Year0 MonthlyBS", maxRetries: 2, maxTotalSleepMs: 15_000 }
+    ).catch(() => null),
   ]);
 
   if (!accRes?.ok || !yrBsRes?.ok) {
@@ -1139,9 +1155,9 @@ export async function extractXeroDividendCandidates(auth, monthColumns) {
   }
 
   const [accJson, openBsJson, yrBsJson] = await Promise.all([
-    accRes.json(),
-    openBsRes?.ok ? openBsRes.json().catch(() => null) : null,
-    yrBsRes.json(),
+    typeof accRes.json === "function" ? accRes.json() : accRes.json,
+    openBsRes?.ok ? (typeof openBsRes.json === "function" ? openBsRes.json().catch(() => null) : (openBsRes.json ?? null)) : null,
+    typeof yrBsRes.json === "function" ? yrBsRes.json() : yrBsRes.json,
   ]);
 
   const accounts = accJson?.Accounts || [];

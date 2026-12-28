@@ -24,7 +24,7 @@ import {
   sanitizeClientsWithFlagsForNonAdmin_,
 } from "../utils/helpers.js";
 import { getAllClients } from "./workspaces.js";
-import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
+import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, readPrecomputedCache, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 import { hydrateExpenseAlertSourceTypes_, hydrateRevenueMismatchPlaceholderInfo_ } from "./triageShared.js";
 export { writePrecomputedCache };
 
@@ -120,9 +120,8 @@ function applyPrecomputedPrune_({ targetIds = [], canRemoveClient = null, transf
     .catch(() => { })
     .then(async () => {
       try {
-        const preRaw = await redisClient.get(PRECOMPUTED_KEY);
-        if (!preRaw) return;
-        const pre = JSON.parse(preRaw);
+        const pre = await readPrecomputedCache({ bypassMemory: true });
+        if (!pre) return;
         let modified = false;
         if (Array.isArray(targetIds) && targetIds.length > 0) {
           const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds, canRemoveClient);
@@ -197,9 +196,9 @@ export async function handleGetAlerts(req, res) {
   console.log(`\n🔍 get_alerts request: sessionId=${sessionId}`);
   if (!sessionId) return res.status(400).json({ success: false, error: "Missing sessionId" });
   try {
-    const [sessionData, preRaw, excludedClientNamesSet] = await Promise.all([
+    const [sessionData, pre, excludedClientNamesSet] = await Promise.all([
       redisClient.get(`triage_alerts:${sessionId}`),
-      redisClient.get(PRECOMPUTED_KEY).catch(() => null),
+      readPrecomputedCache({ bypassMemory: true }).catch(() => null),
       getExcludedClientNamesSet().catch(() => new Set()),
     ]);
     if (!sessionData) return res.status(404).json({ success: false, error: "Session not found" });
@@ -207,9 +206,8 @@ export async function handleGetAlerts(req, res) {
 
     // Reconcile session alerts against triage_precomputed so any alert resolved via workspace assignment
     // or another tab/device is immediately pruned from this session as well.
-    if (preRaw) {
+    if (pre) {
       try {
-        const pre = JSON.parse(preRaw);
         const preActiveIds = new Set();
         for (const a of (pre.alerts || [])) {
           if (a.fingerprintHash) preActiveIds.add(a.fingerprintHash);
@@ -621,9 +619,8 @@ export async function restoreAlertToCacheAndSession(alert, category, sessionId) 
       invalidatePrecomputedMemoryCache();
       scheduleWaitUntil_(async () => {
         try {
-          const preRaw = await redisClient.get(PRECOMPUTED_KEY);
-          if (preRaw) {
-            const pre = JSON.parse(preRaw);
+          const pre = await readPrecomputedCache({ bypassMemory: true });
+          if (pre) {
             restoreAlertToTriageData(pre, alert, category);
             await writePrecomputedCache(pre);
           }
@@ -1992,9 +1989,8 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
   if (redisClient?.isOpen) {
     scheduleWaitUntil_(async () => {
       try {
-        const preRaw = await redisClient.get(PRECOMPUTED_KEY);
-        if (preRaw) {
-          const pre = JSON.parse(preRaw);
+        const pre = await readPrecomputedCache({ bypassMemory: true });
+        if (pre) {
           const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds, canRemoveClient);
           if (removedCount > 0) {
             await writePrecomputedCache(pre);

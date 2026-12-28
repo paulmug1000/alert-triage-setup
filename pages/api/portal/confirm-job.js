@@ -82,6 +82,7 @@ export default async function handler(req, res) {
   }
 
   let didFlushImmediate = false;
+  let flushClientName = "";
   try {
     const sheets = await getSheetsClient();
 
@@ -100,6 +101,7 @@ export default async function handler(req, res) {
     }
     const clientSheetId = auth.clientSheetId;
     const verifiedClientName = auth.clientName;
+    flushClientName = verifiedClientName || "";
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
@@ -845,8 +847,8 @@ export default async function handler(req, res) {
       error: isPortalAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed.")
     });
   } finally {
-    if (!didFlushImmediate) {
-      await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+    if (!didFlushImmediate && flushClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, flushClientName).catch(() => { });
     }
   }
 }

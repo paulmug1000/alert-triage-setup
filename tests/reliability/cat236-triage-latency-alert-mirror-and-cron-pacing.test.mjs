@@ -485,7 +485,7 @@ test("Cat236.6: source contracts for deferred fan-out, targeted alert_memory, sc
   assert.match(cronSrc, /waitForMasterSyncQuietWindow_/);
   assert.match(cronSrc, /onlyClientNames:\s*syncDispatchRes\.syncedClientNames/);
   assert.match(cronSrc, /onlyClientNames:\s*bridgeRes\.syncedClientNames/);
-  assert.match(cronSrc, /maxConcurrency:\s*2/);
+  assert.match(cronSrc, /maxConcurrency:\s*(?:[2-8])/);
 
   const portalSrc = fs.readFileSync(path.join(ROOT, "services/portalDataService.js"), "utf8");
   assert.match(portalSrc, /pulse:cron:portal_warm_inflight/);
@@ -493,12 +493,12 @@ test("Cat236.6: source contracts for deferred fan-out, targeted alert_memory, sc
   assert.match(portalSrc, /yieldIfInteractiveTrafficActive_/);
 
   const syncEngineSrc = fs.readFileSync(path.join(ROOT, "services/masterSyncEngine.js"), "utf8");
-  assert.match(syncEngineSrc, /maxConcurrency\s*=\s*2/);
+  assert.match(syncEngineSrc, /maxConcurrency\s*=\s*(?:[2-8])/);
   assert.match(syncEngineSrc, /syncedClientNames/);
   assert.match(syncEngineSrc, /yieldIfInteractiveTrafficActive_/);
 
   const bridgeSrc = fs.readFileSync(path.join(ROOT, "services/clientSheetBridgeSyncAndParityService.js"), "utf8");
-  assert.match(bridgeSrc, /mapWithConcurrency\(activeBridgeClients,\s*2,/);
+  assert.match(bridgeSrc, /safeConcurrency|mapWithConcurrency\(activeBridgeClients,\s*(?:[2-8]),/);
   assert.match(bridgeSrc, /syncedClientNames/);
   assert.match(bridgeSrc, /yieldIfInteractiveTrafficActive_/);
 

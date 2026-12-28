@@ -41,7 +41,7 @@ if (typeof window !== "undefined") {
 
 
 const MGMT_REP_L1_TTL_MS = 5000;
-const _mgmtRepL1Cache = createBoundedMap(15, {
+const _mgmtRepL1Cache = createBoundedMap(150, {
   isExpired: (e) => !e || e.expiresAt <= Date.now(),
 });
 

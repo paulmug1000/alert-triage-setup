@@ -31,6 +31,7 @@ import {
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
+import { readEffectiveCacheKeyInvalidationTs } from "./cacheService.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -1021,7 +1022,11 @@ function storeClientSettingsInCacheAndSetup_({
   includeCrmPreview = false,
 }) {
   if (includeCrmPreview) return;
-  memoryCache.set(redisKey, settings, L1_SETTINGS_TTL);
+  const cachedPayload =
+    settings && typeof settings === "object"
+      ? { ...settings, _cachedAt: new Date().toISOString() }
+      : settings;
+  memoryCache.set(redisKey, cachedPayload, L1_SETTINGS_TTL);
 
   runBackgroundTask_((async () => {
     try {
@@ -1030,7 +1035,7 @@ function storeClientSettingsInCacheAndSetup_({
       }
       if (!redisClient?.isOpen) return;
 
-      await redisClient.set(redisKey, JSON.stringify(settings), { EX: REDIS_SETTINGS_TTL });
+      await redisClient.set(redisKey, JSON.stringify(cachedPayload), { EX: REDIS_SETTINGS_TTL });
       if (settings.customisation) {
         const cleanKey = String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
         const setupKey = `pulse:setup:${cleanKey}`;
@@ -1085,9 +1090,23 @@ export async function getClientSettings({
 
   // 1. Try 2-tier cache (L1 Memory -> L2 Redis) if not bypassing and not requesting full inline CRM preview
   if (!bypassCache && !includeCrmPreview && forceMode !== "grid") {
-    const memCached = memoryCache.get(redisKey);
-    if (memCached && typeof memCached === "object") {
-      return { ...sanitizeCachedSettings_(memCached), fromCache: true };
+    const cleanMasterIdForInv = unwrapSheetId(masterSheetId);
+    const memEntry = typeof memoryCache.getWithMeta === "function" ? memoryCache.getWithMeta(redisKey) : null;
+    if (memEntry?.value && typeof memEntry.value === "object") {
+      let l1Valid = true;
+      const invTs = await readEffectiveCacheKeyInvalidationTs(cleanMasterIdForInv, redisKey).catch(() => 0);
+      if (invTs > 0 && (memEntry.storedAt || 0) <= invTs) {
+        memoryCache.del(redisKey);
+        l1Valid = false;
+      }
+      if (l1Valid) {
+        return { ...sanitizeCachedSettings_(memEntry.value), fromCache: true };
+      }
+    } else {
+      const memCached = memoryCache.get(redisKey);
+      if (memCached && typeof memCached === "object") {
+        return { ...sanitizeCachedSettings_(memCached), fromCache: true };
+      }
     }
 
     try {

@@ -166,7 +166,7 @@ export function normalizeMasterComparisonDomains(domains) {
   return normalized;
 }
 
-const _masterCompCache = createBoundedMap(15, {
+const _masterCompCache = createBoundedMap(150, {
   isExpired: (e) => !e || e.expiresAt <= Date.now(),
 });
 const MASTER_COMP_TTL_MS = 15000;

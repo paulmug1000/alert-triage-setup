@@ -23,7 +23,7 @@ import {
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
-import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import {
   getYear0SetupData,
   parseYear0Date,
@@ -777,12 +777,13 @@ async function fetchAccountingBalanceSheetTaxes(auth, asOfDateStr, accountingMet
       "xero-tenant-id": auth.tenantId,
       Accept: "application/json",
     };
-    const res = await fetch(
+    const res = await fetchXeroWithRetry_(
       `https://api.xero.com/api.xro/2.0/Reports/BalanceSheet?date=${encodeURIComponent(asOfDateStr)}`,
-      { headers, redirect: "manual" }
+      { headers, redirect: "manual" },
+      { label: "Xero Tax BalanceSheet", maxRetries: 2, maxTotalSleepMs: 12_000 }
     ).catch(() => null);
     if (!res?.ok) return null;
-    const json = await res.json().catch(() => null);
+    const json = typeof res.json === "function" ? await res.json().catch(() => null) : (res.json ?? null);
     const corpMatches = extractXeroBalanceSheetMatches(json, corpRe);
     const vatMatches = extractXeroBalanceSheetMatches(json, vatRe);
     return {
@@ -855,9 +856,13 @@ async function fetchAccountingMonthlyNetVat(auth, fromDateStr, toDateStr, vatSch
     let totalFetched = 0;
     for (let page = 1; page <= 4; page++) {
       const url = `https://api.xero.com/api.xro/2.0/Invoices?where=${encodeURIComponent(invWhere)}&page=${page}`;
-      const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+      const res = await fetchXeroWithRetry_(
+        url,
+        { headers, redirect: "manual" },
+        { label: "Xero Tax Invoices", maxRetries: 2, maxTotalSleepMs: 12_000 }
+      ).catch(() => null);
       if (!res?.ok) break;
-      const json = await res.json().catch(() => null);
+      const json = typeof res.json === "function" ? await res.json().catch(() => null) : (res.json ?? null);
       const invs = json?.Invoices || [];
       for (const inv of invs) {
         const st = String(inv.Status || "").toUpperCase();
@@ -880,9 +885,13 @@ async function fetchAccountingMonthlyNetVat(auth, fromDateStr, toDateStr, vatSch
 
     for (let page = 1; page <= 4; page++) {
       const url = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(bankWhere)}&page=${page}`;
-      const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+      const res = await fetchXeroWithRetry_(
+        url,
+        { headers, redirect: "manual" },
+        { label: "Xero Tax BankTxns", maxRetries: 2, maxTotalSleepMs: 12_000 }
+      ).catch(() => null);
       if (!res?.ok) break;
-      const json = await res.json().catch(() => null);
+      const json = typeof res.json === "function" ? await res.json().catch(() => null) : (res.json ?? null);
       const txns = json?.BankTransactions || [];
       for (const bt of txns) {
         if (String(bt.Status || "").toUpperCase() === "DELETED") continue;
@@ -974,9 +983,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
 
     // Resolve VAT control liability account code(s) (e.g. 820 "VAT", SystemAccount === "GST")
     const vatAccountMap = new Map(); // code -> name
-    const acctRes = await fetch("https://api.xero.com/api.xro/2.0/Accounts", { headers, redirect: "manual" }).catch(() => null);
+    const acctRes = await fetchXeroWithRetry_(
+      "https://api.xero.com/api.xro/2.0/Accounts",
+      { headers, redirect: "manual" },
+      { label: "Xero Tax Accounts", maxRetries: 2, maxTotalSleepMs: 12_000 }
+    ).catch(() => null);
     if (acctRes?.ok) {
-      const acctJson = await acctRes.json().catch(() => null);
+      const acctJson = typeof acctRes.json === "function" ? await acctRes.json().catch(() => null) : (acctRes.json ?? null);
       for (const acct of acctJson?.Accounts || []) {
         const typ = String(acct.Type || "").toUpperCase();
         const isLiab = ["CURRLIAB", "LIABILITY", "TERMLIAB"].includes(typ);
@@ -994,9 +1007,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
     const rawBtMatches = [];
     for (let page = 1; page <= 10; page++) {
       const url = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(btWhere)}&page=${page}`;
-      const res = await fetch(url, { headers, redirect: "manual" }).catch(() => null);
+      const res = await fetchXeroWithRetry_(
+        url,
+        { headers, redirect: "manual" },
+        { label: "Xero VAT BankTxns", maxRetries: 2, maxTotalSleepMs: 12_000 }
+      ).catch(() => null);
       if (!res?.ok) break;
-      const json = await res.json().catch(() => null);
+      const json = typeof res.json === "function" ? await res.json().catch(() => null) : (res.json ?? null);
       const bts = json?.BankTransactions || [];
       for (const bt of bts) {
         const st = String(bt.Status || "").toUpperCase();
@@ -1033,12 +1050,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
 
         let lines = Array.isArray(bt.LineItems) && bt.LineItems.length > 0 ? bt.LineItems : null;
         if (!lines && bt.BankTransactionID) {
-          const detRes = await fetch(
+          const detRes = await fetchXeroWithRetry_(
             `https://api.xero.com/api.xro/2.0/BankTransactions/${encodeURIComponent(bt.BankTransactionID)}`,
-            { headers, redirect: "manual" }
+            { headers, redirect: "manual" },
+            { label: "Xero BankTxn Detail", maxRetries: 2, maxTotalSleepMs: 12_000 }
           ).catch(() => null);
           if (detRes?.ok) {
-            const detJson = await detRes.json().catch(() => null);
+            const detJson = typeof detRes.json === "function" ? await detRes.json().catch(() => null) : (detRes.json ?? null);
             lines = detJson?.BankTransactions?.[0]?.LineItems || null;
           }
         }
@@ -1087,12 +1105,13 @@ async function fetchAccountingActualVatPayments(auth, slotSpecs, todayStr) {
 
     // Also inspect Bill Payments (ACCPAY paid to HMRC VAT) in case the client entered a Bill rather than Spend Money
     const payWhere = `Date>=DateTime(${y1},${m1},${d1}) AND Date<=DateTime(${y2},${m2},${d2})`;
-    const payRes = await fetch(
+    const payRes = await fetchXeroWithRetry_(
       `https://api.xero.com/api.xro/2.0/Payments?where=${encodeURIComponent(payWhere)}`,
-      { headers, redirect: "manual" }
+      { headers, redirect: "manual" },
+      { label: "Xero Tax Payments", maxRetries: 2, maxTotalSleepMs: 12_000 }
     ).catch(() => null);
     if (payRes?.ok) {
-      const payJson = await payRes.json().catch(() => null);
+      const payJson = typeof payRes.json === "function" ? await payRes.json().catch(() => null) : (payRes.json ?? null);
       for (const p of payJson?.Payments || []) {
         if (String(p.Status || "").toUpperCase() === "DELETED") continue;
         const cName = String(p.Invoice?.Contact?.Name || "").trim();

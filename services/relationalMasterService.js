@@ -64,7 +64,7 @@ export const ALL_PHASE4_MASTER_TABS = [
 
 let _cachedMigration0014Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _masterBundleCache = createBoundedMap(15, {
+const _masterBundleCache = createBoundedMap(150, {
   isExpired: (e) => !e || e.expiresAt <= Date.now(),
 });
 const _inFlightMasterBundle = new Map();

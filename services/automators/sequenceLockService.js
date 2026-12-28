@@ -422,6 +422,29 @@ export async function persistRollingExecHistory(
   });
 }
 
+export async function patchSyncScheduleFlagsAtomically(
+  ctxOrClient,
+  patch = {},
+  { supabase = null, nowDate = new Date() } = {}
+) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return { ok: false, reason: "no_supabase" };
+  return enqueueClientScheduleMutation_(ctxOrClient, async () => {
+    const row = await resolveScheduleRow_(sb, ctxOrClient);
+    const nowIso = toIsoSafe_(nowDate);
+    const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
+    if (!rowFilterCol) return { ok: false, reason: "not_found" };
+    const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
+    const nextFlags = { ...existingFlags, ...(patch && typeof patch === "object" ? patch : {}) };
+    const { error } = await sb
+      .from("sync_schedules")
+      .update({ flags: nextFlags, updated_at: nowIso })
+      .eq(rowFilterCol, row[rowFilterCol]);
+    if (error) return { ok: false, error };
+    return { ok: true, flags: nextFlags };
+  });
+}
+
 export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
   if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
   const nowIso = toIsoSafe_(nowDate);

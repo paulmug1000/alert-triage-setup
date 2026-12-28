@@ -317,6 +317,442 @@ const ALERT_MEMORY_TAB = "AlertMemory";
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
 export const PRECOMPUTED_META_KEY = "triage_precomputed:meta";
+export const PRECOMPUTED_INDEX_KEY = "pulse:triage_precomputed:index";
+export const PRECOMPUTED_CLIENT_PREFIX = "pulse:triage_precomputed:client:";
+const PRECOMPUTED_MIRROR_MAX_BYTES = 2 * 1024 * 1024;
+const PRECOMPUTED_TTL_SECS = 86400 * 7;
+
+export function normalizePrecomputedClientSlug(clientName) {
+  return encodeURIComponent(String(clientName || "__unassigned__").trim().toLowerCase());
+}
+
+export function getPrecomputedClientShardKey(clientName) {
+  return `${PRECOMPUTED_CLIENT_PREFIX}${normalizePrecomputedClientSlug(clientName)}`;
+}
+
+function isSafePrecompKey_(k) {
+  return Boolean(k) && k !== "__proto__" && k !== "constructor" && k !== "prototype";
+}
+
+function createEmptyClientShard_(clientName = "") {
+  return {
+    clientName: String(clientName || "").trim(),
+    alerts: [],
+    noActionAlerts: [],
+    proactiveAlerts: [],
+    clientFlagEntry: null,
+    noActionAnalysisResults: Object.create(null),
+  };
+}
+
+function partitionPrecomputedByClient_(preObj) {
+  const shardsBySlug = new Map();
+  const clientSlugs = Object.create(null);
+  const ensureShard = (rawName) => {
+    const cleanName = String(rawName || "").trim();
+    const slug = normalizePrecomputedClientSlug(cleanName);
+    if (!shardsBySlug.has(slug)) {
+      shardsBySlug.set(slug, createEmptyClientShard_(cleanName));
+      clientSlugs[slug] = cleanName;
+    } else if (!shardsBySlug.get(slug).clientName && cleanName) {
+      shardsBySlug.get(slug).clientName = cleanName;
+      clientSlugs[slug] = cleanName;
+    }
+    return shardsBySlug.get(slug);
+  };
+
+  for (const a of Array.isArray(preObj?.alerts) ? preObj.alerts : []) {
+    ensureShard(a?.clientName).alerts.push(a);
+  }
+  for (const na of Array.isArray(preObj?.noActionAlerts) ? preObj.noActionAlerts : []) {
+    ensureShard(na?.clientName).noActionAlerts.push(na);
+  }
+  for (const pa of Array.isArray(preObj?.proactiveAlerts) ? preObj.proactiveAlerts : []) {
+    ensureShard(pa?.clientName).proactiveAlerts.push(pa);
+  }
+  for (const cf of Array.isArray(preObj?.clientsWithFlags) ? preObj.clientsWithFlags : []) {
+    const sh = ensureShard(cf?.clientName);
+    sh.clientFlagEntry = cf;
+  }
+  const analysisMap =
+    preObj?.noActionAnalysisResults && typeof preObj.noActionAnalysisResults === "object"
+      ? preObj.noActionAnalysisResults
+      : {};
+  for (const [k, v] of Object.entries(analysisMap)) {
+    if (!isSafePrecompKey_(k)) continue;
+    const sepIdx = k.indexOf("___");
+    const cName = sepIdx > 0 ? k.slice(0, sepIdx) : "";
+    const sh = ensureShard(cName);
+    sh.noActionAnalysisResults[k] = v;
+  }
+
+  return { shardsBySlug, clientSlugs };
+}
+
+function assemblePrecomputedFromShards_(indexObj, shardObjs = []) {
+  const alerts = [];
+  const noActionAlerts = [];
+  const proactiveAlerts = [];
+  const clientsWithFlags = [];
+  const noActionAnalysisResults = {};
+
+  for (const sh of shardObjs) {
+    if (!sh || typeof sh !== "object") continue;
+    if (Array.isArray(sh.alerts)) alerts.push(...sh.alerts);
+    if (Array.isArray(sh.noActionAlerts)) noActionAlerts.push(...sh.noActionAlerts);
+    if (Array.isArray(sh.proactiveAlerts)) proactiveAlerts.push(...sh.proactiveAlerts);
+    if (sh.clientFlagEntry && typeof sh.clientFlagEntry === "object") {
+      clientsWithFlags.push(sh.clientFlagEntry);
+    }
+    if (sh.noActionAnalysisResults && typeof sh.noActionAnalysisResults === "object") {
+      for (const [k, v] of Object.entries(sh.noActionAnalysisResults)) {
+        if (isSafePrecompKey_(k)) noActionAnalysisResults[k] = v;
+      }
+    }
+  }
+
+  return {
+    computedAt: indexObj?.computedAt ?? null,
+    ...(indexObj?.lastSingleClientRefreshAt ? { lastSingleClientRefreshAt: indexObj.lastSingleClientRefreshAt } : {}),
+    ...(indexObj?.lastSingleClientRefreshed ? { lastSingleClientRefreshed: indexObj.lastSingleClientRefreshed } : {}),
+    totalAlerts: alerts.length,
+    noActionCount: noActionAlerts.length,
+    alerts,
+    noActionAlerts,
+    proactiveAlerts,
+    clientsWithFlags,
+    noActionAnalysisResults,
+  };
+}
+
+async function mGetKeysChunked_(keys = [], chunkSize = 50) {
+  if (!redisClient?.isOpen || !Array.isArray(keys) || keys.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < keys.length; i += chunkSize) {
+    const slice = keys.slice(i, i + chunkSize);
+    if (typeof redisClient.mGet === "function") {
+      const vals = await redisClient.mGet(slice);
+      out.push(...(Array.isArray(vals) ? vals : slice.map(() => null)));
+    } else {
+      const vals = await Promise.all(slice.map((k) => redisClient.get(k).catch(() => null)));
+      out.push(...vals);
+    }
+  }
+  return out;
+}
+
+export async function readPrecomputedCache({ onlyClientNames = null, bypassMemory = false } = {}) {
+  await ensureRedisConnected(1000).catch(() => false);
+  const filterList =
+    Array.isArray(onlyClientNames) || onlyClientNames instanceof Set
+      ? [...onlyClientNames].map((n) => String(n || "").trim()).filter(Boolean)
+      : null;
+  const hasFilter = filterList !== null;
+
+  if (!hasFilter && !bypassMemory && _precomputedMemoryCache && Date.now() - _precomputedCachedAt < 60000) {
+    let memValid = true;
+    if (redisClient?.isOpen) {
+      try {
+        const remoteVer = await redisClient.get(PRECOMPUTED_VER_KEY);
+        if (remoteVer && remoteVer !== _precomputedMemoryVer) {
+          memValid = false;
+        }
+      } catch { }
+    }
+    if (memValid) {
+      try {
+        return JSON.parse(_precomputedMemoryCache);
+      } catch {
+        _precomputedMemoryCache = null;
+        _precomputedMemoryVer = null;
+      }
+    } else {
+      _precomputedMemoryCache = null;
+      _precomputedMemoryVer = null;
+    }
+  }
+
+  if (!redisClient?.isOpen) return null;
+
+  let indexRaw = null;
+  let remoteVer = null;
+  if (typeof redisClient.mGet === "function") {
+    [indexRaw, remoteVer] = await redisClient.mGet([PRECOMPUTED_INDEX_KEY, PRECOMPUTED_VER_KEY]).catch(() => [null, null]);
+  } else {
+    [indexRaw, remoteVer] = await Promise.all([
+      redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null),
+      redisClient.get(PRECOMPUTED_VER_KEY).catch(() => null),
+    ]);
+  }
+
+  if (indexRaw) {
+    try {
+      const indexObj = JSON.parse(indexRaw);
+      if (indexObj && indexObj.schemaVersion === 2 && indexObj.clientSlugs && typeof indexObj.clientSlugs === "object") {
+        const allSlugs = Object.keys(indexObj.clientSlugs).filter(isSafePrecompKey_);
+        let targetSlugs = allSlugs;
+        if (hasFilter) {
+          if (filterList.length === 0) {
+            return assemblePrecomputedFromShards_(indexObj, []);
+          }
+          const lowerSet = new Set(filterList.map((n) => n.toLowerCase()));
+          targetSlugs = allSlugs.filter((slug) => {
+            const cName = String(indexObj.clientSlugs[slug] || "").trim();
+            if (!cName) return false;
+            if (lowerSet.has(cName.toLowerCase())) return true;
+            return filterList.some((assigned) => matchesClientName(assigned, cName));
+          });
+        }
+        const shardKeys = targetSlugs.map((slug) => `${PRECOMPUTED_CLIENT_PREFIX}${slug}`);
+        const shardRaws = await mGetKeysChunked_(shardKeys, 50);
+        const shardObjs = [];
+        for (const sr of shardRaws) {
+          if (!sr) continue;
+          try {
+            shardObjs.push(JSON.parse(sr));
+          } catch { }
+        }
+        const assembled = assemblePrecomputedFromShards_(indexObj, shardObjs);
+        if (!hasFilter) {
+          _precomputedMemoryCache = JSON.stringify(assembled);
+          _precomputedMemoryVer = remoteVer ? String(remoteVer) : "0";
+          _precomputedCachedAt = Date.now();
+        }
+        return assembled;
+      }
+    } catch { }
+  }
+
+  const legacyRaw = await redisClient.get(PRECOMPUTED_KEY).catch(() => null);
+  if (!legacyRaw) return null;
+  try {
+    const parsed = JSON.parse(legacyRaw);
+    if (!parsed || typeof parsed !== "object" || parsed.sharded === true) return null;
+    if (!hasFilter) {
+      _precomputedMemoryCache = legacyRaw;
+      _precomputedMemoryVer = remoteVer ? String(remoteVer) : "0";
+      _precomputedCachedAt = Date.now();
+      return parsed;
+    }
+    const keep = (item) =>
+      filterList.some((assigned) => matchesClientName(assigned, item?.clientName));
+    const filteredAlerts = Array.isArray(parsed.alerts) ? parsed.alerts.filter(keep) : [];
+    const filteredNoAction = Array.isArray(parsed.noActionAlerts) ? parsed.noActionAlerts.filter(keep) : [];
+    const filteredProactive = Array.isArray(parsed.proactiveAlerts) ? parsed.proactiveAlerts.filter(keep) : [];
+    const filteredClients = Array.isArray(parsed.clientsWithFlags) ? parsed.clientsWithFlags.filter(keep) : [];
+    const filteredAnalysis = {};
+    if (parsed.noActionAnalysisResults && typeof parsed.noActionAnalysisResults === "object") {
+      for (const [k, v] of Object.entries(parsed.noActionAnalysisResults)) {
+        if (!isSafePrecompKey_(k)) continue;
+        const sepIdx = k.indexOf("___");
+        const cName = sepIdx > 0 ? k.slice(0, sepIdx) : "";
+        if (filterList.some((assigned) => matchesClientName(assigned, cName))) {
+          filteredAnalysis[k] = v;
+        }
+      }
+    }
+    return {
+      ...parsed,
+      alerts: filteredAlerts,
+      noActionAlerts: filteredNoAction,
+      proactiveAlerts: filteredProactive,
+      clientsWithFlags: filteredClients,
+      noActionAnalysisResults: filteredAnalysis,
+      totalAlerts: filteredAlerts.length,
+      noActionCount: filteredNoAction.length,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function writePrecomputedClientShard(
+  clientName,
+  shardData = {},
+  { preserveExistingComputedAt = true, computedAt = undefined } = {}
+) {
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName) return null;
+  await ensureRedisConnected(2000).catch(() => false);
+  if (!redisClient?.isOpen) return null;
+
+  const slug = normalizePrecomputedClientSlug(cleanName);
+  const shardKey = `${PRECOMPUTED_CLIENT_PREFIX}${slug}`;
+
+  let indexObj = null;
+  const indexRaw = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
+  if (indexRaw) {
+    try {
+      const parsed = JSON.parse(indexRaw);
+      if (parsed && parsed.schemaVersion === 2 && parsed.clientSlugs && typeof parsed.clientSlugs === "object") {
+        indexObj = parsed;
+      }
+    } catch { }
+  }
+
+  let legacyMirrorObj = null;
+  const legacyRaw = await redisClient.get(PRECOMPUTED_KEY).catch(() => null);
+  if (legacyRaw) {
+    try {
+      const parsed = JSON.parse(legacyRaw);
+      if (parsed && typeof parsed === "object" && parsed.sharded !== true) {
+        legacyMirrorObj = parsed;
+      }
+    } catch { }
+  }
+
+  if (!indexObj && legacyMirrorObj) {
+    await writePrecomputedCache(legacyMirrorObj);
+    const reReadIdx = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
+    if (reReadIdx) {
+      try {
+        indexObj = JSON.parse(reReadIdx);
+      } catch { }
+    }
+  }
+
+  const prevShardRaw = await redisClient.get(shardKey).catch(() => null);
+  let prevShard = null;
+  if (prevShardRaw) {
+    try {
+      prevShard = JSON.parse(prevShardRaw);
+    } catch { }
+  }
+
+  const nextShard = {
+    clientName: cleanName,
+    alerts: Array.isArray(shardData?.alerts) ? shardData.alerts : [],
+    noActionAlerts: Array.isArray(shardData?.noActionAlerts) ? shardData.noActionAlerts : [],
+    proactiveAlerts: Array.isArray(shardData?.proactiveAlerts) ? shardData.proactiveAlerts : [],
+    clientFlagEntry: shardData?.clientFlagEntry ?? null,
+    noActionAnalysisResults:
+      shardData?.noActionAnalysisResults && typeof shardData.noActionAnalysisResults === "object"
+        ? shardData.noActionAnalysisResults
+        : {},
+  };
+
+  const prevAlertsLen = Array.isArray(prevShard?.alerts) ? prevShard.alerts.length : 0;
+  const prevNoActionLen = Array.isArray(prevShard?.noActionAlerts) ? prevShard.noActionAlerts.length : 0;
+  const hasAnyData =
+    nextShard.alerts.length > 0 ||
+    nextShard.noActionAlerts.length > 0 ||
+    nextShard.proactiveAlerts.length > 0 ||
+    Boolean(nextShard.clientFlagEntry) ||
+    Object.keys(nextShard.noActionAnalysisResults).length > 0;
+
+  const nextClientSlugs = { ...(indexObj?.clientSlugs || {}) };
+  if (hasAnyData) {
+    nextClientSlugs[slug] = cleanName;
+  } else {
+    delete nextClientSlugs[slug];
+  }
+
+  const effectiveComputedAt = preserveExistingComputedAt
+    ? (indexObj?.computedAt || legacyMirrorObj?.computedAt || computedAt || Date.now())
+    : (computedAt || Date.now());
+
+  const nextTotalAlerts = Math.max(0, (Number(indexObj?.totalAlerts) || 0) - prevAlertsLen + nextShard.alerts.length);
+  const nextNoActionCount = Math.max(
+    0,
+    (Number(indexObj?.noActionCount) || 0) - prevNoActionLen + nextShard.noActionAlerts.length
+  );
+
+  const nextIndex = {
+    schemaVersion: 2,
+    computedAt: effectiveComputedAt,
+    lastSingleClientRefreshAt: new Date().toISOString(),
+    lastSingleClientRefreshed: cleanName,
+    totalAlerts: nextTotalAlerts,
+    noActionCount: nextNoActionCount,
+    clientSlugs: nextClientSlugs,
+  };
+
+  if (hasAnyData) {
+    await redisClient.set(shardKey, JSON.stringify(nextShard), { EX: PRECOMPUTED_TTL_SECS });
+  } else {
+    await redisClient.del(shardKey).catch(() => { });
+  }
+  await redisClient.set(PRECOMPUTED_INDEX_KEY, JSON.stringify(nextIndex), { EX: PRECOMPUTED_TTL_SECS });
+
+  if (legacyMirrorObj) {
+    const isOther = (item) => !matchesClientName(cleanName, item?.clientName);
+    const mergedAlerts = [
+      ...(Array.isArray(legacyMirrorObj.alerts) ? legacyMirrorObj.alerts.filter(isOther) : []),
+      ...nextShard.alerts,
+    ];
+    const mergedNoAction = [
+      ...(Array.isArray(legacyMirrorObj.noActionAlerts) ? legacyMirrorObj.noActionAlerts.filter(isOther) : []),
+      ...nextShard.noActionAlerts,
+    ];
+    const mergedProactive = [
+      ...(Array.isArray(legacyMirrorObj.proactiveAlerts) ? legacyMirrorObj.proactiveAlerts.filter(isOther) : []),
+      ...nextShard.proactiveAlerts,
+    ];
+    const mergedClients = [
+      ...(Array.isArray(legacyMirrorObj.clientsWithFlags) ? legacyMirrorObj.clientsWithFlags.filter(isOther) : []),
+      ...(nextShard.clientFlagEntry ? [nextShard.clientFlagEntry] : []),
+    ];
+    const mergedAnalysis = {};
+    if (legacyMirrorObj.noActionAnalysisResults && typeof legacyMirrorObj.noActionAnalysisResults === "object") {
+      for (const [k, v] of Object.entries(legacyMirrorObj.noActionAnalysisResults)) {
+        if (!isSafePrecompKey_(k)) continue;
+        const sepIdx = k.indexOf("___");
+        const cName = sepIdx > 0 ? k.slice(0, sepIdx) : "";
+        if (!matchesClientName(cleanName, cName)) mergedAnalysis[k] = v;
+      }
+    }
+    for (const [k, v] of Object.entries(nextShard.noActionAnalysisResults)) {
+      if (isSafePrecompKey_(k)) mergedAnalysis[k] = v;
+    }
+    const patchedLegacy = {
+      ...legacyMirrorObj,
+      computedAt: effectiveComputedAt,
+      lastSingleClientRefreshAt: nextIndex.lastSingleClientRefreshAt,
+      lastSingleClientRefreshed: cleanName,
+      alerts: mergedAlerts,
+      noActionAlerts: mergedNoAction,
+      proactiveAlerts: mergedProactive,
+      clientsWithFlags: mergedClients,
+      noActionAnalysisResults: mergedAnalysis,
+      totalAlerts: mergedAlerts.length,
+      noActionCount: mergedNoAction.length,
+    };
+    nextIndex.totalAlerts = patchedLegacy.totalAlerts;
+    nextIndex.noActionCount = patchedLegacy.noActionCount;
+    await redisClient.set(PRECOMPUTED_INDEX_KEY, JSON.stringify(nextIndex), { EX: PRECOMPUTED_TTL_SECS });
+    const serialized = JSON.stringify(patchedLegacy);
+    if (serialized.length <= PRECOMPUTED_MIRROR_MAX_BYTES) {
+      await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: PRECOMPUTED_TTL_SECS });
+    } else {
+      await redisClient.set(
+        PRECOMPUTED_KEY,
+        JSON.stringify({
+          computedAt: effectiveComputedAt,
+          sharded: true,
+          totalAlerts: patchedLegacy.totalAlerts,
+          noActionCount: patchedLegacy.noActionCount,
+        }),
+        { EX: PRECOMPUTED_TTL_SECS }
+      );
+    }
+  } else {
+    await redisClient.set(
+      PRECOMPUTED_KEY,
+      JSON.stringify({
+        computedAt: effectiveComputedAt,
+        sharded: true,
+        totalAlerts: nextIndex.totalAlerts,
+        noActionCount: nextIndex.noActionCount,
+      }),
+      { EX: PRECOMPUTED_TTL_SECS }
+    );
+  }
+
+  await writePrecomputedMetaKey_(nextIndex);
+  await bumpPrecomputedCacheVersion();
+  invalidatePrecomputedMemoryCache();
+  return nextIndex;
+}
 
 export const PRECOMPUTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -352,11 +788,8 @@ export async function setTriageRefreshStatus(statusObj, ttlSecs = 300) {
 export async function syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, options, pipelineChecked = false) {
   if (!alert || !Array.isArray(options)) return;
   try {
-    if (!redisClient?.isOpen) await redisClient.connect();
-    const preRaw = await redisClient.get(PRECOMPUTED_KEY);
-    if (!preRaw) return;
-    const pre = JSON.parse(preRaw);
-    let updated = false;
+    await ensureRedisConnected(1000).catch(() => false);
+    if (!redisClient?.isOpen) return;
     const matchAlert = (a) => {
       if (!a) return false;
       if (fingerprintHash && a.fingerprintHash && a.fingerprintHash === fingerprintHash) return true;
@@ -367,6 +800,35 @@ export async function syncRefreshedAlertOptionsToRedis_(alert, fingerprintHash, 
         (!alert.clientName || !a.clientName || matchesClientName(alert.clientName, a.clientName))
       );
     };
+
+    if (alert.clientName) {
+      const idxRaw = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
+      if (idxRaw) {
+        const shardKey = getPrecomputedClientShardKey(alert.clientName);
+        const shardRaw = await redisClient.get(shardKey).catch(() => null);
+        if (shardRaw) {
+          const shard = JSON.parse(shardRaw);
+          let updatedShard = false;
+          if (Array.isArray(shard.alerts)) {
+            for (const a of shard.alerts) {
+              if (matchAlert(a)) {
+                a.options = options;
+                if (pipelineChecked) a._pipelineChecked = true;
+                updatedShard = true;
+              }
+            }
+          }
+          if (updatedShard) {
+            await writePrecomputedClientShard(alert.clientName, shard, { preserveExistingComputedAt: true });
+          }
+          return;
+        }
+      }
+    }
+
+    const pre = await readPrecomputedCache({ bypassMemory: true });
+    if (!pre) return;
+    let updated = false;
     if (Array.isArray(pre.alerts)) {
       for (const a of pre.alerts) {
         if (matchAlert(a)) {
@@ -466,14 +928,72 @@ export async function writePrecomputedCache(preObjOrStr) {
   const serialized = typeof preObjOrStr === "string" ? preObjOrStr : JSON.stringify(preObjOrStr);
   await ensureRedisConnected(2000).catch(() => false);
   if (redisClient?.isOpen) {
-    await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: 86400 * 7 });
+    let prevSlugs = [];
+    try {
+      const prevIdxRaw = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
+      if (prevIdxRaw) {
+        const prevIdx = JSON.parse(prevIdxRaw);
+        if (prevIdx?.clientSlugs && typeof prevIdx.clientSlugs === "object") {
+          prevSlugs = Object.keys(prevIdx.clientSlugs).filter(isSafePrecompKey_);
+        }
+      }
+    } catch { }
+
+    if (preObj && typeof preObj === "object" && preObj.sharded !== true) {
+      const { shardsBySlug, clientSlugs } = partitionPrecomputedByClient_(preObj);
+      const shardEntries = [...shardsBySlug.entries()];
+      for (let i = 0; i < shardEntries.length; i += 25) {
+        await Promise.all(
+          shardEntries.slice(i, i + 25).map(([slug, shard]) =>
+            redisClient
+              .set(`${PRECOMPUTED_CLIENT_PREFIX}${slug}`, JSON.stringify(shard), { EX: PRECOMPUTED_TTL_SECS })
+              .catch(() => { })
+          )
+        );
+      }
+      const nextSlugSet = new Set(Object.keys(clientSlugs));
+      const staleShardKeys = prevSlugs
+        .filter((s) => !nextSlugSet.has(s))
+        .map((s) => `${PRECOMPUTED_CLIENT_PREFIX}${s}`);
+      if (staleShardKeys.length > 0) {
+        await redisClient.del(staleShardKeys).catch(() => { });
+      }
+      const indexPayload = {
+        schemaVersion: 2,
+        computedAt: preObj.computedAt ?? null,
+        ...(preObj.lastSingleClientRefreshAt ? { lastSingleClientRefreshAt: preObj.lastSingleClientRefreshAt } : {}),
+        ...(preObj.lastSingleClientRefreshed ? { lastSingleClientRefreshed: preObj.lastSingleClientRefreshed } : {}),
+        totalAlerts: Array.isArray(preObj.alerts) ? preObj.alerts.length : (Number(preObj.totalAlerts) || 0),
+        noActionCount: Array.isArray(preObj.noActionAlerts) ? preObj.noActionAlerts.length : (Number(preObj.noActionCount) || 0),
+        clientSlugs,
+      };
+      await redisClient.set(PRECOMPUTED_INDEX_KEY, JSON.stringify(indexPayload), { EX: PRECOMPUTED_TTL_SECS });
+
+      if (serialized.length <= PRECOMPUTED_MIRROR_MAX_BYTES) {
+        await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: PRECOMPUTED_TTL_SECS });
+      } else {
+        await redisClient.set(
+          PRECOMPUTED_KEY,
+          JSON.stringify({
+            computedAt: preObj.computedAt ?? null,
+            sharded: true,
+            totalAlerts: indexPayload.totalAlerts,
+            noActionCount: indexPayload.noActionCount,
+          }),
+          { EX: PRECOMPUTED_TTL_SECS }
+        );
+      }
+    } else {
+      await redisClient.set(PRECOMPUTED_KEY, serialized, { EX: PRECOMPUTED_TTL_SECS });
+    }
+
     if (preObj?.computedAt) {
       await writePrecomputedMetaKey_(preObj);
     }
     const verStr = await bumpPrecomputedCacheVersion();
-    _precomputedMemoryCache = serialized;
+    _precomputedMemoryCache = serialized.length <= PRECOMPUTED_MIRROR_MAX_BYTES ? serialized : null;
     _precomputedMemoryVer = verStr || _precomputedMemoryVer;
-    _precomputedCachedAt = Date.now();
+    _precomputedCachedAt = _precomputedMemoryCache ? Date.now() : 0;
   }
   return serialized;
 }
@@ -508,12 +1028,10 @@ export async function removeAlertFingerprintFromPrecomputed(fingerprintHash) {
       return { updated: false, removedAlerts: 0, removedNoAction: 0, removedProactive: 0 };
     }
 
-    const raw = await redisClient.get(PRECOMPUTED_KEY);
-    if (!raw) {
+    const pre = await readPrecomputedCache({ bypassMemory: true });
+    if (!pre) {
       return { updated: false, removedAlerts: 0, removedNoAction: 0, removedProactive: 0 };
     }
-
-    const pre = JSON.parse(raw);
 
     const origAlerts = Array.isArray(pre.alerts) ? pre.alerts : [];
     const nextAlerts = origAlerts.filter((a) => {
@@ -1737,40 +2255,22 @@ export async function handleGetPrecomputed(req, res, sheets) {
     const isAdminSession = Boolean(
       sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
     );
-    let raw = null;
+    let data = null;
     let tRedis = 0;
     if (redisClient && !redisClient.isOpen) {
       await ensureRedisConnected(1000).catch(() => false);
     }
-    if (!bustCache && _precomputedMemoryCache && (Date.now() - _precomputedCachedAt < 60000)) {
-      let memValid = true;
-      if (redisClient?.isOpen) {
-        try {
-          const remoteVer = await redisClient.get(PRECOMPUTED_VER_KEY);
-          if (remoteVer && remoteVer !== _precomputedMemoryVer) {
-            memValid = false;
-          }
-        } catch { }
-      }
-      if (memValid) {
-        raw = _precomputedMemoryCache;
-      } else {
-        _precomputedMemoryCache = null;
-        _precomputedMemoryVer = null;
-      }
-    }
-    if (raw === null && redisClient?.isOpen) {
-      const t0 = Date.now();
-      const [fetchedRaw, remoteVer] = await redisClient.mGet([PRECOMPUTED_KEY, PRECOMPUTED_VER_KEY]);
-      raw = fetchedRaw;
-      tRedis = Date.now() - t0;
-      if (raw) {
-        _precomputedMemoryCache = raw;
-        _precomputedMemoryVer = remoteVer ? String(remoteVer) : "0";
-        _precomputedCachedAt = Date.now();
-      }
-    }
-    if (!raw) {
+    const nonAdminAssigned =
+      sessionUser && !sessionUser.isAdmin
+        ? (Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [])
+        : null;
+    const t0 = Date.now();
+    data = await readPrecomputedCache({
+      onlyClientNames: nonAdminAssigned,
+      bypassMemory: Boolean(bustCache),
+    });
+    tRedis = Date.now() - t0;
+    if (!data) {
       console.log(`  No precomputed data found (${tRedis}ms)`);
       const systemHealth = isAdminSession ? await getSystemHealthSummary().catch(() => null) : null;
       return res.status(200).json({
@@ -1779,8 +2279,6 @@ export async function handleGetPrecomputed(req, res, sheets) {
         ...(isAdminSession && systemHealth ? { systemHealth } : {}),
       });
     }
-
-    const data = JSON.parse(raw);
     const computedMs = typeof data.computedAt === "number"
       ? data.computedAt
       : (Date.parse(data.computedAt || "") || 0);

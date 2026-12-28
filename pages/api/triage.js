@@ -291,6 +291,13 @@ export default async function handler(req, res) {
     "rehash_ignored_alerts",
     "send_daily_alerts_summary",
   ]);
+  const rawScopedClient_ =
+    (req.method === "POST" ? req.body?.clientName : req.query?.clientName) || "";
+  const scopedFlushClient =
+    typeof rawScopedClient_ === "string" && rawScopedClient_.trim()
+      ? rawScopedClient_.trim()
+      : null;
+  let isReadOnlyTriageRequest = false;
 
   try {
     // Handle both POST (req.body) and GET (req.query) requests
@@ -631,7 +638,8 @@ export default async function handler(req, res) {
       "get_stale_pipeline_jobs"
     ]);
 
-    if (req.method === "GET" && !READ_ONLY_ACTIONS.has(action)) {
+    isReadOnlyTriageRequest = READ_ONLY_ACTIONS.has(action);
+    if (req.method === "GET" && !isReadOnlyTriageRequest) {
       return res.status(405).json({
         success: false,
         error: `Method Not Allowed: Action '${action}' modifies state and requires POST.`
@@ -3289,9 +3297,9 @@ export default async function handler(req, res) {
     });
   } finally {
     if (BACKGROUND_POOL_ACTIONS.has(requestAction)) {
-      await flushPendingClientRecomputes().catch(() => { });
-    } else {
-      await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+      await flushPendingClientRecomputes(null, scopedFlushClient).catch(() => { });
+    } else if (!isReadOnlyTriageRequest && req.method !== "GET" && scopedFlushClient) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, scopedFlushClient).catch(() => { });
     }
   }
 }

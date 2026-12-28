@@ -485,7 +485,13 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
   const rawDeals = [];
   let after = 0;
   let hasMore = true;
-  while (hasMore) {
+  let hsPages = 0;
+  const MAX_HUBSPOT_PAGES = 100;
+  while (hasMore && hsPages < MAX_HUBSPOT_PAGES) {
+    if (Number(after) >= 10000) {
+      console.warn(`[HubSpot Deals] Reached HubSpot search API 10,000-record ceiling (${rawDeals.length} fetched).`);
+      break;
+    }
     const searchRes = await fetchConnectorWithRetry_(
       "https://api.hubapi.com/crm/v3/objects/deals/search",
       {
@@ -504,17 +510,26 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
       throw new Error(`HubSpot API Error: ${searchRes.json?.message || searchRes.text || searchRes.status}`);
     }
     const results = searchRes.json?.results || [];
+    hsPages += 1;
     if (results.length > 0) {
       rawDeals.push(...results);
       if (searchRes.json?.paging?.next?.after) {
-        after = searchRes.json.paging.next.after;
+        const nextAfter = searchRes.json.paging.next.after;
+        if (String(nextAfter) === String(after) || Number(nextAfter) >= 10000) {
+          if (Number(nextAfter) >= 10000) {
+            console.warn(`[HubSpot Deals] Stopping before HubSpot 10,000-record search limit (${rawDeals.length} fetched).`);
+          }
+          hasMore = false;
+        } else {
+          after = nextAfter;
+        }
       } else {
         hasMore = false;
       }
     } else {
       hasMore = false;
     }
-    if (hasMore) await sleeper(200);
+    if (hasMore && hsPages < MAX_HUBSPOT_PAGES) await sleeper(200);
   }
 
   const deals = rawDeals.map((deal) => {
@@ -608,7 +623,9 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
   let start = 0;
   const limit = 100;
   let hasMore = true;
-  while (hasMore) {
+  let pdPages = 0;
+  const MAX_CRM_PAGES = 200;
+  while (hasMore && pdPages < MAX_CRM_PAGES) {
     const res = await fetchConnectorWithRetry_(
       `https://api.pipedrive.com/v1/deals?start=${start}&limit=${limit}`,
       { headers },
@@ -618,17 +635,23 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
       throw new Error(`Pipedrive API Error: ${res.json?.error || res.text || res.status}`);
     }
     const items = res.json?.data || [];
+    pdPages += 1;
     if (items.length > 0) {
       rawDeals.push(...items);
       if (res.json?.additional_data?.pagination?.more_items_in_collection) {
-        start = res.json.additional_data.pagination.next_start;
+        const nextStart = Number(res.json.additional_data.pagination.next_start);
+        if (!Number.isFinite(nextStart) || nextStart <= start) {
+          hasMore = false;
+        } else {
+          start = nextStart;
+        }
       } else {
         hasMore = false;
       }
     } else {
       hasMore = false;
     }
-    if (hasMore) await sleeper(200);
+    if (hasMore && pdPages < MAX_CRM_PAGES) await sleeper(200);
   }
 
   const deals = rawDeals.map((deal) => {
@@ -769,7 +792,10 @@ async function fetchMondayCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl 
   const allItems = [];
   let cursor = null;
   let hasMore = true;
-  while (hasMore) {
+  let mondayPages = 0;
+  const seenMondayCursors = new Set();
+  const MAX_MONDAY_PAGES = 200;
+  while (hasMore && mondayPages < MAX_MONDAY_PAGES) {
     let query = "";
     if (cursor) {
       const safeCursor = assertValidMondayCursor(cursor);
@@ -779,12 +805,18 @@ async function fetchMondayCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl 
     }
     const data = await makeMondayGraphQLRequest_({ accessToken, query, fetchImpl });
     const page = data?.boards?.[0]?.items_page;
+    mondayPages += 1;
     if (Array.isArray(page?.items) && page.items.length > 0) {
       allItems.push(...page.items);
     }
-    cursor = page?.cursor || null;
-    if (!cursor) hasMore = false;
-    else await sleeper(100);
+    const nextCursor = page?.cursor || null;
+    if (!nextCursor || seenMondayCursors.has(nextCursor)) {
+      hasMore = false;
+    } else {
+      seenMondayCursors.add(nextCursor);
+      cursor = nextCursor;
+      if (mondayPages < MAX_MONDAY_PAGES) await sleeper(100);
+    }
   }
 
   const items = allItems.map((item) => {
@@ -893,7 +925,8 @@ async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl
   const allTasks = [];
   let page = 0;
   let hasMore = true;
-  while (hasMore) {
+  const MAX_CLICKUP_PAGES = 200;
+  while (hasMore && page < MAX_CLICKUP_PAGES) {
     const viewUrl = `https://api.clickup.com/api/v2/view/${encodeURIComponent(viewId)}/task?page=${page}&include_custom_fields=true`;
     const res = await fetchConnectorWithRetry_(
       viewUrl,
@@ -1016,7 +1049,9 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
   let hasMore = true;
   let skip = 0;
   const limit = 100;
-  while (hasMore) {
+  let closePages = 0;
+  const MAX_CLOSE_PAGES = 200;
+  while (hasMore && closePages < MAX_CLOSE_PAGES) {
     const oppRes = await fetchConnectorWithRetry_(
       `https://api.close.com/api/v1/opportunity/?_skip=${skip}&_limit=${limit}`,
       { headers },
@@ -1026,6 +1061,7 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
       throw new Error(`Close API Error: ${oppRes.json?.error || oppRes.text || oppRes.status}`);
     }
     const batch = oppRes.json?.data || [];
+    closePages += 1;
     if (batch.length > 0) {
       allOpps.push(...batch);
       skip += batch.length;
@@ -1126,7 +1162,8 @@ async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
   let page = 1;
   const perPage = 100;
   let hasMore = true;
-  while (hasMore) {
+  const MAX_CAPSULE_PAGES = 200;
+  while (hasMore && page <= MAX_CAPSULE_PAGES) {
     const url = `https://api.capsulecrm.com/api/v2/opportunities?embed=party,milestone,fields&page=${page}&perPage=${perPage}`;
     const res = await fetchConnectorWithRetry_(
       url,

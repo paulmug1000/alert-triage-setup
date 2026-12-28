@@ -10,7 +10,7 @@ import { parseAutoLogTimestampMs_ } from "./proactiveChecks.js";
 import { checkAllGASLocks, setCRMMode, buildInvFromAppMetaMap, lookupInvFromAppMeta, matchInvoiceRowByNumberAndRule, normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
 import { redisClient } from "./redisClient.js";
 import { logPrecomputeRun } from "./systemLogs.js";
-import { isPipelineJobSuppressed, hasActiveCrmIntegration, resolveCanonicalOAuthHost, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, normalizeAlertNotesFromSnapshot } from "../utils/helpers.js";
+import { matchesClientName, isPipelineJobSuppressed, hasActiveCrmIntegration, resolveCanonicalOAuthHost, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, normalizeAlertNotesFromSnapshot } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
@@ -25,7 +25,7 @@ import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockS
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { setTriageRefreshStatus, PRECOMPUTED_KEY, buildInvCompSummary, classifyExpenseCategory, buildDirCompSummary, readAutoUpdatesClientRows_, getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS, isValidFrequency, FLAG_NAMES, writePrecomputedCache, isMissingExpenseDiscrepancyAlert } from "./triageShared.js";
+import { setTriageRefreshStatus, PRECOMPUTED_KEY, readPrecomputedCache, writePrecomputedClientShard, buildInvCompSummary, classifyExpenseCategory, buildDirCompSummary, readAutoUpdatesClientRows_, getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS, isValidFrequency, FLAG_NAMES, writePrecomputedCache, isMissingExpenseDiscrepancyAlert } from "./triageShared.js";
 import { handleRunFlagSweep } from "./triageFlagSweepRunnerService.js";
 
 if (typeof window !== "undefined") {
@@ -931,8 +931,8 @@ export async function runBackgroundTriageRefresh({
     let existingNoActionAnalysis = {};
     try {
       if (!redisClient?.isOpen) await redisClient.connect();
-      const existingRaw = await redisClient.get(PRECOMPUTED_KEY);
-      if (existingRaw) existingNoActionAnalysis = JSON.parse(existingRaw).noActionAnalysisResults || {};
+      const existingPre = await readPrecomputedCache({ bypassMemory: true }).catch(() => null);
+      if (existingPre?.noActionAnalysisResults) existingNoActionAnalysis = existingPre.noActionAnalysisResults;
     } catch (e) { /* fine */ }
 
     const storeResp = await postInternalTriageStep_(validatedTriageUrl, internalHeaders, {
@@ -2341,10 +2341,9 @@ export async function handleDebugTriageState(req, res, sheets) {
         };
       });
 
-    const preRaw = await redisClient.get(PRECOMPUTED_KEY);
+    const pre = await readPrecomputedCache({ bypassMemory: true });
     let precompSummary = null;
-    if (preRaw) {
-      const pre = JSON.parse(preRaw);
+    if (pre) {
       const preAlerts = (pre.alerts || []).filter(a => !clientName || a.clientName === clientName);
       const preClients = (pre.clientsWithFlags || []).filter(c => !clientName || c.clientName === clientName);
       const preNoAction = (pre.noActionAlerts || []).filter(na => !clientName || na.clientName === clientName || na.clientId === preClients[0]?.masterSheetId);
@@ -2370,7 +2369,7 @@ export async function handleDebugTriageState(req, res, sheets) {
       };
     }
 
-    console.log(`debug_triage_state: ${clientMemory.length} AlertMemory rows, precomp=${!!preRaw}`);
+    console.log(`debug_triage_state: ${clientMemory.length} AlertMemory rows, precomp=${!!pre}`);
     return res.status(200).json({
       success: true,
       clientName,
@@ -2691,7 +2690,11 @@ export async function handleStorePrecomputed(req, res, sheets) {
             }
           }
         }
+        const singleTargetName = isSingleClientPrecompute && req.body?.singleClientName
+          ? String(req.body.singleClientName).trim()
+          : "";
         memoryRowsForMerge = await queryAlertMemoryTargeted(sheets, acIdForMerge, {
+          ...(singleTargetName ? { clientNames: [singleTargetName] } : {}),
           statuses: ["cached", "task", "task_resolved"],
         });
         const clientsNeedingIgnoreLookup = new Set();
@@ -3176,18 +3179,59 @@ export async function handleStorePrecomputed(req, res, sheets) {
       }).catch(() => { });
     }
 
-    const serializedPrecomputed = JSON.stringify(precomputedData);
-    await writePrecomputedCache(serializedPrecomputed);
+    const singleClientShardName =
+      isSingleClientPrecompute && req.body?.singleClientName
+        ? String(req.body.singleClientName).trim()
+        : "";
+    if (singleClientShardName) {
+      const shardClientEntry =
+        finalClientsWithFlags.find((c) => matchesClientName(singleClientShardName, c?.clientName)) || null;
+      await writePrecomputedClientShard(
+        singleClientShardName,
+        {
+          alerts: finalAlerts.filter((a) => matchesClientName(singleClientShardName, a?.clientName)),
+          noActionAlerts: finalNoActionAlerts.filter((na) => matchesClientName(singleClientShardName, na?.clientName)),
+          proactiveAlerts: finalProactiveAlerts.filter((pa) => matchesClientName(singleClientShardName, pa?.clientName)),
+          clientFlagEntry: shardClientEntry,
+          noActionAnalysisResults: Object.fromEntries(
+            Object.entries(aggregatedNoActionResults).filter(([k]) => {
+              const sepIdx = k.indexOf("___");
+              const cName = sepIdx > 0 ? k.slice(0, sepIdx) : "";
+              return matchesClientName(singleClientShardName, cName);
+            })
+          ),
+        },
+        { preserveExistingComputedAt: req.body?.preserveExistingComputedAt === true, computedAt: effectiveComputedAt }
+      );
+    } else {
+      const serializedPrecomputed = JSON.stringify(precomputedData);
+      await writePrecomputedCache(serializedPrecomputed);
+    }
 
     // Warm up handled hashes map and tasks cache in Redis using rows already in memory!
     if (redisClient?.isOpen && acIdForMerge && memoryRowsForMerge) {
       try {
         const supaActiveForWarm = await isSupabaseControlPlaneActive();
         if (isSingleClientPrecompute && supaActiveForWarm) {
-          // Single-client refreshes keep incremental Redis handledMap untouched to avoid full 6k-row scans
+          // Single-client refreshes keep incremental Redis handledMap untouched and merge only this client's tasks
           const tasksList = memoryRowsForMerge.filter(r => r.status === "task" || r.status === "task_resolved");
-          await redisClient.set("triage_tasks_cache", JSON.stringify(tasksList), { EX: 86400 * 7 });
-          console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${tasksList.length} tasks) in Redis (single-client)`);
+          let mergedTasks = tasksList;
+          if (singleClientShardName) {
+            try {
+              const prevTasksRaw = await redisClient.get("triage_tasks_cache").catch(() => null);
+              if (prevTasksRaw) {
+                const prevTasks = JSON.parse(prevTasksRaw);
+                if (Array.isArray(prevTasks)) {
+                  mergedTasks = [
+                    ...prevTasks.filter((t) => !matchesClientName(singleClientShardName, t?.clientName)),
+                    ...tasksList,
+                  ];
+                }
+              }
+            } catch { }
+          }
+          await redisClient.set("triage_tasks_cache", JSON.stringify(mergedTasks), { EX: 86400 * 7 });
+          console.log(`  ✅ store_precomputed: warmed triage_tasks_cache (${mergedTasks.length} tasks) in Redis (single-client)`);
         } else {
           let handledMap = { ...existingHandledMap };
           if (supaActiveForWarm) {

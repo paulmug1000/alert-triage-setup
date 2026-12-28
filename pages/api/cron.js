@@ -111,10 +111,10 @@ async function waitForMasterSyncQuietWindow_({ maxWaitMs = 25_000, pollMs = 2500
   }
 }
 
-async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 60_000 } = {}) {
+async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 15_000 } = {}) {
   await ensureRedisConnected().catch(() => { });
   if (!redisClient?.isOpen) return;
-  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 60_000);
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 15_000);
   while (Date.now() < deadline) {
     const [syncActive, bridgeActive, parityActive] = await Promise.all([
       redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null),
@@ -130,13 +130,14 @@ async function waitForQuietWindowBeforeIntegrity_({ maxWaitMs = 60_000 } = {}) {
 export async function waitForQuietWindowBeforeParity_({
   startMs = Date.now(),
   skipWait = false,
+  maxWaitMs = 20_000,
   initialSettleMs = 1500,
   postLockSettleMs = 2000,
   pollIntervalMs = 5000,
 } = {}) {
-  if (skipWait) return;
+  if (skipWait) return { quiet: true, waitedMs: 0, skippedWait: true };
   const safeStartMs = Number.isFinite(Number(startMs)) && Number(startMs) > 0 ? Number(startMs) : Date.now();
-  const maxWaitCutoffMs = safeStartMs + 195_000;
+  const maxWaitCutoffMs = safeStartMs + Math.max(0, Number(maxWaitMs) || 20_000);
   const safeInitialSettleMs = Math.max(0, Number(initialSettleMs) || 0);
   const safePostLockSettleMs = Math.max(0, Number(postLockSettleMs) || 0);
   const safePollIntervalMs = Math.max(50, Number(pollIntervalMs) || 5000);
@@ -147,6 +148,7 @@ export async function waitForQuietWindowBeforeParity_({
   const sbSettle = getSupabaseAdmin();
   await ensureRedisConnected().catch(() => { });
   let sawActiveWork = false;
+  let isQuiet = false;
   while (Date.now() < maxWaitCutoffMs) {
     const [syncActive, bridgeActive, activeSchedRes] = await Promise.all([
       redisClient?.isOpen ? redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null) : Promise.resolve(null),
@@ -163,6 +165,7 @@ export async function waitForQuietWindowBeforeParity_({
       return Number.isFinite(ms) && nowPollMs - ms >= 0 && nowPollMs - ms <= 300_000;
     });
     if (!syncActive && !bridgeActive && !hasActiveTenantSeq) {
+      isQuiet = true;
       break;
     }
     sawActiveWork = true;
@@ -170,9 +173,10 @@ export async function waitForQuietWindowBeforeParity_({
     if (sleepMs <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, sleepMs));
   }
-  if (sawActiveWork && safePostLockSettleMs > 0 && Date.now() < maxWaitCutoffMs - safePostLockSettleMs) {
+  if (isQuiet && sawActiveWork && safePostLockSettleMs > 0 && Date.now() < maxWaitCutoffMs - safePostLockSettleMs) {
     await new Promise((resolve) => setTimeout(resolve, safePostLockSettleMs));
   }
+  return { quiet: isQuiet, waitedMs: Math.max(0, Date.now() - safeStartMs) };
 }
 
 export default async function handler(req, res) {
@@ -379,7 +383,7 @@ export default async function handler(req, res) {
     const isolatedAlertsParityTask = (async () => {
       try {
         if (!skipAlertsParityWait) {
-          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 15_000 });
         }
         const resAlerts = /** @type {any} */ (await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" }));
         await ensureRedisConnected().catch(() => { });
@@ -411,7 +415,11 @@ export default async function handler(req, res) {
           }
           inflightLockToken = ownLock.token;
         }
-        await waitForQuietWindowBeforeParity_({ startMs: parityStartMs, skipWait });
+        const quietRes = await waitForQuietWindowBeforeParity_({ startMs: parityStartMs, skipWait });
+        if (!skipWait && quietRes && quietRes.quiet === false) {
+          console.log("⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window).");
+          return;
+        }
         const parityRes = await checkAndNotifyClientParity({
           triggerSource: "cron_isolated",
           baseUrl,
@@ -465,12 +473,12 @@ export default async function handler(req, res) {
           baseUrl,
           cronSecret,
           bypassToken,
-          maxConcurrency: 2,
+          maxConcurrency: 8,
         });
         console.log(`CRON (isolated): Completed dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
         if ((syncDispatchRes?.syncedClientNames?.length || 0) > 0) {
           await warmAllClientsPortalHomeCache({
-            maxClientsPerRun: 25,
+            maxClientsPerRun: 150,
             minStaleAgeMs: 60 * 1000,
             onlyClientNames: syncDispatchRes.syncedClientNames,
           }).catch((wErr) => {
@@ -515,7 +523,7 @@ export default async function handler(req, res) {
         }
         if ((bridgeRes?.syncedClientNames?.length || 0) > 0) {
           await warmAllClientsPortalHomeCache({
-            maxClientsPerRun: 25,
+            maxClientsPerRun: 150,
             minStaleAgeMs: 60 * 1000,
             onlyClientNames: bridgeRes.syncedClientNames,
           }).catch((wErr) => {
@@ -548,7 +556,7 @@ export default async function handler(req, res) {
           inflightLockToken = ownLock.token;
         }
         if (!skipIntegrityWait) {
-          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 15_000 });
         }
         const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
         await ensureRedisConnected().catch(() => { });
@@ -586,7 +594,7 @@ export default async function handler(req, res) {
           inflightLockToken = ownLock.token;
         }
         if (!skipPhase9Wait) {
-          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+          await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 15_000 });
         }
         const burnInRes = await collectAndPersistPhase9BurnInTelemetry();
         await ensureRedisConnected().catch(() => { });
@@ -843,7 +851,7 @@ export default async function handler(req, res) {
                 baseUrl,
                 cronSecret,
                 bypassToken,
-                maxConcurrency: 2,
+                maxConcurrency: 8,
               });
               console.log(`CRON: Completed inline dispatch of ${syncDispatchRes.dispatched} native sync sequence(s).`);
             }
@@ -1030,7 +1038,7 @@ export default async function handler(req, res) {
             if (!dispatchedIsolatedIntegrity) {
               try {
                 if (!forceIntegrityCheck) {
-                  await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 60_000 });
+                  await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 15_000 });
                 }
                 const integrityRes = await collectAndPersistSystemIntegrityTelemetry();
                 if (redisClient?.isOpen) {
@@ -1106,7 +1114,7 @@ export default async function handler(req, res) {
           const bgSheets = await getSheetsClient({ pool: "background" }).catch(() => sheets);
           const warmRes = await warmAllClientsPortalHomeCache({
             sheets: bgSheets,
-            maxClientsPerRun: 25,
+            maxClientsPerRun: 150,
             minStaleAgeMs: 20 * 60 * 1000,
           });
           if (warmRes?.warmed > 0) {
@@ -1848,7 +1856,11 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolated) {
               try {
-                await waitForQuietWindowBeforeParity_({ startMs: cronStartMs, skipWait: forceParityCheck });
+                const quietRes = await waitForQuietWindowBeforeParity_({ startMs: cronStartMs, skipWait: forceParityCheck });
+                if (!forceParityCheck && quietRes && quietRes.quiet === false) {
+                  console.log("⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window).");
+                  return;
+                }
                 const parityRes = await checkAndNotifyClientParity({
                   triggerSource: "cron_fallback",
                   baseUrl,

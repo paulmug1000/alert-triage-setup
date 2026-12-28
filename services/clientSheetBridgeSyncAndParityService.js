@@ -2442,64 +2442,116 @@ export async function setClientBridgeCodecMode(clientName, targetCodecMode) {
  * Runs a sequential sweep across all live `supabase` clients with
  * `sheet_bridge_mode` set to `'dry_run'` or `'live'`.
  */
-export async function runScheduledSheetBridgeSweep() {
-  if (!isSupabaseConfigured()) return { checked: 0, synced: 0 };
+export async function runScheduledSheetBridgeSweep({
+  maxDurationMs = 150_000,
+  concurrency = 3,
+} = {}) {
+  if (!isSupabaseConfigured()) return { checked: 0, totalEligible: 0, partial: false, synced: 0 };
   const supabase = getSupabaseAdmin();
-  if (!supabase) return { checked: 0, synced: 0 };
+  if (!supabase) return { checked: 0, totalEligible: 0, partial: false, synced: 0 };
 
   const execControls = await getGlobalExecutionControls({ bypassCache: true });
   if (!execControls.automationsEnabled) {
     console.log("runScheduledSheetBridgeSweep: Skipping because global Automations toggle is off.");
-    return { checked: 0, synced: 0, skippedByGlobalControl: true };
+    return { checked: 0, totalEligible: 0, partial: false, synced: 0, skippedByGlobalControl: true };
   }
 
   const { data: clients, error } = await supabase
     .from("clients")
     .select("client_name, status, client_sheet_id, metadata");
   if (error || !Array.isArray(clients) || clients.length === 0) {
-    return { checked: 0, synced: 0 };
+    return { checked: 0, totalEligible: 0, partial: false, synced: 0 };
   }
 
-  const activeBridgeClients = clients.filter((c) => {
-    if (!isActiveClientRow(c)) return false;
-    const mode = String(c.metadata?.sheet_bridge_mode || "off").toLowerCase();
-    return (
-      (mode === "dry_run" || mode === "live") &&
-      c.client_sheet_id &&
-      !isVirtualSupabaseSheetId(c.client_sheet_id)
-    );
-  });
+  const activeBridgeClients = clients
+    .filter((c) => {
+      if (!isActiveClientRow(c)) return false;
+      const mode = String(c.metadata?.sheet_bridge_mode || "off").toLowerCase();
+      return (
+        (mode === "dry_run" || mode === "live") &&
+        c.client_sheet_id &&
+        !isVirtualSupabaseSheetId(c.client_sheet_id)
+      );
+    })
+    .sort((a, b) => String(a.client_name || "").localeCompare(String(b.client_name || "")));
 
   if (activeBridgeClients.length === 0) {
-    return { checked: 0, synced: 0, syncedClientNames: [] };
+    return { checked: 0, totalEligible: 0, partial: false, synced: 0, syncedClientNames: [] };
   }
 
-  const errors = [];
-  const outcomes = await mapWithConcurrency(activeBridgeClients, 2, async (c) => {
+  const cursorKey = "pulse:bridge:sweep_cursor";
+  let rawCursor = 0;
+  if (redisClient?.isOpen) {
     try {
-      await yieldIfInteractiveTrafficActive_();
-      const res = await checkAndSyncClientSheetBridge(c.client_name, { direction: "both" });
-      return res?.inboundChanged || res?.outboundChanged ? c.client_name : null;
-    } catch (err) {
-      errors.push({ clientName: c.client_name, error: err.message });
-      await updateClientBridgeState_(supabase, c.client_name, {
-        lastError: String(err?.message || err).slice(0, 300),
-      }).catch(() => {});
-      return null;
+      const stored = await redisClient.get(cursorKey);
+      const parsed = Number.parseInt(String(stored ?? "0"), 10);
+      if (Number.isFinite(parsed) && parsed >= 0) rawCursor = parsed;
+    } catch { }
+  }
+  const startIdx = rawCursor % activeBridgeClients.length;
+  const rotatedClients = [
+    ...activeBridgeClients.slice(startIdx),
+    ...activeBridgeClients.slice(0, startIdx),
+  ];
+
+  const sweepDeadlineMs = Date.now() + Math.max(1_000, Number(maxDurationMs) || 150_000);
+  const safeConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 3));
+  const errors = [];
+  const syncedSet = new Set();
+  let processedCount = 0;
+
+  for (let i = 0; i < rotatedClients.length; i += safeConcurrency) {
+    if (Date.now() >= sweepDeadlineMs) break;
+    const batch = rotatedClients.slice(i, i + safeConcurrency);
+    const outcomes = await Promise.all(
+      batch.map(async (c) => {
+        if (Date.now() >= sweepDeadlineMs) return { processed: false, syncedName: null };
+        try {
+          await yieldIfInteractiveTrafficActive_();
+          const res = await checkAndSyncClientSheetBridge(c.client_name, { direction: "both" });
+          return {
+            processed: true,
+            syncedName: res?.inboundChanged || res?.outboundChanged ? c.client_name : null,
+          };
+        } catch (err) {
+          errors.push({ clientName: c.client_name, error: err.message });
+          await updateClientBridgeState_(supabase, c.client_name, {
+            lastError: String(err?.message || err).slice(0, 300),
+          }).catch(() => {});
+          return { processed: true, syncedName: null };
+        }
+      })
+    );
+    for (const o of outcomes) {
+      if (o?.processed) {
+        processedCount += 1;
+        if (o.syncedName) syncedSet.add(o.syncedName);
+      }
     }
-  });
-  const syncedClientNames = [...new Set(outcomes.filter(Boolean))];
+  }
+
+  const partial = processedCount < activeBridgeClients.length;
+  if (redisClient?.isOpen) {
+    const nextCursor = partial ? (startIdx + processedCount) % activeBridgeClients.length : 0;
+    await redisClient.set(cursorKey, String(nextCursor), { EX: 86400 }).catch(() => {});
+  }
+
+  const syncedClientNames = [...syncedSet];
   const synced = syncedClientNames.length;
 
   let quietRepackResult = null;
-  try {
-    quietRepackResult = await repackIdleBridgedClientSheetsIfDue();
-  } catch (err) {
-    errors.push({ clientName: "bridge_repack", error: err.message });
+  if (!partial && Date.now() + 20_000 < sweepDeadlineMs) {
+    try {
+      quietRepackResult = await repackIdleBridgedClientSheetsIfDue();
+    } catch (err) {
+      errors.push({ clientName: "bridge_repack", error: err.message });
+    }
   }
 
   return {
-    checked: activeBridgeClients.length,
+    checked: processedCount,
+    totalEligible: activeBridgeClients.length,
+    partial,
     synced,
     syncedClientNames,
     quietRepacked: quietRepackResult?.repacked || 0,

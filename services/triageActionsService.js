@@ -1051,7 +1051,7 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
         });
       } catch (rErr) { }
 
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+      if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
       if (tabName === "Confirmed" && (optDelInvNos.length > 0 || optDelExpIds.length > 0)) {
         await reopenUnassignedAlertsInMemory(sheets, {
           acSheetId: automationCommanderSheetId,
@@ -1319,7 +1319,7 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
         });
       } catch (rErr) { }
 
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+      if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
       await invalidatePmaClientCache(
         alert.clientId,
         alert.masterSheetId || alert.masterId || null,
@@ -1452,7 +1452,7 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       ];
       appendTriageLogBackground_(sheets, automationCommanderSheetId, logRow);
 
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+      if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
       await invalidatePmaClientCache(
         alert.clientId,
         alert.masterSheetId || alert.masterId || null,
@@ -1948,7 +1948,7 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
           label: "handleAcceptOption(isCreateNew)",
         });
       } catch (rErr) { }
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+      if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
       await invalidatePmaClientCache(
         alert.clientId,
         alert.masterSheetId || alert.masterId || null,
@@ -3260,7 +3260,7 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       fingerprintHash: fpHashFinal,
     }).catch(e => console.error("PMA log failed:", e));
 
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+    if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
     await invalidatePmaClientCache(
       alert?.clientId || alert?.clientSheetId || null,
       alert?.masterSheetId || alert?.masterId || null,
@@ -3441,7 +3441,7 @@ export async function handleDeleteJob(req, res, sheetsArg = null) {
           },
         }).catch((e) => console.error("PMA log failed:", e));
 
-        await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+        if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
         if (tabName === "Confirmed") {
           const directDelInvNos = (directDel.unassignedInvoices || []).map((i) => i.invoiceNo).filter(Boolean);
           const directDelExpIds = (directDel.unassignedExpenses || []).map((e) => e.appId).filter(Boolean);
@@ -3645,7 +3645,7 @@ export async function handleDeleteJob(req, res, sheetsArg = null) {
       }
     }).catch(e => console.error("PMA log failed:", e));
 
-    await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert?.clientName || "").catch(() => { });
+    if (alert?.clientName) await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, alert.clientName).catch(() => { });
     if (tabName === "Confirmed" && (triageDelInvNos.length > 0 || triageDelExpIds.length > 0)) {
       await reopenUnassignedAlertsInMemory(sheets, {
         acSheetId: automationCommanderSheetId,

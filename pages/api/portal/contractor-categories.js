@@ -69,6 +69,7 @@ export default async function handler(req, res) {
     };
   }
 
+  let flushClientName = "";
   try {
     const sheets = await getSheetsClient();
     const tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
@@ -87,6 +88,7 @@ export default async function handler(req, res) {
 
     const resolvedClientSheetId = tenantAuth.clientSheetId;
     const verifiedClientName = tenantAuth.clientName || clientName || "";
+    flushClientName = verifiedClientName || "";
     const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedClientSheetId, verifiedClientName, sheets);
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
@@ -132,6 +134,8 @@ export default async function handler(req, res) {
         : sanitizeSpreadsheetTerms(err.message || "Failed to update contractor categories"),
     });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+    if (flushClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, flushClientName).catch(() => { });
+    }
   }
 }

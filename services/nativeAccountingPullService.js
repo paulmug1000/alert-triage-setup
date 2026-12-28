@@ -411,7 +411,8 @@ async function fetchAllClientIdsRows_(supabase, table, selectCols, clientId, ext
   const all = [];
   let from = 0;
   const pageSize = 1000;
-  while (true) {
+  const MAX_DB_PAGES = 200;
+  for (let pageIdx = 0; pageIdx < MAX_DB_PAGES; pageIdx++) {
     let q = supabase
       .from(table)
       .select(selectCols)
@@ -427,6 +428,9 @@ async function fetchAllClientIdsRows_(supabase, table, selectCols, clientId, ext
     all.push(...batch);
     if (batch.length < pageSize) break;
     from += pageSize;
+    if (pageIdx === MAX_DB_PAGES - 1) {
+      console.warn(`[fetchAllClientIdsRows_] Hit MAX_DB_PAGES (${MAX_DB_PAGES}) on ${table} for client ${clientId}.`);
+    }
   }
   return all;
 }
@@ -1180,10 +1184,12 @@ async function fetchQuickBooksInvoicesRows_({
   };
 
   const pageSize = 500;
+  const MAX_QB_PAGES = 100;
   const queryPaginatedQbInvoices = async (whereClause, label) => {
     const collected = [];
     let startPosition = 1;
-    while (true) {
+    let pagesFetched = 0;
+    while (pagesFetched < MAX_QB_PAGES) {
       const query = encodeURIComponent(
         `SELECT * FROM Invoice WHERE ${whereClause} STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
       );
@@ -1199,7 +1205,12 @@ async function fetchQuickBooksInvoicesRows_({
       if (Array.isArray(invoicesOnPage) && invoicesOnPage.length > 0) {
         collected.push(...invoicesOnPage);
         startPosition += invoicesOnPage.length;
+        pagesFetched += 1;
         if (invoicesOnPage.length < pageSize) break;
+        if (pagesFetched >= MAX_QB_PAGES) {
+          console.warn(`[${label}] Hit MAX_QB_PAGES (${MAX_QB_PAGES}) safety cap (${collected.length} rows).`);
+          break;
+        }
       } else {
         break;
       }
@@ -1233,7 +1244,8 @@ async function fetchQuickBooksInvoicesRows_({
 
   let allCreditMemos = [];
   let cmStartPosition = 1;
-  while (true) {
+  let cmPagesFetched = 0;
+  while (cmPagesFetched < MAX_QB_PAGES) {
     const cmQuery = encodeURIComponent(
       `SELECT * FROM CreditMemo WHERE TxnDate >= '${dateStr}' STARTPOSITION ${cmStartPosition} MAXRESULTS ${pageSize}`
     );
@@ -1249,7 +1261,12 @@ async function fetchQuickBooksInvoicesRows_({
     if (Array.isArray(cmsOnPage) && cmsOnPage.length > 0) {
       allCreditMemos = allCreditMemos.concat(cmsOnPage.filter((cm) => !isQuickBooksVoidedDoc_(cm)));
       cmStartPosition += cmsOnPage.length;
+      cmPagesFetched += 1;
       if (cmsOnPage.length < pageSize) break;
+      if (cmPagesFetched >= MAX_QB_PAGES) {
+        console.warn(`[QB CreditMemos Query] Hit MAX_QB_PAGES (${MAX_QB_PAGES}) safety cap (${allCreditMemos.length} rows).`);
+        break;
+      }
     } else {
       break;
     }
@@ -1315,31 +1332,33 @@ async function fetchQuickBooksInvoicesRows_({
 
   const qbAccountMap = Object.create(null);
   const qbItemMap = Object.create(null);
-  try {
-    const acctRes = await fetchQuickBooksWithRetry_(
-      `${baseUrl}/v3/company/${safeRealmId}/query?query=${encodeURIComponent("SELECT * FROM Account MAXRESULTS 1000")}`,
-      { headers },
-      { label: "QB Accounts", fetchImpl }
-    );
-    if (acctRes.ok) {
-      for (const a of acctRes.json?.QueryResponse?.Account || []) {
-        if (a?.Id) qbAccountMap[String(a.Id)] = a;
+  const fetchQbCatalogMap_ = async (entityName, targetMap, label) => {
+    const catalogPageSize = 1000;
+    const maxCatalogPages = 10;
+    let startPos = 1;
+    for (let pageIdx = 0; pageIdx < maxCatalogPages; pageIdx++) {
+      const catRes = await fetchQuickBooksWithRetry_(
+        `${baseUrl}/v3/company/${safeRealmId}/query?query=${encodeURIComponent(`SELECT * FROM ${entityName} STARTPOSITION ${startPos} MAXRESULTS ${catalogPageSize}`)}`,
+        { headers, fetchImpl, sleepImpl: sleeper },
+        { label, fetchImpl, sleepImpl: sleeper }
+      );
+      if (!catRes.ok) break;
+      const rows = catRes.json?.QueryResponse?.[entityName] || [];
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      for (const row of rows) {
+        if (row?.Id) targetMap[String(row.Id)] = row;
       }
+      startPos += rows.length;
+      if (rows.length < catalogPageSize) break;
     }
+  };
+  try {
+    await fetchQbCatalogMap_("Account", qbAccountMap, "QB Accounts");
   } catch {
     // Non-fatal
   }
   try {
-    const itemRes = await fetchQuickBooksWithRetry_(
-      `${baseUrl}/v3/company/${safeRealmId}/query?query=${encodeURIComponent("SELECT * FROM Item MAXRESULTS 1000")}`,
-      { headers },
-      { label: "QB Items", fetchImpl }
-    );
-    if (itemRes.ok) {
-      for (const it of itemRes.json?.QueryResponse?.Item || []) {
-        if (it?.Id) qbItemMap[String(it.Id)] = it;
-      }
-    }
+    await fetchQbCatalogMap_("Item", qbItemMap, "QB Items");
   } catch {
     // Non-fatal
   }

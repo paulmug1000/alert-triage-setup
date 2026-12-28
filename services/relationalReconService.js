@@ -101,7 +101,7 @@ export function isReconPeriodComplete(period) {
 
 let _cachedMigration0015Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _reconBundleCache = createBoundedMap(15, {
+const _reconBundleCache = createBoundedMap(150, {
   isExpired: (e) => !e || e.expiresAt <= Date.now(),
 });
 const RECON_BUNDLE_TTL_MS = 15000;

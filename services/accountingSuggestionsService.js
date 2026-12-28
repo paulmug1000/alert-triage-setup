@@ -32,7 +32,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getIntegrationTokens, updateRefreshedTokens, getSharedXeroGrant, updateSharedXeroGrantTokens, refreshStoredIntegrationToken } from "./vaultService.js";
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
-import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   buildDepreciationFyList,
@@ -512,17 +512,21 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
 
   if (auth && auth.tool === "Xero") {
     try {
-      const orgRes = await fetch("https://api.xero.com/api.xro/2.0/Organisation", {
-        headers: {
-          "Authorization": `Bearer ${auth.accessToken}`,
-          "Xero-tenant-id": auth.tenantId,
-          "Accept": "application/json"
+      const orgRes = await fetchXeroWithRetry_(
+        "https://api.xero.com/api.xro/2.0/Organisation",
+        {
+          headers: {
+            "Authorization": `Bearer ${auth.accessToken}`,
+            "Xero-tenant-id": auth.tenantId,
+            "Accept": "application/json"
+          },
+          redirect: "manual",
         },
-        redirect: "manual",
-      });
+        { label: "Xero Organisation", maxRetries: 2, maxTotalSleepMs: 12_000 }
+      );
 
       if (orgRes.ok) {
-        const orgData = await orgRes.json();
+        const orgData = typeof orgRes.json === "function" ? await orgRes.json() : orgRes.json;
         const org = orgData?.Organisations?.[0] || {};
         financialYearEndDay = org.FinancialYearEndDay || 31;
         financialYearEndMonth = org.FinancialYearEndMonth || 3;
@@ -633,17 +637,21 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
       const whereClause = `Date>=DateTime(${startY},${startM},${startD}) AND Date<=DateTime(${endY},${endM},${endD})`;
       const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(whereClause)}`;
 
-      const btRes = await fetch(btUrl, {
-        headers: {
-          "Authorization": `Bearer ${auth.accessToken}`,
-          "Xero-tenant-id": auth.tenantId,
-          "Accept": "application/json"
+      const btRes = await fetchXeroWithRetry_(
+        btUrl,
+        {
+          headers: {
+            "Authorization": `Bearer ${auth.accessToken}`,
+            "Xero-tenant-id": auth.tenantId,
+            "Accept": "application/json"
+          },
+          redirect: "manual",
         },
-        redirect: "manual",
-      });
+        { label: "Xero BankTransactions", maxRetries: 2, maxTotalSleepMs: 12_000 }
+      );
 
       if (btRes.ok) {
-        const btData = await btRes.json();
+        const btData = typeof btRes.json === "function" ? await btRes.json() : btRes.json;
         const txs = btData?.BankTransactions || [];
         const payeDates = [];
         for (const tx of txs) {
@@ -786,14 +794,22 @@ async function fetchXeroPlAndAccounts(auth) {
   };
 
   const [plRes, accRes] = await Promise.all([
-    fetch(`https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss?fromDate=${fromStr}&toDate=${toStr}&periods=4&timeframe=YEAR&standardLayout=false`, { headers, redirect: "manual" }).catch(() => null),
-    fetch("https://api.xero.com/api.xro/2.0/Accounts", { headers, redirect: "manual" }).catch(() => null)
+    fetchXeroWithRetry_(
+      `https://api.xero.com/api.xro/2.0/Reports/ProfitAndLoss?fromDate=${fromStr}&toDate=${toStr}&periods=4&timeframe=YEAR&standardLayout=false`,
+      { headers, redirect: "manual" },
+      { label: "Xero P&L Suggest", maxRetries: 2, maxTotalSleepMs: 12_000 }
+    ).catch(() => null),
+    fetchXeroWithRetry_(
+      "https://api.xero.com/api.xro/2.0/Accounts",
+      { headers, redirect: "manual" },
+      { label: "Xero Accounts Suggest", maxRetries: 2, maxTotalSleepMs: 12_000 }
+    ).catch(() => null)
   ]);
 
   const accountTypeMap = new Map();
   const activePlAccounts = [];
   if (accRes && accRes.ok) {
-    const accData = await accRes.json();
+    const accData = typeof accRes.json === "function" ? await accRes.json() : accRes.json;
     for (const a of (accData.Accounts || [])) {
       const bucket = normalizeAccountTypeBucket(a.Type);
       const name = String(a.Name || "").trim();
@@ -807,7 +823,7 @@ async function fetchXeroPlAndAccounts(auth) {
 
   const plRows = [];
   if (plRes && plRes.ok) {
-    const plData = await plRes.json();
+    const plData = typeof plRes.json === "function" ? await plRes.json() : plRes.json;
     const walk = (node, sectionHint = "") => {
       if (!node) return;
       if (node.RowType === "Section") {

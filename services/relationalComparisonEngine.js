@@ -79,7 +79,7 @@ export const VALID_COMPARISON_EXEC_MODES = Object.freeze(["grid_virtual", "shado
 
 let _cachedMigration0023Sql = null;
 let _phase7aSchemaCache = { value: null, expiresAt: 0 };
-const _discrepancyCache = createBoundedMap(15, {
+const _discrepancyCache = createBoundedMap(150, {
   isExpired: (e) => !e || Date.now() >= e.expiresAt,
 });
 const DISCREPANCY_CACHE_TTL_MS = 15000;

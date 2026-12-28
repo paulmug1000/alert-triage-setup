@@ -66,6 +66,7 @@ export default async function handler(req, res) {
     };
   }
 
+  let flushClientName = "";
   try {
     const sheets = await getSheetsClient();
     const tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
@@ -84,6 +85,7 @@ export default async function handler(req, res) {
 
     const resolvedClientSheetId = tenantAuth.clientSheetId;
     const verifiedClientName = tenantAuth.clientName || clientName || "";
+    flushClientName = verifiedClientName || "";
     if (String(clientSheetId || "").trim()) {
       const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, verifiedClientName, sheets);
       if (!auth.authorized) {
@@ -110,6 +112,8 @@ export default async function handler(req, res) {
       error: isPortalAdmin ? (err.message || "Failed to create job from invoice") : sanitizeSpreadsheetTerms(err.message || "Failed to create job from invoice"),
     });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => { });
+    if (flushClientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, flushClientName).catch(() => { });
+    }
   }
 }

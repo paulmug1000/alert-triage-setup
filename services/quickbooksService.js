@@ -1281,17 +1281,38 @@ export async function fetchQuickBooksTaxReserveInflows({
     );
   };
 
+  const queryPaged_ = async (entityName, whereClause, label) => {
+    const pageSize = 500;
+    const maxPages = 20;
+    const collected = [];
+    let startPos = 1;
+    let firstRes = null;
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      const q = `select * from ${entityName} where ${whereClause} startposition ${startPos} maxresults ${pageSize}`;
+      const res = await runQuery_(q, label);
+      if (pageIdx === 0) firstRes = res;
+      if (res.status === 401 || res.status === 403) return { authStatus: res.status, ok: false, rows: [] };
+      if (!res.ok) break;
+      const rows = res.json?.QueryResponse?.[entityName] || [];
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      collected.push(...rows);
+      startPos += rows.length;
+      if (rows.length < pageSize) break;
+    }
+    return { authStatus: 0, ok: Boolean(firstRes?.ok), rows: collected };
+  };
+
   const inflows = [];
   const [trRes, depRes] = await Promise.all([
-    runQuery_(`select * from Transfer where TxnDate >= '${fromDate}' and TxnDate <= '${toDate}' maxresults 200`, "Transfer"),
-    runQuery_(`select * from Deposit where TxnDate >= '${fromDate}' and TxnDate <= '${toDate}' maxresults 200`, "Deposit"),
+    queryPaged_("Transfer", `TxnDate >= '${fromDate}' and TxnDate <= '${toDate}'`, "Transfer"),
+    queryPaged_("Deposit", `TxnDate >= '${fromDate}' and TxnDate <= '${toDate}'`, "Deposit"),
   ]);
 
-  if (trRes.status === 401 || trRes.status === 403) throw makeAuthError_(trRes.status, "Transfer");
-  if (depRes.status === 401 || depRes.status === 403) throw makeAuthError_(depRes.status, "Deposit");
+  if (trRes.authStatus === 401 || trRes.authStatus === 403) throw makeAuthError_(trRes.authStatus, "Transfer");
+  if (depRes.authStatus === 401 || depRes.authStatus === 403) throw makeAuthError_(depRes.authStatus, "Deposit");
 
   if (trRes.ok) {
-    for (const tr of trRes.json?.QueryResponse?.Transfer || []) {
+    for (const tr of trRes.rows) {
       const toId = String(tr?.ToAccountRef?.value || "").trim();
       const toName = String(tr?.ToAccountRef?.name || "").trim();
       const fromId = String(tr?.FromAccountRef?.value || "").trim();
@@ -1321,7 +1342,7 @@ export async function fetchQuickBooksTaxReserveInflows({
   }
 
   if (depRes.ok) {
-    for (const dep of depRes.json?.QueryResponse?.Deposit || []) {
+    for (const dep of depRes.rows) {
       const toId = String(dep?.DepositToAccountRef?.value || "").trim();
       const toName = String(dep?.DepositToAccountRef?.name || "").trim();
       if (!isTaxReserveMatch_(toId, toName)) continue;

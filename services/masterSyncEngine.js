@@ -10,6 +10,8 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { mapWithConcurrency } from "../utils/helpers.js";
+import { patchSyncScheduleFlagsAtomically } from "./automators/sequenceLockService.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import {
@@ -1577,7 +1579,7 @@ export async function dispatchDueNativeMasterSyncs({
   baseUrl = undefined,
   cronSecret = undefined,
   bypassToken = "",
-  maxConcurrency = 2,
+  maxConcurrency = 6,
   userEmail = "System (Scheduled Sweep)",
 } = {}) {
   const supabase = getSupabaseAdmin();
@@ -1954,24 +1956,22 @@ export async function dispatchDueNativeMasterSyncs({
           }
           return best;
         };
-        return Promise.all(
-          namesList.map(async (cName) => {
-            const cRow = supabaseClientRowByName.get(cName);
-            if (!cRow?.id) return { clientName: cName, jobsMs: 0, invoiceMs: 0, expenseMs: 0 };
-            const { byTable } = await fetchLatestRelationalUpdatedAtByTable(
-              supabase,
-              cRow.id,
-              allProbeTables
-            );
-            return {
-              clientName: cName,
-              clientId: cRow.id,
-              jobsMs: maxForKind(byTable, "jobs"),
-              invoiceMs: maxForKind(byTable, "invoices"),
-              expenseMs: maxForKind(byTable, "expenses"),
-            };
-          })
-        );
+        return mapWithConcurrency(namesList, 8, async (cName) => {
+          const cRow = supabaseClientRowByName.get(cName);
+          if (!cRow?.id) return { clientName: cName, jobsMs: 0, invoiceMs: 0, expenseMs: 0 };
+          const { byTable } = await fetchLatestRelationalUpdatedAtByTable(
+            supabase,
+            cRow.id,
+            allProbeTables
+          );
+          return {
+            clientName: cName,
+            clientId: cRow.id,
+            jobsMs: maxForKind(byTable, "jobs"),
+            invoiceMs: maxForKind(byTable, "invoices"),
+            expenseMs: maxForKind(byTable, "expenses"),
+          };
+        });
       };
 
       const [estateCfgMap, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
@@ -2004,23 +2004,21 @@ export async function dispatchDueNativeMasterSyncs({
       if (candidateNames.length > 0) {
         try {
           const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-          await Promise.all(
-            candidateNames.map(async (cName) => {
-              const cRow = supabaseClientRowByName.get(cName);
-              if (!cRow?.id) return;
-              const tki = await loadTenantKeyInfo(cRow.id, { supabase }).catch(() => null);
-              if (tki) {
-                tkiByClient.set(cName, tki);
-                const patched = patchMasterGridsFromTenantKeyInfo(tki);
-                if (Array.isArray(patched?.masterKeyInfoGrid) && patched.masterKeyInfoGrid.length > 0) {
-                  kiByClient.set(cName, patched.masterKeyInfoGrid);
-                }
-                if (Array.isArray(patched?.dataChgAlertGrid) && patched.dataChgAlertGrid.length > 0) {
-                  dcaByClient.set(cName, patched.dataChgAlertGrid);
-                }
+          await mapWithConcurrency(candidateNames, 8, async (cName) => {
+            const cRow = supabaseClientRowByName.get(cName);
+            if (!cRow?.id) return;
+            const tki = await loadTenantKeyInfo(cRow.id, { supabase }).catch(() => null);
+            if (tki) {
+              tkiByClient.set(cName, tki);
+              const patched = patchMasterGridsFromTenantKeyInfo(tki);
+              if (Array.isArray(patched?.masterKeyInfoGrid) && patched.masterKeyInfoGrid.length > 0) {
+                kiByClient.set(cName, patched.masterKeyInfoGrid);
               }
-            })
-          );
+              if (Array.isArray(patched?.dataChgAlertGrid) && patched.dataChgAlertGrid.length > 0) {
+                dcaByClient.set(cName, patched.dataChgAlertGrid);
+              }
+            }
+          });
         } catch { }
       }
 
@@ -2452,7 +2450,7 @@ export async function dispatchDueNativeMasterSyncs({
     };
 
     if (baseUrl) {
-      const maxActiveWorkers = Math.max(1, Number(maxConcurrency) || 2);
+      const maxActiveWorkers = Math.max(1, Number(maxConcurrency) || 6);
       const availableSlots = Math.max(0, maxActiveWorkers - activeInFlightCount);
       const dispatchBatch = queue.slice(0, availableSlots);
       console.log(
@@ -2479,18 +2477,16 @@ export async function dispatchDueNativeMasterSyncs({
           }
         }
 
-        const { error: dispInFlightErr } = await supabase
-          .from("sync_schedules")
-          .update({
-            flags: {
-              ...baseFlags,
-              in_flight_since: new Date().toISOString(),
-              in_flight_seqs: dispatchTypes,
-            },
-          })
-          .eq("client_name", item.clientName);
-        if (dispInFlightErr) {
-          console.warn(`[dispatchDueNativeMasterSyncs] Failed stamping dispatch in_flight flags for ${item.clientName}:`, dispInFlightErr.message);
+        const flagPatchRes = await patchSyncScheduleFlagsAtomically(
+          item.clientName,
+          {
+            in_flight_since: new Date().toISOString(),
+            in_flight_seqs: dispatchTypes,
+          },
+          { supabase }
+        );
+        if (!flagPatchRes?.ok && flagPatchRes?.error) {
+          console.warn(`[dispatchDueNativeMasterSyncs] Failed stamping dispatch in_flight flags for ${item.clientName}:`, flagPatchRes.error.message);
         }
 
         try {

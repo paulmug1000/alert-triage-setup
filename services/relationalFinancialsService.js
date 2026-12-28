@@ -61,7 +61,7 @@ export function isManagedFinancialTab(tabName) {
 
 let _cachedMigration0016Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
-const _financialsBundleCache = createBoundedMap(15, {
+const _financialsBundleCache = createBoundedMap(240, {
   isExpired: (e) => !e || e.expiresAt <= Date.now(),
 });
 const FINANCIALS_BUNDLE_TTL_MS = 15000;

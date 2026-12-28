@@ -3462,6 +3462,8 @@ export async function refreshFleetMissingCrossCheckData({
   forcePlClients = [],
   forceBs = false,
   clientIds = null,
+  maxDurationMs = 180_000,
+  concurrency = 3,
   nowDate = new Date(),
   supabase = null,
 } = {}) {
@@ -3484,8 +3486,11 @@ export async function refreshFleetMissingCrossCheckData({
     (Array.isArray(forcePlClients) ? forcePlClients : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
   );
   const currentLondonYm = getLondonCurrentYm_(nowDate);
+  const deadlineMs = Date.now() + Math.max(5_000, Number(maxDurationMs) || 180_000);
+  const safeConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 3));
+  let deferredCount = 0;
 
-  const results = await mapWithConcurrency(targets, 2, async (cl) => {
+  const results = await mapWithConcurrency(targets, safeConcurrency, async (cl) => {
     const ctx = {
       clientId: cl.id,
       clientName: cl.client_name,
@@ -3507,6 +3512,13 @@ export async function refreshFleetMissingCrossCheckData({
       warnings: [],
       error: null,
     };
+
+    if (Date.now() >= deadlineMs) {
+      deferredCount += 1;
+      item.skipped = true;
+      item.skipReason = "Deferred due to request time budget";
+      return item;
+    }
 
     try {
       const p12Status = await checkPhase12Stage2SchemaStatus({ supabase: sb });
@@ -3632,7 +3644,10 @@ export async function refreshFleetMissingCrossCheckData({
   }
 
   return {
-    totalProcessed: results.length,
+    totalProcessed: results.length - deferredCount,
+    totalEligible: results.length,
+    partial: deferredCount > 0,
+    deferredCount,
     clientsRefreshed,
     plRefreshedCount,
     bsRefreshedCount,
@@ -3648,9 +3663,44 @@ export async function refreshFleetMissingCrossCheckData({
 // ============================================================================
 
 async function fetchJsonSafe_(doFetch, url, options, isRealFetch) {
-  const opts = isRealFetch && !options.signal ? { ...options, signal: AbortSignal.timeout(12000) } : options;
-  const resp = await doFetch(url, opts);
-  const text = typeof resp.text === "function" ? await resp.text() : "";
+  const maxRetries = 2;
+  const maxTotalSleepMs = 12_000;
+  let totalSleptMs = 0;
+  let lastResp = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const opts = isRealFetch && !options.signal ? { ...options, signal: AbortSignal.timeout(12000) } : options;
+    let resp = null;
+    try {
+      resp = await doFetch(url, opts);
+    } catch (err) {
+      if (attempt === maxRetries) throw err;
+      const waitMs = Math.min(4000, 1000 * Math.pow(2, attempt));
+      if (totalSleptMs + waitMs > maxTotalSleepMs) throw err;
+      await new Promise((r) => setTimeout(r, waitMs));
+      totalSleptMs += waitMs;
+      continue;
+    }
+    lastResp = resp;
+    const status = Number(resp.status || 0);
+    if ((status === 429 || status === 502 || status === 503 || status === 504) && attempt < maxRetries) {
+      let waitMs = Math.min(5000, 1200 * Math.pow(2, attempt));
+      try {
+        const ra = resp.headers?.get ? resp.headers.get("retry-after") : resp.headers?.["retry-after"];
+        const sec = parseFloat(String(ra || "").trim());
+        if (Number.isFinite(sec) && sec > 0) {
+          waitMs = Math.min(8000, Math.max(500, Math.round(sec * 1000) + 250));
+        }
+      } catch { }
+      if (totalSleptMs + waitMs <= maxTotalSleepMs) {
+        await new Promise((r) => setTimeout(r, waitMs));
+        totalSleptMs += waitMs;
+        continue;
+      }
+    }
+    break;
+  }
+  const resp = lastResp;
+  const text = typeof resp?.text === "function" ? await resp.text() : "";
   let data = null;
   if (text) {
     try {
@@ -3658,10 +3708,10 @@ async function fetchJsonSafe_(doFetch, url, options, isRealFetch) {
     } catch {
       data = null;
     }
-  } else if (typeof resp.json === "function") {
+  } else if (typeof resp?.json === "function") {
     data = await resp.json().catch(() => null);
   }
-  return { ok: Boolean(resp.ok), status: Number(resp.status || 0), data };
+  return { ok: Boolean(resp?.ok), status: Number(resp?.status || 0), data };
 }
 
 /**

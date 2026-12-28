@@ -20,6 +20,7 @@ import {
   invalidateSheetIdClientMetaCache,
 } from "../../../services/cacheService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
+import { readPrecomputedCache, writePrecomputedCache } from "../../../services/triageShared.js";
 
 const VALID_CLIENT_STATUSES = new Set(["live", "setup", "paused", "suspended", "archived"]);
 const VALID_ENGINE_MODES = new Set(["sheet", "supabase", "shadow"]);
@@ -416,8 +417,8 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
   // Prune any inactive/archived/suspended/deleted clients from triage_precomputed so PMA Alerts updates immediately
   try {
     const sb = getSupabaseAdmin();
-    const rawPre = await redisClient.get("triage_precomputed");
-    if (sb && rawPre) {
+    const pre = await readPrecomputedCache({ bypassMemory: true });
+    if (sb && pre) {
       const { data: statusRows } = await sb
         .from("clients")
         .select("client_name, status, metadata");
@@ -434,7 +435,6 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
         if (cleanExtra) excluded.add(cleanExtra);
       }
       if (excluded.size > 0) {
-        const pre = JSON.parse(rawPre);
         const keep = (item) => !excluded.has(String(item?.clientName || "").trim().toLowerCase());
         const nextClients = Array.isArray(pre.clientsWithFlags) ? pre.clientsWithFlags.filter(keep) : pre.clientsWithFlags;
         const nextAlerts = Array.isArray(pre.alerts) ? pre.alerts.filter(keep) : pre.alerts;
@@ -452,19 +452,7 @@ async function invalidateClientsCache_(acId, extraExcludedNames = []) {
           pre.noActionAlerts = nextNoAction;
           pre.totalAlerts = Array.isArray(nextAlerts) ? nextAlerts.length : 0;
           pre.noActionCount = Array.isArray(nextNoAction) ? nextNoAction.length : 0;
-          await redisClient.set("triage_precomputed", JSON.stringify(pre), { EX: 86400 * 7 });
-          if (pre?.computedAt) {
-            await redisClient.set(
-              "triage_precomputed:meta",
-              JSON.stringify({
-                computedAt: pre.computedAt,
-                alertsCount: pre.totalAlerts,
-                noActionCount: pre.noActionCount,
-                updatedAt: new Date().toISOString(),
-              }),
-              { EX: 86400 * 7 }
-            ).catch(() => {});
-          }
+          await writePrecomputedCache(pre);
         }
       }
     }

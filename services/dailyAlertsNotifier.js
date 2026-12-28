@@ -19,7 +19,13 @@ import {
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { getExcludedClientNamesSet, AUTOLOG_TYPE_PATTERNS } from "./triageShared.js";
+import {
+  getExcludedClientNamesSet,
+  AUTOLOG_TYPE_PATTERNS,
+  PRECOMPUTED_INDEX_KEY,
+  PRECOMPUTED_CLIENT_PREFIX,
+  readPrecomputedCache,
+} from "./triageShared.js";
 import { getOpenClientNotesForDigest } from "./pulseNotesService.js";
 import { verifyBridgedClientsParity } from "./clientSheetBridgeService.js";
 import { verifyRelationalJobsParity, verifyRelationalJobsReadParity } from "./relationalJobsService.js";
@@ -496,55 +502,91 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
   let precomputedLoaded = false;
   try {
     await ensureRedisConnected(2000).catch(() => false);
-    const raw = redisClient?.isOpen ? await redisClient.get(PRECOMPUTED_KEY) : null;
-    if (raw) {
-      const preData = JSON.parse(raw);
-      precomputedLoaded = true;
-      const computedMs = typeof preData.computedAt === "number"
-        ? preData.computedAt
-        : (Date.parse(preData.computedAt || "") || 0);
+    const handledMap = await readHandledAlertHashes(sheets, acId, false).catch(() => ({}));
+    const isAlertActiveInMemory = (a) => {
+      const hash = a?.fingerprintHash || buildAlertFingerprint(a);
+      const st = hash ? handledMap[hash] : null;
+      return !st || st === "cached";
+    };
+    const isProactiveActiveInMemory = (pa) => {
+      const hash = pa?.fingerprintHash || (pa?.alertKey ? createHash("sha256").update(pa.alertKey).digest("hex").substring(0, 16) : "");
+      const st = hash ? handledMap[hash] : null;
+      if (st) return st === "cached";
+      if (pa?.legacyAlertKey) {
+        const legHash = createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16);
+        if (handledMap[legHash] === "ignored") return false;
+      }
+      return true;
+    };
+    const isNoActionActiveInMemory = (na) => {
+      if (na?.flagType === "expenseUnreconGaps") {
+        const detail = String(na.flagDetail || na.alertSummary || "");
+        if (detail.includes("Manual Gap") || detail.includes("Placeholder Gap")) return false;
+      }
+      if (!na?.fingerprintHash) return true;
+      let st = handledMap[na.fingerprintHash];
+      if (!st && na.legacyFingerprint) st = handledMap[na.legacyFingerprint];
+      return !st || st === "cached";
+    };
+    const evaluateStaleNotice_ = (computedAt) => {
+      const computedMs = typeof computedAt === "number"
+        ? computedAt
+        : (Date.parse(computedAt || "") || 0);
       const ageMins = computedMs > 0 ? Math.round((Date.now() - computedMs) / 60000) : null;
       if (ageMins === null || ageMins > 90) {
-        precomputedStaleNotice = ageMins === null
+        return ageMins === null
           ? "Precomputed alert cache timestamp is missing; alert sweep health should be checked on the PMA home page."
           : `Precomputed alert cache was ${ageMins} minutes old when this digest ran; background alert sweeps may have stalled.`;
       }
-      const handledMap = await readHandledAlertHashes(sheets, acId, false).catch(() => ({}));
-      const isAlertActiveInMemory = (a) => {
-        const hash = a?.fingerprintHash || buildAlertFingerprint(a);
-        const st = hash ? handledMap[hash] : null;
-        return !st || st === "cached";
-      };
-      const isProactiveActiveInMemory = (pa) => {
-        const hash = pa?.fingerprintHash || (pa?.alertKey ? createHash("sha256").update(pa.alertKey).digest("hex").substring(0, 16) : "");
-        const st = hash ? handledMap[hash] : null;
-        if (st) return st === "cached";
-        if (pa?.legacyAlertKey) {
-          const legHash = createHash("sha256").update(pa.legacyAlertKey).digest("hex").substring(0, 16);
-          if (handledMap[legHash] === "ignored") return false;
-        }
-        return true;
-      };
-      const isNoActionActiveInMemory = (na) => {
-        if (na?.flagType === "expenseUnreconGaps") {
-          const detail = String(na.flagDetail || na.alertSummary || "");
-          if (detail.includes("Manual Gap") || detail.includes("Placeholder Gap")) return false;
-        }
-        if (!na?.fingerprintHash) return true;
-        let st = handledMap[na.fingerprintHash];
-        if (!st && na.legacyFingerprint) st = handledMap[na.legacyFingerprint];
-        return !st || st === "cached";
-      };
+      return "";
+    };
 
-      const combined = [
-        ...(preData.alerts || []).filter(isAlertActiveInMemory),
-        ...(preData.proactiveAlerts || []).filter(isProactiveActiveInMemory),
-        ...(preData.noActionAlerts || []).filter(isNoActionActiveInMemory),
-      ];
-      allAlerts = combined;
-      console.log(`  Loaded ${allAlerts.length} total active alerts from Redis cache.`);
-    } else {
-      precomputedStaleNotice = "Precomputed alert cache was empty when this digest ran; alerts fell back to persisted alert memory.";
+    let streamedShards = false;
+    if (redisClient?.isOpen) {
+      const idxRaw = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
+      if (idxRaw) {
+        try {
+          const idxObj = JSON.parse(idxRaw);
+          if (idxObj?.schemaVersion === 2 && idxObj.clientSlugs && typeof idxObj.clientSlugs === "object") {
+            streamedShards = true;
+            precomputedLoaded = true;
+            precomputedStaleNotice = evaluateStaleNotice_(idxObj.computedAt);
+            const shardKeys = Object.keys(idxObj.clientSlugs).map((slug) => `${PRECOMPUTED_CLIENT_PREFIX}${slug}`);
+            for (let i = 0; i < shardKeys.length; i += 10) {
+              const slice = shardKeys.slice(i, i + 10);
+              const raws = typeof redisClient.mGet === "function"
+                ? await redisClient.mGet(slice)
+                : await Promise.all(slice.map((k) => redisClient.get(k).catch(() => null)));
+              for (const sr of Array.isArray(raws) ? raws : []) {
+                if (!sr) continue;
+                try {
+                  const sh = JSON.parse(sr);
+                  if (Array.isArray(sh?.alerts)) allAlerts.push(...sh.alerts.filter(isAlertActiveInMemory));
+                  if (Array.isArray(sh?.proactiveAlerts)) allAlerts.push(...sh.proactiveAlerts.filter(isProactiveActiveInMemory));
+                  if (Array.isArray(sh?.noActionAlerts)) allAlerts.push(...sh.noActionAlerts.filter(isNoActionActiveInMemory));
+                } catch { }
+              }
+            }
+            console.log(`  Loaded ${allAlerts.length} total active alerts from sharded Redis cache (${shardKeys.length} client shard(s)).`);
+          }
+        } catch { }
+      }
+    }
+
+    if (!streamedShards) {
+      const preData = await readPrecomputedCache({ bypassMemory: true });
+      if (preData) {
+        precomputedLoaded = true;
+        precomputedStaleNotice = evaluateStaleNotice_(preData.computedAt);
+        allAlerts = [
+          ...(preData.alerts || []).filter(isAlertActiveInMemory),
+          ...(preData.proactiveAlerts || []).filter(isProactiveActiveInMemory),
+          ...(preData.noActionAlerts || []).filter(isNoActionActiveInMemory),
+        ];
+        console.log(`  Loaded ${allAlerts.length} total active alerts from Redis cache.`);
+      } else {
+        precomputedStaleNotice = "Precomputed alert cache was empty when this digest ran; alerts fell back to persisted alert memory.";
+      }
     }
   } catch (e) {
     console.warn("  Redis cache fetch warning, falling back to AlertMemory:", e.message);
@@ -1319,40 +1361,12 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
 
   try {
     const [
-      outgRows,
-      contrRows,
-      jobRows,
-      confInvRows,
-      confExpRows,
-      discMetaRes,
       schedRes,
       execLogsRes,
       intRes,
       cronCfgRes,
       snapshotsRes,
     ] = await Promise.all([
-      fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes, field_notes"),
-      fetchAllRowsForHealth_(sb, "pulse_contractor_entries", "client_id"),
-      fetchAllRowsForHealth_(sb, "pulse_jobs", "id, client_id, cell_notes, field_notes", (q) => q.eq("tab_type", "confirmed")),
-      allClientIds.length > 0
-        ? fetchAllRowsForHealth_(sb, "pulse_job_invoices", "client_id, job_id, cell_notes, field_notes", (q) =>
-          q.in("client_id", allClientIds)
-        )
-        : Promise.resolve([]),
-      allClientIds.length > 0
-        ? fetchAllRowsForHealth_(sb, "pulse_job_expenses", "client_id, job_id, cell_notes, field_notes", (q) =>
-          q.in("client_id", allClientIds)
-        )
-        : Promise.resolve([]),
-      fetchAllPagedRows((from, to) =>
-        sb
-          .from("pulse_discrepancies")
-          .select("client_id, domain, app_snapshot")
-          .eq("side", "meta")
-          .in("domain", ["dir", "inv"])
-          .order("id", { ascending: true })
-          .range(from, to)
-      ),
       sb.from("sync_schedules").select("client_name, flags"),
       sb
         .from("pulse_execution_logs")
@@ -1369,7 +1383,6 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
     ]);
 
     for (const [tblName, res] of [
-      ["pulse_discrepancies", discMetaRes],
       ["sync_schedules", schedRes],
       ["pulse_execution_logs", execLogsRes],
       ["tenant_integrations", intRes],
@@ -1388,33 +1401,65 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
       return Math.max(cnCnt, fnCnt);
     };
 
-    for (const r of outgRows || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      perClientMetrics.get(cl.client_name).outgoingsNotesCount += countNotes_(r);
-    }
+    // Stream heavy JSONB tables in bounded 10-client chunks so peak RAM stays flat at 10x fleet scale
+    const CLIENT_CHUNK_SIZE = 10;
+    for (let cIdx = 0; cIdx < allClientIds.length; cIdx += CLIENT_CHUNK_SIZE) {
+      const chunkIds = allClientIds.slice(cIdx, cIdx + CLIENT_CHUNK_SIZE);
+      const [outgRows, contrRows, jobRows, confInvRows, confExpRows, discMetaRes] = await Promise.all([
+        fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes, field_notes", (q) =>
+          q.in("client_id", chunkIds)
+        ),
+        fetchAllRowsForHealth_(sb, "pulse_contractor_entries", "client_id", (q) => q.in("client_id", chunkIds)),
+        fetchAllRowsForHealth_(sb, "pulse_jobs", "id, client_id, cell_notes, field_notes", (q) =>
+          q.in("client_id", chunkIds).eq("tab_type", "confirmed")
+        ),
+        fetchAllRowsForHealth_(sb, "pulse_job_invoices", "client_id, job_id, cell_notes, field_notes", (q) =>
+          q.in("client_id", chunkIds)
+        ),
+        fetchAllRowsForHealth_(sb, "pulse_job_expenses", "client_id, job_id, cell_notes, field_notes", (q) =>
+          q.in("client_id", chunkIds)
+        ),
+        fetchAllPagedRows((from, to) =>
+          sb
+            .from("pulse_discrepancies")
+            .select("client_id, domain, app_snapshot")
+            .in("client_id", chunkIds)
+            .eq("side", "meta")
+            .in("domain", ["dir", "inv"])
+            .order("id", { ascending: true })
+            .range(from, to)
+        ),
+      ]);
+      if (discMetaRes?.error) {
+        throw new Error(`pulse_discrepancies health query failed: ${discMetaRes.error.message || discMetaRes.error}`);
+      }
 
-    const confirmedJobIds = new Set();
-    for (const r of jobRows || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      perClientMetrics.get(cl.client_name).confirmedJobsCount += 1;
-      if (r.id) confirmedJobIds.add(r.id);
-      perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
-    }
-    for (const r of [...(confInvRows || []), ...(confExpRows || [])]) {
-      const cl = activeById.get(r.client_id);
-      if (!cl || !r.job_id || !confirmedJobIds.has(r.job_id)) continue;
-      perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
-    }
+      for (const r of outgRows || []) {
+        const cl = activeById.get(r.client_id);
+        if (!cl) continue;
+        perClientMetrics.get(cl.client_name).outgoingsNotesCount += countNotes_(r);
+      }
 
-    for (const r of contrRows || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      perClientMetrics.get(cl.client_name).contractorEntriesCount += 1;
-    }
+      const confirmedJobIds = new Set();
+      for (const r of jobRows || []) {
+        const cl = activeById.get(r.client_id);
+        if (!cl) continue;
+        perClientMetrics.get(cl.client_name).confirmedJobsCount += 1;
+        if (r.id) confirmedJobIds.add(r.id);
+        perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
+      }
+      for (const r of [...(confInvRows || []), ...(confExpRows || [])]) {
+        const cl = activeById.get(r.client_id);
+        if (!cl || !r.job_id || !confirmedJobIds.has(r.job_id)) continue;
+        perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
+      }
 
-    if (!discMetaRes?.error) {
+      for (const r of contrRows || []) {
+        const cl = activeById.get(r.client_id);
+        if (!cl) continue;
+        perClientMetrics.get(cl.client_name).contractorEntriesCount += 1;
+      }
+
       for (const r of discMetaRes?.data || []) {
         const cl = activeById.get(r.client_id);
         if (!cl) continue;
@@ -2117,36 +2162,38 @@ async function runFullActiveClientsParityCheck_({
 
         if (stage5Status?.stage5Ready) {
           const { computeClientCalendarBucket } = await import("./calcEngine/pureRelationalCalcEngine.js");
-          const [dagRes, tkiRes] = await Promise.all([
-            sb
-              .from("pulse_calc_dag_states")
-              .select("client_id, pipeline_date_bucket, horizon_fy_idx")
-              .in("client_id", finClientIds)
-              .eq("scenario_id", "base"),
-            sb
-              .from("tenant_key_info")
-              .select("client_id, fy_start_date, date_adjustment_rules")
-              .in("client_id", finClientIds),
-          ]);
+          const dagData = [];
+          const tkiData = [];
           const pipeJobs = [];
-          const PAGE_SIZE = 1000;
-          let from = 0;
-          while (true) {
-            const { data: page, error: jobErr } = await sb
-              .from("pulse_jobs")
-              .select("client_id, tab_type, copied_to_confirmed, likelihood_pct, start_date")
-              .in("client_id", finClientIds)
-              .eq("tab_type", "pipeline")
-              .order("id", { ascending: true })
-              .range(from, from + PAGE_SIZE - 1);
-            if (jobErr) throw jobErr;
-            if (!page || page.length === 0) break;
-            pipeJobs.push(...page);
-            if (page.length < PAGE_SIZE) break;
-            from += PAGE_SIZE;
+          for (let i = 0; i < finClientIds.length; i += 25) {
+            const idChunk = finClientIds.slice(i, i + 25);
+            const [dagRes, tkiRes, jobsChunkRes] = await Promise.all([
+              sb
+                .from("pulse_calc_dag_states")
+                .select("client_id, pipeline_date_bucket, horizon_fy_idx")
+                .in("client_id", idChunk)
+                .eq("scenario_id", "base"),
+              sb
+                .from("tenant_key_info")
+                .select("client_id, fy_start_date, date_adjustment_rules")
+                .in("client_id", idChunk),
+              fetchAllPagedRows((from, to) =>
+                sb
+                  .from("pulse_jobs")
+                  .select("client_id, tab_type, copied_to_confirmed, likelihood_pct, start_date")
+                  .in("client_id", idChunk)
+                  .eq("tab_type", "pipeline")
+                  .order("id", { ascending: true })
+                  .range(from, to)
+              ),
+            ]);
+            if (jobsChunkRes?.error) throw jobsChunkRes.error;
+            if (Array.isArray(dagRes?.data)) dagData.push(...dagRes.data);
+            if (Array.isArray(tkiRes?.data)) tkiData.push(...tkiRes.data);
+            if (Array.isArray(jobsChunkRes?.data)) pipeJobs.push(...jobsChunkRes.data);
           }
-          const dagByClient = new Map((dagRes?.data || []).map((r) => [r.client_id, r]));
-          const tkiByClient = new Map((tkiRes?.data || []).map((r) => [r.client_id, r]));
+          const dagByClient = new Map(dagData.map((r) => [r.client_id, r]));
+          const tkiByClient = new Map(tkiData.map((r) => [r.client_id, r]));
           const jobsByClient = new Map();
           for (const j of pipeJobs) {
             if (!jobsByClient.has(j.client_id)) jobsByClient.set(j.client_id, []);
@@ -2167,23 +2214,28 @@ async function runFullActiveClientsParityCheck_({
             }
           }
         } else {
-          const { data: finUpdatedRows } = await sb
-            .from("pulse_financial_statements")
-            .select("client_id, updated_at")
-            .in("client_id", finClientIds)
-            .eq("statement_type", "dashboard")
-            .eq("row_index", 1);
+          const finUpdatedRows = [];
+          for (let i = 0; i < finClientIds.length; i += 25) {
+            const idChunk = finClientIds.slice(i, i + 25);
+            const { data: finChunk } = await sb
+              .from("pulse_financial_statements")
+              .select("client_id, updated_at")
+              .in("client_id", idChunk)
+              .eq("statement_type", "dashboard")
+              .eq("row_index", 1);
+            if (Array.isArray(finChunk)) finUpdatedRows.push(...finChunk);
+          }
           const todayUtcPrefix = new Date().toISOString().slice(0, 10);
           dateRolledFinClients = selectDateRolledClientFinancials({
             activeClients,
-            finUpdatedRows: finUpdatedRows || [],
+            finUpdatedRows,
             todayUtcPrefix,
           });
         }
 
         if (dateRolledFinClients.length > 0) {
           const { recomputeClientFinancialsForDateRollover } = await import("./masterEngineService.js");
-          const FIN_CONCURRENCY = 1;
+          const FIN_CONCURRENCY = 3;
           for (let i = 0; i < dateRolledFinClients.length; i += FIN_CONCURRENCY) {
             if (i > 0) {
               await new Promise((r) => setTimeout(r, 150));
@@ -2212,28 +2264,33 @@ async function runFullActiveClientsParityCheck_({
     try {
       const targetIds = activeClients.map((c) => c.id);
       if (targetIds.length > 0) {
-        const discRes = phase7aReady
-          ? await fetchAllPagedRows((from, to) =>
-            sb
-              .from("pulse_discrepancies")
-              .select("client_id, computed_at, app_snapshot")
-              .in("client_id", targetIds)
-              .eq("side", "meta")
-              .order("id", { ascending: true })
-              .range(from, to)
-          )
-          : { data: [] };
+        let discMetaRowsAll = [];
+        if (phase7aReady) {
+          for (let i = 0; i < targetIds.length; i += 25) {
+            const idChunk = targetIds.slice(i, i + 25);
+            const discChunkRes = await fetchAllPagedRows((from, to) =>
+              sb
+                .from("pulse_discrepancies")
+                .select("client_id, computed_at, app_snapshot")
+                .in("client_id", idChunk)
+                .eq("side", "meta")
+                .order("id", { ascending: true })
+                .range(from, to)
+            );
+            if (Array.isArray(discChunkRes?.data)) discMetaRowsAll.push(...discChunkRes.data);
+          }
+        }
         const todayUtcPrefix = new Date().toISOString().slice(0, 10);
         const dateRolledClients = selectDateRolledMasterComparisonClients({
           activeClients,
           compRows: [],
-          discMetaRows: discRes?.data || [],
+          discMetaRows: discMetaRowsAll,
           todayUtcPrefix,
           phase7aReady,
           currentSystemVersion: SYSTEM_VERSION,
         });
         if (dateRolledClients.length > 0) {
-          const CONCURRENCY = 2;
+          const CONCURRENCY = 4;
           for (let i = 0; i < dateRolledClients.length; i += CONCURRENCY) {
             const batch = dateRolledClients.slice(i, i + CONCURRENCY);
             await Promise.all(

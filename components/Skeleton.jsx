@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isNativeCapacitorApp } from "../utils/capacitorBridge";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -2463,11 +2464,193 @@ export function PmaViewsSkeleton() {
 /**
  * Full-page PMA shell + skeleton used when transitioning immediately from Pulse (/pulse) to PMA (/pma).
  */
+const PMA_TRANSITION_SKELETON_STYLES = `
+  .pma-skel-topbar {
+    background: #A2C4C9;
+    border-bottom: 1px solid #8ab0b6;
+    box-shadow: 0 -8px 0 0 #A2C4C9;
+    color: #0047AB;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) max(32px, calc((100% - 1440px) / 2 + 32px)) 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-sizing: border-box;
+    position: relative;
+    z-index: 101;
+  }
+  .pma-skel-topbar .pma-topbar-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+  .pma-skel-topbar .pma-topbar-brand-logo {
+    height: 30px;
+    width: auto;
+    display: block;
+    flex-shrink: 0;
+  }
+  .pma-skel-topbar .pma-topbar-title {
+    font-size: 20.5px;
+    font-weight: 700;
+    color: #0047AB;
+    letter-spacing: -0.2px;
+    line-height: 1.3;
+    white-space: nowrap;
+    position: relative;
+    top: 1.5px;
+  }
+  .pma-skel-topbar .pma-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+  }
+  .pma-skel-topbar .pma-manage-btn-wrapper {
+    position: relative;
+  }
+  .pma-skel-topbar .pma-pulse-btn-wrapper {
+    position: relative;
+  }
+  .pma-skel-topbar .pma-topbar-profile {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .pma-skel-navbar {
+    background: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    padding: 0 max(18px, calc((100% - 1440px) / 2 + 18px));
+    display: flex;
+    align-items: stretch;
+    position: relative;
+    z-index: 100;
+    overflow-x: auto;
+    box-sizing: border-box;
+  }
+  .pma-skel-nav-mobile {
+    display: none;
+    align-items: stretch;
+    width: 100%;
+  }
+  .pma-skel-nav-desktop {
+    display: flex;
+    align-items: stretch;
+  }
+  @media (max-width: 840px) {
+    .pma-skel-nav-desktop {
+      display: none;
+    }
+    .pma-skel-nav-mobile {
+      display: flex;
+    }
+    .pma-skel-navbar .pulse-nav-item {
+      padding: 12px 10px;
+      font-size: var(--pma-text-md, 14px);
+    }
+  }
+  @media (max-width: 768px) {
+    .pma-skel-topbar {
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+    }
+    .pma-skel-navbar {
+      padding: 0 16px !important;
+    }
+    .pma-skel-navbar .pma-skel-nav-mobile > .pulse-nav-item:first-child {
+      padding-left: 0 !important;
+    }
+    .pma-skel-navbar .nav-more-btn {
+      padding-right: 0 !important;
+    }
+  }
+  @media (max-width: 600px) {
+    .pma-skel-topbar {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      grid-template-rows: auto auto;
+      row-gap: 8px;
+      column-gap: 8px;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px;
+    }
+    .pma-skel-topbar .pma-topbar-brand {
+      grid-column: 1 / 2;
+      grid-row: 1 / 2;
+      gap: 7px;
+      align-self: center;
+    }
+    .pma-skel-topbar .pma-topbar-brand-logo {
+      height: 26px;
+    }
+    .pma-skel-topbar .pma-topbar-title {
+      font-size: 18px;
+      letter-spacing: -0.2px;
+      line-height: 1.3;
+      top: 1px;
+    }
+    .pma-skel-topbar .pma-topbar-profile {
+      grid-column: 2 / 3;
+      grid-row: 1 / 2;
+      justify-self: end;
+      align-self: center;
+    }
+    .pma-skel-topbar .pma-topbar-actions {
+      grid-column: 1 / 3;
+      grid-row: 2 / 3;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      margin-left: 0;
+    }
+    .pma-skel-topbar .pma-manage-btn-wrapper {
+      flex: 1;
+      min-width: 0;
+    }
+    .pma-skel-topbar .pma-manage-btn {
+      width: 100%;
+      max-width: 100%;
+      justify-content: space-between;
+      padding: 6px 12px;
+    }
+    .pma-skel-topbar .pma-pulse-btn-wrapper {
+      flex-shrink: 0;
+    }
+    .pma-skel-topbar .pma-pulse-btn {
+      padding: 6px 12px;
+    }
+  }
+  @media (max-width: 480px) {
+    .pma-skel-navbar {
+      padding: 0 16px !important;
+    }
+    .pma-skel-navbar .pulse-nav-item {
+      padding: 11px 8px !important;
+      font-size: var(--pma-text-base, 14px) !important;
+    }
+  }
+  @media (max-width: 360px) {
+    .pma-skel-topbar {
+      padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 6px;
+      row-gap: 6px;
+      column-gap: 6px;
+    }
+    .pma-skel-topbar .pma-topbar-brand-logo {
+      height: 22px;
+    }
+    .pma-skel-topbar .pma-topbar-title {
+      font-size: 15px;
+    }
+  }
+`;
+
 export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientName = "" }) {
   const navItems = [
     { key: "home", label: "Home" },
     { key: "alerts", label: "Alerts" },
-    { key: "tasks", label: "Tasks" },
+    { key: "notes", label: "Notes" },
     { key: "edit", label: "Data", isDropdown: true },
     { key: "views", label: "Views", isDropdown: true },
     { key: "tools", label: "EoM" },
@@ -2488,24 +2671,11 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
         background: "#f8fafc",
       }}
     >
-      {/* Top Bar (#A2C4C9) matching NavShell */}
-      <div
-        className="pma-topbar"
-        style={{
-          background: "#A2C4C9",
-          borderBottom: "1px solid #8ab0b6",
-          color: "#0047AB",
-          padding: "10px max(32px, calc((100% - 1440px) / 2 + 32px))",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "12px",
-          boxSizing: "border-box",
-          position: "relative",
-          zIndex: 101,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexShrink: 0 }}>
+      <style dangerouslySetInnerHTML={{ __html: PMA_TRANSITION_SKELETON_STYLES }} />
+
+      {/* Top Bar (#A2C4C9) matching NavShell across desktop and mobile */}
+      <div className="pma-topbar pma-skel-topbar">
+        <div className="pma-topbar-brand">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/pulselogo-pma.png"
@@ -2514,63 +2684,62 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
             height={306}
             loading="eager"
             decoding="sync"
-            style={{ height: "30px", width: "auto", display: "block", flexShrink: 0 }}
+            className="pma-topbar-brand-logo"
           />
-          <span
-            style={{
-              fontSize: "20.5px",
-              fontWeight: 700,
-              color: "#0047AB",
-              letterSpacing: "-0.2px",
-              lineHeight: 1.3,
-              whiteSpace: "nowrap",
-              position: "relative",
-              top: "1.5px",
-            }}
-          >
-            Management area
-          </span>
+          <span className="pma-topbar-title">Management area</span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginLeft: "auto" }}>
-          <div
-            style={{
-              background: targetNav === "setup" && clientName ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
-              border: targetNav === "setup" && clientName ? "1.5px solid #0047AB" : "1px solid rgba(0, 71, 171, 0.28)",
-              borderRadius: "6px",
-              color: "#0047AB",
-              fontSize: "13px",
-              fontWeight: 600,
-              padding: "5px 12px",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              boxShadow: "0 1px 2px rgba(0, 71, 171, 0.12)",
-            }}
-          >
-            <span>Manage:{targetNav === "setup" && clientName ? ` ${clientName}` : ""}</span>
-            <span style={{ fontSize: "10px", opacity: 0.85, lineHeight: 1 }}>▼</span>
+        <div className="pma-topbar-actions">
+          <div className="pma-manage-btn-wrapper">
+            <div
+              className="pma-manage-btn"
+              style={{
+                background: targetNav === "setup" && clientName ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
+                border: targetNav === "setup" && clientName ? "1.5px solid #0047AB" : "1px solid rgba(0, 71, 171, 0.28)",
+                borderRadius: "6px",
+                color: "#0047AB",
+                fontSize: "var(--pma-text-base, 13px)",
+                fontWeight: 600,
+                padding: "5px 12px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                boxShadow: "0 1px 2px rgba(0, 71, 171, 0.12)",
+                boxSizing: "border-box",
+              }}
+            >
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Manage client{targetNav === "setup" && clientName ? `: ${clientName}` : ""}
+              </span>
+              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.85, lineHeight: 1 }}>▼</span>
+            </div>
           </div>
 
-          <div
-            style={{
-              background: "#0047AB",
-              border: "1px solid #0047AB",
-              borderRadius: "6px",
-              color: "#ffffff",
-              fontSize: "13px",
-              fontWeight: 600,
-              padding: "5px 12px",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
-            }}
-          >
-            <span>Pulse</span>
-            <span style={{ fontSize: "10px", opacity: 0.85, lineHeight: 1 }}>▼</span>
+          <div className="pma-pulse-btn-wrapper">
+            <div
+              className="pma-pulse-btn"
+              style={{
+                background: "#0047AB",
+                border: "1px solid #0047AB",
+                borderRadius: "6px",
+                color: "#ffffff",
+                fontSize: "var(--pma-text-base, 13px)",
+                fontWeight: 600,
+                padding: "5px 12px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+                boxSizing: "border-box",
+              }}
+            >
+              <span>Pulse</span>
+              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.85, lineHeight: 1 }}>▼</span>
+            </div>
           </div>
+        </div>
 
+        <div className="pma-topbar-profile">
           <div
             style={{
               width: "32px",
@@ -2592,46 +2761,101 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
         </div>
       </div>
 
-      {/* Secondary Navigation Bar matching NavShell */}
-      <div
-        className="pma-navbar"
-        style={{
-          background: "#ffffff",
-          borderBottom: "1px solid #e2e8f0",
-          padding: "0 max(18px, calc((100% - 1440px) / 2 + 18px))",
-          display: "flex",
-          alignItems: "stretch",
-          position: "relative",
-          zIndex: 100,
-          overflowX: "auto",
-          boxSizing: "border-box",
-        }}
-      >
-        {navItems.map((item) => {
-          const isActive = item.key === targetNav;
-          return (
+      {/* Secondary Navigation Bar matching NavShell across desktop and mobile */}
+      <div className="pma-navbar pma-skel-navbar">
+        <div className="pma-skel-nav-desktop">
+          {navItems.map((item) => {
+            const isActive = item.key === targetNav;
+            return (
+              <div
+                key={item.key}
+                className="pulse-nav-item"
+                style={{
+                  padding: "12px 14px",
+                  fontSize: "var(--pma-text-md, 14px)",
+                  fontWeight: isActive ? 600 : 500,
+                  color: isActive ? "#0047AB" : "#475569",
+                  borderBottom: isActive ? "2px solid #0047AB" : "2px solid transparent",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  whiteSpace: "nowrap",
+                  lineHeight: "1.5",
+                }}
+              >
+                <span>{item.label}</span>
+                {item.isDropdown && (
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.8, lineHeight: 1 }}>▼</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="pma-skel-nav-mobile">
+          <div
+            className="pulse-nav-item"
+            style={{
+              fontWeight: targetNav === "home" ? 600 : 500,
+              color: targetNav === "home" ? "#0047AB" : "#475569",
+              borderBottom: targetNav === "home" ? "2px solid #0047AB" : "2px solid transparent",
+              display: "flex",
+              alignItems: "center",
+              whiteSpace: "nowrap",
+              lineHeight: "1.5",
+            }}
+          >
+            Home
+          </div>
+          <div
+            className="pulse-nav-item"
+            style={{
+              fontWeight: 500,
+              color: "#475569",
+              borderBottom: "2px solid transparent",
+              display: "flex",
+              alignItems: "center",
+              whiteSpace: "nowrap",
+              lineHeight: "1.5",
+            }}
+          >
+            Alerts
+          </div>
+          {targetNav === "setup" && (
             <div
-              key={item.key}
               className="pulse-nav-item"
               style={{
-                padding: "11px 14px",
-                fontSize: "13px",
-                fontWeight: isActive ? 600 : 500,
-                color: isActive ? "#0047AB" : "#475569",
-                borderBottom: isActive ? "2px solid #0047AB" : "2px solid transparent",
+                fontWeight: 600,
+                color: "#0047AB",
+                borderBottom: "2px solid #0047AB",
                 display: "flex",
                 alignItems: "center",
-                gap: "5px",
                 whiteSpace: "nowrap",
+                lineHeight: "1.5",
               }}
             >
-              <span>{item.label}</span>
-              {item.isDropdown && (
-                <span style={{ fontSize: "10px", opacity: 0.8, lineHeight: 1 }}>▼</span>
-              )}
+              Setup
             </div>
-          );
-        })}
+          )}
+          <div
+            className="nav-more-btn"
+            style={{
+              marginLeft: "auto",
+              padding: "12px 10px",
+              fontSize: "var(--pma-text-md, 14px)",
+              fontWeight: 500,
+              color: "#475569",
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+              whiteSpace: "nowrap",
+              lineHeight: "1.5",
+            }}
+          >
+            <span>More</span>
+            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.85 }}>▼</span>
+          </div>
+        </div>
       </div>
 
       {/* Main Content Area Skeleton */}
@@ -2641,6 +2865,260 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
         </PmaPageSkeletonShell>
       ) : (
         <PmaHomeSkeleton />
+      )}
+    </div>
+  );
+}
+
+const PULSE_TRANSITION_SKELETON_STYLES = `
+  @media (min-width: 901px) and (min-height: 521px), (min-width: 961px) {
+    .pulse-skel-mobile-toggle {
+      display: none !important;
+    }
+    .pulse-skel-native-bottom-tabs {
+      display: none !important;
+    }
+  }
+  @media (max-width: 768px) {
+    .pulse-skel-header-bar-inner {
+      padding: 0.5rem 1rem 0.5rem 0.625rem !important;
+      gap: 0.5rem !important;
+    }
+    .pulse-skel-brand-logo {
+      height: 40px !important;
+      margin-left: -5.5px !important;
+    }
+    .pulse-skel-client-title {
+      max-width: min(200px, calc(100vw - 150px)) !important;
+      white-space: nowrap !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      font-size: 13.5px !important;
+    }
+    .pulse-skel-main-content-wrapper {
+      padding: 0.75rem 1rem 4.5rem !important;
+    }
+  }
+  @media (max-width: 900px) {
+    .pulse-skel-main-content-wrapper.pulse-skel-has-native-tabs {
+      padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px)) !important;
+    }
+  }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .pulse-skel-native-bottom-tabs {
+      display: none !important;
+    }
+    .pulse-skel-main-content-wrapper.pulse-skel-has-native-tabs {
+      padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px)) !important;
+    }
+  }
+`;
+
+/**
+ * Synchronous full-page Pulse shell + skeleton used when transitioning immediately
+ * from PMA (/pma) to Pulse (/pulse) so there is zero white bare-skeleton flash.
+ */
+export function PulseTransitionSkeleton({ clientName = "", user = null }) {
+  const [isNative, setIsNative] = useState(false);
+
+  useIsomorphicLayoutEffect(() => {
+    setIsNative(isNativeCapacitorApp());
+  }, []);
+
+  const userInitial = (user?.name || user?.email || "U").charAt(0).toUpperCase();
+  const tabBtnStyle = (active) => ({
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "3px",
+    padding: "8px 4px",
+    background: "none",
+    border: "none",
+    color: active ? "#0047AB" : "#64748b",
+    fontSize: "var(--pma-text-2xs, 10.5px)",
+    fontWeight: active ? 700 : 500,
+    fontFamily: "inherit",
+    minHeight: "54px",
+  });
+
+  return (
+    <div
+      data-pulse-skeleton="true"
+      style={{
+        minHeight: "100vh",
+        background: "#ffffff",
+        fontFamily: "var(--font-pulse-sans)",
+        color: "#1e293b",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <style dangerouslySetInnerHTML={{ __html: PULSE_TRANSITION_SKELETON_STYLES }} />
+
+      <header
+        style={{
+          background: "#0047AB",
+          position: "sticky",
+          top: 0,
+          zIndex: 1000,
+          paddingTop: "env(safe-area-inset-top, 0px)",
+          boxShadow: isNative
+            ? "0 -8px 0 0 #0047AB, 0 2px 8px rgba(0, 0, 0, 0.2)"
+            : "0 2px 8px rgba(0, 0, 0, 0.2)",
+        }}
+      >
+        <div
+          className="pulse-skel-header-bar-inner"
+          style={{
+            width: "100%",
+            maxWidth: "1440px",
+            margin: "0 auto",
+            padding: "0.75rem 2rem",
+            boxSizing: "border-box",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "1rem",
+          }}
+        >
+          <div style={{ flex: "1 1 0%", display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start", minWidth: 0 }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/pulselogo-transparent.png"
+              alt="Pulse"
+              width={1024}
+              height={410}
+              loading="eager"
+              decoding="sync"
+              className="pulse-skel-brand-logo"
+              style={{ height: "45px", width: "auto", display: "block" }}
+            />
+            <div style={{ minHeight: "22px", maxWidth: "100%", display: "flex", alignItems: "center", minWidth: 0 }}>
+              {clientName ? (
+                <span
+                  className="pulse-skel-client-title"
+                  style={{
+                    color: "#ffffff",
+                    fontSize: "0.95rem",
+                    fontWeight: 500,
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {clientName}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
+            <div
+              style={{
+                width: "32px",
+                height: "32px",
+                borderRadius: "50%",
+                background: "rgba(255, 255, 255, 0.2)",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: "14px",
+                fontWeight: 700,
+                border: "2px solid rgba(255, 255, 255, 0.65)",
+              }}
+            >
+              {userInitial}
+            </div>
+            <div
+              className="pulse-skel-mobile-toggle"
+              aria-hidden="true"
+              style={{
+                color: "#ffffff",
+                fontSize: "24px",
+                padding: "4px 0 4px 4px",
+                lineHeight: 1,
+              }}
+            >
+              ☰
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main style={{ flex: 1, width: "100%", padding: 0 }}>
+        <div
+          className={`pulse-skel-main-content-wrapper${isNative ? " pulse-skel-has-native-tabs" : ""}`}
+          style={{
+            width: "100%",
+            maxWidth: "1440px",
+            margin: "0 auto",
+            padding: "1.5rem 2rem 6.5rem",
+            boxSizing: "border-box",
+          }}
+        >
+          <MonthViewSkeleton />
+        </div>
+      </main>
+
+      {isNative && (
+        <nav
+          className="portal-native-bottom-tabs pulse-skel-native-bottom-tabs"
+          aria-label="Primary navigation"
+          style={{
+            position: "fixed",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 999,
+            background: "#ffffff",
+            borderTop: "1px solid #cbd5e1",
+            paddingBottom: "env(safe-area-inset-bottom, 0px)",
+            boxShadow: "0 -2px 10px rgba(15, 23, 42, 0.08)",
+            display: "flex",
+            alignItems: "stretch",
+            justifyContent: "space-around",
+          }}
+        >
+          <div style={tabBtnStyle(true)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5" />
+              <path d="M5 9.5V21h14V9.5" />
+            </svg>
+            <span>Home</span>
+          </div>
+          <div style={tabBtnStyle(false)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10" />
+              <line x1="12" y1="20" x2="12" y2="4" />
+              <line x1="6" y1="20" x2="6" y2="14" />
+            </svg>
+            <span>Performance</span>
+          </div>
+          <div style={tabBtnStyle(false)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="6" width="20" height="12" rx="2" />
+              <circle cx="12" cy="12" r="2.5" />
+            </svg>
+            <span>Cash</span>
+          </div>
+          <div style={tabBtnStyle(false)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+              <line x1="9" y1="10" x2="9" y2="20" />
+            </svg>
+            <span>Key data</span>
+          </div>
+          <div style={tabBtnStyle(false)}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="17" x2="20" y2="17" />
+            </svg>
+            <span>Menu</span>
+          </div>
+        </nav>
       )}
     </div>
   );

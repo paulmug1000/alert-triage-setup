@@ -776,3 +776,53 @@ test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic bi
     else globalThis.window = savedWindow2;
   }
 });
+
+test("Cat173.13: Zero-flash biometric pre-paint cover and pixel-aligned PMA <-> Pulse transition skeletons", () => {
+  const emojiRe = /[\u{1F300}-\u{1FAFF}]/u;
+
+  // 1. Pre-paint biometric lock cover in _document.js
+  const docSrc = readAppFile("pages/_document.js");
+  assert.ok(docSrc.includes("pulse-prepaint-lock-cover"), "_document.js must inject pulse-prepaint-lock-cover");
+  assert.ok(docSrc.includes("pulse_mobile_biometric_enabled"), "_document.js must check biometric flag synchronously");
+  assert.ok(docSrc.includes("Unlocking Pulse..."), "_document.js must show calm Unlocking Pulse... copy");
+  assert.equal(emojiRe.test(docSrc), false, "_document.js must contain zero decorative emojis");
+
+  // 2. MobileNativeRuntime uses layout effect & cleans up pre-paint cover
+  const runtimeSrc = readAppFile("components/mobile/MobileNativeRuntime.jsx");
+  assert.ok(runtimeSrc.includes("useIsomorphicLayoutEffect"), "MobileNativeRuntime must use useIsomorphicLayoutEffect");
+  assert.ok(runtimeSrc.includes("removePrepaintLockCover"), "MobileNativeRuntime must remove pre-paint lock cover");
+
+  // 3. NavShell renders synchronous PulseTransitionSkeleton & pre-paint isMobile
+  const navSrc = readAppFile("components/NavShell.jsx");
+  assert.ok(navSrc.includes("<PulseTransitionSkeleton"), "NavShell must render PulseTransitionSkeleton synchronously");
+  assert.equal(navSrc.includes('dynamic(() => import("./portal/PortalShell")'), false, "NavShell must not lazy-load PortalShell during transition");
+  assert.equal(navSrc.includes("loading: () => <MonthViewSkeleton />"), false, "NavShell must not flash bare MonthViewSkeleton");
+  assert.ok(navSrc.includes("useIsomorphicLayoutEffect(() => {\n    const check = () => setIsMobile(window.innerWidth <= 840);"), "NavShell must detect isMobile before paint");
+
+  // 4. PortalShell uses layout effect for isNativeApp
+  const portalSrc = readAppFile("components/portal/PortalShell.jsx");
+  assert.ok(
+    portalSrc.includes("useIsomorphicLayoutEffect(() => {\n    setIsNativeApp(isNativeCapacitorApp());\n  }, []);"),
+    "PortalShell must detect isNativeApp before paint"
+  );
+
+  // 5. Skeleton.jsx transition skeletons match mobile geometry & Rule 11/13
+  const skelSrc = readAppFile("components/Skeleton.jsx");
+  const pmaSkelStart = skelSrc.indexOf("export function PmaTransitionSkeleton");
+  const pulseSkelStart = skelSrc.indexOf("export function PulseTransitionSkeleton");
+  assert.ok(pmaSkelStart !== -1 && pulseSkelStart > pmaSkelStart, "PulseTransitionSkeleton must follow PmaTransitionSkeleton");
+  const pmaSkelSlice = skelSrc.slice(skelSrc.indexOf("const PMA_TRANSITION_SKELETON_STYLES"), pulseSkelStart);
+  assert.ok(pmaSkelSlice.includes("env(safe-area-inset-top, 0px)"), "PmaTransitionSkeleton must include safe-area-inset-top");
+  assert.ok(pmaSkelSlice.includes("@media (max-width: 600px)"), "PmaTransitionSkeleton must mirror 2-row mobile topbar");
+  assert.ok(pmaSkelSlice.includes("box-shadow: 0 -8px 0 0 #A2C4C9;"), "PmaTransitionSkeleton must seal top sage hairline");
+  assert.ok(pmaSkelSlice.includes("Manage client"), "PmaTransitionSkeleton must match NavShell button copy");
+
+  const pulseSkelSlice = skelSrc.slice(pulseSkelStart);
+  assert.ok(pulseSkelSlice.includes("portal-native-bottom-tabs"), "PulseTransitionSkeleton must render persistent native bottom tabs");
+  assert.equal(emojiRe.test(pulseSkelSlice), false, "PulseTransitionSkeleton must contain zero decorative emojis");
+  assert.equal(
+    /\b(spreadsheet|google sheet|sheet|tab|cell|workbook|importrange)\b/i.test(pulseSkelSlice),
+    false,
+    "PulseTransitionSkeleton must contain zero Rule 13 spreadsheet terms"
+  );
+});

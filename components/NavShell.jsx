@@ -1,16 +1,12 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useLayoutEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
 import Spinner from "./Spinner";
-import dynamic from "next/dynamic";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { MonthViewSkeleton } from "./Skeleton";
+import { PulseTransitionSkeleton } from "./Skeleton";
 
-const PortalShell = dynamic(() => import("./portal/PortalShell"), {
-  ssr: false,
-  loading: () => <MonthViewSkeleton />,
-});
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { usePmaHelp } from "../contexts/PmaHelpContext";
@@ -476,7 +472,7 @@ export default function NavShell({
   );
   const singleClient = propSingleClient || (portalClients.length === 1 ? portalClients[0] : (managedClient || null));
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const check = () => setIsMobile(window.innerWidth <= 840);
     check();
     window.addEventListener("resize", check);
@@ -781,20 +777,10 @@ export default function NavShell({
 
   if (navigatingPulseClient) {
     return (
-      <PortalShell
+      <PulseTransitionSkeleton
         clientName={navigatingPulseClient === "Pulse" ? "" : navigatingPulseClient}
-        clients={portalClients}
-        onSelectClient={() => { }}
-        activeView="month"
-        onSelectView={() => { }}
         user={user}
-        onLogout={onLogout}
-        hasBudget={true}
-        hasCash={true}
-        setupStatus={null}
-      >
-        <MonthViewSkeleton />
-      </PortalShell>
+      />
     );
   }
 

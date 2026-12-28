@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
@@ -67,7 +69,7 @@ export default function PortalShell({
   const [isNativeApp, setIsNativeApp] = useState(false);
   const handledOauthRef = useRef("");
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     setIsNativeApp(isNativeCapacitorApp());
   }, []);
 

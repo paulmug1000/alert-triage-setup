@@ -1,4 +1,16 @@
-import React, { useEffect, useState, useRef, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function removePrepaintLockCover() {
+  if (typeof document === "undefined") return;
+  try {
+    const el = document.getElementById("pulse-prepaint-lock-cover");
+    if (el && el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  } catch { }
+}
 import { useRouter } from "next/router";
 import {
   isNativeCapacitorApp,
@@ -81,8 +93,11 @@ export default function MobileNativeRuntime() {
     } catch { }
   }, []);
 
-  useEffect(() => {
-    if (!isNativeCapacitorApp()) return;
+  useIsomorphicLayoutEffect(() => {
+    if (!isNativeCapacitorApp()) {
+      removePrepaintLockCover();
+      return;
+    }
     const hasHydratedUser =
       typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__);
     setSessionState({ authenticated: hasHydratedUser, checking: !hasHydratedUser });
@@ -105,9 +120,28 @@ export default function MobileNativeRuntime() {
         hideSplash();
       }
     } else {
+      removePrepaintLockCover();
       hideSplash();
     }
   }, []);
+
+  useEffect(() => {
+    if (!isNative) return;
+    if (isLocked) {
+      const id =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(() => removePrepaintLockCover())
+          : null;
+      if (id === null) removePrepaintLockCover();
+      return () => {
+        if (id !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(id);
+        }
+      };
+    }
+    removePrepaintLockCover();
+    return undefined;
+  }, [isNative, isLocked]);
 
   const syncBarForCurrentView = useCallback(() => {
     if (!isNative) return;
